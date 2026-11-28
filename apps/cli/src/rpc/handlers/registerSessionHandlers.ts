@@ -161,9 +161,9 @@ export interface SpawnSessionOptions {
     /** Presentation-only project grouping, independent of directory. */
     projectGroupV1?: import('@happier-dev/protocol').ProjectGroupV1;
     /**
-     * Session-scoped profile identity for display/debugging across devices.
-     * This is NOT the profile content; actual runtime behavior is still driven
-     * by environmentVariables passed for this spawn.
+     * Session-scoped profile identity. Existing-session launches restore its
+     * environment and saved-secret bindings from account settings; explicit
+     * environmentVariables override those defaults.
      *
      * Empty string is allowed and means "no profile".
      */

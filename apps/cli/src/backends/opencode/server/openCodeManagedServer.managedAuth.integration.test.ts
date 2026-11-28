@@ -170,22 +170,33 @@ afterEach(() => {
 });
 
 describe('startManagedOpenCodeServer managed credential', () => {
-  it('keeps the first runtime client usable when another client reuses its minted credential', async () => {
+  it('shares a minted-password server while its first runtime client is still active', async () => {
     const { root } = await prepareManagedServerEnv();
-    const statePath = join(root, 'runtime-reuse.json');
-    envScope.patch({ HAPPIER_OPENCODE_SERVER_STATE_PATH: statePath, HAPPIER_OPENCODE_SERVER_URL: undefined });
+    const statePath = join(root, 'managed-server.json');
+    envScope.patch({
+      HAPPIER_OPENCODE_SERVER_STATE_PATH: statePath,
+      HAPPIER_OPENCODE_SERVER_URL: undefined,
+      HAPPIER_OPENCODE_CLI_GENERATION: 'v2',
+      OPENCODE_TEST_LEGACY_API: undefined,
+    });
     const first = await createOpenCodeServerRuntimeClient({ directory: root, messageBuffer: new MessageBuffer() });
-    let second: Awaited<ReturnType<typeof createOpenCodeServerRuntimeClient>> | undefined;
     try {
-      const before = JSON.parse(await readFile(statePath, 'utf8')) as { pid: number; baseUrl: string };
-      second = await createOpenCodeServerRuntimeClient({ directory: root, messageBuffer: new MessageBuffer() });
-      const after = JSON.parse(await readFile(statePath, 'utf8')) as { pid: number; baseUrl: string };
-      expect(after.pid).toBe(before.pid);
-      expect(after.baseUrl).toBe(before.baseUrl);
+      const state = JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>;
+      expect(typeof state.authPassword).toBe('string');
+      expect((await fetch(`${state.baseUrl}/api/info`)).status).toBe(401);
+
+      const second = await createOpenCodeServerRuntimeClient({ directory: root, messageBuffer: new MessageBuffer() });
+      try {
+        const reused = JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>;
+        expect(reused.pid).toBe(state.pid);
+        expect(reused.baseUrl).toBe(state.baseUrl);
+        await expect(second.appCommands()).resolves.toEqual([{ name: 'review' }]);
+      } finally {
+        await second.dispose();
+      }
       await expect(first.appCommands()).resolves.toEqual([{ name: 'review' }]);
     } finally {
       await first.dispose();
-      await second?.dispose();
       await stopSharedManagedOpenCodeServerFromEnvBestEffort();
     }
   }, 30_000);

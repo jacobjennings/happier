@@ -1,8 +1,6 @@
-import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { chmod, copyFile, mkdir, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
+import { appendFileSync, chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmod, mkdir, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { basename, delimiter, dirname, join, relative } from 'node:path';
 
 import type {
@@ -27,6 +25,7 @@ import {
   resolveJavaScriptRuntimePathEntries,
 } from './managedJavaScriptRuntime.js';
 import { buildManagedPnpmEnvironment, ensureManagedPnpmCommand, readRawPnpmOverride } from './managedPnpm.js';
+import type { ManagedToolBootstrapOptions, ManagedToolBootstrapProgress } from './managedToolBootstrap.js';
 import { resolveHappyHomeDirFromEnvironment } from './resolveHappyHomeDir.js';
 import {
   resolveProviderCliCommand,
@@ -90,8 +89,6 @@ type InstallProviderCliDeps = Readonly<{
   ensureManagedJavaScriptRuntimeCommand?: typeof ensureManagedJavaScriptRuntimeCommand;
   removeManagedInstallPath?: typeof rm;
   renameManagedInstallPath?: typeof rename;
-  /** Short, bounded platform probes only (libc/CPU feature checks). */
-  spawnSync?: typeof spawnSync;
   /** Long-running install/update commands; async so the daemon event loop stays free. */
   runCommand?: typeof runCommandCapture;
 }>;
@@ -193,6 +190,8 @@ export async function promoteManagedInstallCandidate(params: Readonly<{
   logPath: string;
   deps?: ManagedInstallPromotionDeps;
   activateVersionedRelease?: boolean;
+  signal?: AbortSignal;
+  onProgress?: ManagedToolBootstrapOptions['onProgress'];
 }>): Promise<void> {
   const currentDir = join(params.installRoot, 'current');
   const previousDir = join(params.installRoot, `previous-${randomUUID()}`);
@@ -203,6 +202,7 @@ export async function promoteManagedInstallCandidate(params: Readonly<{
   await mkdir(params.installRoot, { recursive: true });
   let waitReported = false;
   await withWorkspaceBundleLock(async () => {
+    params.signal?.throwIfAborted();
     if (
       params.activateVersionedRelease
       && process.platform !== 'win32'
@@ -254,9 +254,11 @@ export async function promoteManagedInstallCandidate(params: Readonly<{
     timeoutMs: 60_000,
     staleAfterMs: 60_000,
     errorLabel: 'managed provider install lock',
+    signal: params.signal,
     onWait: ({ waitedMs }) => {
       if (waitReported) return;
       waitReported = true;
+      params.onProgress?.({ t: 'progress', phase: 'waiting-for-lock' });
       appendInstallLogBestEffort(params.logPath, `# waiting for managed provider install lock after ${waitedMs}ms`);
     },
   });
@@ -423,6 +425,27 @@ function appendInstallLogBestEffort(logPath: string, line: string): void {
   }
 }
 
+function createInstallProgressReporter(
+  logPath: string,
+  onProgress: ManagedToolBootstrapOptions['onProgress'],
+): NonNullable<ManagedToolBootstrapOptions['onProgress']> {
+  let lastPhase: ManagedToolBootstrapProgress['phase'] | undefined;
+  let completionReported = false;
+  return (event) => {
+    const phaseChanged = event.phase !== lastPhase;
+    if (phaseChanged) completionReported = false;
+    const complete = event.bytesTotal !== undefined && event.bytesDone === event.bytesTotal;
+    // Keep default install logs useful without one synchronous write per network chunk.
+    if (phaseChanged || (complete && !completionReported)) {
+      const bytes = event.bytesDone === undefined ? '' : ` bytes=${event.bytesDone}/${event.bytesTotal ?? 'unknown'}`;
+      appendInstallLogBestEffort(logPath, `# progress: ${event.phase}${bytes}`);
+    }
+    lastPhase = event.phase;
+    completionReported ||= complete;
+    onProgress?.(event);
+  };
+}
+
 function resolveProviderToolInstallDir(providerId: AgentId, env: NodeJS.ProcessEnv): string {
   return join(resolveHappyHomeDirFromEnvironment(env), 'tools', 'providers', providerId);
 }
@@ -476,6 +499,7 @@ async function runLoggedProviderCommand(params: Readonly<{
   logPath: string;
   timeoutMs: number;
   runCommand: typeof runCommandCapture;
+  signal?: AbortSignal;
 }>): Promise<LoggedCommandOutcome> {
   const result = await params.runCommand({
     cmd: params.cmd,
@@ -483,13 +507,18 @@ async function runLoggedProviderCommand(params: Readonly<{
     env: params.env,
     ...(params.cwd ? { cwd: params.cwd } : {}),
     timeoutMs: params.timeoutMs,
+    signal: params.signal,
     resolveCommandOnPath: true,
   });
   if (result.kind === 'spawn-failed') {
     appendCommandLog(params.logPath, params.cmd, params.args, '', result.message, null, null);
     return { kind: 'exec-failed', message: result.message };
   }
-  if (result.kind === 'aborted') throw result.error;
+  if (result.kind === 'aborted') {
+    appendCommandLog(params.logPath, params.cmd, params.args, '', '', null, 'SIGTERM');
+    throw result.error;
+  }
+  params.signal?.throwIfAborted();
   if (result.kind === 'timed-out') {
     appendCommandLog(params.logPath, params.cmd, params.args, result.stdout, result.stderr, null, 'SIGTERM');
     appendLogLine(params.logPath, `# command timed out after ${params.timeoutMs}ms`);
@@ -561,207 +590,6 @@ async function writeManagedPackageLauncher(params: Readonly<{
   await chmod(params.outputPath, 0o755);
 }
 
-function resolveOpenCodePlatformName(platform: ProviderCliInstallPlatform): 'darwin' | 'linux' | 'windows' {
-  return platform === 'win32' ? 'windows' : platform;
-}
-
-function resolveOpenCodeArchName(arch: string): 'x64' | 'arm64' | 'arm' | string {
-  if (arch === 'x64' || arch === 'arm64' || arch === 'arm') return arch;
-  return arch;
-}
-
-function hasOpenCodeLinuxMuslRuntime(): boolean {
-  if (process.platform !== 'linux') return false;
-  try {
-    return existsSync('/etc/alpine-release');
-  } catch {
-    // Ignore filesystem probes that are blocked by the host.
-  }
-  try {
-    const result = spawnSync('ldd', ['--version'], { encoding: 'utf8' });
-    return `${result.stdout || ''}${result.stderr || ''}`.toLowerCase().includes('musl');
-  } catch {
-    return false;
-  }
-}
-
-function supportsOpenCodeAvx2(params: Readonly<{
-  platform: ProviderCliInstallPlatform;
-  arch: string;
-  env: NodeJS.ProcessEnv;
-  spawn: typeof spawnSync;
-}>): boolean {
-  if (params.arch !== 'x64') return false;
-
-  if (params.platform === 'linux') {
-    try {
-      const cpuinfo = readFileSync('/proc/cpuinfo', 'utf8');
-      return /(^|\s)avx2(\s|$)/i.test(cpuinfo);
-    } catch {
-      return false;
-    }
-  }
-
-  if (params.platform === 'darwin') {
-    try {
-      const result = params.spawn('sysctl', ['-n', 'hw.optional.avx2_0'], {
-        encoding: 'utf8',
-        env: params.env,
-        timeout: 1500,
-      });
-      if (result.status !== 0) return false;
-      return String(result.stdout ?? '').trim() === '1';
-    } catch {
-      return false;
-    }
-  }
-
-  if (params.platform === 'win32') {
-    const command =
-      '(Add-Type -MemberDefinition "[DllImport(""kernel32.dll"")] public static extern bool IsProcessorFeaturePresent(int ProcessorFeature);" -Name Kernel32 -Namespace Win32 -PassThru)::IsProcessorFeaturePresent(40)';
-    for (const executable of ['powershell.exe', 'pwsh.exe', 'pwsh', 'powershell']) {
-      try {
-        const result = params.spawn(executable, ['-NoProfile', '-NonInteractive', '-Command', command], {
-          encoding: 'utf8',
-          env: params.env,
-          timeout: 3000,
-          windowsHide: true,
-        });
-        if (result.status !== 0) continue;
-        const output = String(result.stdout ?? '').trim().toLowerCase();
-        if (output === 'true' || output === '1') return true;
-        if (output === 'false' || output === '0') return false;
-      } catch {
-        continue;
-      }
-    }
-  }
-
-  return false;
-}
-
-function resolveOpenCodePlatformPackageCandidates(params: Readonly<{
-  platform: ProviderCliInstallPlatform;
-  arch: string;
-  env: NodeJS.ProcessEnv;
-  spawn: typeof spawnSync;
-}>): ReadonlyArray<string> {
-  const platform = resolveOpenCodePlatformName(params.platform);
-  const arch = resolveOpenCodeArchName(params.arch);
-  const base = `opencode-${platform}-${arch}`;
-  const baseline = arch === 'x64' && !supportsOpenCodeAvx2(params);
-
-  if (platform === 'linux') {
-    if (hasOpenCodeLinuxMuslRuntime()) {
-      if (arch === 'x64') {
-        return baseline
-          ? [`${base}-baseline-musl`, `${base}-musl`, `${base}-baseline`, base]
-          : [`${base}-musl`, `${base}-baseline-musl`, base, `${base}-baseline`];
-      }
-      return [`${base}-musl`, base];
-    }
-
-    if (arch === 'x64') {
-      return baseline
-        ? [`${base}-baseline`, base, `${base}-baseline-musl`, `${base}-musl`]
-        : [base, `${base}-baseline`, `${base}-musl`, `${base}-baseline-musl`];
-    }
-    return [base, `${base}-musl`];
-  }
-
-  if (arch === 'x64') return baseline ? [`${base}-baseline`, base] : [base, `${base}-baseline`];
-  return [base];
-}
-
-function readOptionalDependencyNames(packageJson: unknown): ReadonlySet<string> {
-  if (!packageJson || typeof packageJson !== 'object' || Array.isArray(packageJson)) return new Set();
-  const optionalDependencies = (packageJson as { optionalDependencies?: unknown }).optionalDependencies;
-  if (!optionalDependencies || typeof optionalDependencies !== 'object' || Array.isArray(optionalDependencies)) {
-    return new Set();
-  }
-  return new Set(Object.keys(optionalDependencies));
-}
-
-async function resolvePnpmPackageJsonPaths(params: Readonly<{
-  workspaceDir: string;
-  packageName: string;
-}>): Promise<ReadonlyArray<string>> {
-  const pnpmDir = join(params.workspaceDir, 'node_modules', '.pnpm');
-  const encodedName = params.packageName.replace('/', '+');
-  const prefix = `${encodedName}@`;
-  try {
-    const entries = await readdir(pnpmDir, { withFileTypes: true });
-    return entries
-      .filter((entry) => entry.isDirectory() && entry.name.startsWith(prefix))
-      .map((entry) => join(pnpmDir, entry.name, 'node_modules', params.packageName, 'package.json'));
-  } catch {
-    return [];
-  }
-}
-
-async function resolvePackageJsonPaths(params: Readonly<{
-  workspaceDir: string;
-  packageName: string;
-  packageJsonPath: string;
-}>): Promise<ReadonlyArray<string>> {
-  const paths: string[] = [];
-  const requireFromOpenCode = createRequire(params.packageJsonPath);
-  const requireFromWorkspace = createRequire(join(params.workspaceDir, 'package.json'));
-  for (const requireFrom of [requireFromOpenCode, requireFromWorkspace]) {
-    try {
-      paths.push(requireFrom.resolve(`${params.packageName}/package.json`));
-    } catch {
-      // Fall back to package-manager-specific layouts below.
-    }
-  }
-  paths.push(...await resolvePnpmPackageJsonPaths({
-    workspaceDir: params.workspaceDir,
-    packageName: params.packageName,
-  }));
-  return [...new Set(paths)];
-}
-
-async function materializeOpenCodeManagedPackageBinary(params: Readonly<{
-  workspaceDir: string;
-  platform: ProviderCliInstallPlatform;
-  env: NodeJS.ProcessEnv;
-  spawnSync: typeof spawnSync;
-}>): Promise<Readonly<{ packageName: string }>> {
-  const packageDir = join(params.workspaceDir, 'node_modules', 'opencode-ai');
-  const packageJsonPath = join(packageDir, 'package.json');
-  const rawPackageJson = await readFile(packageJsonPath, 'utf8');
-  const optionalDependencyNames = readOptionalDependencyNames(JSON.parse(rawPackageJson));
-  const sourceBinary = params.platform === 'win32' ? 'opencode.exe' : 'opencode';
-  const targetBinary = join(packageDir, 'bin', 'opencode.exe');
-  const candidates = resolveOpenCodePlatformPackageCandidates({
-    platform: params.platform,
-    arch: process.arch,
-    env: params.env,
-    spawn: params.spawnSync,
-  }).filter((packageName) => optionalDependencyNames.has(packageName));
-
-  for (const packageName of candidates) {
-    for (const platformPackageJsonPath of await resolvePackageJsonPaths({
-      workspaceDir: params.workspaceDir,
-      packageName,
-      packageJsonPath,
-    })) {
-      try {
-        const sourceBinaryPath = join(dirname(platformPackageJsonPath), 'bin', sourceBinary);
-        await copyFile(sourceBinaryPath, targetBinary);
-        await chmod(targetBinary, 0o755);
-        return { packageName };
-      } catch {
-        // Try the next installed location for this platform package.
-      }
-    }
-  }
-
-  throw new Error(
-    `OpenCode managed install did not include a usable platform binary package for ${params.platform}/${process.arch}.`,
-  );
-}
-
 async function installManagedPackageProviderCli(params: Readonly<{
   providerId: AgentId;
   managedInstall: Extract<ProviderCliManagedInstallSpec, { kind: 'managed_package' }>;
@@ -769,8 +597,11 @@ async function installManagedPackageProviderCli(params: Readonly<{
   env: NodeJS.ProcessEnv;
   logPath: string;
   deps: InstallProviderCliDeps;
+  signal?: AbortSignal;
+  onProgress?: ManagedToolBootstrapOptions['onProgress'];
 }>): Promise<void> {
-  const pnpmCommand = await (params.deps.ensureManagedPnpmCommand ?? ensureManagedPnpmCommand)(params.env);
+  const bootstrapOptions = { signal: params.signal, onProgress: params.onProgress };
+  const pnpmCommand = await (params.deps.ensureManagedPnpmCommand ?? ensureManagedPnpmCommand)(params.env, undefined, bootstrapOptions);
   if (!pnpmCommand) {
     const rawPnpmOverride = readRawPnpmOverride(params.env);
     if (rawPnpmOverride) {
@@ -781,7 +612,7 @@ async function installManagedPackageProviderCli(params: Readonly<{
     throw new Error('Managed pnpm is unavailable');
   }
   const jsRuntimeCommand =
-    await (params.deps.ensureManagedJavaScriptRuntimeCommand ?? ensureManagedJavaScriptRuntimeCommand)(params.env);
+    await (params.deps.ensureManagedJavaScriptRuntimeCommand ?? ensureManagedJavaScriptRuntimeCommand)(params.env, undefined, bootstrapOptions);
   if (!jsRuntimeCommand) {
     const rawRuntimeOverride = readExplicitJavaScriptRuntimeCommand(params.env);
     if (rawRuntimeOverride) {
@@ -820,7 +651,18 @@ async function installManagedPackageProviderCli(params: Readonly<{
         .filter((value) => value.length > 0)
         .join(delimiter);
     }
-    const addArgs = ['--dir', workspaceDir, 'add', params.managedInstall.packageName, '--ignore-scripts'];
+    const addArgs = [
+      '--dir', workspaceDir, 'add', params.managedInstall.packageName,
+      // The workspace is built in scratch and renamed into place, so its tree must be
+      // relocatable. On Windows pnpm's isolated linker uses junctions, which store absolute
+      // targets into the scratch dir; the hoisted linker writes real directories instead.
+      // POSIX pnpm links are relative and already survive the rename.
+      ...(process.platform === 'win32' ? ['--config.node-linker=hoisted'] : []),
+      ...(params.managedInstall.allowBuild === true
+        ? [`--allow-build=${params.managedInstall.packageName}`, '--ignore-scripts=false']
+        : ['--ignore-scripts']),
+    ];
+    params.onProgress?.({ t: 'progress', phase: 'installing' });
     const outcome = await runLoggedProviderCommand({
       cmd: pnpmCommand,
       args: addArgs,
@@ -829,6 +671,7 @@ async function installManagedPackageProviderCli(params: Readonly<{
       logPath: params.logPath,
       timeoutMs: 0,
       runCommand: params.deps.runCommand ?? runCommandCapture,
+      signal: params.signal,
     });
     if (outcome.kind === 'exec-failed') {
       throw new Error(outcome.message);
@@ -837,16 +680,6 @@ async function installManagedPackageProviderCli(params: Readonly<{
       const status = outcome.kind === 'exited' ? outcome.status : null;
       const stderr = outcome.kind === 'exited' ? outcome.stderr.trim() : '';
       throw new Error(stderr || `pnpm add failed (${status ?? 'unknown'})`);
-    }
-
-    if (params.managedInstall.packageBinarySetup?.kind === 'opencode_platform_binary') {
-      const materialized = await materializeOpenCodeManagedPackageBinary({
-        workspaceDir,
-        platform: params.platform,
-        env: childEnv,
-        spawnSync: params.deps.spawnSync ?? spawnSync,
-      });
-      appendLogLine(params.logPath, `# opencode platform package: ${materialized.packageName}`);
     }
 
     await writeManagedPackageLauncher({
@@ -861,6 +694,8 @@ async function installManagedPackageProviderCli(params: Readonly<{
       candidateDir,
       logPath: params.logPath,
       deps: params.deps,
+      signal: params.signal,
+      onProgress: params.onProgress,
     });
   } finally {
     await rm(scratchDir, { recursive: true, force: true });
@@ -872,11 +707,13 @@ async function resolveManagedBinaryAsset(params: Readonly<{
   platform: ProviderCliInstallPlatform;
   deps: InstallProviderCliDeps;
   env: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
 }>): Promise<Readonly<{ name: string; url: string; digest: string | null }>> {
   const release = await (params.deps.fetchGitHubLatestRelease ?? fetchGitHubLatestRelease)({
     githubRepo: params.managedInstall.githubRepo,
     userAgent: 'happier-cli',
     githubToken: params.env.GITHUB_TOKEN,
+    signal: params.signal,
   });
 
   const assets = normalizeGitHubReleaseAssets(release);
@@ -987,9 +824,13 @@ async function installManagedBinaryProviderCli(params: Readonly<{
   env: NodeJS.ProcessEnv;
   logPath: string;
   deps: InstallProviderCliDeps;
+  signal?: AbortSignal;
+  onProgress?: ManagedToolBootstrapOptions['onProgress'];
 }>): Promise<void> {
   const installRoot = resolveManagedProviderInstallDir(params.providerId, params.env);
+  params.onProgress?.({ t: 'progress', phase: 'fetching-release' });
   const asset = await resolveManagedBinaryAsset(params);
+  params.signal?.throwIfAborted();
   const scratchDir = await createManagedToolScratchDir({
     installDir: installRoot,
     prefix: params.providerId,
@@ -1004,13 +845,18 @@ async function installManagedBinaryProviderCli(params: Readonly<{
       throw new Error(`Provider ${params.providerId} has no declared runtime archive entries for ${params.platform}`);
     }
 
+    params.onProgress?.({ t: 'progress', phase: 'downloading' });
     await (params.deps.downloadGitHubReleaseAsset ?? downloadGitHubReleaseAsset)({
       url: asset.url,
       destinationPath: archivePath,
       digest: asset.digest,
       userAgent: 'happier-cli',
+      signal: params.signal,
+      onProgress: (event) => params.onProgress?.({ t: 'progress', phase: 'downloading', ...event }),
     });
 
+    params.signal?.throwIfAborted();
+    params.onProgress?.({ t: 'progress', phase: 'installing' });
     await mkdir(dirname(candidateBinPath), { recursive: true });
     await (params.deps.extractGitHubReleaseAsset ?? extractGitHubReleaseAsset)({
       archivePath,
@@ -1020,6 +866,7 @@ async function installManagedBinaryProviderCli(params: Readonly<{
       outputDir: candidateDir,
       archiveEntries,
       archiveExtractionLimits: params.managedInstall.archiveExtractionLimits,
+      signal: params.signal,
     });
 
     for (const entry of archiveEntries ?? []) {
@@ -1040,6 +887,8 @@ async function installManagedBinaryProviderCli(params: Readonly<{
       logPath: params.logPath,
       deps: params.deps,
       activateVersionedRelease: params.platform !== 'win32',
+      signal: params.signal,
+      onProgress: params.onProgress,
     });
   } finally {
     await rm(scratchDir, { recursive: true, force: true });
@@ -1064,7 +913,19 @@ export async function installProviderCli(params: Readonly<{
   /** The exact executable to update (as reported by the detect owner); defaults to the current resolution. */
   updateTarget?: ProviderCliCommandResolution | null;
   deps?: InstallProviderCliDeps;
+  signal?: AbortSignal;
+  onProgress?: ManagedToolBootstrapOptions['onProgress'];
 }>): Promise<InstallProviderCliResult> {
+  if (params.signal?.aborted) {
+    const reason: unknown = params.signal.reason;
+    return {
+      ok: false,
+      errorCode: 'command-failed',
+      errorMessage: reason instanceof Error ? reason.message : String(reason),
+      plan: null,
+      logPath: null,
+    };
+  }
   if (params.intent === 'update') {
     return await updateInstalledProviderCli(params);
   }
@@ -1109,6 +970,7 @@ export async function installProviderCli(params: Readonly<{
 
   const logPath = resolveLogPath({ providerId: params.providerId, logDir: params.logDir, env });
   writeLogHeader(logPath, plan);
+  const onProgress = createInstallProgressReporter(logPath, params.onProgress);
   const vendorScratchDir =
     plan.installMode === 'vendor_recipe'
       ? await createManagedToolScratchDir({
@@ -1118,7 +980,9 @@ export async function installProviderCli(params: Readonly<{
       : null;
 
   try {
+    params.signal?.throwIfAborted();
     if (plan.installMode === 'vendor_recipe') {
+      onProgress({ t: 'progress', phase: 'installing' });
       for (const c of plan.commands) {
         if (!commandExistsOnPath(c.cmd, { env })) {
           return { ok: false, errorCode: 'command-not-found', errorMessage: `Command not found: ${c.cmd}`, plan, logPath };
@@ -1135,7 +999,7 @@ export async function installProviderCli(params: Readonly<{
           }) }),
           ...(vendorScratchDir ? { TMPDIR: vendorScratchDir, TMP: vendorScratchDir, TEMP: vendorScratchDir } : {}),
         };
-        const outcome = await runLoggedProviderCommand({ cmd: c.cmd, args: c.args, env: childEnv, logPath, timeoutMs, runCommand });
+        const outcome = await runLoggedProviderCommand({ cmd: c.cmd, args: c.args, env: childEnv, logPath, timeoutMs, runCommand, signal: params.signal });
         if (outcome.kind === 'timed-out') {
           return {
             ok: false,
@@ -1183,6 +1047,8 @@ export async function installProviderCli(params: Readonly<{
         env,
         logPath,
         deps,
+        signal: params.signal,
+        onProgress,
       });
       return { ok: true, plan, alreadyInstalled: false, logPath };
     }
@@ -1195,6 +1061,8 @@ export async function installProviderCli(params: Readonly<{
         env,
         logPath,
         deps,
+        signal: params.signal,
+        onProgress,
       });
       return { ok: true, plan, alreadyInstalled: false, logPath };
     }
@@ -1283,37 +1151,46 @@ async function updateInstalledProviderCli(
 
     const logPath = resolveLogPath({ providerId: params.providerId, logDir: params.logDir, env });
     writeLogHeader(logPath, plan);
-    const timeoutMs = resolveProviderInstallCommandTimeoutMs(env);
-    const outcome = await runLoggedProviderCommand({
-      cmd: command.cmd,
-      args: command.args,
-      env: { ...process.env, ...env },
-      logPath,
-      timeoutMs,
-      runCommand: params.deps?.runCommand ?? runCommandCapture,
-    });
-    if (outcome.kind === 'timed-out') {
-      return {
-        ok: false,
-        errorCode: 'command-timed-out',
-        errorMessage: `${runtimeSpec.title} update timed out after ${timeoutMs}ms.`,
-        plan,
+    try {
+      params.signal?.throwIfAborted();
+      createInstallProgressReporter(logPath, params.onProgress)({ t: 'progress', phase: 'installing' });
+      const timeoutMs = resolveProviderInstallCommandTimeoutMs(env);
+      const outcome = await runLoggedProviderCommand({
+        cmd: command.cmd,
+        args: command.args,
+        env: { ...process.env, ...env },
         logPath,
-      };
+        timeoutMs,
+        runCommand: params.deps?.runCommand ?? runCommandCapture,
+        signal: params.signal,
+      });
+      if (outcome.kind === 'timed-out') {
+        return {
+          ok: false,
+          errorCode: 'command-timed-out',
+          errorMessage: `${runtimeSpec.title} update timed out after ${timeoutMs}ms.`,
+          plan,
+          logPath,
+        };
+      }
+      if (outcome.kind === 'exec-failed') {
+        return { ok: false, errorCode: 'command-exec-failed', errorMessage: outcome.message, plan, logPath };
+      }
+      if (outcome.status !== 0) {
+        return {
+          ok: false,
+          errorCode: 'command-failed',
+          errorMessage: outcome.stderr.trim() || `${facts.updateCommand} exited with ${outcome.status ?? outcome.signal ?? 'unknown'}.`,
+          plan,
+          logPath,
+        };
+      }
+      return { ok: true, plan, alreadyInstalled: false, logPath };
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      appendInstallLogBestEffort(logPath, errorMessage);
+      return { ok: false, errorCode: 'command-failed', errorMessage, plan, logPath };
     }
-    if (outcome.kind === 'exec-failed') {
-      return { ok: false, errorCode: 'command-exec-failed', errorMessage: outcome.message, plan, logPath };
-    }
-    if (outcome.status !== 0) {
-      return {
-        ok: false,
-        errorCode: 'command-failed',
-        errorMessage: outcome.stderr.trim() || `${facts.updateCommand} exited with ${outcome.status ?? outcome.signal ?? 'unknown'}.`,
-        plan,
-        logPath,
-      };
-    }
-    return { ok: true, plan, alreadyInstalled: false, logPath };
   }
 
   return {

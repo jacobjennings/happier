@@ -38,7 +38,7 @@ import {
 import { extractOpenCodeTextHistoryItems, importOpenCodeTextHistoryCommitted, reconcileOpenCodeCommittedHistoryIdentities } from './openCodeSessionMessageImport';
 import { extractOpenCodeTaskChildSessionId, importOpenCodeTaskSidechainBestEffort } from './openCodeTaskSidechainImport';
 import { createOpenCodeTranscriptStreamBridge } from './openCodeTranscriptStreamBridge';
-import { asRecord, normalizeString, normalizeStringArray } from './openCodeParsing';
+import { asRecord, normalizeString, normalizeStringArray, readOpenCodeEventIdentity, type OpenCodeEventIdentity } from './openCodeParsing';
 import { extractOpenCodeErrorText } from './openCodeErrorText';
 import {
   createOpenCodeConnectedServiceRuntimeAuthAdapter,
@@ -105,6 +105,7 @@ import {
   classifyOpenCodePartForProjection,
 } from '../transcriptProjection';
 import {
+  hasOpenCodeInternalFlag,
   readOpenCodeNestedRecord,
   readOpenCodeTimestampMs,
 } from '../transcriptProjection/openCodeProjectionParsing';
@@ -131,7 +132,7 @@ type RequiredMcpServerReadinessOutcome = Readonly<
 >;
 
 type OpenCodeToolObservationProvenance = Readonly<
-  | { source: 'provider-live-subscription' }
+  | { source: 'provider-live-subscription'; inputComplete?: boolean }
   | { source: 'control-plane-history' }
 >;
 
@@ -324,6 +325,11 @@ export function createOpenCodeServerRuntime(params: {
   };
 
   let client: OpenCodeServerRuntimeClient | null = null;
+  let clientAcquisition: {
+    cancelled: boolean;
+    promise: Promise<OpenCodeServerRuntimeClient>;
+  } | null = null;
+  let resetInFlight: Promise<void> | null = null;
   let sessionId: string | null = null;
   let subscriptionAbort: AbortController | null = null;
   let serverConnectedDeferred = createDeferred<void>();
@@ -465,7 +471,7 @@ export function createOpenCodeServerRuntime(params: {
   const partTypeByPartKey = new Map<string, string>();
   const suppressedLivePartKeys = new Set<string>();
   const liveMessageProjectionByKey = new Map<string, 'assistant' | 'user' | 'suppressed'>();
-  const toolCallSentByCallId = new Set<string>();
+  const toolCallForwardingByCallKey = new Map<string, Promise<void>>();
   const toolResultSentByCallId = new Set<string>();
   const observedToolPartByCallKey = new Map<string, NonNullable<ReturnType<typeof parseOpenCodeToolPart>>>();
 
@@ -739,20 +745,41 @@ export function createOpenCodeServerRuntime(params: {
   };
 
   const ensureClient = async (): Promise<OpenCodeServerRuntimeClient> => {
+    if (resetInFlight) throw new Error('OpenCode runtime reset');
     if (client) return client;
-    connectedBrokerPreflight = null;
-    resetServerConnectedReadiness();
-    client = await createClient({
-      directory: params.directory,
-      env,
-      messageBuffer: params.messageBuffer,
-      onManagedServerIdentityChanged: (change) => {
-        connectedBrokerPreflight = null;
-        resetServerConnectedReadiness();
-        managedServerTurnSupervisor?.handleManagedServerIdentityChange(change);
-      },
-    });
-    return client;
+    if (!clientAcquisition) {
+      connectedBrokerPreflight = null;
+      resetServerConnectedReadiness();
+      const acquisition = {
+        cancelled: false,
+        promise: Promise.resolve().then(async (): Promise<OpenCodeServerRuntimeClient> => {
+          if (acquisition.cancelled) throw new Error('OpenCode runtime reset');
+          const acquiredClient = await createClient({
+            directory: params.directory,
+            env,
+            messageBuffer: params.messageBuffer,
+            onManagedServerIdentityChanged: (change) => {
+              connectedBrokerPreflight = null;
+              resetServerConnectedReadiness();
+              managedServerTurnSupervisor?.handleManagedServerIdentityChange(change);
+            },
+          });
+          if (acquisition.cancelled) {
+            await acquiredClient.dispose();
+            throw new Error('OpenCode runtime reset');
+          }
+          client = acquiredClient;
+          return acquiredClient;
+        }),
+      };
+      clientAcquisition = acquisition;
+    }
+    const acquisition = clientAcquisition;
+    try {
+      return await acquisition.promise;
+    } finally {
+      if (clientAcquisition === acquisition) clientAcquisition = null;
+    }
   };
 
   const readCurrentServerConnectedGenerationKey = (): string =>
@@ -1120,9 +1147,8 @@ export function createOpenCodeServerRuntime(params: {
 
   let scheduleAuthoritativeRequestInventoryRefresh: () => void = () => {};
 
-  const attachSubscriptionIfNeeded = async (): Promise<void> => {
+  const attachSubscriptionIfNeeded = (c: OpenCodeServerRuntimeClient): void => {
     if (subscriptionAbort) return;
-    const c = await ensureClient();
     const controller = new AbortController();
     subscriptionAbort = controller;
     let acceptedConnectionBoundarySeen = false;
@@ -1134,6 +1160,14 @@ export function createOpenCodeServerRuntime(params: {
         const eventType = normalizeString(evt.payload.type);
         if (delivery.provenance === 'connection-boundary' && eventType !== 'server.connected') {
           return;
+        }
+        if (delivery.provenance === 'accepted-live') {
+          const identity = readOpenCodeEventIdentity(eventType, evt.payload.properties);
+          if (identity && identity.sessionId === sessionId
+            && !isPrePromptMessageId(identity.messageId)
+            && !hasOpenCodeInternalFlag(identity.record)) {
+            params.session.sessionTurnLifecycle?.observeProviderTurnEvent();
+          }
         }
         const isInitialConnectionBoundary = delivery.provenance === 'connection-boundary'
           && eventType === 'server.connected'
@@ -1326,7 +1360,7 @@ export function createOpenCodeServerRuntime(params: {
     clearForegroundEntries(partTypeByPartKey);
     clearForegroundEntries(suppressedLivePartKeys);
     clearForegroundEntries(liveMessageProjectionByKey);
-    clearForegroundEntries(toolCallSentByCallId);
+    clearForegroundEntries(toolCallForwardingByCallKey);
     clearForegroundEntries(toolResultSentByCallId);
     if (turnControlAbort) {
       try {
@@ -3001,28 +3035,29 @@ export function createOpenCodeServerRuntime(params: {
     const hasMeaningfulInput = hasAnyMeaningfulInputFields(rawInput);
     const isBashLike = part.tool === 'bash' || part.tool === 'Bash' || part.tool === 'execute' || part.tool === 'Terminal';
     const commandHint = isBashLike ? extractBashCommandHint(rawInput) : '';
-    const shouldEmitToolCallNow =
-      !toolCallSentByCallId.has(callKey) &&
-      (hasMeaningfulInput || Boolean(commandHint) || isTerminalStatus);
-
-    if (shouldEmitToolCallNow) {
-      try {
-        await flushStreamWritersForSidechainBoundary(sidechainId);
-      } catch (error) {
-        logger.debug('[OpenCodeServer] tool-call boundary transcript flush failed (non-fatal)', {
-          error,
-          sessionId: part.sessionID,
-          messageId: messageID,
-          callId,
+    let callForwarding = toolCallForwardingByCallKey.get(callKey);
+    if (!callForwarding && (provenance.inputComplete || hasMeaningfulInput || commandHint || isTerminalStatus)) {
+      // SSE handlers can overlap. Register the call before awaiting the stream flush so
+      // further observations share its publication and a terminal result follows it.
+      callForwarding = flushStreamWritersForSidechainBoundary(sidechainId)
+        .catch((error) => {
+          logger.debug('[OpenCodeServer] tool-call boundary transcript flush failed (non-fatal)', {
+            error,
+            sessionId: part.sessionID,
+            messageId: messageID,
+            callId,
+          });
+        })
+        .then(() => {
+          params.session.sendAgentMessage(
+            provider,
+            { type: 'tool-call', callId, name: toolNameForAcp, input: rawInput, id: randomUUID(), ...(sidechainId ? { sidechainId } : null) },
+            { meta },
+          );
         });
-      }
-      toolCallSentByCallId.add(callKey);
-      params.session.sendAgentMessage(
-        provider,
-        { type: 'tool-call', callId, name: toolNameForAcp, input: rawInput, id: randomUUID(), ...(sidechainId ? { sidechainId } : null) },
-        { meta },
-      );
+      toolCallForwardingByCallKey.set(callKey, callForwarding);
     }
+    if (callForwarding) await callForwarding;
 
     const isBackgroundLaunch = (toolLower === 'task' || toolLower === 'subagent') && status === 'completed'
       && (asRecord(part.state.metadata)?.background === true || asRecord(part.state.metadata)?.status === 'running')
@@ -3117,6 +3152,25 @@ export function createOpenCodeServerRuntime(params: {
     return work.finally(() => {
       pendingWorkForObservedTurn.delete(work);
     });
+  };
+
+  const forwardLiveToolPart = (
+    part: NonNullable<ReturnType<typeof parseOpenCodeToolPart>>,
+    sidechainId: string | null,
+    inputComplete = false,
+  ): Promise<void> => {
+    const observedEpoch = turnChangeCollectorEpoch;
+    const work = sendToolFromPart(part, sidechainId, observedEpoch, { source: 'provider-live-subscription', inputComplete })
+      .catch((error) => {
+        logger.infoFile('[OpenCodeServer] opencode_live_tool_forwarding_failed');
+        logger.debug('[OpenCodeServer] live tool forwarding failed', error);
+      });
+    void trackPendingTurnToolForwardingWork(work).finally(() => {
+      if (observedEpoch === turnChangeCollectorEpoch && idleSignalSeen && turnPromptActive) {
+        void maybeResolveTurnOnIdleSignal();
+      }
+    });
+    return work;
   };
 
   const handleQuestionAsked = async (req: OpenCodeQuestionRequest) => {
@@ -3459,13 +3513,11 @@ export function createOpenCodeServerRuntime(params: {
       });
   };
 
-  const handleSessionNextGuardEvent = (type: string, propsRaw: unknown): boolean => {
+  const handleSessionNextGuardEvent = (type: string, identity: OpenCodeEventIdentity | null): boolean => {
     if (!type.startsWith('session.next.')) return false;
-    const rec = asRecord(propsRaw);
-    if (!rec) return false;
-    const eventSessionId = normalizeString(rec.sessionID)
-      || normalizeString(rec.sessionId)
-      || normalizeString(asRecord(rec.session)?.id);
+    if (!identity) return false;
+    const rec = identity.record;
+    const eventSessionId = identity.sessionId;
     const nativeChildSidechainId = sidechainIdByRemoteSessionId.get(eventSessionId)?.sidechainId;
     if (!eventSessionId || (eventSessionId !== sessionId && !nativeChildSidechainId)) return true;
     if (eventSessionId !== sessionId && !type.startsWith('session.next.tool.')) return true;
@@ -3486,31 +3538,31 @@ export function createOpenCodeServerRuntime(params: {
     }
 
     if (type.startsWith('session.next.tool.')) {
-      // Released V2 subagent calls use native tool frames, not V1 message.part frames.
-      // Feed their state into the same ToolPart owner before the foreground-only guard.
+      const phase = type.slice('session.next.tool.'.length);
+      const terminalStatus = phase === 'success' ? 'completed' : phase === 'failed' ? 'error' : phase;
+      const terminal = isTerminalOpenCodeToolPartStatus(terminalStatus);
+      // Released V2 sends the name on input.started. Later frames carry only the call ID.
       const nativeCallId = normalizeString(rec.id);
       const existing = nativeCallId ? observedToolPartByCallKey.get(buildOpenCodeToolCallKey(eventSessionId, nativeCallId)) : null;
       const nativeToolName = normalizeString(rec.name) || existing?.tool || '';
-      if (nativeCallId && nativeToolName && (nativeChildSidechainId || nativeToolName === 'subagent' || nativeToolName === 'task')) {
-        const status = type.endsWith('.success') ? 'completed' : type.endsWith('.failed') ? 'error' : 'running';
+      if (nativeCallId && nativeToolName) {
         const content = Array.isArray(rec.content) ? rec.content : [];
         const output = content.map((entry) => asRecord(entry)).filter((entry) => entry?.type === 'text')
           .map((entry) => typeof entry?.text === 'string' ? entry.text : '').join('\n');
         const part = parseOpenCodeToolPart({
           type: 'tool', sessionID: eventSessionId, messageID: rec.assistantMessageID,
           callID: nativeCallId, tool: nativeToolName,
-          state: { status, input: rec.input ?? existing?.state.input ?? {},
+          state: { status: terminal ? terminalStatus : 'running', input: rec.input ?? existing?.state.input ?? {},
             metadata: rec.metadata ?? existing?.state.metadata,
             output, ...(rec.error ? { error: extractOpenCodeErrorText(rec.error) } : {}) },
         });
         if (part) {
-          const work = sendToolFromPart(part, nativeChildSidechainId ?? null, turnChangeCollectorEpoch, { source: 'provider-live-subscription' });
-          void trackPendingTurnToolForwardingWork(work).catch((error) => {
-            logger.infoFile('[OpenCodeServer] opencode_native_subagent_tool_forwarding_failed');
-            logger.debug('[OpenCodeServer] native subagent tool forwarding failed', error);
-          });
+          void forwardLiveToolPart(part, nativeChildSidechainId ?? null, phase === 'called' && asRecord(rec.input) !== null);
+          return true;
         }
       }
+      // Older or incomplete frames can still establish foreground activity by call ID.
+      // Their missing tool identity prevents transcript publication.
       if (nativeChildSidechainId || !turnPromptActive) return true;
       const callId = normalizeString(rec.callID)
         || normalizeString(rec.callId)
@@ -3518,14 +3570,6 @@ export function createOpenCodeServerRuntime(params: {
         || normalizeString(rec.toolCallId)
         || normalizeString(rec.id);
       if (callId) {
-        const terminal = (
-          type === 'session.next.tool.success'
-          || type === 'session.next.tool.completed'
-          || type === 'session.next.tool.failed'
-          || type === 'session.next.tool.cancelled'
-          || type === 'session.next.tool.canceled'
-          || type === 'session.next.tool.aborted'
-        );
         foregroundToolTracker.observeSessionNextTool({
           sessionId: eventSessionId,
           callId,
@@ -3580,6 +3624,7 @@ export function createOpenCodeServerRuntime(params: {
     const payload = evt.payload;
     const type = normalizeString(payload.type);
     const props = payload.properties;
+    const identity = readOpenCodeEventIdentity(type, props);
     shapeLogger.log(`event:${type || 'unknown'}`, payload);
 
     if (type === 'server.connected') {
@@ -3628,7 +3673,7 @@ export function createOpenCodeServerRuntime(params: {
     }
 
     const eventRecord = asRecord(props);
-    const childSessionId = normalizeString(eventRecord?.sessionID);
+    const childSessionId = identity?.sessionId ?? '';
     if (childSessionId && childSessionId !== sessionId && sidechainIdByRemoteSessionId.has(childSessionId)) {
       const outcome = eventRecord?.executionOutcome;
       if (outcome === 'succeeded') return settleNativeChild(childSessionId);
@@ -3640,11 +3685,10 @@ export function createOpenCodeServerRuntime(params: {
       }
     }
 
-    if (handleSessionNextGuardEvent(type, props)) return;
+    if (handleSessionNextGuardEvent(type, identity)) return;
 
     if (type === 'todo.updated') {
-      const eventSessionId = normalizeString(asRecord(props)?.sessionID)
-        || normalizeString(asRecord(asRecord(props)?.session)?.id);
+      const eventSessionId = identity?.sessionId ?? '';
       if (!eventSessionId || eventSessionId === sessionId) {
         publishNativeTodosWorkStateBestEffort();
       }
@@ -3652,9 +3696,9 @@ export function createOpenCodeServerRuntime(params: {
     }
 
     if (type === 'message.updated') {
-      const info = asRecord(asRecord(props)?.info);
+      const info = identity?.record;
       if (!info) return;
-      const infoSessionId = normalizeString(info.sessionID);
+      const infoSessionId = identity?.sessionId ?? '';
       if (!infoSessionId) return;
       if (infoSessionId !== sessionId) {
         if (!sidechainIdByRemoteSessionId.has(infoSessionId)) return;
@@ -3733,9 +3777,9 @@ export function createOpenCodeServerRuntime(params: {
     }
 
     if (type === 'message.part.updated' || type === 'message.part.created') {
-      const part = asRecord(asRecord(props)?.part);
+      const part = identity?.record;
       if (!part) return;
-      const sessionID = normalizeString(part.sessionID);
+      const sessionID = identity?.sessionId ?? '';
       if (!sessionID) return;
       const sidechainId = sessionID === sessionId ? null : resolveSidechainIdForRemoteSession(sessionID);
       if (sessionID !== sessionId && !sidechainId) return;
@@ -3749,21 +3793,7 @@ export function createOpenCodeServerRuntime(params: {
           idleSignalSeen = false;
           idleSignalSeenViaControlPlane = false;
         }
-        const observedTurnChangeCollectorEpoch = turnChangeCollectorEpoch;
-        const toolWork = sendToolFromPart(
-          maybeTool,
-          sidechainId,
-          observedTurnChangeCollectorEpoch,
-          { source: 'provider-live-subscription' },
-        ).catch((error) => {
-          logger.debug('[OpenCodeServer] tool handler failed (non-fatal)', error);
-        });
-        void trackPendingTurnToolForwardingWork(toolWork).finally(() => {
-          if (observedTurnChangeCollectorEpoch === turnChangeCollectorEpoch && idleSignalSeen && turnPromptActive) {
-            void maybeResolveTurnOnIdleSignal();
-          }
-        });
-        return toolWork;
+        return forwardLiveToolPart(maybeTool, sidechainId);
       }
       const messageID = normalizeString(part.messageID);
       if (projection.kind === 'ignored_internal' || (sessionID === sessionId && compactionInProgress && !sidechainId)) {
@@ -3828,7 +3858,7 @@ export function createOpenCodeServerRuntime(params: {
     if (type === 'message.part.delta') {
       const rec = asRecord(props);
       if (!rec) return;
-      const sessionID = normalizeString(rec.sessionID);
+      const sessionID = identity?.sessionId ?? '';
       if (!sessionID) return;
       const sidechainId = sessionID === sessionId ? null : resolveSidechainIdForRemoteSession(sessionID);
       if (sessionID !== sessionId && !sidechainId) return;
@@ -3923,7 +3953,7 @@ export function createOpenCodeServerRuntime(params: {
     if (type === 'session.status') {
       const rec = asRecord(props);
       if (!rec) return;
-      const sessionID = normalizeString(rec.sessionID);
+      const sessionID = identity?.sessionId ?? '';
       if (!sessionID || sessionID !== sessionId) return;
       const statusRec = asRecord(rec.status);
       const statusType = normalizeString(statusRec?.type);
@@ -3955,7 +3985,7 @@ export function createOpenCodeServerRuntime(params: {
     if (type === 'session.idle') {
       const rec = asRecord(props);
       if (!rec) return;
-      const sessionID = normalizeString(rec.sessionID);
+      const sessionID = identity?.sessionId ?? '';
       if (!sessionID || sessionID !== sessionId) return;
       providerObservedBusy = false;
       if (turnPromptActive) {
@@ -3973,7 +4003,7 @@ export function createOpenCodeServerRuntime(params: {
     if (type === 'session.error') {
       const rec = asRecord(props);
       if (!rec) return;
-      const sessionID = normalizeString(rec.sessionID);
+      const sessionID = identity?.sessionId ?? '';
       if (!sessionID || sessionID !== sessionId) return;
       const isExpectedExplicitCancelError = suppressSessionErrorAbortNotificationForSessionId === sessionID;
       const detail = extractOpenCodeErrorText(rec.error);
@@ -4241,12 +4271,17 @@ export function createOpenCodeServerRuntime(params: {
     async startOrLoad(opts: { resumeId?: string | null } = {}): Promise<string> {
       invalidateMcpServersForCurrentDirectory();
       const c = await ensureClient();
+      const assertCurrentClient = (): void => {
+        if (resetInFlight || client !== c) throw new Error('OpenCode runtime reset');
+      };
+      assertCurrentClient();
 
       scheduleMcpServersForCurrentDirectoryBestEffort();
 
       const resumeId = typeof opts.resumeId === 'string' ? opts.resumeId.trim() : '';
       if (resumeId) {
         const existing = await c.sessionGet({ sessionId: resumeId });
+        assertCurrentClient();
         sessionId = existing.id ?? resumeId;
         foregroundToolTracker.resetForProviderSession(sessionId);
         omitCustomMessageIdForResumedSession = true;
@@ -4265,7 +4300,8 @@ export function createOpenCodeServerRuntime(params: {
           scheduleMcpServersForCurrentDirectoryBestEffort();
         }
         await c.sessionUpdate({ sessionId: sessionId!, permission: [...resolveSessionPermissionRuleset()] as unknown[] });
-        await attachSubscriptionIfNeeded();
+        assertCurrentClient();
+        attachSubscriptionIfNeeded(c);
         publishDynamicSessionOptionsBestEffort();
         publishNativeTodosWorkStateBestEffort();
         const snapshot = params.session.getMetadataSnapshot();
@@ -4313,6 +4349,7 @@ export function createOpenCodeServerRuntime(params: {
       }
 
       const created: OpenCodeSession = await c.sessionCreate({ permission: [...resolveSessionPermissionRuleset()] as unknown[] });
+      assertCurrentClient();
       sessionId = created.id;
       foregroundToolTracker.resetForProviderSession(sessionId);
       omitCustomMessageIdForResumedSession = false;
@@ -4330,7 +4367,7 @@ export function createOpenCodeServerRuntime(params: {
         invalidateMcpServersForCurrentDirectory();
         scheduleMcpServersForCurrentDirectoryBestEffort();
       }
-      await attachSubscriptionIfNeeded();
+      attachSubscriptionIfNeeded(c);
       publishDynamicSessionOptionsBestEffort();
       publishNativeTodosWorkStateBestEffort();
       await drainPendingAfterStartOrLoad();
@@ -4830,62 +4867,75 @@ export function createOpenCodeServerRuntime(params: {
     },
 
     async reset(): Promise<void> {
-      rejectTurn(new Error('OpenCode runtime reset'));
-      resetRuntimeState();
-      connectedBrokerPreflight = null;
-      resetServerConnectedReadiness();
-      setThinking(false);
-      sessionId = null;
-      const childSessionIds = Array.from(sidechainIdByRemoteSessionId.keys());
-      sidechainIdByRemoteSessionId.clear();
-      for (const childSessionId of childSessionIds) retireNativeChildAttention(childSessionId);
-      backgroundTaskByRemoteSessionId.clear();
-      completedBackgroundTaskCallKeys.clear();
-      sidechainStreamSeenBySidechainId.clear();
-      pendingTaskSidechainImportsBySidechainId.clear();
-      externalHistoryReconciliationPending = false;
-      foregroundToolTracker.resetForProviderSession(null);
-      selectedAgent = null;
-      selectedModel = null;
-      selectedModelWasQualifiedOverride = false;
-      currentContextWindowTokens = null;
-      omitCustomMessageIdForResumedSession = false;
-      suppressSessionErrorAbortNotificationForSessionId = null;
-      for (const key of Object.keys(configOverrides)) delete configOverrides[key];
-      // OpenCode owns MCP registrations per directory and server name. Because another Happier
-      // session cannot replace this session's projected names, teardown removes only registrations
-      // that this runtime successfully established.
-      invalidateMcpServersForCurrentDirectory();
-      mcpServerRegistrationRerunRequested = false;
-      const registrationInFlight = mcpServerRegistrationInFlight;
-      if (registrationInFlight) await registrationInFlight;
-      if (client) {
-        for (const registration of registeredMcpServers.splice(0)) {
-          try {
-            await client.mcpDisconnect(registration);
-          } catch (error) {
-            logger.debug('[OpenCodeServer] Failed to disconnect session-scoped MCP server (non-fatal)', {
-              ...registration,
-              error,
-            });
+      if (resetInFlight) return resetInFlight;
+      const acquisition = clientAcquisition;
+      if (acquisition) acquisition.cancelled = true;
+      const operation = Promise.resolve().then(async () => {
+        rejectTurn(new Error('OpenCode runtime reset'));
+        resetRuntimeState();
+        connectedBrokerPreflight = null;
+        resetServerConnectedReadiness();
+        setThinking(false);
+        sessionId = null;
+        const childSessionIds = Array.from(sidechainIdByRemoteSessionId.keys());
+        sidechainIdByRemoteSessionId.clear();
+        for (const childSessionId of childSessionIds) retireNativeChildAttention(childSessionId);
+        backgroundTaskByRemoteSessionId.clear();
+        completedBackgroundTaskCallKeys.clear();
+        sidechainStreamSeenBySidechainId.clear();
+        pendingTaskSidechainImportsBySidechainId.clear();
+        externalHistoryReconciliationPending = false;
+        foregroundToolTracker.resetForProviderSession(null);
+        selectedAgent = null;
+        selectedModel = null;
+        selectedModelWasQualifiedOverride = false;
+        currentContextWindowTokens = null;
+        omitCustomMessageIdForResumedSession = false;
+        suppressSessionErrorAbortNotificationForSessionId = null;
+        for (const key of Object.keys(configOverrides)) delete configOverrides[key];
+        // Acquisition owns disposal when reset overtakes it, before any caller can use its client.
+        await acquisition?.promise.catch(() => {});
+        // OpenCode owns MCP registrations per directory and server name. Because another Happier
+        // session cannot replace this session's projected names, teardown removes only registrations
+        // that this runtime successfully established.
+        invalidateMcpServersForCurrentDirectory();
+        mcpServerRegistrationRerunRequested = false;
+        const registrationInFlight = mcpServerRegistrationInFlight;
+        if (registrationInFlight) await registrationInFlight;
+        if (client) {
+          for (const registration of registeredMcpServers.splice(0)) {
+            try {
+              await client.mcpDisconnect(registration);
+            } catch (error) {
+              logger.debug('[OpenCodeServer] Failed to disconnect session-scoped MCP server (non-fatal)', {
+                ...registration,
+                error,
+              });
+            }
           }
         }
-      }
-      if (subscriptionAbort) {
-        try {
-          subscriptionAbort.abort();
-        } catch {
-          // ignore
+        if (subscriptionAbort) {
+          try {
+            subscriptionAbort.abort();
+          } catch {
+            // ignore
+          }
+          subscriptionAbort = null;
         }
-        subscriptionAbort = null;
-      }
-      if (client) {
-        try {
-          await client.dispose();
-        } catch (e) {
-          logger.debug('[OpenCodeServer] Failed to dispose client (non-fatal)', e);
+        if (client) {
+          try {
+            await client.dispose();
+          } catch (e) {
+            logger.debug('[OpenCodeServer] Failed to dispose client (non-fatal)', e);
+          }
+          client = null;
         }
-        client = null;
+      });
+      resetInFlight = operation;
+      try {
+        await operation;
+      } finally {
+        if (resetInFlight === operation) resetInFlight = null;
       }
     },
 

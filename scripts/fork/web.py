@@ -146,8 +146,10 @@ def build(sha):
         raise ValueError('Build requires a full source commit')
     work = ROOT / '.project/fork-web'
     work.mkdir(parents=True, exist_ok=True)
-    # Match docs/fork-builds.md without requiring Docker in the compute guest.
-    version = '22.14.0'
+    # The repository's .node-version is the toolchain pin. No Docker is needed in the compute guest.
+    version = (ROOT / '.node-version').read_text().strip()
+    if not re.fullmatch(r'\d+\.\d+\.\d+', version):
+        raise ValueError('.node-version must name one exact Node release')
     archive = f'node-v{version}-linux-x64.tar.xz'
     if os.uname().machine != 'x86_64':
         raise ValueError('The documented fork build toolchain requires Linux x86-64')

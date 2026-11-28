@@ -1,3 +1,5 @@
+import { canUseDirectPendingDeliveryActions } from '@/components/sessions/pending/pendingMessageVisualState';
+import { sendPendingMessageWithIntent } from '@/components/sessions/pending/pendingMessageSendActions';
 import { resolveNewSessionCapabilityProbeContext } from '@/components/sessions/new/modules/newSessionCapabilityProbeContext';
 import type { SessionModelDiscoveryContext } from '@/components/sessions/agentInput/components/AgentInputModelDiscoveryDetail';
 import Color from 'color';
@@ -25,7 +27,7 @@ import { createGoalActionChip } from '@/components/sessions/agentInput/definitio
 import { AttachmentFilePicker } from '@/components/sessions/attachments/AttachmentFilePicker';
 import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
 import type { AttachmentFilePickerHandle, PickedAttachment } from '@/components/sessions/attachments/AttachmentFilePicker.types';
-import { openAttachmentFilePickerFiles, openAttachmentFilePickerImages } from '@/components/sessions/attachments/attachmentFilePickerActions';
+import { openAttachmentFilePickerCamera, openAttachmentFilePickerFiles, openAttachmentFilePickerImages } from '@/components/sessions/attachments/attachmentFilePickerActions';
 import { resolveReviewCommentDraftAnchorsForPrompt } from '@/components/sessions/reviews/comments/resolveReviewCommentDraftAnchorsForPrompt';
 import { readNonBlankSessionControlIdentifier } from '@/sync/domains/sessionControl/opaqueIdentifiers';
 import { useSessionFileUploadAvailability } from '@/components/sessions/files/useSessionFileUploadAvailability';
@@ -65,6 +67,10 @@ import { ChatList, type TranscriptViewportChangeState } from '@/components/sessi
 import { applyTranscriptJumpHighlightForJumpResult } from '@/components/sessions/transcript/navigation/transcriptJumpHighlightStore';
 import { TranscriptFirstPaintPlaceholder } from '@/components/sessions/transcript/TranscriptFirstPaintPlaceholder';
 import { TranscriptMessageSelectionProvider } from '@/components/sessions/transcript/messageSelection/TranscriptMessageSelectionContext';
+import { TranscriptQuoteProvider } from '@/components/sessions/transcript/quote/TranscriptQuoteContext';
+import { TranscriptQuoteSelectionControls } from '@/components/sessions/transcript/quote/TranscriptQuoteSelectionControls';
+import { appendTranscriptQuoteToDraft } from '@/components/sessions/transcript/quote/transcriptQuote';
+import { useKeyboardCommand } from '@/keyboard/KeyboardShortcutProvider';
 import { TranscriptSelectionToolbarController } from '@/components/sessions/transcript/messageSelection/TranscriptSelectionToolbarController';
 import type { TranscriptSelectionToolbarMessage } from '@/components/sessions/transcript/messageSelection/TranscriptSelectionToolbar';
 import { appendTranscriptSelectionToNewSessionDraft } from '@/components/sessions/transcript/messageSelection/appendTranscriptSelectionToNewSessionDraft';
@@ -78,6 +84,7 @@ import { VoiceSurface } from '@/components/voice/surface/VoiceSurface';
 import { useDraft } from '@/hooks/session/useDraft';
 import {
     areSessionDraftCurrentnessCapturesEqual,
+    getSessionDraftErrorReason,
     type SessionDraftCurrentness,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import {
@@ -164,7 +171,7 @@ import { t, type TranslationKey } from '@/text';
 import { tracking, trackMessageSent } from '@/track';
 import { isRunningOnMac } from '@/utils/platform/platform';
 import { randomUUID } from '@/platform/randomUUID';
-import { useDeviceType, useHeaderHeight, useIsLandscape, useIsTablet } from '@/utils/platform/responsive';
+import { useDeviceType, useIsLandscape, useIsTablet } from '@/utils/platform/responsive';
 import { getSessionAvatarId, getSessionName, listPendingPermissionRequests, shouldReadTranscriptForPendingRequests, shouldShowAbortButtonForSessionState, useSessionStatus, type PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
 import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
 import { runAfterInteractionsWithFallback } from '@/utils/timing/runAfterInteractionsWithFallback';
@@ -188,7 +195,10 @@ import { useReconciledStableRows } from '@/hooks/session/reconcileStableRows';
 import { deriveSessionSubagentRecipients } from '@/sync/domains/session/subagents/deriveSessionSubagentRecipients';
 import type { AgentActivityCounts } from '@/sync/domains/session/agentActivity/deriveAgentActivityCounts';
 import { hasSessionSubagentLaunchCards } from '@/agents/registry/sessionSubagentUiBehavior';
-import { useSurfaceAnchorPathname } from '@/components/sessions/shell/surface/sessionSurfaceAnchorPathname';
+import {
+    isOwnedSessionRootPathname,
+    useSessionRouteEntryPresentation,
+} from '@/components/sessions/shell/surface/sessionRouteEntryPresentation';
 import { isExecutionRunNotRunningSendError, sessionExecutionRunSend } from '@/sync/ops/sessionExecutionRuns';
 import { nowServerMs } from '@/sync/runtime/time';
 import { readSessionUiTelemetryNowMs } from '@/sync/runtime/performance/sessionUiTelemetry';
@@ -209,7 +219,7 @@ import {
 } from '@/components/sessions/shell/resolveSessionViewContentBottomSpacing';
 import type { SessionRouteHydrationState } from '@/sync/domains/session/sessionRouteHydrationState';
 import { confirmNonSteerableSend } from '@/components/sessions/agentInput/confirmNonSteerableSend';
-import { canApplySteerConfigInFlight, decideSessionMessageDelivery, type MessageSendMode } from '@/sync/domains/session/control/submitMode';
+import { canApplySteerConfigInFlight, resolveSessionComposerSendActions, decideSessionMessageDelivery, type MessageSendMode } from '@/sync/domains/session/control/submitMode';
 import {
     buildArmedAgentContinuationTransitionInput,
     continueSessionWithArmedAgent,
@@ -285,7 +295,7 @@ import {
 import {
     resolveSessionActivityComposerTranslate,
     resolveSessionActivityStatusBadgePresentation,
-    shouldRetainSessionActivityStatusBadge,
+    shouldDismissSessionActivityStatusBadge,
 } from '@/components/sessions/workState/sessionActivityPresentation';
 import { isSessionGoalEditingAvailable } from '@/components/sessions/workState/sessionGoalEditingAvailability';
 import { SessionWorkStatePopover } from '@/components/sessions/workState/SessionWorkStatePopover';
@@ -300,13 +310,12 @@ import {
 } from '@/components/sessions/attachments/sessionAttachmentDraftStore';
 import { formatAttachmentsBlock, uploadAttachmentDraftsToSession } from '@/components/sessions/attachments/uploadAttachmentDraftsToSession';
 import { buildAttachmentMessageMeta } from '@/components/sessions/attachments/buildAttachmentMessageMeta';
-import { mergeMessageMetaOverrides } from '@/components/sessions/agentInput/structuredInputMentions';
+import { mergeMessageMetaOverrides, readComposerStructuredInputMentionsFromMeta } from '@/components/sessions/agentInput/structuredInputMentions';
 import { Text } from '@/components/ui/text/Text';
 import { AppPaneScopeHost } from '@/components/appShell/panes/AppPaneScopeHost';
 import { useRegisterSessionPaneDriver } from '@/components/sessions/panes/useRegisterSessionPaneDriver';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { SessionScreenTestIdsProvider } from './sessionScreenTestIds';
-import { useSessionScreenIsFocused } from './useSessionScreenIsFocused';
 import { resolveMobileWorkspaceExperienceToggleActionId } from '@/components/workspaceCockpit/mobileWorkspaceExperience';
 import { useMobileWorkspaceExperienceState } from '@/components/workspaceCockpit/useMobileWorkspaceExperienceState';
 import { useOpenSessionTarget } from '@/components/sessions/panes/open/useOpenSessionTarget';
@@ -468,6 +477,7 @@ import {
 import {
     buildSessionUsageLimitRecoveryPresentation,
     buildSessionUsageLimitStatusBadgePresentation,
+    resolveSessionUsageLimitRecoveryOperationStatus,
     translateSessionUsageLimitRecovery,
     type SessionUsageLimitRecoveryActionKind,
     type UsageLimitRecoveryOperationStatus,
@@ -606,42 +616,6 @@ const connectedServiceQuotaGaugeFormatter: ConnectedServiceQuotaGaugeLabelFormat
     subscriptionRenewsInDays: ({ days }) => t('connectedServices.subscription.renewsInDays', { days }),
 };
 
-function isOwnedSessionRootPathname(pathname: string | null | undefined, sessionId: string): boolean {
-    const normalizedPathname = typeof pathname === 'string' ? pathname.trim() : '';
-    if (!normalizedPathname) {
-        return false;
-    }
-
-    const match = /^\/session\/([^/]+)\/?$/.exec(normalizedPathname);
-    if (!match) {
-        return false;
-    }
-
-    try {
-        return decodeURIComponent(match[1] ?? '') === sessionId;
-    } catch {
-        return false;
-    }
-}
-
-function isOwnedSessionRoutePathname(pathname: string | null | undefined, sessionId: string): boolean {
-    const normalizedPathname = typeof pathname === 'string' ? pathname.trim().split('?')[0] ?? '' : '';
-    if (!normalizedPathname) {
-        return false;
-    }
-
-    const match = /^\/session\/([^/]+)(?:\/.*)?$/.exec(normalizedPathname);
-    if (!match) {
-        return false;
-    }
-
-    try {
-        return decodeURIComponent(match[1] ?? '') === sessionId;
-    } catch {
-        return false;
-    }
-}
-
 function readSessionUsageLimitRecovery(metadata: unknown): SessionUsageLimitRecoveryV1 | null {
     if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
     const raw = (metadata as Record<string, unknown>)[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY];
@@ -771,24 +745,6 @@ function readUsageLimitRecoveryDiagnosticProfileActionRoute(
         profileId,
         profileKind,
     });
-}
-
-function resolveUsageLimitRecoveryStatusFromTypedFailure(
-    result: Extract<SessionUsageLimitRecoveryOperationResult, { ok: false }>,
-): UsageLimitRecoveryOperationStatus | 'resolved' | null {
-    switch (result.status) {
-        case 'exhausted':
-            return 'exhausted';
-        case 'inactive':
-        case 'not_found':
-            return 'inactive';
-        case 'rate_limited':
-            return 'waiting';
-        case 'cancelled':
-            return 'resolved';
-        default:
-            return null;
-    }
 }
 
 function isUsageLimitRecoveryCheckAction(kind: SessionUsageLimitRecoveryActionKind): boolean {
@@ -1600,25 +1556,20 @@ export const SessionView = React.memo((props: SessionViewProps) => {
         });
     }, [router]);
     const safeArea = useSafeAreaInsets();
-    const safeAreaTopInset = props.safeAreaTopMode === 'external' ? 0 : safeArea.top;
     const headerSafeAreaTopMode = props.headerSafeAreaTopMode ?? props.safeAreaTopMode ?? 'internal';
     const isLandscape = useIsLandscape();
     const deviceType = useDeviceType();
-    const headerHeight = useHeaderHeight();
     const { width: windowWidth } = useWindowDimensions();
     const realtimeStatus = useRealtimeStatus();
     const isTablet = useIsTablet();
     const voiceSnap = useVoiceSessionSnapshot();
     const hasAuthCredentials = Boolean(credentials);
-    const routeFocused = useSessionScreenIsFocused();
-    const surfaceFocused = typeof props.surfaceFocusedOverride === 'boolean'
-        ? props.surfaceFocusedOverride
-        : routeFocused;
-    const anchorPathname = useSurfaceAnchorPathname(pathname);
-    const isRouteAnchor = typeof props.routeAnchorOverride === 'boolean'
-        ? props.routeAnchorOverride
-        : isOwnedSessionRoutePathname(anchorPathname, sessionId);
-    const shouldRenderSessionSurface = surfaceFocused || isRouteAnchor;
+    // Web retains every visit for Back/Forward; the route mounts only the presented entry, and the
+    // overrides let embedding hosts (native, cockpit, previews) decide presentation themselves.
+    const { surfaceFocused, presented: shouldRenderSessionSurface } = useSessionRouteEntryPresentation(sessionId, {
+        surfaceFocused: props.surfaceFocusedOverride,
+        routeAnchor: props.routeAnchorOverride,
+    });
     const shouldRetainSessionSurface = Platform.OS === 'web' ? shouldRenderSessionSurface : true;
     const directSessionRuntime = useDirectSessionRuntime({
         sessionId,
@@ -1922,13 +1873,7 @@ export const SessionView = React.memo((props: SessionViewProps) => {
 
             {/* Header - always shown on desktop/Mac, hidden in landscape mode only on actual phones */}
             {showTopHeader && shouldRenderSessionSurface && (
-                <View style={{
-                    position: 'absolute',
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    zIndex: 1000
-                }}>
+                <View style={{ zIndex: 1000 }}>
                     <ChatHeaderView
                         {...headerProps}
                         onBackPress={handleBackPress}
@@ -1941,7 +1886,7 @@ export const SessionView = React.memo((props: SessionViewProps) => {
             )}
 
             {/* Content based on state */}
-            <View style={{ flex: 1, paddingTop: showTopHeader ? safeAreaTopInset + headerHeight : 0 }}>
+            <View style={{ flex: 1 }}>
                 {!session && authSurfaceState ? (
                     <SessionAuthRecoveryFallback message={authSurfaceState.message} />
                 ) : routeHydrationRetrying ? (
@@ -3358,12 +3303,13 @@ function SessionViewLoaded({
             });
             Modal.alert(alert.title, alert.body, alert.buttons);
         };
-        const applyTypedUsageLimitRecoveryFailureStatus = (
-            result: Extract<SessionUsageLimitRecoveryOperationResult, { ok: false }>,
+        const applyUsageLimitRecoveryOperationStatus = (
+            result: SessionUsageLimitRecoveryOperationResult,
         ): boolean => {
-            const status = resolveUsageLimitRecoveryStatusFromTypedFailure(result);
+            const status = resolveSessionUsageLimitRecoveryOperationStatus(result.status);
             if (!status) return false;
-            if (status === 'resolved') {
+            if (status === 'cancelled') {
+                if (!result.ok) return false;
                 markUsageLimitRecoveryIssueResolved();
                 return true;
             }
@@ -3393,14 +3339,10 @@ function SessionViewLoaded({
                     });
                     if (!result.ok) {
                         setUsageLimitRecoveryOperationStatus(null);
-                        if (applyTypedUsageLimitRecoveryFailureStatus(result)) {
+                        if (applyUsageLimitRecoveryOperationStatus(result)) {
                             return;
                         }
                         showUsageLimitRecoveryOperationFailure(result);
-                        return;
-                    }
-                    if (result.status === 'resumed') {
-                        markUsageLimitRecoveryIssueResolved();
                         return;
                     }
                     if (result.status === 'ready') {
@@ -3409,30 +3351,16 @@ function SessionViewLoaded({
                             resumeInactiveSession: async () => (
                                 await handleUsageLimitRecoveryResumeNowRef.current?.({ silent: true }) === true
                             ),
-                            markResolved: markUsageLimitRecoveryIssueResolved,
                             markReady: () => markCurrentUsageLimitRecoveryOperationStatus('ready'),
                         });
                         return;
                     }
-                    if (result.status === 'waiting') {
-                        const issueFingerprint = usageLimitRecoveryPresentation?.issueFingerprint;
-                        if (issueFingerprint) {
-                            setUsageLimitRecoveryOperationStatus({
-                                issueFingerprint,
-                                status: result.status,
-                            });
-                        }
-                        return;
-                    }
-                    if (result.status === 'cancelled') {
-                        markUsageLimitRecoveryIssueResolved();
-                        return;
-                    }
+                    if (applyUsageLimitRecoveryOperationStatus(result)) return;
                 }
 
                 const resumed = await handleUsageLimitRecoveryResumeNowRef.current?.({ silent: false });
                 if (resumed) {
-                    markUsageLimitRecoveryIssueResolved();
+                    markCurrentUsageLimitRecoveryOperationStatus('waiting');
                 }
                 return;
             }
@@ -3442,7 +3370,7 @@ function SessionViewLoaded({
                     rememberPreference: true,
                 }, usageLimitRecoveryOperationOptions);
                 if (!result.ok) {
-                    if (!applyTypedUsageLimitRecoveryFailureStatus(result)) {
+                    if (!applyUsageLimitRecoveryOperationStatus(result)) {
                         showUsageLimitRecoveryOperationFailure(result);
                     }
                 } else {
@@ -3450,7 +3378,7 @@ function SessionViewLoaded({
                         usageLimitRecoverySettingsV1,
                         'auto_wait',
                     ));
-                    setUsageLimitRecoveryOperationStatus(null);
+                    if (!applyUsageLimitRecoveryOperationStatus(result)) setUsageLimitRecoveryOperationStatus(null);
                 }
                 return;
             }
@@ -3464,7 +3392,7 @@ function SessionViewLoaded({
                         : {}),
                 }, usageLimitRecoveryOperationOptions);
                 if (!result.ok) {
-                    if (applyTypedUsageLimitRecoveryFailureStatus(result)) {
+                    if (applyUsageLimitRecoveryOperationStatus(result)) {
                         return;
                     }
                     showUsageLimitRecoveryOperationFailure(result);
@@ -3474,13 +3402,7 @@ function SessionViewLoaded({
                     usageLimitRecoverySettingsV1,
                     'ask',
                 ));
-                if (result.status === 'cancelled' || result.status === 'resumed' || result.status === 'ready') {
-                    markUsageLimitRecoveryIssueResolved();
-                } else if (result.status === 'waiting') {
-                    markCurrentUsageLimitRecoveryOperationStatus(result.status);
-                } else {
-                    setUsageLimitRecoveryOperationStatus(null);
-                }
+                if (!applyUsageLimitRecoveryOperationStatus(result)) setUsageLimitRecoveryOperationStatus(null);
                 return;
             }
 
@@ -3488,12 +3410,9 @@ function SessionViewLoaded({
                 markCurrentUsageLimitRecoveryOperationStatus('checking');
             }
             if (kind === 'consume_reset_credit' && usageLimitRecoveryQuotaProfileRef && usageLimitRecoveryQuotaProfileKey) {
-                const consumed = await consumeConnectedServiceRecoveryCreditForProfile({
+                await consumeConnectedServiceRecoveryCreditForProfile({
                     profileRef: usageLimitRecoveryQuotaProfileRef,
                 });
-                if (consumed) {
-                    setUsageLimitRecoveryOperationStatus(null);
-                }
                 return;
             }
             const result = kind === 'enable'
@@ -3529,7 +3448,7 @@ function SessionViewLoaded({
                 if (isUsageLimitRecoveryControlAction(kind)) {
                     setUsageLimitRecoveryOperationStatus(null);
                 }
-                if (applyTypedUsageLimitRecoveryFailureStatus(result)) {
+                if (applyUsageLimitRecoveryOperationStatus(result)) {
                     return;
                 }
                 showUsageLimitRecoveryOperationFailure(result);
@@ -3540,19 +3459,9 @@ function SessionViewLoaded({
                 setUsageLimitRecoveryOperationStatus(null);
                 return;
             }
-            if (isUsageLimitRecoveryControlAction(kind) && result.status && usageLimitRecoveryPresentation?.issueFingerprint) {
-                if (result.status === 'resumed' || result.status === 'ready' || result.status === 'cancelled') {
-                    markUsageLimitRecoveryIssueResolved();
-                    return;
-                }
-                setUsageLimitRecoveryOperationStatus({
-                    issueFingerprint: usageLimitRecoveryPresentation.issueFingerprint,
-                    status: result.status,
-                });
-            } else if (kind === 'enable' || kind === 'cancel') {
-                setUsageLimitRecoveryOperationStatus(null);
-            }
+            if (!applyUsageLimitRecoveryOperationStatus(result)) setUsageLimitRecoveryOperationStatus(null);
         } finally {
+            setUsageLimitRecoveryOperationStatus((current) => current?.status === 'checking' ? null : current);
             usageLimitRecoveryPendingActionRef.current = false;
             setUsageLimitRecoveryPendingAction(null);
         }
@@ -3830,13 +3739,14 @@ function SessionViewLoaded({
         // the question the chip above already answers, and on a run whose named agents have all
         // finished the two disagreed — this effect closed the open work-state popover while the chip
         // stayed on screen naming the workflow (FIX-F1).
-        if (shouldRetainSessionActivityStatusBadge({
+        if (shouldDismissSessionActivityStatusBadge({
             activeStatusBadgeKey,
             hasPrimaryWorkStateItem: Boolean(primaryWorkStateItem),
             canShowEmptyGoalControls: canEditSessionGoals,
             agentActivityCounts,
-        })) return;
-        setActiveStatusBadgeKey(null);
+        })) {
+            setActiveStatusBadgeKey(null);
+        }
     }, [activeStatusBadgeKey, agentActivityCounts, canEditSessionGoals, primaryWorkStateItem]);
     const isVoiceConversationSession = isVoiceConversationSystemSessionMetadata(session.metadata ?? null);
     const isHiddenSystemSessionSession = isHiddenSystemSession({ metadata: session.metadata ?? null });
@@ -3880,6 +3790,7 @@ function SessionViewLoaded({
     const attachmentsUploadsTransferAvailable = useSessionFileUploadAvailability(sessionId);
     const attachmentsUploadsEnabled = attachmentsUploadsFeatureEnabled && attachmentsUploadsTransferAvailable;
     const sessionProviderUsageGaugeWindowModesSetting = useSetting('sessionProviderUsageGaugeWindowModes');
+    const sessionProviderUsageGaugeNumberWindowMode = useSetting('sessionProviderUsageGaugeNumberWindowMode');
     const pinnedQuotaMeterIdsByKey = useSetting('connectedServicesQuotaPinnedMeterIdsByKey');
     const sessionProviderUsageGaugeMode = useSetting('sessionProviderUsageGaugeMode');
     const sessionProviderUsageGaugeWindowModeSetting = useSetting('sessionProviderUsageGaugeWindowMode');
@@ -3894,10 +3805,10 @@ function SessionViewLoaded({
     const connectedServiceQuotaProfileRef = React.useMemo(() => (
         resolveConnectedServiceQuotaProfileRefForSession({
             metadata: session.metadata,
-            agentId,
+            agentId: liveComposerState.agentId,
             accountProfileConnectedServicesV2: accountProfile?.connectedServicesV2 ?? [],
         })
-    ), [accountProfile?.connectedServicesV2, agentId, session.metadata]);
+    ), [accountProfile?.connectedServicesV2, liveComposerState.agentId, session.metadata]);
     const connectedServiceQuotaGroupService = React.useMemo(() => (
         connectedServiceQuotaProfileRef?.groupId
             ? accountProfile?.connectedServicesV2.find((service) => (
@@ -4118,6 +4029,7 @@ function SessionViewLoaded({
     }, [connectedServiceQuotaProfileRef?.credentialHealthStatus]);
     const connectedServiceQuotaSnapshots = useConnectedServiceQuotaSnapshots(
         connectedServiceQuotaProfileRef ? [connectedServiceQuotaProfileRef] : [],
+        { fetchPolicy: surfaceFocused ? 'poll' : 'cache_only' },
     );
     const connectedServiceQuotaProfileKey = connectedServiceQuotaProfileRef
         ? connectedServiceProfileKey(connectedServiceQuotaProfileRef)
@@ -4126,11 +4038,15 @@ function SessionViewLoaded({
         ? connectedServiceQuotaSnapshots.snapshotsByKey[connectedServiceQuotaProfileKey] ?? null
         : null;
     const connectedServiceQuotaDisplaySnapshot = connectedServiceQuotaSnapshot;
+    // A direct link identifies the Session, but its native login needs a record published for it.
     const providerAccountUsageRecordIds = React.useMemo(
         () => readProviderAccountUsageRecordIdsFromMetadata(session.metadata),
         [session.metadata],
     );
-    const providerAccountUsageSnapshotsByRecordId = useProviderAccountUsageSnapshots(providerAccountUsageRecordIds);
+    const providerAccountUsageSnapshotsByRecordId = useProviderAccountUsageSnapshots(
+        providerAccountUsageRecordIds,
+        { fetchEnabled: surfaceFocused },
+    );
     const connectedServiceQuotaActiveAccountLabel = React.useMemo(() => {
         if (!connectedServiceQuotaProfileRef) return connectedServiceQuotaDisplaySnapshot?.accountLabel ?? null;
         return resolveConnectedServiceProfileLabel({
@@ -4164,6 +4080,7 @@ function SessionViewLoaded({
         return selectConnectedServiceSessionProviderUsageGaugeSource({
             providerId: liveComposerState.agentId,
             connectedServiceSnapshot: providerUsageDisplaySnapshotSource?.snapshot ?? null,
+            connectedServiceProfileRef: connectedServiceQuotaProfileRef,
             connectedServiceRefProvenance: providerUsageDisplaySnapshotSource?.connectedServiceRefProvenance ?? null,
             sessionCheckNowSupported: usageLimitRecoveryCheckNowSupported,
             recoveryCredits: usageLimitRecoveryCredits,
@@ -4172,6 +4089,7 @@ function SessionViewLoaded({
     }, [
         connectedServiceQuotasEnabled,
         connectedServiceQuotaProfileCredentialUsable,
+        connectedServiceQuotaProfileRef,
         liveComposerState.agentId,
         providerUsageDisplaySnapshotSource,
         session.lastRuntimeIssue,
@@ -4187,6 +4105,7 @@ function SessionViewLoaded({
             activeModelId: modelMode,
             windowMode: sessionProviderUsageGaugeWindowMode,
             windowModes: sessionProviderUsageGaugeWindowModesSetting,
+            numberWindowMode: sessionProviderUsageGaugeNumberWindowMode,
             additionalMeterIds: connectedServiceQuotaProfileRef
                 && gaugeSource.snapshot.serviceId === connectedServiceQuotaProfileRef.serviceId
                 ? pinnedQuotaMeterIdsByKey[connectedServiceProfileKey(gaugeSource.snapshot)] ?? []
@@ -4210,6 +4129,7 @@ function SessionViewLoaded({
         pinnedQuotaMeterIdsByKey,
         connectedServiceQuotaLimitSelection,
         sessionProviderUsageGaugeWindowModesSetting,
+        sessionProviderUsageGaugeNumberWindowMode,
         sessionProviderUsageGaugeWindowMode,
     ]);
     const providerUsageGaugeConnectedServiceProfileRef =
@@ -4419,8 +4339,13 @@ function SessionViewLoaded({
     } = useDraft(sessionId, composerTextStore, { active: surfaceFocused });
     const draftConflictBanner = useSessionDraftConflictComposerBanner(draftConflict);
     const draftSyncStatusBadge = React.useMemo(
-        () => buildSessionDraftSyncStatusBadge(draftStatus ?? 'clean'),
-        [draftStatus],
+        () => buildSessionDraftSyncStatusBadge(
+            draftStatus ?? 'clean',
+            draftScope
+                ? { readErrorReason: () => getSessionDraftErrorReason(draftScope, { kind: 'session', sessionId }) }
+                : undefined,
+        ),
+        [draftScope, draftStatus, sessionId],
     );
     const [pendingMessageEdit, setPendingMessageEdit] = React.useState<PendingMessageComposerEditState | null>(null);
     const pendingMessageEditRef = React.useRef(pendingMessageEdit);
@@ -4592,11 +4517,11 @@ function SessionViewLoaded({
     const restorePendingEditComposerSnapshotIfSafe = React.useCallback((edit: PendingMessageComposerEditState) => {
         setDraftValue(edit.previousDraftText);
         restorePendingEditAttachmentDraftsIfSafe(edit);
-        restorePendingEditSemanticDraftsIfSafe(edit);
+        restoreSemanticDraftValuesFromSnapshot(edit.previousSemanticDraftSnapshot);
         inputComposerRestoreTransientStateRef.current(edit.previousTransientInputState);
     }, [
         restorePendingEditAttachmentDraftsIfSafe,
-        restorePendingEditSemanticDraftsIfSafe,
+        restoreSemanticDraftValuesFromSnapshot,
         setDraftValue,
     ]);
     const restorePendingEditNonTextComposerSnapshotIfSafe = React.useCallback((edit: PendingMessageComposerEditState) => {
@@ -4647,11 +4572,21 @@ function SessionViewLoaded({
         clearMountedArmedContinuationAfterAcceptedComposerClear();
         inputComposerClearTransientStateRef.current();
         setDraftValue(editText);
+        if (draftScope) {
+            const rawRecord = request.message.rawRecord;
+            existingSessionDraftSemanticValues.write(draftScope, sessionId, 'structuredInput.mentions',
+                readComposerStructuredInputMentionsFromMeta({
+                    meta: rawRecord && typeof rawRecord === 'object' && 'meta' in rawRecord ? rawRecord.meta : null,
+                    text: editText,
+                }));
+        }
     }, [
         captureComposerSemanticDraftSnapshot,
         captureDraftForOutboundHandoff,
         clearDraftCurrentness,
         composerTextStore,
+        draftScope,
+        sessionId,
         clearMountedArmedContinuationAfterAcceptedComposerClear,
         replaceSessionAttachmentDrafts,
         setDraftValue,
@@ -4736,13 +4671,23 @@ function SessionViewLoaded({
             });
             return readSessionConfigOptionOverridesState(nextMetadata);
         });
-        fireAndForget(sync.publishSessionAcpConfigOptionOverrideToMetadata({
-            sessionId,
-            configId,
-            value: valueId,
-            updatedAt,
-        }), { tag: 'SessionView.updateSessionConfigOptionOverride' });
-    }, [session.metadata, sessionId]);
+        fireAndForget((async () => {
+            const result = await actionExecutor.execute('session.config_option.set', {
+                sessionId, configId, valueId,
+            }, { surface: 'ui_button', defaultSessionId: sessionId });
+            const deferred = result.ok && result.result && typeof result.result === 'object'
+                && 'kind' in result.result && result.result.kind === 'approval_request_created';
+            if (!result.ok || deferred) {
+                setOptimisticSessionConfigOptionOverrides((current) => resolveNextOptimisticAcpConfigOptionOverrides({
+                    current,
+                    incoming: sessionConfigOptionOverrides,
+                    sessionChanged: false,
+                    rejected: { configId, updatedAt },
+                }) as typeof current);
+            }
+            if (!result.ok) throw new Error(result.error);
+        })(), { tag: 'SessionView.updateSessionConfigOptionOverride' });
+    }, [actionExecutor, session.metadata, sessionConfigOptionOverrides, sessionId]);
     const buildNextMessageMetaOverrides = React.useCallback((
         metaOverrides: Record<string, unknown> | undefined,
         destination: SessionComposerSendDestination,
@@ -5216,6 +5161,9 @@ function SessionViewLoaded({
         const handlePickAttachmentImage = React.useCallback(() => {
             openAttachmentFilePickerImages(filePickerRef.current);
         }, [filePickerRef]);
+        const handleTakeAttachmentPhoto = React.useCallback(() => {
+            openAttachmentFilePickerCamera(filePickerRef.current);
+        }, [filePickerRef]);
         const handleAppendLinkedPath = React.useCallback((path: string) => {
             setDraftValue((prev) => {
                 const base = prev ?? '';
@@ -5223,6 +5171,13 @@ function SessionViewLoaded({
                 return `${base}${spacer}@${path} `;
             });
         }, [setDraftValue]);
+        const executeKeyboardCommand = useKeyboardCommand();
+        const handleQuoteTranscriptSelection = React.useCallback((selectedText: string) => {
+            setDraftValue((prev) => appendTranscriptQuoteToDraft(prev, selectedText) ?? prev);
+            requestAnimationFrame(() => { executeKeyboardCommand('composer.focus'); });
+        }, [executeKeyboardCommand, setDraftValue]);
+        // The transcript quotes into the composer only while this surface's composer is shown and writable.
+        const transcriptQuoteHandler = surfaceFocused && shouldShowInput && !isReadOnly ? handleQuoteTranscriptSelection : null;
         const extraActionChips = useSessionAgentInputExtraActionChips({
             sessionId,
             attachmentsUploadsEnabled,
@@ -5231,6 +5186,7 @@ function SessionViewLoaded({
             onPickAttachmentFile: handlePickAttachmentFile,
             onPickAttachmentImage: handlePickAttachmentImage,
             onPasteAttachmentImage: pasteAttachmentImage,
+            onTakeAttachmentPhoto: handleTakeAttachmentPhoto,
             onAppendLinkedPath: handleAppendLinkedPath,
             reviewCommentsEnabled,
             reviewScope,
@@ -5372,6 +5328,14 @@ function SessionViewLoaded({
             `${t('profiles.sessionUses', { profile: profileInfo })}\n\n${t('profiles.profilesFixedPerSession')}`,
         );
     }, [composerProfileId]);
+    const queuedSendInFlight = React.useRef(false);
+    const composerSendActions = resolveSessionComposerSendActions({
+        configuredMode: settings.sessionMessageSendMode,
+        busySteerSendPolicy: settings.sessionBusySteerSendPolicy,
+        session: sessionRuntimeStatusSource,
+    });
+    const canChooseComposerSendActions = !pendingMessageEdit && !recipientState.recipient && !armedContinuationTarget
+        && persistedVoiceComposerRouting?.kind !== 'adapter_text';
     const handleAgentInputSend = useStableAgentInputOnSend((sendOptions) => {
         if (!hasWriteAccess) {
             Modal.alert(t('common.error'), t('session.sharing.noEditPermission'));
@@ -5379,6 +5343,20 @@ function SessionViewLoaded({
         }
 
         const composerMessage = sendOptions?.inputTextOverride ?? composerTextStore.getPrompt();
+        if (sendOptions?.sendNextQueued) {
+            const message = pendingMessages[0];
+            if (!canChooseComposerSendActions || composerMessage.trim() || attachmentDrafts.length > 0 || hasIncludedReviewCommentDrafts
+                || pendingMessageEditRef.current
+                || queuedSendInFlight.current || isReadOnly || !shouldShowInput || isResuming || isUploadingAttachments
+                || !message || !canUseDirectPendingDeliveryActions(message)
+                || (sendOptions.deliveryIntent !== 'agent_queue' && sendOptions.deliveryIntent !== 'interrupt')) return;
+            queuedSendInFlight.current = true;
+            setIsComposerSendPending(true);
+            fireAndForget(sendPendingMessageWithIntent({ sessionId, session: sessionRuntimeStatusSource, message,
+                deliveryIntent: sendOptions.deliveryIntent === 'interrupt' ? 'interrupt_and_send' : 'steer_now',
+            }).finally(() => { queuedSendInFlight.current = false; setIsComposerSendPending(false); }), { tag: 'SessionView.pendingMessageShortcut' });
+            return;
+        }
         const activePendingEdit = pendingMessageEditRef.current;
         if (activePendingEdit) {
             const nextText = composerMessage;
@@ -5388,7 +5366,7 @@ function SessionViewLoaded({
             setIsComposerSendPending(true);
             fireAndForget((async () => {
                 try {
-                    await sync.updatePendingMessage(sessionId, activePendingEdit.pendingId, nextText);
+                    await sync.updatePendingMessage(sessionId, activePendingEdit.pendingId, nextText, sendOptions?.structuredInputMetaOverrides ?? {});
                     if (pendingMessageEditRef.current?.pendingId === activePendingEdit.pendingId) {
                         setPendingMessageEdit(null);
                         restorePendingEditComposerSnapshotIfSafe(activePendingEdit);
@@ -5413,6 +5391,7 @@ function SessionViewLoaded({
             const nonSteerableSendPrompt = storage.getState().settings.sessionNonSteerableSendPrompt;
             const sessionInactiveResumePolicy = storage.getState().settings.sessionInactiveResumePolicy;
             const forceImmediateSend = sendIntent?.forceImmediate === true;
+            const explicitSendMode = !forceImmediateSend ? sendIntent?.deliveryIntent : undefined;
             const armedContinuationTargetLabel = armedContinuationTarget?.label ?? '';
             const resolveSendDestination = (
                 route: SessionComposerSendRoute,
@@ -5447,9 +5426,11 @@ function SessionViewLoaded({
                 && nonSteerableSendPrompt === 'ask'
                 && !forceImmediateSend
                 && sendIntent?.deliveryIntent !== 'server_pending'
+                && sendIntent?.deliveryIntent !== 'interrupt'
             ) {
                 const preflight = decideSessionMessageDelivery({
                     configuredMode,
+                    explicitMode: explicitSendMode,
                     busySteerSendPolicy,
                     session: sessionRuntimeStatusSource,
                     text: trimmedText,
@@ -5874,10 +5855,7 @@ function SessionViewLoaded({
                             providerNonSteerablePayloadReason,
                             ...(nonSteerableApplyConfigAndSteer ? { applyConfigAndSteer: true } : {}),
                             ...(nonSteerableSteerWithoutConfig ? { steerWithoutConfig: true } : {}),
-                            explicitMode: nonSteerableExplicitMode
-                                ?? (!forceImmediateSend && sendIntent?.deliveryIntent === 'server_pending'
-                                    ? 'server_pending'
-                                    : undefined),
+                            explicitMode: nonSteerableExplicitMode ?? explicitSendMode,
                             forceImmediate: forceImmediateSend,
                             profileId: liveComposerState.profileId,
                             resumeCapabilityOptions,
@@ -6111,10 +6089,7 @@ function SessionViewLoaded({
                         providerNonSteerablePayloadReason,
                         ...(nonSteerableApplyConfigAndSteer ? { applyConfigAndSteer: true } : {}),
                         ...(nonSteerableSteerWithoutConfig ? { steerWithoutConfig: true } : {}),
-                        explicitMode: nonSteerableExplicitMode
-                            ?? (!forceImmediateSend && sendIntent?.deliveryIntent === 'server_pending'
-                                ? 'server_pending'
-                                : undefined),
+                        explicitMode: nonSteerableExplicitMode ?? explicitSendMode,
                         forceImmediate: forceImmediateSend,
                         profileId: liveComposerState.profileId,
                         resumeCapabilityOptions,
@@ -6162,6 +6137,9 @@ function SessionViewLoaded({
         const promptInvocationsV1 = storage.getState().settings.promptInvocationsV1;
         const resolved = resolveSessionComposerSend({
             input: composerMessage,
+            emptyInputFallback: inSessionAgentPicker.armedContinuation !== null
+                && attachmentDrafts.length === 0 && !hasIncludedReviewCommentDrafts
+                ? t('common.continue') : undefined,
             executionRunsEnabled,
             goalControlsAvailable: providerSupportsEditableSessionGoals,
             promptInvocationsV1,
@@ -6365,6 +6343,7 @@ function SessionViewLoaded({
                 <ComposerAuxiliaryFrame>
                     <SessionUsageLimitRecoveryBanner
                         temporaryThrottle={visibleUsageLimitRecoveryPresentation.banner.temporaryThrottle}
+                        quotaWait={visibleUsageLimitRecoveryPresentation.banner.quotaWait}
                         surfaceFocused={surfaceFocused}
                         testID={visibleUsageLimitRecoveryPresentation.banner.testID}
                         actionTestID={visibleUsageLimitRecoveryPresentation.banner.primaryAction.testID}
@@ -6469,6 +6448,9 @@ function SessionViewLoaded({
                 onActiveStatusBadgeKeyChange={setActiveStatusBadgeKey}
                 connectedServicesRestartState={sessionConnectedServicesAuthSwitch.restartState}
                 onSend={handleAgentInputSend}
+                sendMenuModes={canChooseComposerSendActions ? composerSendActions.modes : undefined}
+                alternateSendMode={composerSendActions.alternateMode}
+                canSendNextQueued={canChooseComposerSendActions}
                 isSendDisabled={!shouldShowInput || isResuming || isReadOnly || isUploadingAttachments}
                 isSending={isComposerSendPending}
                 onMicPress={micButtonState.onMicPress}
@@ -6597,19 +6579,22 @@ function SessionViewLoaded({
                         latestTurnStatus={session.latestTurnStatus}
                         surfaceFocused={surfaceFocused}
                     />
-                    <SessionTranscriptAgentContentView
-                        sessionId={sessionId}
-                        session={session}
-                        isEncryptedSessionLocked={isEncryptedSessionLocked}
-                        isForkedSessionV1={isForkedSessionV1}
-                        isLocallyAttached={isLocallyAttached}
-                        pendingMessagesCount={pendingMessages.length}
-                        hasDirectControlFooter={directControlFooter != null}
-                        content={content}
-                        input={inputWithTranscriptSelection}
-                        placeholder={placeholder}
-                        safeAreaBottom={agentContentSafeAreaBottom}
-                    />
+                    <TranscriptQuoteSelectionControls sessionId={sessionId} onQuote={transcriptQuoteHandler} />
+                    <TranscriptQuoteProvider value={transcriptQuoteHandler}>
+                        <SessionTranscriptAgentContentView
+                            sessionId={sessionId}
+                            session={session}
+                            isEncryptedSessionLocked={isEncryptedSessionLocked}
+                            isForkedSessionV1={isForkedSessionV1}
+                            isLocallyAttached={isLocallyAttached}
+                            pendingMessagesCount={pendingMessages.length}
+                            hasDirectControlFooter={directControlFooter != null}
+                            content={content}
+                            input={inputWithTranscriptSelection}
+                            placeholder={placeholder}
+                            safeAreaBottom={agentContentSafeAreaBottom}
+                        />
+                    </TranscriptQuoteProvider>
                 </TranscriptMessageSelectionProvider>
             </View >
 

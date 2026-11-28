@@ -1,9 +1,21 @@
+import * as React from 'react';
+
 import {
     buildClaudeRemoteOutgoingMessageMetaExtras,
     CLAUDE_REMOTE_PROVIDER_FIELDS,
+    MAX_CLAUDE_REMOTE_IDLE_RECLAIM_TIMEOUT_MINUTES,
 } from '@happier-dev/agents';
 
 import type { ProviderSettingEnumOption, ProviderSettingsPlugin } from '@/agents/providers/shared/providerSettingsPlugin';
+
+const LazyClaudeSessionRetentionSettings = React.lazy(async () => {
+    const module = await import('./ClaudeSessionRetentionSettings');
+    return { default: module.ClaudeSessionRetentionSettings };
+});
+
+const ClaudeSessionRetentionSections = React.memo(function ClaudeSessionRetentionSections() {
+    return React.createElement(React.Suspense, { fallback: null }, React.createElement(LazyClaudeSessionRetentionSettings));
+});
 
 const responseLocationOptions = [
     {
@@ -28,6 +40,7 @@ export const CLAUDE_PROVIDER_SETTINGS_PLUGIN: ProviderSettingsPlugin = {
     title: { key: 'settingsProviders.plugins.claude.title' },
     icon: { ionName: 'sparkles-outline', color: { kind: 'theme', token: 'orange' } },
     settings: CLAUDE_REMOTE_PROVIDER_FIELDS,
+    ExtraSectionsComponent: ClaudeSessionRetentionSections,
     subagentSettingsSections: [
         {
             id: 'claudeTeams',
@@ -175,6 +188,26 @@ export const CLAUDE_PROVIDER_SETTINGS_PLUGIN: ProviderSettingsPlugin = {
             ],
         },
         {
+            id: 'claudeIdleReclaim',
+            title: { key: 'settingsProviders.plugins.claude.sections.claudeIdleReclaim.title' },
+            footer: { key: 'settingsProviders.plugins.claude.sections.claudeIdleReclaim.footer' },
+            fields: [
+                {
+                    key: 'claudeRemoteIdleReclaimEnabled',
+                    kind: 'boolean',
+                    title: { key: 'settingsProviders.plugins.claude.fields.claudeRemoteIdleReclaimEnabled.title' },
+                    subtitle: { key: 'settingsProviders.plugins.claude.fields.claudeRemoteIdleReclaimEnabled.subtitle' },
+                },
+                {
+                    key: 'claudeRemoteIdleReclaimTimeoutMinutes',
+                    kind: 'number',
+                    title: { key: 'settingsProviders.plugins.claude.fields.claudeRemoteIdleReclaimTimeoutMinutes.title' },
+                    subtitle: { key: 'settingsProviders.plugins.claude.fields.claudeRemoteIdleReclaimTimeoutMinutes.subtitle' },
+                    numberSpec: { min: 1, max: MAX_CLAUDE_REMOTE_IDLE_RECLAIM_TIMEOUT_MINUTES, step: 1 },
+                },
+            ],
+        },
+        {
             id: 'claudeRemoteSdk',
             title: { key: 'settingsProviders.plugins.claude.sections.claudeRemoteSdk.title' },
             footer: { key: 'settingsProviders.plugins.claude.sections.claudeRemoteSdk.footer' },
@@ -272,7 +305,7 @@ export const CLAUDE_PROVIDER_SETTINGS_PLUGIN: ProviderSettingsPlugin = {
                     subtitle: { key: 'settingsProviders.plugins.claude.fields.claudeLocalPermissionBridgeTimeoutSeconds.subtitle' },
                     numberSpec: {
                         min: 1,
-                        step: 30,
+                        step: 1,
                         placeholder: '600',
                     },
                 },
@@ -289,7 +322,7 @@ export const CLAUDE_PROVIDER_SETTINGS_PLUGIN: ProviderSettingsPlugin = {
                     subtitle: { key: 'settingsProviders.plugins.claude.fields.claudeRemoteMaxThinkingTokens.subtitle' },
                     numberSpec: {
                         min: 1,
-                        step: 100,
+                        step: 1,
                         placeholder: { key: 'common.default' },
                     },
                 },

@@ -1,7 +1,7 @@
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 
-import { createRpcCallError } from '@/sync/runtime/rpcErrors';
+import { createRpcCallError, interpretRpcResult } from '@/sync/runtime/rpcErrors';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { createEphemeralServerSocketClient } from '@/sync/runtime/orchestration/serverScopedRpc/createEphemeralServerSocketClient';
 import { resolveScopedSessionCryptoContext } from '@/sync/runtime/orchestration/serverScopedRpc/resolveScopedSessionDataKey';
@@ -32,22 +32,35 @@ async function callScopedSessionRpc<R, A>(params: Readonly<{
   context: Extract<ResolvedServerSessionRpcContext, { scope: 'scoped' }>;
   operationTimeoutMs: number | null;
   onIssued?: () => void;
+  networkMode?: 'background-task';
+  signal?: AbortSignal;
 }>): Promise<R> {
+  const assertActive = () => {
+    if (params.signal?.aborted) throw new Error('Scoped RPC aborted');
+  };
+  assertActive();
   const cryptoContext = await resolveScopedSessionCryptoContext({
     serverId: params.context.targetServerId,
     serverUrl: params.context.targetServerUrl,
     token: params.context.token,
     sessionId: params.sessionId,
     timeoutMs: params.context.timeoutMs,
+    networkMode: params.networkMode,
     decryptEncryptionKey: (value) => params.context.encryption.decryptEncryptionKey(value),
   });
 
+    assertActive();
     const socket = await createEphemeralServerSocketClient({
         serverUrl: params.context.targetServerUrl,
         token: params.context.token,
         timeoutMs: params.context.timeoutMs,
+        networkMode: params.networkMode,
+        signal: params.signal,
     });
     try {
+        // A connection may complete in the same turn as cancellation. Never
+        // prepare/emit with a late socket; finally releases it immediately.
+        assertActive();
         if (cryptoContext.encryptionMode === 'plain') {
             const socketEmission = params.operationTimeoutMs === null
                 ? socket
@@ -62,7 +75,7 @@ async function callScopedSessionRpc<R, A>(params: Readonly<{
                 params.operationTimeoutMs ?? undefined,
             )) as SocketRpcResult;
 
-      if (result.ok) return result.result as R;
+      if (result.ok) return interpretRpcResult(result.result) as R;
 
       throw createRpcCallError({
         error: typeof result.error === 'string' ? result.error : 'RPC call failed',
@@ -90,6 +103,7 @@ async function callScopedSessionRpc<R, A>(params: Readonly<{
     const socketEmission = params.operationTimeoutMs === null
       ? socket
       : socket.timeout(params.operationTimeoutMs);
+    assertActive();
     params.onIssued?.();
     const result = (await raceSocketIoAckTimeout(
       socketEmission.emitWithAck(SOCKET_RPC_EVENTS.CALL, {
@@ -101,7 +115,7 @@ async function callScopedSessionRpc<R, A>(params: Readonly<{
     )) as SocketRpcResult;
 
     if (result.ok) {
-      return (await sessionEncryption.decryptRaw(result.result)) as R;
+      return interpretRpcResult(await sessionEncryption.decryptRaw(result.result)) as R;
     }
 
     throw createRpcCallError({
@@ -177,6 +191,8 @@ export async function sessionRpcWithServerAccountScope<R, A>(params: Readonly<{
   payload: A;
   timeoutMs?: number;
   onIssued?: () => void;
+  networkMode?: 'background-task';
+  signal?: AbortSignal;
 }>): Promise<R> {
   const context = await resolveServerScopedSessionContext({
     serverId: params.scope.serverId,
@@ -197,5 +213,7 @@ export async function sessionRpcWithServerAccountScope<R, A>(params: Readonly<{
     context,
     operationTimeoutMs: context.timeoutMs,
     onIssued: params.onIssued,
+    networkMode: params.networkMode,
+    signal: params.signal,
   });
 }

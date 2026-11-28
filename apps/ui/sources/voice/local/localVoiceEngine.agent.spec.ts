@@ -15,7 +15,7 @@ import {
     registerLocalVoiceEngineHarnessHooks,
     resolveRuntimeFeatureDecision,
     routerNavigate,
-    sessionRpcWithServerScope,
+    sessionRpc,
     setActiveServerAndSwitch,
     sessionExecutionRunStart,
     sendSessionMessageWithServerScope,
@@ -450,6 +450,7 @@ describe('local voice engine agent behavior', () => {
     });
 
     it('agent mode can answer structured user-action requests through the shared voice tool handlers', async () => {
+        sessionRpc.mockResolvedValue({ ok: true });
         useVoiceTargetStore.getState().setPrimaryActionSessionId('s1');
 
         const storage = await getStorage();
@@ -541,11 +542,11 @@ describe('local voice engine agent behavior', () => {
         await toggleLocalVoiceTurn(VOICE_AGENT_GLOBAL_SESSION_ID);
         await toggleLocalVoiceTurn(VOICE_AGENT_GLOBAL_SESSION_ID);
 
-        expect(sessionRpcWithServerScope).toHaveBeenCalledWith({
-            sessionId: 's1',
-            method: 'permission',
-            payload: { id: 'req_question', approved: true, answers: { 'Continue?': 'Yes' } },
-        });
+        expect(sessionRpc).toHaveBeenCalledWith(
+            's1', 'permission',
+            { id: 'req_question', approved: true, answers: { 'Continue?': 'Yes' } },
+            expect.any(Object),
+        );
 
         const chatCalls = (globalThis.fetch as any).mock.calls.filter((call: any[]) => String(call?.[0] ?? '').includes('/chat/completions'));
         const toolResultsCarrier = chatCalls
@@ -1186,6 +1187,37 @@ describe('local voice engine agent behavior', () => {
         expect(daemonVoiceAgentWelcome).toHaveBeenCalledTimes(1);
         await waitForMockCalls(expoSpeechSpeak, 1);
         expect(expoSpeechSpeak).toHaveBeenCalled();
+    });
+
+    it('does not speak a delayed welcome after a newer playback interruption', async () => {
+        const storage = await getStorage();
+        const voice = storage.getState().settings.voice;
+        storage.__setState({ settings: { ...storage.getState().settings, voice: {
+            ...voice, providerId: 'local_conversation', adapters: { ...voice.adapters, local_conversation: {
+                ...voice.adapters.local_conversation, conversationMode: 'agent',
+                stt: { ...voice.adapters.local_conversation.stt, baseUrl: 'http://localhost:8000' },
+                tts: { ...voice.adapters.local_conversation.tts, provider: 'device', autoSpeakReplies: true },
+                agent: { ...voice.adapters.local_conversation.agent, backend: 'daemon', prewarmOnConnect: true,
+                    welcome: { enabled: true, mode: 'immediate', templateId: null } },
+            } },
+        } }, sessions: { ...storage.getState().sessions,
+            s1: { id: 's1', active: true, presence: 'online', modelMode: 'default', metadata: { flavor: 'claude' } },
+        } });
+        daemonVoiceAgentStart.mockResolvedValueOnce({ voiceAgentId: 'va1' });
+        let finishWelcome: ((value: { assistantText: string }) => void) | undefined;
+        daemonVoiceAgentWelcome.mockImplementationOnce(() => new Promise(resolve => { finishWelcome = resolve; }));
+        const { localVoicePlaybackController } = await import('@/voice/runtime/VoicePlaybackController');
+
+        await localVoiceEngine.toggleLocalVoiceTurn('s1');
+        await waitForMockCalls(daemonVoiceAgentWelcome, 1);
+        // Read aloud uses this existing output-only interruption, preserving the Agent operation.
+        localVoicePlaybackController.interrupt();
+        finishWelcome?.({ assistantText: 'Delayed welcome' });
+        await waitForCondition(() => (useVoiceActivityStore.getState().eventsBySessionId.s1 ?? [])
+            .some(event => event.kind === 'assistant.text' && event.text === 'Delayed welcome'), 'welcome transcript');
+        await flushMicrotasks(20);
+
+        expect(expoSpeechSpeak).not.toHaveBeenCalled();
     });
 
     it('keeps the mic status truthful while the immediate welcome plays during recording', async () => {

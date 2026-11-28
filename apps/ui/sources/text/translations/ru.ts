@@ -642,7 +642,9 @@ export const ru: TranslationStructure = {
         commands: {
             composerAbortConfirm: 'Подтвердить остановку',
             composerFocus: 'Перейти к вводу',
-            composerSendImmediate: 'Отправить сразу',
+            composerSendImmediate: 'Альтернативная отправка (очередь / направление)',
+            composerSendInterrupt: 'Прервать и отправить',
+            composerSendAlternateAfterSend: "Отправить и начать ещё одну / открыть",
             composerSendPending: 'Отправить в очередь ожидания',
             commandPaletteOpen: 'Открыть палитру команд',
             modeCycle: 'Переключить режим',
@@ -678,6 +680,14 @@ export const ru: TranslationStructure = {
   },
 
   transcript: {
+
+    quote: {
+
+      action: 'Цитировать',
+
+      actionA11y: 'Процитировать выделенный текст в сообщении',
+
+    },
 
     selection: {
 
@@ -788,6 +798,7 @@ export const ru: TranslationStructure = {
     details: "Детали",
     fieldStatus: "Статус",
     fieldAction: "Действие",
+    fieldFailureReason: "Причина ошибки",
     approve: "Подтвердить",
     reject: "Отклонить",
     loadError: "Не удалось загрузить подтверждение.",
@@ -1188,6 +1199,15 @@ export const ru: TranslationStructure = {
   },
 
   appCrash: {
+      saveDiagnostics: "Сохранить диагностику",
+      diagnosticsSaveFailed: "Не удалось сохранить диагностику. Сведения об ошибке по-прежнему доступны. Повторите попытку или скопируйте их.",
+    copyFailed: "Не удалось скопировать сведения о сбое. Повторите попытку.",
+    discardFailed: "Не удалось удалить сохранённый сбой. Повторите попытку.",
+    restartWithoutReport: "Перезапустить без сохранения",
+    reportSaveFailed: "Не удалось сохранить сведения о сбое. Скопируйте их перед перезапуском или повторите отправку отчёта.",
+    savedReportNotice: "Сохранённый сбой показан ниже. Проверьте и отредактируйте его перед отправкой. Он останется на устройстве до отправки или удаления.",
+    discardSavedReport: "Удалить сохранённый сбой",
+    stackTruncated: "Стек сокращён для этого поля. Полные сведения о сбое сохранены на этом устройстве.",
     title: "Что-то пошло не так",
     subtitle:
       "В Happier произошла непредвиденная ошибка. Можно перезапустить интерфейс приложения или скопировать детали для поддержки.",
@@ -1283,6 +1303,7 @@ export const ru: TranslationStructure = {
     send: "Отправить",
     attach: "Прикрепить",
     addImage: "Добавить изображение",
+    takePhoto: "Сделать фото",
     addFile: "Добавить файл",
     linkFile: "Связать файл",
     files: "Файлы",
@@ -1391,7 +1412,39 @@ export const ru: TranslationStructure = {
   },
 
   bugReports: {
+    reportSession: "Сообщить о проблеме с этой сессией",
+    sessionPickerTitle: "Связанная сессия",
+    sessionPickerSubtitle: "Выберите сессию, к которой относится этот отчёт.",
+    sessionPickerSearchPlaceholder: "Поиск сессий",
+    sessionPickerNoResults: "Подходящих сессий нет",
+    noRelatedSession: "Без связанной сессии",
     composer: {
+      scopeChanged: "Выбранный аккаунт изменился. Выберите сессию заново, прежде чем прикреплять диагностические данные.",
+      addMoreDetails: "Добавить подробности (необязательно)",
+      technicalInformation: "Техническая информация",
+      relatedSession: "Связанная сессия (необязательно)",
+      chooseSession: "Выбрать сессию",
+      changeSession: "Изменить сессию",
+      removeSession: "Убрать сессию",
+      selectedSession: "Сессия выбрана",
+      logOptions: {
+        daemonTitle: "Логи приложения и демона",
+        daemonDetail: "Активность приложения и логи подключения с выбранных компьютера и сервера.",
+        sessionTitle: "Логи сессии Happier",
+        sessionDetail: "Активность сессии, которая помогает нам разобраться в проблеме.",
+        providerTitle: "Переписка с провайдером",
+        providerDetail: "Переписка в сессии провайдера, если потребуется.",
+        technicalOnly: "Только техническая информация",
+        technicalOnlyDetail: "Не включать в этот отчёт никакие необработанные логи.",
+      },
+      collection: {
+        collected: "Прикреплено",
+        unavailable: "Недоступно",
+        disabled: "Не включено",
+        unsupported: "Обновите CLI, чтобы прикрепить эти логи",
+        skipped: "Пропущено",
+        error: "Не удалось собрать",
+      },
       alerts: {
         previewUnavailableTitle: "Предпросмотр недоступен",
         previewUnavailableBody: "Не удалось собрать предпросмотр диагностики.",
@@ -1465,15 +1518,14 @@ export const ru: TranslationStructure = {
       },
       issueDetails: {
         title: "Опишите проблему",
-        subtitle:
-          "Добавьте достаточно деталей, чтобы мы могли быстро воспроизвести и диагностировать.",
+        subtitle: "Для начала достаточно заголовка и краткого описания.",
         titleLabel: "Заголовок (обязательно)",
         titlePlaceholder: "Короткий заголовок",
         githubUsernameLabel: "Имя пользователя GitHub (необязательно)",
         githubUsernamePlaceholder:
           "Используется как контактная информация в тексте issue",
-        summaryLabel: "Краткое описание (обязательно)",
-        summaryPlaceholder: "Описание в один абзац",
+        summaryLabel: "Что произошло? (обязательно)",
+        summaryPlaceholder: "Расскажите, что пошло не так.",
         currentBehaviorLabel: "Текущее поведение (необязательно)",
         currentBehaviorPlaceholder: "Что происходит на самом деле?",
         expectedBehaviorLabel: "Ожидаемое поведение (необязательно)",
@@ -1532,11 +1584,9 @@ export const ru: TranslationStructure = {
         },
       },
       consent: {
-        title: "Согласие",
-        understandTitle:
-          "Я понимаю, что диагностика может включать технические метаданные",
-        understandSubtitle:
-          "Не включайте пароли, токены доступа или приватные ключи.",
+        title: "Перед отправкой",
+        understandTitle: "Поделиться этим отчётом и выбранными диагностическими данными",
+        understandSubtitle: "Текст отчёта общедоступен. Диагностические вложения отправляются приватно сопровождающим Happier. Логи сессии могут содержать фрагменты разговоров.",
       },
       submit: {
         requiredFieldsHint:
@@ -2466,7 +2516,7 @@ export const ru: TranslationStructure = {
           renewal: "Продление",
           renewalOn: "Включено",
           renewalOff: "Выключено",
-          renewalUnknown: "Неизвестно",
+          active: "Активна",
           renews: ({ date }: { date: string }) => `Продление ${date}`,
           ends: ({ date }: { date: string }) => `Окончание ${date}`,
           renewsInDays: ({ days }: { days: number }) => `Продление через ${days} дн.`,
@@ -2618,6 +2668,7 @@ export const ru: TranslationStructure = {
       usageCount: ({ used, limit }: { used: number; limit: number }) =>
         `${used}/${limit} использовано`,
       duration: {
+        seconds: ({ seconds }: { seconds: number }) => `${seconds} с`,
         now: "сейчас",
         outdated: "устарело",
         daysHours: ({ days, hours }: { days: number; hours: number }) =>
@@ -2632,6 +2683,12 @@ export const ru: TranslationStructure = {
       refreshA11y: "Обновить использование и лимиты",
       usageCaption: "Использование",
       resetsCaption: "Сбросы квоты",
+      credits: {
+        title: "Кредиты",
+        balance: ({ balance }: { balance: string }) => `${balance} кредитов`,
+        spent: "Не осталось",
+        includedUsed: "Включённые лимиты исчерпаны · доступны кредиты",
+      },
       usedDetail: ({ used, limit }: { used: string; limit: string }) => `${used}/${limit} использовано`,
       capacity: ({ percent }: { percent: number }) => `${percent}% ёмкости`,
       memberEnabledLabel: "Включено в пуле",
@@ -2666,6 +2723,11 @@ export const ru: TranslationStructure = {
         confirmMessage: "Это применит сброс использования, чтобы сейчас восстановить квоту. Отменить нельзя.",
         confirmCta: "Применить сброс",
       },
+    },
+    requestErrors: {
+      unreachable: "Не удаётся подключиться к серверу Happier. Проверьте сеть или VPN-подключение и повторите попытку.",
+      timeout: "Сервер Happier не ответил вовремя.",
+      serverHttp: ({ status }: { status: string }) => `Сервер Happier вернул ошибку (${status}). Повторите попытку через минуту.`,
     },
     oauthPaste: {
       invalidConfig: "Неверная конфигурация подключённого сервиса.",
@@ -2710,7 +2772,11 @@ export const ru: TranslationStructure = {
       },
       errors: {
         missingState: "Отсутствует состояние OAuth в URL редиректа.",
-        stateMismatch: "Состояние OAuth не совпадает.",
+        stateMismatch: "Этот ответ авторизации не соответствует текущей попытке. Начните новую авторизацию.",
+        rejected: ({ reason }: { reason: string }) => `Провайдер отклонил авторизацию: ${reason}`,
+        rejectedGeneric: "Провайдер отклонил авторизацию.",
+        exchangeOutcomeUnknown: "Не удалось подтвердить завершение входа. Проверьте подключённые аккаунты и при необходимости войдите снова с новым кодом.",
+        responseKept: "Запрос не был отправлен. Проверьте подключение и нажмите «Продолжить», чтобы использовать уже вставленный ответ.",
       },
     },
     oauthEmbedded: {
@@ -3031,6 +3097,8 @@ export const ru: TranslationStructure = {
         membersSubtitle: ({ enabled, total }: { enabled: number; total: number }) => `${enabled}/${total} включено`,
         optionsTitle: "Параметры",
         autoSwitchTitle: "Автоматический резерв",
+        claudeCodeAutoContinueAtUsageLimitTitle: "Разрешить Claude ждать сброса лимита",
+        claudeCodeAutoContinueAtUsageLimitSubtitle: "В новых сессиях Claude ждёт сброса лимита и автоматически продолжает работу. Выключите, чтобы восстановлением управлял Happier.",
         autoQuotaResetTitle: "Автоматически использовать сбросы квоты",
         autoQuotaResetSubtitle: "Расходует доступный сброс, только когда ни один аккаунт пула не готов и исчерпанную квоту можно сбросить. По умолчанию отключено.",
         autoDisablePlanInvalidTitle: "Отключать аккаунты, которым недоступна выбранная модель",
@@ -3201,6 +3269,8 @@ export const ru: TranslationStructure = {
         `Пропущено ${count} ${plural({ count, one: "файл", few: "файла", many: "файлов" })}, превышающих максимальный размер вложений.`,
       noClipboardImageTitle: "В буфере нет изображения",
       noClipboardImageBody: "Скопируйте изображение, затем вставьте его как вложение.",
+      cameraPermissionDeniedTitle: "Нужен доступ к камере",
+      cameraPermissionDeniedBody: "Разрешите доступ к камере в настройках устройства, чтобы сделать фото.",
     },
   },
 
@@ -3482,6 +3552,10 @@ export const ru: TranslationStructure = {
   },
 
   settingsDesktop: {
+    nativeTitleBarTitle: 'Использовать строку заголовка Windows',
+    nativeTitleBarSubtitle: 'Показывать стандартную рамку и кнопки управления окном Windows.',
+    nativeTitleBarChangeFailed: 'Не удалось изменить строку заголовка. Попробуйте ещё раз.',
+    nativeTitleBarPersistenceFailed: 'Не удалось загрузить или сохранить настройку строки заголовка. Измените её снова, чтобы повторить попытку.',
     title: 'Рабочий стол',
     footer: 'Управляет поведением Happier на этом компьютере.',
     backgroundServiceTitle: 'Оставаться доступным в фоне',
@@ -3496,7 +3570,7 @@ export const ru: TranslationStructure = {
     trayOpenInHappier: 'Открыть в Happier',
     traySettings: 'Настройки…',
     trayStartAtLogin: 'Запускать при входе',
-    trayStopAndQuit: 'Остановить фоновые службы и выйти',
+    trayStopAndQuit: 'Выйти из Happier (остановить фоновые службы)',
     trayStart: 'Запустить',
     trayRestart: 'Перезапустить',
     trayStop: 'Остановить',
@@ -3512,6 +3586,7 @@ export const ru: TranslationStructure = {
     trayStopAllConfirmBody: 'Сеансы агентов на этом компьютере завершатся, и телефон и браузер не смогут связаться с ним, пока вы снова не откроете Happier.',
     trayStopConfirmAction: 'Остановить',
     trayActionFailedTitle: 'Не получилось',
+    trayQuitWaitForSystemTasks: "Happier ещё настраивает или удаляет компоненты. Дождитесь завершения и попробуйте выйти снова.",
     trayLoginItemFailed: 'Не удалось обновить элемент входа Happier',
     traySessions: ({ count }: { count: string }) => `Сеансы: ${count}`,
     closeStopTitle: 'Сессии агента ещё выполняются',
@@ -3641,6 +3716,17 @@ export const ru: TranslationStructure = {
         openSettingsFailed: 'Не удалось открыть системные настройки.',
     },
     pushTroubleshooting: {
+            remoteTest: {
+                title: "Отправить удалённый тест",
+                subtitle: "Отправьте настоящее push-уведомление на этот телефон через компьютер, подключённый к этому Home.",
+                notRegistered: "Зарегистрируйте токен этого телефона и повторите попытку.",
+                noMachine: "Подключите компьютер к этому Home для отправки удалённого теста.",
+                accepted: "Push-сервис принял тест. Это не подтверждает получение или показ на телефоне. Проверьте уведомления.",
+                rejected: "Push-сервис не подтвердил приём. Проверьте уведомления и регистрацию перед повторной попыткой.",
+                invalidCredentials: "Поставщик push отклонил учётные данные приложения. Проверьте настройки APNs или FCM.",
+                unsupported: "Обновите CLI Happier на подключённом компьютере для отправки удалённых тестов.",
+                unconfirmed: "Не удалось подтвердить результат. Запрос ещё может завершиться; проверьте уведомления перед повторной попыткой.",
+            },
       status: {
         title: "Статус",
         footer: "Проверяет настройку аккаунта, разрешение ОС и состояние регистрации на сервере.",
@@ -3828,7 +3914,12 @@ export const ru: TranslationStructure = {
   },
 
     notifications: {
+        permissionActionNeedsReview: "Не удалось подтвердить ответ, отправленный из уведомления. Проверьте ожидающие запросы, прежде чем отвечать снова.",
+        permissionActionReviewUnavailable: "Не удалось открыть Home и аккаунт этого ответа. Проверьте соединение и вход в настройках, затем ожидающие запросы.",
       actions: {
+            reviewPendingRequests: "Проверить ожидающие запросы",
+            questionReply: "Ответить",
+            questionPlaceholder: "Ваш ответ",
         allow: 'Разрешить',
         deny: 'Отклонить',
         answer: 'Ответить',
@@ -3856,6 +3947,39 @@ export const ru: TranslationStructure = {
     },
 
   settingsProviders: {
+        sessionRetention: {
+            invalidSettings: "Исправьте JSON настроек Claude и переподключите компьютер для повторной попытки.",
+            permissionDenied: "Разрешите доступ к файлу настроек Claude и переподключите компьютер.",
+            writeFailed: "Не удалось сохранить настройки Claude. Проверьте доступ к файлу и переподключите компьютер.",
+            managedUnreadable: "Не удалось прочитать настройки организации. Перед изменением срока проверьте разрешения в Claude.",
+            group: "Группа",
+            title: "Хранение сессий",
+            footer: "Настройте срок хранения Claude на уровне пользователя на всех своих машинах. Настройки проекта, организации или явно заданные параметры запуска могут его переопределить.",
+            policy: "Хранить локальную историю",
+            unmanaged: "Сохранить текущие настройки",
+            unmanagedHint: "Прекратить управление; предыдущие изменения сохраняются.",
+            providerDefault: "По умолчанию Claude",
+            providerDefaultHint: "Удалить пользовательский срок и использовать значение Claude по умолчанию.",
+            year: "1 год (365 дней)",
+            century: "100 лет (36 500 дней)",
+            custom: "Другой срок",
+            customDays: "Количество дней",
+            invalidDays: "Введите положительное целое число дней.",
+            machines: "Состояние компьютеров",
+            noMachines: "Здесь появятся сопряжённые компьютеры.",
+            native: "Нативный Claude",
+            profile: "Профиль",
+            applied: "Настроено",
+            unmanagedStatus: "Не управляется",
+            pending: "Ожидание компьютера",
+            unknown: "Обновите daemon для отображения состояния",
+            error: "Не удалось применить срок хранения",
+            managed: "Политика организации может изменить срок хранения",
+            offline: "Не в сети · последнее подтверждённое состояние",
+            confirmTitle: "Сократить срок хранения Claude?",
+            confirmBody: "Более короткий срок может позволить Claude удалить старую локальную историю. Удалённую историю нельзя восстановить. Настройки проекта или организации могут иметь приоритет.",
+            confirmAction: "Применить срок",
+        },
     title: "Настройки провайдера ИИ",
     entrySubtitle: "Настройте параметры для конкретного провайдера",
     footer:
@@ -4044,6 +4168,10 @@ export const ru: TranslationStructure = {
                         title: "Эксперименты Claude Code",
                         footer: "Эти настройки применяются как к локальным сессиям Claude (терминал), так и к удаленным сессиям Claude (Agent SDK), запущенным из Happier."
                     },
+                    claudeIdleReclaim: {
+                        title: "Неактивные сессии",
+                        footer: "Следующий запрос продолжит ту же сессию Claude и может занять немного больше времени. Состояние в памяти освобождается. Фоновые задачи, запланированная работа и контрольные точки файлов сохраняют процесс активным. Сессии единого терминала остаются активными."
+                    },
                     claudeRemoteSdk: {
                         title: "Классический runtime (fallback Agent SDK)",
                         footer: "Используйте путь Agent SDK, когда единый терминальный runtime выключен или недоступен."
@@ -4127,6 +4255,14 @@ export const ru: TranslationStructure = {
                     claudeCodeExperimentalAgentTeamsEnabled: {
                         title: "Принудительно включить Agent Teams",
                         subtitle: "Включает экспериментальный Agent Teams в Claude Code (рой агентов) во всех сессиях Claude, запущенных из Happier."
+                    },
+                    claudeRemoteIdleReclaimEnabled: {
+                        title: "Освобождать неактивные процессы Claude",
+                        subtitle: "Освобождает память после периода бездействия. По умолчанию выключено."
+                    },
+                    claudeRemoteIdleReclaimTimeoutMinutes: {
+                        title: "Время бездействия (минуты)",
+                        subtitle: "Выбери, как долго удалённая сессия Claude с включённой опцией остаётся готовой."
                     },
                     claudeRemoteAgentSdkEnabled: {
                         title: "Использовать fallback Agent SDK",
@@ -4337,6 +4473,16 @@ export const ru: TranslationStructure = {
           },
         },
         fields: {
+          codexReasoningSummaries: {
+              title: "Сводки рассуждений",
+              footer: "Определяет, создаёт ли Codex сводки, независимо от отображения в переписке. Применяется при запуске или возобновлении сессии. Доступность зависит от модели.",
+              generation: "Создание",
+              options: {
+                  default: "Использовать конфигурацию Codex или настройку модели по умолчанию.",
+                  enabled: "Запрашивать сводки, если модель их поддерживает.",
+                  disabled: "Не создавать сводки рассуждений.",
+              },
+          },
           codexBackendMode: {
             title: "Режим маршрутизации Codex",
             subtitle: "Выберите App Server, ACP или MCP.",
@@ -4372,6 +4518,8 @@ export const ru: TranslationStructure = {
 
   settingsAppearance: {
     tabBarAppearance: {
+      sideRailTitle: "Вкладки на боковой панели",
+      sideRailSubtitle: "Отключите, чтобы использовать панель вкладок Happier и жесты смахивания.",
       title: 'Панель вкладок',
       footer: 'Настройте нижнюю панель вкладок.',
       showLabels: 'Показывать подписи вкладок',
@@ -4712,6 +4860,8 @@ export const ru: TranslationStructure = {
       hiddenInactiveSessionsEmptyStateSubtitle: "Неактивные сессии скрыты в этом списке",
       hiddenInactiveSessionsSectionTitle: "Неактивные сессии",
       hiddenInactiveSessionsSectionSubtitle: "Скрыты в основном списке, потому что там показываются только активные чаты",
+    sessionListGroupGitWorktrees: "Группировать рабочие деревья Git по репозиторию",
+    sessionListGroupGitWorktreesSubtitle: "Объединять сеансы одного репозитория. Отключите для группировки по каталогам.",
     sessionListActiveGrouping: "Группировка активных сессий",
     sessionListActiveGroupingSubtitle:
       "Выберите, как активные сессии группируются в боковой панели",
@@ -4746,6 +4896,8 @@ export const ru: TranslationStructure = {
   },
 
     errors: {
+    quotaRefreshFailed: "Не удалось обновить данные об использовании. Повторите попытку.",
+    quotaRefreshRetryAt: ({ time }: { time: string }) => `Не удалось обновить данные об использовании. Повторите попытку после ${time}.`,
     machineRpcDecryptionFailed: "Не удалось расшифровать данные этого компьютера. Войдите с соответствующим ключом аккаунта и попробуйте снова.",
     machineRpcContextUnavailable: "Подключение к этому компьютеру недоступно. Обновите список компьютеров и попробуйте снова.",
     networkError: "Произошла ошибка сети",
@@ -5375,8 +5527,9 @@ export const ru: TranslationStructure = {
   },
 
   sessionDrafts: {
-    sectionTitle: 'Черновики', badge: 'Черновик', untitled: 'Черновик без названия', continueEditing: 'Продолжить редактирование', startAnother: 'Начать другой',
-    status: { offline: 'Не в сети', syncing: 'Синхронизация', conflict: 'Конфликт', machineUnavailable: 'Компьютер недоступен', attachmentNeedsAttention: 'Вложение требует внимания', startInterrupted: 'Запуск прерван' },
+    sectionTitle: 'Черновики', badge: 'Черновик', untitled: 'Черновик без названия', continueEditing: 'Продолжить редактирование', startAnother: 'Начать другой', startedOpen: "Сессия запущена · Открыть",
+    status: { offline: 'Не в сети', syncing: 'Синхронизация', conflict: 'Конфликт', machineUnavailable: 'Компьютер недоступен', attachmentNeedsAttention: 'Вложение требует внимания', starting: 'Запуск', startFailed: 'Не удалось запустить' },
+    error: { title: 'Ошибка черновика', storageDescription: 'Не удалось сохранить этот черновик на этом устройстве. Скопируйте текст в надёжное место, прежде чем уйти; сохранение повторится при следующем изменении.', encryptionDescription: "Не удалось синхронизировать черновик на этом устройстве.", showDetailsHint: 'Показывает, почему в черновике ошибка' },
     new: { action: 'Новый черновик' }, delete: { action: 'Удалить черновик', confirmTitle: 'Удалить черновик?', confirmDescription: 'Этот черновик будет удалён с ваших устройств.' },
     conflict: { title: 'Конфликт черновика', description: 'Это поле изменено на другом устройстве.', mine: 'На этом устройстве', synced: 'Синхронизировано', useSynced: 'Использовать синхронизированное', keepDevice: 'Оставить с устройства', copyMine: 'Скопировать моё', copied: 'Скопировано', copyFailed: 'Не удалось скопировать', field: { text: 'Текст', mentions: 'Упоминания', attachments: 'Вложения', recipient: 'Получатель', agentContinuation: 'Продолжение агента', executionRunDelivery: 'Доставка запуска' } },
   },
@@ -5492,6 +5645,17 @@ export const ru: TranslationStructure = {
       managePresets: 'Управление шаблонами', managePresetsMessage: 'Переименовывайте, меняйте порядок или удаляйте сохранённые напоминания.',
       presetName: 'Название шаблона', movePresetUp: 'Переместить вверх', movePresetDown: 'Переместить вниз',
       noPresets: 'Нет сохранённых шаблонов', noPresetsMessage: 'Сохраните шаблон при следующем выборе своего времени.',
+    },
+    appearance: {
+      setColor: 'Задать цвет',
+      customColor: 'Свой цвет…',
+      customColorTitle: 'Свой цвет',
+      customColorMessage: 'Выберите оттенок или введите шестнадцатеричное значение.',
+      invalidColor: 'Используйте шестнадцатеричное значение, например #3A7BD5.',
+      removeColor: 'Убрать цвет',
+      inheritedFromProject: 'Из проекта',
+      customColorLabel: ({ hex }: { hex: string }) => `Свой цвет ${hex}`,
+      colors: { blue: 'Синий', green: 'Зелёный', orange: 'Оранжевый', yellow: 'Жёлтый', red: 'Красный', indigo: 'Индиго', purple: 'Фиолетовый' },
     },
     workingSectionTitle: 'В работе',
     hideInactiveSessions: 'Скрыть неактивные сессии',
@@ -5664,6 +5828,9 @@ export const ru: TranslationStructure = {
     tmuxFallback: "Запасной tmux",
     copyMetadata: "Копировать метаданные",
     copyDebugInformation: "Копировать информацию",
+    sessionInformation: "Информация о сессии",
+    happierSessionId: "ID сессии Happier",
+    providerSessionId: ({ provider }: { provider: string }) => `ID сессии ${provider}`,
     debugInformationCopyLabel: "Информация",
     providerSessionLogs: ({ provider }: { provider: string }) => `Журналы сеанса ${provider}`,
     agentState: "Состояние агента",
@@ -5676,6 +5843,9 @@ export const ru: TranslationStructure = {
     thinking: "Думает",
     thinkingSince: "Думает с",
     thinkingLevel: "Уровень размышлений",
+    peerReportFrom: ({ name }: { name: string }) => `Отчёт от ${name}`,
+    peerMessageFrom: ({ name }: { name: string }) => `Сообщение от ${name}`,
+    peerUnnamedSender: "другого агента",
     cliVersion: "Версия CLI",
     cliVersionOutdated: "Требуется обновление CLI",
     cliVersionOutdatedMessage: ({
@@ -5693,6 +5863,8 @@ export const ru: TranslationStructure = {
     deleteSessionConfirm: "Удалить сессию навсегда?",
     deleteSessionWarning:
       "Это действие нельзя отменить. Все сообщения и данные, связанные с этой сессией, будут удалены навсегда.",
+    stopAndDeleteSession: "Остановить и удалить",
+    stopAndDeleteSessionWarning: "Сессия будет остановлена, а все её сообщения и данные будут удалены навсегда. Это действие нельзя отменить.",
     failedToDeleteSession: "Не удалось удалить сессию",
     sessionDeleted: "Сессия успешно удалена",
     manageSharing: "Управление доступом",
@@ -5871,9 +6043,10 @@ export const ru: TranslationStructure = {
         overloadAttempt: ({ attempt }: { attempt: number }) => `Попытка ${attempt}`,
       title: "Достигнут лимит использования",
       readyTitle: "Лимит использования сброшен",
-      resetBody: ({ time }: { time: string }) =>
-        `Этот провайдер просит сессию подождать до ${time} перед продолжением.`,
+      resetBody: ({ time, duration }: { time: string; duration?: string }) =>
+        `Этот провайдер просит сессию подождать до ${time}${duration ? ` (${duration})` : ''} перед продолжением.`,
       genericBody: "Этот провайдер просит сессию подождать перед продолжением.",
+      stoppedBody: "Автоматическое восстановление остановлено и не будет повторяться само. Повторите попытку ниже.",
       resetCreditBody: ({ count }: { count: number }) =>
         `${count} ${count === 1 ? "сброс использования доступен" : "сброса использования доступны"}.`,
       resetCreditExpiresBody: ({ count, time }: { count: number; time: string }) =>
@@ -6462,6 +6635,7 @@ export const ru: TranslationStructure = {
 	          waitingForRuntimeActivityNotice: 'Ожидание завершения активности среды выполнения',
 	          runtimeActivityUnknownNotice: 'Ожидание состояния активности среды выполнения',
 	          waitingForRuntimeNotice: 'Ожидание повторного подключения среды выполнения',
+	          steerUnavailableWaitingForTurnNotice: 'Сейчас нельзя направить в этот ход · отправится после него',
 	          nonSteerableNotice: "Текущий ход не может принять уточнение после этого изменения режима. Сообщение выполнится следующим, либо используйте Отправить сейчас, чтобы прервать.",
 	          steerBlockedTerminalDraftNotice: 'Ожидание: черновик в поле ввода терминала блокирует доставку. Очистите его в терминале или прервите ход.',
 	          clearTerminalComposer: {
@@ -6812,6 +6986,15 @@ export const ru: TranslationStructure = {
       },
 
     agentInput: {
+        keepKeyboard: { label: "Не закрывать клавиатуру после отправки" },
+        historyPosition: ({ index, total }: { index: number; total: number }) => `${index} из ${total}`,
+        sendOptions: {
+            title: "Варианты отправки",
+            sendAndStartAnother: "Отправить и начать ещё одну",
+            sendAndOpen: "Отправить и открыть сессию",
+            queue: "В очередь",
+            hint: "Удерживайте, чтобы выбрать способ отправки",
+        },
         chipPicker: {
             selectedOptionAccessibilityLabel: ({ option }: { option: string }) => `${option}. Выбрано.`,
         },
@@ -7283,7 +7466,10 @@ export const ru: TranslationStructure = {
     },
     askUserQuestion: {
         submit: "Отправить ответ",
+        dismiss: 'Закрыть вопрос',
+        dismissed: 'Вопрос закрыт',
         submissionFailures: {
+            unconfirmed: "Happier не удалось подтвердить ваш ответ. Повторите попытку или откройте терминал Claude, чтобы проверить его.",
             update: "Обновите Happier CLI и повторите попытку.",
             reconnect: "Переподключите этот сеанс и повторите попытку.",
             retry: "Не удалось принять ответ. Проверьте его и повторите попытку.",
@@ -8174,6 +8360,7 @@ export const ru: TranslationStructure = {
 settingsSession: {
     terminalHostTitle: 'Терминальный хост для новых сеансов',
     terminalHostNone: 'Без терминального хоста',
+    newSessionAfterSend: { title: "После отправки", footer: "Выберите, что происходит при отправке из редактора новой сессии. Удерживайте «Отправить», чтобы выбрать другой вариант для одного сообщения.", openTitle: "Открыть сессию", openSubtitle: "Перейти к сессии сразу после запуска.", startAnotherTitle: "Остаться и начать ещё одну", startAnotherSubtitle: "Продолжить запуск в фоне и открыть новый черновик." },
     newSessionDraftEntry: {
         title: 'Черновики новой сессии',
         footer: 'Выберите, продолжать ли черновик на этом устройстве или открывать новый при выборе «Новая сессия».',
@@ -8347,6 +8534,10 @@ settingsSession: {
         resetHiddenSubtitle: 'Очистить список баннеров, скрытых на этом устройстве.',
     },
     inputBehavior: {
+        keepFocusTitle: "Сохранять фокус в редакторе после отправки",
+        keepFocusSubtitle: "Оставаться в поле сообщения, чтобы сразу написать следующее.",
+        typeToFocusTitle: "Печатать откуда угодно",
+        typeToFocusSubtitle: "Начните печатать вне текстового поля, чтобы перейти в поле сообщения.",
         title: 'Поведение ввода',
         footer: 'Настройте отправку по Enter и поведение истории сообщений.',
         enterToSendEnabledNativeSubtitle: 'Нажмите Enter, чтобы отправить',
@@ -8373,16 +8564,17 @@ settingsSession: {
         manualSubtitle: "Всегда оставлять сообщения в очереди до ручного возобновления сессии.",
       },
       title: "Отправка сообщений",
-      footer:
-        "Определяет, что происходит при отправке сообщения, пока агент работает.",
-        queueInAgentTitle: "В очередь агента (текущий)",
-        queueInAgentSubtitle:
-          "Записать в стенограмму сразу; агент обработает, когда будет готов.",
-        interruptTitle: "Прервать и отправить",
-        interruptSubtitle: "Прервать текущий ход, затем отправить немедленно.",
-        pendingTitle: "Ожидание готовности",
-        pendingSubtitle:
-          "Сообщения ожидают в очереди; агент забирает, когда готов.",
+      footer: 'Выберите, что происходит, когда вы отправляете сообщение во время работы агента.',
+      busySend: {
+        addToTurnTitle: 'Направить в текущий ход',
+        addToTurnSubtitle: 'Агент сразу читает сообщение и продолжает работу, как при вводе в его собственном терминале. Если он не может принять его посреди хода, сообщение ждёт в «Ожидающих» до конца хода.',
+        waitForTurnTitle: 'В очередь до конца хода',
+        waitForTurnSubtitle: 'Сообщение остаётся в «Ожидающих», где его можно изменить или переставить, и отправляется после хода.',
+        interruptTitle: 'Прервать и отправить',
+        interruptSubtitle: 'Останавливает работу агента и сразу отправляет сообщение.',
+      },
+      inactiveSessionsTitle: 'Неактивные сеансы',
+      inactiveSessionsFooter: 'Применяется при отправке в сеанс, агент которого остановлен или машина не в сети.',
         pendingDrainModeTitle: "Обработка очереди ожидания",
         pendingDrainModeFooter:
           "Выберите, забирает ли агент одно сообщение при каждой готовности или обрабатывает всю очередь ожидания сразу.",
@@ -8404,17 +8596,6 @@ settingsSession: {
           afterRuntimeIdleTitle: "Когда runtime неактивен",
           afterRuntimeIdleSubtitle:
             "Держать ожидающие сообщения в очереди, пока продолжается отслеживаемая активность runtime.",
-        },
-        busySteerPolicyTitle: "Когда агент занят (с поддержкой управления)",
-        busySteerPolicyFooter:
-          "Если агент поддерживает управление на лету, выберите, отправлять ли сообщения сразу или сначала в «Ожидание».",
-        busySteerPolicy: {
-          steerImmediatelyTitle: "Управлять сразу",
-          steerImmediatelySubtitle:
-            "Отправить сразу и направить текущий ход (без прерывания).",
-          queueForReviewTitle: "В очередь «Ожидание»",
-          queueForReviewSubtitle:
-            "Сначала поместить в «Ожидание»; отправить позже через «Направить сейчас».",
         },
         nonSteerablePromptTitle: 'Когда сообщение нельзя направить в активный ход',
         nonSteerablePromptFooter: 'Смена режима разрешений и /clear или /compact не применяются в середине хода. Выберите, что Happier делает с такими сообщениями, пока агент занят.',
@@ -8459,6 +8640,8 @@ settingsSession: {
         customResumePromptPlaceholder: "Продолжай с того места, где остановился.",
       },
       providerUsageGauge: {
+          numberTitle: "Число в центре колец",
+          numberSubtitle: "Выберите лимит для числа внутри колец. Если он недоступен, используется самый ограничивающий лимит.",
         title: "Использование провайдера",
         footer:
           "Выберите индикаторы редактора для всех аккаунтов. Они учитывают лимиты использования, выбранные в каждом пуле. Избранные лимиты добавляют индикаторы активного аккаунта.",
@@ -9897,7 +10080,7 @@ settingsSession: {
       offline: "Некоторые машины не в сети",
       checkedAt: ({ time }: { time: string }) => `Последняя проверка: ${time}`,
       upToDateDescription: "Happier, его командная строка и ваши агенты в актуальном состоянии.",
-      unknownDescription: "Всё, что удалось проверить, актуально. Остальное будет проверено, как только станет доступно.",
+      unknownDescription: "Часть сведений об обновлениях недоступна или взята из кэша. Подробности указаны в соответствующих строках.",
       offlineDescription: "Всё доступное актуально. Машины не в сети будут проверены, когда вернутся.",
     },
     settingsSubtitle: {
@@ -9943,6 +10126,9 @@ settingsSession: {
       appCheckFailed: "Не удалось проверить наличие новой версии.",
       appDownloadFailed: "Загрузка не завершилась.",
       appInstallFailed: "Не удалось установить обновление.",
+      cachedRelease: "Сведения о выпуске из кэша; здесь не обновляются",
+      cachedReleaseChannel: ({ channel }: { channel: string }) => `Сведения о выпуске ${channel} из кэша; здесь не обновляются`,
+      manualUpdateInterruptsSessions: "Обновите на этом компьютере. Службы могут остановиться, а активные сеансы — завершиться.",
       latestUnknown: "Не удалось проверить наличие новой версии",
       rolledBack: ({ kept, target }: { kept: string; target: string }) => `Версия ${target} не запустилась на этой машине, поэтому осталась ${kept}.`,
       installedByYou: "Установлено вами",
@@ -10204,6 +10390,7 @@ settingsSession: {
     cameraPermissionsRequiredToConnectTerminal:
       "Для подключения терминала требуется доступ к камере",
     failedToLinkDevice: "Не удалось связать устройство",
+    deviceLinkRequestNotFound: "На этом ретрансляторе не найден ожидающий запрос на привязку. Убедитесь, что оба устройства используют один и тот же ретранслятор, затем создайте новый QR-код.",
     cameraPermissionsRequiredToScanQr:
       "Для сканирования QR-кодов требуется доступ к камере",
     qrScannerUnavailable:
@@ -10594,7 +10781,15 @@ settingsSession: {
     },
     cliPath: {
       title: "Терминал",
-      footer: "Happier Desktop добавляет и удаляет только те записи PATH, которые создал сам; записи установщика оболочки остаются нетронутыми.",
+      footer: "Happier Desktop изменяет только созданные им записи PATH; записи установщика оболочки остаются без изменений.",
+      cleanupTitle: "Удалить компоненты Desktop",
+      cleanupSubtitle: "Удалить командную строку и фоновые службы Desktop, затем выйти.",
+      cleanupConfirmTitle: "Удалить компоненты Desktop и выйти?",
+      cleanupConfirmBody: "Будут удалены файлы командной строки, записи PATH и службы, принадлежащие Desktop, если они не нужны другому приложению Desktop. Общие и установленные вами компоненты, история сеансов и данные учётной записи сохранятся. Удаляемые службы останавливаются, что может прервать текущие сеансы и удалённый доступ.\n\nПосле очистки Desktop закроется. Затем удалите приложение средствами операционной системы; в macOS или портативном Linux удалите пакет или файл приложения. При повторном открытии Desktop компоненты могут быть настроены заново.",
+      cleanupConfirmAction: "Удалить компоненты и выйти",
+      cleanupBusy: "Удаление компонентов Desktop…",
+      cleanupFailed: "Очистка не завершена. Повторите попытку.",
+      cleanupQuitFailed: "Очистка завершена, но Desktop не удалось закрыться. Закройте приложение перед удалением.",
       addTitle: "Добавить happier в PATH",
       addSubtitle: "Сделать команду happier доступной в новых терминалах.",
       removeTitle: "Удалить happier из PATH",
@@ -10703,11 +10898,16 @@ settingsSession: {
 
   message: {
       automatedSender: 'Автоматическое',
+    provenanceFrom: ({ source }: { source: string }) => `От ${source}`,
+    provenanceSession: 'Сессия',
     sessionReferenceUnavailable: "Сессия недоступна",
     sessionReferenceOpen: ({ name }: { name: string }) => `Открыть сессию ${name}`,
     switchedToMode: ({ mode }: { mode: string }) =>
       `Переключено в режим ${mode}`,
     discarded: "Отброшено",
+    readAloudA11y: "Прочитать вслух",
+    stopReadAloudA11y: "Остановить чтение вслух",
+    readAloudFailed: "Не удалось прочитать это сообщение вслух. Проверьте настройки голоса.",
     recoveredHistory: "Восстановленная история",
     unknownEvent: "Неизвестное событие",
     contextCompactionStarted: "Сжатие контекста...",
@@ -10756,7 +10956,7 @@ settingsSession: {
     sessionRunningLocally:
       "Эта сессия запущена локально на этом компьютере. Вы можете переключиться на удалённый режим, чтобы управлять из приложения.",
     sessionRunningLocallyAndRemotely:
-      "Эта сессия локально подключена в OpenCode и по-прежнему управляется из приложения.",
+      "Эта сессия локально подключена и по-прежнему управляется из приложения.",
     switchingToRemote: "Переключение в удалённый режим…",
     switchToRemote: "Переключиться на удалённый",
     detachLocalTerminal: "Отсоединить терминал",
@@ -10850,6 +11050,13 @@ settingsSession: {
       codeCopied: "Код скопирован",
       copyFailed: "Ошибка копирования",
       mermaidRenderFailed: "Не удалось отобразить диаграмму mermaid",
+      table: {
+          open: "Открыть таблицу",
+          copyCsv: "Копировать как CSV",
+          copyMarkdown: "Копировать как Markdown",
+          csvLabel: "CSV",
+          viewerTitle: "Таблица",
+      },
       diffLabel: "Дифф",
       codeLabel: "Код",
 
@@ -11133,6 +11340,7 @@ settingsSession: {
     enterTmuxTempDir: "Введите путь к временному каталогу",
     tmuxUpdateEnvironment: "Обновлять окружение автоматически",
     nameRequired: "Имя профиля обязательно",
+    invalidProfile: 'Перед сохранением проверьте имя профиля, переменные окружения и настройки по умолчанию.',
     deleteConfirm: ({ name }: { name: string }) =>
       `Вы уверены, что хотите удалить профиль "${name}"?`,
     editProfile: "Редактировать Профиль",
@@ -11285,6 +11493,13 @@ settingsSession: {
         plan: "Планировать перед выполнением",
         bypassPermissions: "Пропускать все разрешения",
       },
+    },
+    defaultBackend: {
+        title: 'Бэкенд ИИ по умолчанию',
+        footer: 'Запускает новые сессии на этом бэкенде, когда выбран профиль и другой бэкенд не выбран.',
+        noneTitle: 'Без бэкенда по умолчанию',
+        noneSubtitle: 'Happier выбирает бэкенд как обычно.',
+        selectedSubtitle: 'Используется при запуске сессии с этим профилем.',
     },
     defaultPermissions: {
       title: "Разрешения по умолчанию",

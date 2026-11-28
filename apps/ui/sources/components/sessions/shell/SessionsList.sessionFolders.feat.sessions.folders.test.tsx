@@ -282,6 +282,9 @@ function buildOrganizationProjectionFromFolders(folders: typeof sessionFoldersV1
         folderAssignmentsBySessionId: foldersById.folder_a ? { sess_a: 'folder_a' } : {},
         tagsById: {},
         tagAssignmentsBySessionId: {},
+        appearancesBySessionId: {},
+        sessionAppearancesBySessionId: {},
+        sessionAppearancesSupported: false,
         attentionStandingsBySessionId: {},
         orderEntriesByScopeKey: {},
         labelsByLabelKey: {},
@@ -495,6 +498,10 @@ describe('SessionsList session folders shell', () => {
                 machineId: 'machine_a',
                 directory: '/repo',
                 spawnServerId: 'server_a',
+                targetFolderId: 'folder_a',
+                targetFolderMachineId: 'machine_a',
+                targetFolderRootPath: '/repo',
+                targetFolderServerId: 'server_a',
             },
         });
     });

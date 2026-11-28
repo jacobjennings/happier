@@ -90,9 +90,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: 22.x
-          cache: yarn
-          cache-dependency-path: yarn.lock
+          node-version-file: .node-version
 
       - name: Enable Corepack
         uses: ./.github/actions/enable-corepack-yarn
@@ -105,6 +103,8 @@ jobs:
           tmux -V
 
       - name: Install Sapling
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           bash scripts/ci/install_sapling_ubuntu22.sh
 
@@ -174,9 +174,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: 22.x
-          cache: yarn
-          cache-dependency-path: yarn.lock
+          node-version-file: .node-version
 
       - name: Enable Corepack
         uses: ./.github/actions/enable-corepack-yarn
@@ -189,6 +187,8 @@ jobs:
           tmux -V
 
       - name: Install Sapling
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           bash scripts/ci/install_sapling_ubuntu22.sh
 
@@ -234,7 +234,7 @@ jobs:
   db-contract-postgres:
     if: ${{ !inputs.select_jobs_explicitly || inputs.run_db_contract_postgres }}
     name: DB Contract (Postgres)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     services:
       postgres:
@@ -259,9 +259,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: 22.x
-          cache: yarn
-          cache-dependency-path: yarn.lock
+          node-version-file: .node-version
 
       - name: Enable Corepack
         uses: ./.github/actions/enable-corepack-yarn
@@ -288,7 +286,7 @@ jobs:
   db-contract-mysql:
     if: ${{ !inputs.select_jobs_explicitly || inputs.run_db_contract_mysql }}
     name: DB Contract (MySQL)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     services:
       mysql:
@@ -312,9 +310,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: 22.x
-          cache: yarn
-          cache-dependency-path: yarn.lock
+          node-version-file: .node-version
 
       - name: Enable Corepack
         uses: ./.github/actions/enable-corepack-yarn

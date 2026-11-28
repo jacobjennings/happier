@@ -1,8 +1,8 @@
 import type { MachineDisplayRenderable } from '@/sync/domains/machines/machineDisplayRenderable';
 import {
     readRollbackEligibleTurnStarts,
-    type SessionListRenderableSession,
     type SessionListRenderableMetadata,
+    type SessionListRenderableSession,
 } from '@/sync/domains/session/listing/sessionListRenderable';
 import { parseSessionRuntimeActivityProjectionFields } from '@happier-dev/protocol';
 import { resolveSessionPresence } from '@/sync/domains/session/sessionLifecycleProjection';
@@ -110,15 +110,36 @@ function readRuntimeActivityProjectionFields(
     };
 }
 
-export function isSessionListCacheEntryMetadataUsable(entry: SessionListCacheEntryV1 | undefined): entry is SessionListCacheEntryV1 {
+function isSessionListCacheEntryMetadataUsable(entry: SessionListCacheEntryV1 | undefined): entry is SessionListCacheEntryV1 {
     if (!entry) return false;
     return hasNonEmptyString(entry.name)
         || hasNonEmptyString(entry.path)
         || hasNonEmptyString(entry.host)
         || hasNonEmptyString(entry.machineId)
         || hasNonEmptyString(entry.flavor)
+        || entry.directTranscriptPendingV1 === true
         || entry.directSessionV1 != null
         || entry.hiddenSystemSession === true;
+}
+
+/** Shared by startup hydration and network list refresh so cached metadata cannot drift. */
+export function readSessionListRenderableMetadataFromCacheEntry(
+    entry: SessionListCacheEntryV1 | undefined,
+): SessionListRenderableMetadata | null {
+    if (!isSessionListCacheEntryMetadataUsable(entry)) return null;
+    return {
+        name: entry.name,
+        summaryText: entry.summaryText ?? null,
+        path: entry.path,
+        ...(entry.projectGroupV1 ? { projectGroupV1: entry.projectGroupV1 } : {}),
+        homeDir: entry.homeDir ?? null,
+        host: entry.host ?? null,
+        machineId: entry.machineId ?? null,
+        flavor: entry.flavor ?? null,
+        directTranscriptPendingV1: entry.directTranscriptPendingV1,
+        directSessionV1: entry.directSessionV1 ?? null,
+        hiddenSystemSession: entry.hiddenSystemSession === true,
+    };
 }
 
 function areDirectSessionCacheEntriesEqual(
@@ -172,6 +193,7 @@ function areSessionListCacheEntriesEqual(
         && nextEntry.host === previousEntry.host
         && nextEntry.machineId === previousEntry.machineId
         && nextEntry.flavor === previousEntry.flavor
+        && nextEntry.directTranscriptPendingV1 === previousEntry.directTranscriptPendingV1
         && areDirectSessionCacheEntriesEqual(nextEntry.directSessionV1, previousEntry.directSessionV1)
         && nextEntry.hiddenSystemSession === previousEntry.hiddenSystemSession
         && nextEntry.hasPendingPermissionRequests === previousEntry.hasPendingPermissionRequests
@@ -208,27 +230,8 @@ function countOwnEntries(record: Readonly<Record<string, unknown>> | null | unde
     return count;
 }
 
-/** Shared by startup hydration and network list refresh so cached metadata cannot drift. */
-export function buildSessionListRenderableMetadataFromCacheEntry(
-    entry: SessionListCacheEntryV1 | undefined,
-): SessionListRenderableMetadata | null {
-    if (!isSessionListCacheEntryMetadataUsable(entry)) return null;
-    return {
-        name: entry.name,
-        summaryText: entry.summaryText ?? null,
-        path: entry.path,
-        ...(entry.projectGroupV1 ? { projectGroupV1: entry.projectGroupV1 } : {}),
-        homeDir: entry.homeDir ?? null,
-        host: entry.host ?? null,
-        machineId: entry.machineId ?? null,
-        flavor: entry.flavor ?? null,
-        directSessionV1: entry.directSessionV1 ?? null,
-        hiddenSystemSession: entry.hiddenSystemSession === true,
-    };
-}
-
 export function buildSessionListRenderableFromCacheEntry(entry: SessionListCacheEntryV1): SessionListRenderableSession {
-    const metadata = buildSessionListRenderableMetadataFromCacheEntry(entry);
+    const metadata = readSessionListRenderableMetadataFromCacheEntry(entry);
     return {
         id: entry.sessionId,
         seq: normalizeNonNegativeInteger(entry.seq) ?? 0,
@@ -354,6 +357,9 @@ export function buildSessionListCacheEntryFromRenderable(
         host: preserveMetadata ? previousEntry.host ?? null : session.metadata?.host ?? null,
         machineId: preserveMetadata ? previousEntry.machineId ?? null : session.metadata?.machineId ?? null,
         flavor: preserveMetadata ? previousEntry.flavor ?? null : session.metadata?.flavor ?? null,
+        directTranscriptPendingV1: preserveMetadata
+            ? previousEntry.directTranscriptPendingV1
+            : session.metadata?.directTranscriptPendingV1,
         directSessionV1: preserveMetadata ? previousEntry.directSessionV1 ?? null : session.metadata?.directSessionV1 ?? null,
         hiddenSystemSession: preserveMetadata
             ? previousEntry.hiddenSystemSession === true

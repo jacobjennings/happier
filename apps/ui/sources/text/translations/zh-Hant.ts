@@ -621,6 +621,12 @@ function plural({ count, singular, plural }: { count: number; singular: string; 
 }
 
 const zhHantOverrides: DeepPartial<TranslationStructure> = {
+    attachments: {
+        alerts: {
+            cameraPermissionDeniedTitle: '需要相機權限',
+            cameraPermissionDeniedBody: '請在裝置設定中允許存取相機以拍照。',
+        },
+    },
   settingsKeyboard: {
       title: 'Keyboard shortcuts',
       entrySubtitle: 'Discover and control app shortcuts',
@@ -647,7 +653,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
       commands: {
           composerAbortConfirm: '確認中止',
           composerFocus: '聚焦輸入框',
-          composerSendImmediate: '立即傳送',
+          composerSendImmediate: '切換傳送方式（排隊 / 引導）',
+            composerSendInterrupt: '中斷並傳送',
+            composerSendAlternateAfterSend: "傳送並開始另一個 / 開啟",
           composerSendPending: '傳送到待處理佇列',
           commandPaletteOpen: '開啟命令面板',
           modeCycle: '切換模式',
@@ -757,6 +765,14 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     },
 
     transcript: {
+
+      quote: {
+
+        action: '引用',
+
+        actionA11y: '在訊息中引用所選文字',
+
+      },
 
       selection: {
 
@@ -1144,7 +1160,49 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     },
 
     bugReports: {
+        reportSession: "回報此工作階段的問題",
+        sessionPickerTitle: "相關工作階段",
+        sessionPickerSubtitle: "選擇此回報所涉及的工作階段。",
+        sessionPickerSearchPlaceholder: "搜尋工作階段",
+        sessionPickerNoResults: "沒有符合的工作階段",
+        noRelatedSession: "無相關工作階段",
         composer: {
+            scopeChanged: "選取的帳號已變更。請重新選擇工作階段，再附加診斷資訊。",
+            consent: {
+                title: "送出前",
+                understandTitle: "分享此回報與選取的診斷資訊",
+                understandSubtitle: "回報文字會公開。診斷附件會以非公開方式傳送給 Happier 維護者。工作階段記錄可能包含對話片段。",
+            },
+            issueDetails: {
+                subtitle: "只需標題和簡短描述即可開始。",
+                summaryLabel: "發生了什麼事？（必填）",
+                summaryPlaceholder: "請告訴我們出了什麼問題。",
+            },
+            addMoreDetails: "新增更多詳細資訊（選填）",
+            technicalInformation: "技術資訊",
+            relatedSession: "相關工作階段（選填）",
+            chooseSession: "選擇工作階段",
+            changeSession: "變更工作階段",
+            removeSession: "移除工作階段",
+            selectedSession: "已選擇工作階段",
+            logOptions: {
+                daemonTitle: "應用程式與 daemon 記錄",
+                daemonDetail: "應用程式活動，以及所選電腦與伺服器的連線記錄。",
+                sessionTitle: "Happier 工作階段記錄",
+                sessionDetail: "有助於我們調查此問題的工作階段活動。",
+                providerTitle: "供應商對話記錄",
+                providerDetail: "需要時附上供應商的工作階段對話記錄。",
+                technicalOnly: "僅包含技術資訊",
+                technicalOnlyDetail: "此回報不包含任何原始記錄。",
+            },
+            collection: {
+                collected: "已附加",
+                unavailable: "無法使用",
+                disabled: "未包含",
+                unsupported: "更新 CLI 以附加這些記錄",
+                skipped: "已略過",
+                error: "無法收集",
+            },
             diagnostics: {
                 pasteDoctorJson: {
                     title: 'CLI doctor JSON（選用）',
@@ -1195,7 +1253,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             renewal: "續訂",
             renewalOn: "開啟",
             renewalOff: "關閉",
-            renewalUnknown: "未知",
+            active: "有效",
             renews: ({ date }: { date: string }) => `${date}續訂`,
             ends: ({ date }: { date: string }) => `${date}結束`,
             renewsInDays: ({ days }: { days: number }) => `${days}天後續訂`,
@@ -1328,6 +1386,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 `剩餘 ${percent} · ${reset} 後重置`,
             usageCount: ({ used, limit }: { used: number; limit: number }) => `${used}/${limit} 已用`,
             duration: {
+                seconds: ({ seconds }: { seconds: number }) => `${seconds}秒`,
                 now: '現在',
                 outdated: '已過期',
                 daysHours: ({ days, hours }: { days: number; hours: number }) => `${days}天 ${hours}小時`,
@@ -1344,6 +1403,12 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             refreshA11y: '重新整理用量與限額',
             usageCaption: '用量',
             resetsCaption: '配額重設',
+            credits: {
+                title: '點數',
+                balance: ({ balance }: { balance: string }) => `${balance} 點數`,
+                spent: '已用完',
+                includedUsed: '方案內額度已用完 · 可使用點數',
+            },
             usedDetail: ({ used, limit }: { used: string; limit: string }) => `已用 ${used}/${limit}`,
             capacity: ({ percent }: { percent: number }) => `容量 ${percent}%`,
             memberEnabledLabel: '已在池中啟用',
@@ -1378,6 +1443,11 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 confirmMessage: '這會套用一次用量重設以立即恢復配額。此操作無法復原。',
                 confirmCta: '使用重設',
             },
+        },
+        requestErrors: {
+            unreachable: '無法連線到 Happier 伺服器。請檢查網路或 VPN 連線後再試一次。',
+            timeout: 'Happier 伺服器未能及時回應。',
+            serverHttp: ({ status }: { status: string }) => `Happier 伺服器回傳了錯誤（${status}）。請稍後再試。`,
         },
         oauthPaste: {
             invalidConfig: '已連線服務設定無效。',
@@ -1421,7 +1491,11 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             },
             errors: {
                 missingState: '重新導向 URL 中缺少 OAuth state。',
-                stateMismatch: 'OAuth state 不相符。',
+                stateMismatch: '此授權回應與目前的嘗試不相符。請重新開始授權。',
+                rejected: ({ reason }: { reason: string }) => `提供者拒絕了授權：${reason}`,
+                rejectedGeneric: '提供者拒絕了授權。',
+                exchangeOutcomeUnknown: "無法確認登入是否已完成。請檢查已連結的帳戶，如需重新登入，請使用新的驗證碼。",
+                responseKept: "要求未傳送。請檢查網路連線，然後按「繼續」使用已貼上的回應。",
             },
         },
         oauthEmbedded: {
@@ -1727,6 +1801,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 membersSubtitle: ({ enabled, total }: { enabled: number; total: number }) => `${enabled}/${total} 已啟用`,
                 optionsTitle: '選項',
                 autoSwitchTitle: '自動備援',
+                claudeCodeAutoContinueAtUsageLimitTitle: "讓Claude在達到用量上限時等待",
+                claudeCodeAutoContinueAtUsageLimitSubtitle: "對於新工作階段，讓Claude等待用量上限重設後自動繼續。關閉後由Happier管理復原。",
                 autoQuotaResetTitle: "自動使用配額重設",
                 autoQuotaResetSubtitle: "僅當集區中沒有可用帳戶且耗盡的配額可以重設時，才消耗已儲存的重設次數。預設關閉。",
                 autoDisablePlanInvalidTitle: "停用無法使用所選模型的帳戶",
@@ -1891,6 +1967,15 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     },
 
     appCrash: {
+        saveDiagnostics: "儲存診斷資訊",
+        diagnosticsSaveFailed: "無法儲存診斷資訊。當機詳細資料仍可使用。請重試或複製詳細資料。",
+        copyFailed: "無法複製當機詳細資料。請重試。",
+        discardFailed: "無法捨棄已儲存的當機。請重試。",
+        restartWithoutReport: "不儲存並重新啟動",
+        reportSaveFailed: "無法儲存當機詳細資料。請在重新啟動前複製錯誤詳細資料，或重試回報。",
+        savedReportNotice: "已儲存的當機顯示於下方。請在提交前檢查並編輯。提交或捨棄前，資訊會保留在此裝置上。",
+        discardSavedReport: "捨棄已儲存的當機",
+        stackTruncated: "此欄位中的堆疊已縮短。完整當機資訊仍儲存在此裝置上。",
         title: '發生錯誤',
         subtitle: 'Happier 發生了非預期的錯誤。你可以重新啟動應用程式介面，或複製詳細資訊以便支援排查。',
         detailsTitle: '錯誤詳細資訊',
@@ -1972,6 +2057,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         send: '傳送',
         attach: '附加',
         addImage: '新增圖片',
+        takePhoto: '拍照',
         addFile: '新增檔案',
         linkFile: '連結檔案',
         files: '檔案',
@@ -3228,6 +3314,10 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     },
 
 		    settingsDesktop: {
+		        nativeTitleBarTitle: '使用 Windows 標題列',
+		        nativeTitleBarSubtitle: '顯示 Windows 標準視窗邊框和控制按鈕。',
+		        nativeTitleBarChangeFailed: '無法變更標題列。請再試一次。',
+		        nativeTitleBarPersistenceFailed: '無法載入或儲存標題列偏好設定。請再次變更此設定以重試。',
 		        title: '桌面',
 		        footer: '控制 Happier 在這台電腦上的行為。',
 		        backgroundServiceTitle: '在背景保持可連線',
@@ -3242,7 +3332,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         trayOpenInHappier: '在 Happier 中開啟',
         traySettings: '設定…',
         trayStartAtLogin: '登入時啟動',
-        trayStopAndQuit: '停止背景服務並結束',
+        trayStopAndQuit: '結束 Happier（停止背景服務）',
         trayStart: '啟動',
         trayRestart: '重新啟動',
         trayStop: '停止',
@@ -3258,6 +3348,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         trayStopAllConfirmBody: '這台電腦上執行的代理工作階段將結束，在你再次開啟 Happier 之前，你的手機和瀏覽器都無法連到它。',
         trayStopConfirmAction: '停止',
         trayActionFailedTitle: '沒有成功',
+        trayQuitWaitForSystemTasks: "Happier 仍在設定或移除元件。請等待完成後再嘗試結束。",
         trayLoginItemFailed: '無法更新 Happier 的登入項目',
         traySessions: ({ count }: { count: string }) => `工作階段：${count}`,
 		        closeStopTitle: '代理程式工作階段仍在執行',
@@ -3430,6 +3521,17 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             openSettingsFailed: '無法開啟系統設定。',
         },
         pushTroubleshooting: {
+            remoteTest: {
+                title: "傳送遠端測試",
+                subtitle: "透過連線至此 Home 的機器，向此手機傳送真實的推播通知。",
+                notRegistered: "請註冊此手機的權杖，然後重試。",
+                noMachine: "請將機器連線至此 Home，以傳送遠端測試。",
+                accepted: "推播服務已接受測試。這並不確認手機已收到或顯示通知。請檢查通知。",
+                rejected: "推播服務未確認接受。再次嘗試前，請檢查通知和註冊狀態。",
+                invalidCredentials: "推播供應商拒絕了此應用程式的憑證。請檢查 APNs 或 FCM 設定。",
+                unsupported: "請更新所連線機器的 Happier CLI，以傳送遠端測試。",
+                unconfirmed: "無法確認結果。請求仍可能完成；再次嘗試前請檢查通知。",
+            },
             status: {
                 title: '狀態',
                 footer: '檢查帳戶設定、作業系統權限與伺服器註冊狀態。',
@@ -3566,7 +3668,12 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     },
 
     notifications: {
+        permissionActionNeedsReview: "無法確認從通知傳送的回覆。請先檢查待處理請求，再次回覆。",
+        permissionActionReviewUnavailable: "無法開啟此回覆對應的 Home 和帳戶。請在設定中檢查連線與登入狀態，再檢查待處理請求。",
         actions: {
+            reviewPendingRequests: "檢查待處理請求",
+            questionReply: "回覆",
+            questionPlaceholder: "你的回答",
             allow: '允許',
             deny: '拒絕',
             answer: '回答',
@@ -3594,6 +3701,39 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     },
 
     settingsProviders: {
+        sessionRetention: {
+            invalidSettings: "修復 Claude 設定中無效的 JSON，然後重新連接此機器以重試。",
+            permissionDenied: "允許存取 Claude 設定檔，然後重新連接此機器以重試。",
+            writeFailed: "無法儲存 Claude 設定。檢查檔案存取權限，然後重新連接此機器以重試。",
+            managedUnreadable: "無法讀取組織設定。變更保留期限前，請檢查 Claude 中的權限。",
+            group: "群組",
+            title: "工作階段保留期限",
+            footer: "在各台機器上設定 Claude 使用者層級的保留期限。專案、組織或明確的啟動設定可能覆寫此設定。",
+            policy: "保留本機歷史",
+            unmanaged: "保留現有設定",
+            unmanagedHint: "停止管理保留期限；先前的修改保持不變。",
+            providerDefault: "Claude 預設值",
+            providerDefaultHint: "移除使用者層級清理期限，使用 Claude 預設值。",
+            year: "1 年（365 天）",
+            century: "100 年（36,500 天）",
+            custom: "自訂天數",
+            customDays: "天數",
+            invalidDays: "請輸入正整數天數。",
+            machines: "機器狀態",
+            noMachines: "已配對的機器將顯示於此。",
+            native: "原生 Claude",
+            profile: "設定檔",
+            applied: "已設定",
+            unmanagedStatus: "未管理",
+            pending: "等待機器",
+            unknown: "更新 daemon 以回報狀態",
+            error: "無法套用保留期限",
+            managed: "組織原則可能覆寫保留期限",
+            offline: "離線 · 上次確認的狀態",
+            confirmTitle: "縮短 Claude 工作階段保留期限？",
+            confirmBody: "較短的期限可能讓 Claude 刪除較舊的本機歷史。刪除的歷史無法復原。專案或組織設定可能會覆寫此使用者設定。",
+            confirmAction: "套用保留期限",
+        },
         title: 'AI 供應商設定',
         entrySubtitle: '設定供應商專屬選項',
         footer: '設定供應商專屬選項。這些設定可能會影響工作階段行為。',
@@ -3757,6 +3897,10 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                         title: "Claude Code 實驗功能",
                         footer: "這些設定同時適用於由 Happier 啟動的 Claude 本機工作階段（終端）與遠端工作階段（Agent SDK）。"
                     },
+                    claudeIdleReclaim: {
+                        title: "閒置工作階段",
+                        footer: "下一則提示會恢復同一個 Claude 工作階段，可能需要稍長一點時間。記憶體中的狀態將被釋放。背景工作、排程工作和檔案檢查點會使程序繼續執行。統一終端機工作階段會保持執行。"
+                    },
                     claudeRemoteSdk: {
                         title: "經典執行階段（Agent SDK 後備）",
                         footer: "當統一終端執行階段關閉或不可用時，使用 Agent SDK 路徑。"
@@ -3840,6 +3984,14 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                     claudeCodeExperimentalAgentTeamsEnabled: {
                         title: "強制啟用 Agent Teams",
                         subtitle: "在所有由 Happier 啟動的 Claude 工作階段中啟用 Claude Code 的實驗性 Agent Teams（代理群）功能。"
+                    },
+                    claudeRemoteIdleReclaimEnabled: {
+                        title: "釋放閒置的 Claude 程序",
+                        subtitle: "在一段閒置時間後釋放記憶體。預設關閉。"
+                    },
+                    claudeRemoteIdleReclaimTimeoutMinutes: {
+                        title: "閒置時間（分鐘）",
+                        subtitle: "選擇啟用此選項後，遠端 Claude 工作階段保持就緒的時間。"
                     },
                     claudeRemoteAgentSdkEnabled: {
                         title: "使用 Agent SDK 後備",
@@ -4043,6 +4195,16 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                     },
                 },
                 fields: {
+                    codexReasoningSummaries: {
+                        title: "推理摘要",
+                        footer: "控制 Codex 是否產生摘要，與對話中的顯示方式無關。在啟動或恢復工作階段時生效。可用性取決於模型。",
+                        generation: "產生",
+                        options: {
+                            default: "使用 Codex 設定或模型預設值。",
+                            enabled: "在模型支援時請求摘要。",
+                            disabled: "不產生推理摘要。",
+                        },
+                    },
                     codexBackendMode: {
                         title: 'Codex 路由模式',
                         subtitle: '選擇 App Server、ACP 或 MCP。',
@@ -4078,6 +4240,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
 
     settingsAppearance: {
       tabBarAppearance: {
+        sideRailTitle: "在側邊欄顯示分頁",
+        sideRailSubtitle: "關閉後即可使用 Happier 的分頁列與滑動手勢。",
         title: '標籤列',
         footer: '自訂底部標籤列。',
         showLabels: '顯示標籤列文字',
@@ -4335,6 +4499,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
           hiddenInactiveSessionsEmptyStateSubtitle: '非活躍工作階段已在此清單中隱藏',
           hiddenInactiveSessionsSectionTitle: '非活躍工作階段',
           hiddenInactiveSessionsSectionSubtitle: '它們在主清單中被隱藏，因為那裡只顯示活躍聊天',
+        sessionListGroupGitWorktrees: "依儲存庫分組 Git 工作樹",
+        sessionListGroupGitWorktreesSubtitle: "將同一儲存庫的工作階段放在一起。關閉後依目錄分組。",
         sessionListActiveGrouping: '活躍工作階段分組',
         sessionListActiveGroupingSubtitle: '選擇側邊欄中活躍工作階段的分組方式',
         sessionListInactiveGrouping: '非活躍工作階段分組',
@@ -4355,6 +4521,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     },
 
     errors: {
+        quotaRefreshFailed: "無法重新整理用量。請再試一次。",
+        quotaRefreshRetryAt: ({ time }: { time: string }) => `無法重新整理用量。請在 ${time} 後重試。`,
         machineRpcDecryptionFailed: "無法解密此機器的資料。請使用相符的帳戶金鑰登入後再試。",
         machineRpcContextUnavailable: "此機器的連線無法使用。請重新整理機器清單後再試。",
         networkError: '發生網路錯誤',
@@ -4675,8 +4843,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               overloadAttempt: ({ attempt }: { attempt: number }) => `第${attempt}次`,
             title: '已達到使用限制',
             readyTitle: '使用限制已重設',
-            resetBody: ({ time }: { time: string }) => `此提供者要求工作階段等到 ${time} 後再繼續。`,
+            resetBody: ({ time, duration }: { time: string; duration?: string }) => `此提供者要求工作階段等到 ${time}${duration ? ` (${duration})` : ''} 後再繼續。`,
             genericBody: '此提供者要求工作階段等待後再繼續。',
+            stoppedBody: '自動復原已停止，不會自行重試。請在下方重試。',
             resetCreditBody: ({ count }: { count: number }) => `${count} 次使用重設可用。`,
             resetCreditExpiresBody: ({ count, time }: { count: number; time: string }) => `${count} 次使用重設可用；下一個將於 ${time} 到期。`,
             readyBody: '你現在可以恢復此工作階段。',
@@ -5144,6 +5313,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                     minutes > 0
                         ? `等待目前工作完成 · 已執行 ${minutes} 分鐘`
                         : '等待目前工作完成',
+                steerUnavailableWaitingForTurnNotice: '暫時無法引導本輪 · 結束後傳送',
                 deliveryBlockedReasons: {
                     terminalComposerDraft: '終端機輸入框中的草稿阻擋了遞送',
                     runtimeConfigBlocked: '執行階段設定阻擋了遞送',
@@ -5452,8 +5622,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     },
 
     sessionDrafts: {
-        sectionTitle: '草稿', badge: '草稿', untitled: '未命名草稿', continueEditing: '繼續編輯', startAnother: '開始另一份',
-        status: { offline: '離線', syncing: '同步中', conflict: '衝突', machineUnavailable: '機器無法使用', attachmentNeedsAttention: '附件需要處理', startInterrupted: '啟動中斷' },
+        sectionTitle: '草稿', badge: '草稿', untitled: '未命名草稿', continueEditing: '繼續編輯', startAnother: '開始另一份', startedOpen: "工作階段已啟動 · 開啟",
+        status: { offline: '離線', syncing: '同步中', conflict: '衝突', machineUnavailable: '機器無法使用', attachmentNeedsAttention: '附件需要處理', starting: '正在啟動', startFailed: '無法啟動' },
+        error: { title: '草稿錯誤', storageDescription: '無法在此裝置上儲存此草稿。離開前請將文字複製到安全的位置；下次編輯時會重新嘗試儲存。', encryptionDescription: "此裝置無法同步草稿。", showDetailsHint: '顯示此草稿出錯的原因' },
         new: { action: '新增草稿' }, delete: { action: '刪除草稿', confirmTitle: '刪除草稿？', confirmDescription: '此草稿將從你的裝置移除。' },
         conflict: { title: '草稿衝突', description: '此欄位已在其他裝置上變更。', mine: '此裝置', synced: '已同步', useSynced: '使用同步版本', keepDevice: '保留裝置版本', copyMine: '複製我的版本', copied: '已複製', copyFailed: '無法複製', field: { text: '文字', mentions: '提及', attachments: '附件', recipient: '收件者', agentContinuation: '代理延續', executionRunDelivery: '執行傳送' } },
     },
@@ -5569,6 +5740,17 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             managePresets: '管理預設', managePresetsMessage: '重新命名、排序或移除已儲存的提醒選項。',
             presetName: '預設名稱', movePresetUp: '上移預設', movePresetDown: '下移預設',
             noPresets: '沒有已儲存的預設', noPresetsMessage: '下次選擇自訂提醒時即可儲存。',
+        },
+        appearance: {
+            setColor: '設定顏色',
+            customColor: '自訂顏色…',
+            customColorTitle: '自訂顏色',
+            customColorMessage: '選擇一個色調，或輸入十六進位值。',
+            invalidColor: '請使用十六進位值，例如 #3A7BD5。',
+            removeColor: '移除顏色',
+            inheritedFromProject: '來自專案',
+            customColorLabel: ({ hex }: { hex: string }) => `自訂顏色 ${hex}`,
+            colors: { blue: '藍色', green: '綠色', orange: '橙色', yellow: '黃色', red: '紅色', indigo: '靛藍', purple: '紫色' },
         },
         workingSectionTitle: '正在工作',
         hideInactiveSessions: '隱藏非使用中工作階段',
@@ -5701,6 +5883,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         happyHome: 'Happier 主目錄',
         copyMetadata: '複製中繼資料',
         copyDebugInformation: '複製資訊',
+        sessionInformation: "工作階段資訊",
+        happierSessionId: "Happier 工作階段 ID",
+        providerSessionId: ({ provider }: { provider: string }) => `${provider} 工作階段 ID`,
         debugInformationCopyLabel: '資訊',
         providerSessionLogs: ({ provider }: { provider: string }) => `${provider} 工作階段日誌`,
         agentState: 'Agent 狀態',
@@ -5710,6 +5895,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         thinking: '思考中',
         thinkingSince: '思考開始時間',
         thinkingLevel: '思考等級',
+        peerReportFrom: ({ name }: { name: string }) => `來自${name}的報告`,
+        peerMessageFrom: ({ name }: { name: string }) => `來自${name}的訊息`,
+        peerUnnamedSender: '另一個代理',
         cliVersion: 'CLI 版本',
         cliVersionOutdated: '需要更新 CLI',
         cliVersionOutdatedMessage: ({ currentVersion, requiredVersion }: { currentVersion: string; requiredVersion: string }) =>
@@ -5719,6 +5907,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         deleteSessionSubtitle: '永久刪除此工作階段',
         deleteSessionConfirm: '永久刪除工作階段？',
         deleteSessionWarning: '此操作無法復原。與此工作階段相關的所有訊息和資料將被永久刪除。',
+        stopAndDeleteSession: "停止並刪除",
+        stopAndDeleteSessionWarning: "這將停止工作階段，並永久刪除其所有訊息和資料。此操作無法復原。",
         failedToDeleteSession: '刪除工作階段失敗',
         sessionDeleted: '工作階段刪除成功',
         forkSession: '分支工作階段',
@@ -5742,6 +5932,15 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     },
 
     agentInput: {
+        keepKeyboard: { label: "傳送後保持鍵盤開啟" },
+        historyPosition: ({ index, total }: { index: number; total: number }) => `${index} / ${total}`,
+        sendOptions: {
+            title: "傳送選項",
+            sendAndStartAnother: "傳送並開始另一個",
+            sendAndOpen: "傳送並開啟工作階段",
+            queue: "加入佇列",
+            hint: "長按選擇傳送方式",
+        },
         chipPicker: {
             selectedOptionAccessibilityLabel: ({ option }: { option: string }) => `${option}。已選擇。`,
         },
@@ -6105,6 +6304,11 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         },
         askUserQuestion: {
             submit: '提交答案',
+            dismiss: '關閉問題',
+            dismissed: '問題已關閉',
+            submissionFailures: {
+                unconfirmed: 'Happier 無法確認你的回答。請重試，或開啟 Claude 終端查看。',
+            },
             claudeDialogNotice: {
                 header: 'Claude 對話框',
                 question: 'Claude 正在顯示對話框。請開啟終端機查看並選擇如何繼續。',
@@ -6899,6 +7103,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
 settingsSession: {
     terminalHostTitle: '新工作階段的終端機主機',
     terminalHostNone: '不使用終端機主機',
+    newSessionAfterSend: { title: "傳送後", footer: "選擇從新工作階段編輯器傳送時的行為。長按傳送可為單則訊息選擇另一種方式。", openTitle: "開啟工作階段", openSubtitle: "工作階段啟動後立即前往。", startAnotherTitle: "留下並開始另一個", startAnotherSubtitle: "在背景繼續啟動，並開啟新的草稿。" },
     newSessionDraftEntry: {
         title: '新工作階段草稿',
         footer: '選擇「新工作階段」要繼續此裝置上的草稿，還是開啟新草稿。',
@@ -7072,6 +7277,10 @@ settingsSession: {
             resetHiddenSubtitle: '清除本裝置上已隱藏的橫幅。',
         },
         inputBehavior: {
+            keepFocusTitle: "傳送後保持編輯器焦點",
+            keepFocusSubtitle: "留在訊息欄位，以便立即撰寫下一則訊息。",
+            typeToFocusTitle: "隨處輸入",
+            typeToFocusSubtitle: "在文字欄位外直接輸入即可跳到訊息欄位。",
             title: '輸入行為',
             footer: '設定按 Enter 傳送與訊息歷史行為。',
             enterToSendEnabledNativeSubtitle: '按 Enter 傳送',
@@ -7091,13 +7300,17 @@ settingsSession: {
                 manualSubtitle: '始終將訊息保留在佇列中，直到你恢復工作階段。',
             },
             title: '訊息送出',
-            footer: '控制代理執行中送出訊息時的行為。',
-            queueInAgentTitle: '在代理中排隊（目前）',
-            queueInAgentSubtitle: '立即寫入逐字稿；代理準備好後再處理。',
-            interruptTitle: '中斷並送出',
-            interruptSubtitle: '中止目前回合，然後立即送出。',
-            pendingTitle: '等待就緒後送出',
-            pendingSubtitle: '將訊息保留在待處理佇列中；代理準備好後再拉取。',
+            footer: '選擇在代理工作時傳送訊息會發生什麼。',
+            busySend: {
+              addToTurnTitle: '引導目前輪次',
+              addToTurnSubtitle: '代理會立即讀取並繼續工作，就像在它自己的終端機裡輸入一樣。如果它無法在輪次中途接收，訊息會在待傳送中等到本輪結束。',
+              waitForTurnTitle: '加入佇列，等本輪結束',
+              waitForTurnSubtitle: '將訊息留在待傳送中，你可以編輯或調整順序，本輪結束後再傳送。',
+              interruptTitle: '中斷並傳送',
+              interruptSubtitle: '停止代理目前的工作並立即傳送訊息。',
+            },
+            inactiveSessionsTitle: '非使用中的工作階段',
+            inactiveSessionsFooter: '在傳送給代理已停止或機器離線的工作階段時適用。',
             pendingDrainModeTitle: '待處理佇列處理',
             pendingDrainModeFooter: '選擇代理每次就緒時只處理一則訊息，或一次處理整個待處理佇列。',
             pendingDrainMode: {
@@ -7113,14 +7326,6 @@ settingsSession: {
                 afterForegroundReadySubtitle: '代理可以接受下一回合時立即送出待處理訊息。',
                 afterRuntimeIdleTitle: '執行階段閒置後',
                 afterRuntimeIdleSubtitle: '當已追蹤的執行階段活動仍在進行時，繼續保留待處理訊息。',
-            },
-            busySteerPolicyTitle: '當代理忙碌時（支援導向）',
-            busySteerPolicyFooter: '若代理支援進行中的導向，請選擇訊息要立即導向，或先進入待處理。',
-            busySteerPolicy: {
-                steerImmediatelyTitle: '立即導向',
-                steerImmediatelySubtitle: '立刻送出並導向目前回合（不中斷）。',
-                queueForReviewTitle: '排入待處理',
-                queueForReviewSubtitle: '先把訊息放入待處理，之後再用「立即導向」送出。',
             },
             nonSteerablePromptTitle: '當訊息無法引導目前回合時',
             nonSteerablePromptFooter: '權限模式變更以及 /clear 或 /compact 無法在回合進行中套用。選擇代理程式忙碌時 Happier 如何處理此類訊息。',
@@ -7157,6 +7362,8 @@ settingsSession: {
             customResumePromptPlaceholder: '從你上次停下的地方繼續。',
         },
         providerUsageGauge: {
+            numberTitle: "圓環中心數值",
+            numberSubtitle: "選擇圓環中數值對應的限額。若無法使用，則使用剩餘額度最少的限額。",
             title: '提供者使用量',
             footer: "為所有帳戶選擇輸入框上方的用量儀表。儀表遵循每個池所選的用量限制。收藏的限額會為目前帳戶新增額外儀表。",
             visibilityTitle: '顯示提供者使用量儀表',
@@ -7998,7 +8205,7 @@ settingsSession: {
             offline: '部分機器目前離線',
             checkedAt: ({ time }: { time: string }) => `上次檢查：${time}`,
             upToDateDescription: 'Happier、其命令列工具和你的代理都已是最新版本。',
-            unknownDescription: '所有能檢查的項目都已是最新版本。其餘項目會在可連線時重新檢查。',
+            unknownDescription: "部分更新資訊無法取得或來自快取。請查看相關列以瞭解詳情。",
             offlineDescription: '所有可連線的項目都已是最新版本。離線的機器會在重新上線後檢查。',
         },
         settingsSubtitle: {
@@ -8044,6 +8251,9 @@ settingsSession: {
             appCheckFailed: '無法檢查是否有新版本。',
             appDownloadFailed: '下載未完成。',
             appInstallFailed: '無法安裝更新。',
+            cachedRelease: "快取的發行資訊；此處不會重新整理",
+            cachedReleaseChannel: ({ channel }: { channel: string }) => `快取的 ${channel} 發行資訊；此處不會重新整理`,
+            manualUpdateInterruptsSessions: "請在此電腦上更新。服務可能停止，執行中的工作階段可能結束。",
             latestUnknown: '無法檢查是否有新版本',
             rolledBack: ({ kept, target }: { kept: string; target: string }) => `${target} 未能在這台機器上啟動，因此仍維持 ${kept}。`,
             installedByYou: '由你安裝',
@@ -8290,6 +8500,7 @@ settingsSession: {
         failedToConnectTerminal: '連線終端失敗',
         cameraPermissionsRequiredToConnectTerminal: '連線終端需要相機權限',
         failedToLinkDevice: '連結裝置失敗',
+        deviceLinkRequestNotFound: "此中繼上沒有待處理的裝置連結請求。請確認兩台裝置使用相同的中繼，然後產生新的 QR 碼。",
         cameraPermissionsRequiredToScanQr: '掃描 QR Code 需要相機權限',
         qrScannerUnavailable: '無法開啟 QR 掃描器。請再試一次或手動輸入 URL。'
     },
@@ -8724,7 +8935,15 @@ settingsSession: {
         },
         cliPath: {
             title: '終端機',
-            footer: 'Happier Desktop 只會新增或移除它自己建立的 PATH 項目；由 shell 安裝程式寫入的項目保持不變。',
+            footer: "Happier Desktop 只修改它建立的 PATH 項目；Shell 安裝程式的項目會保留。",
+            cleanupTitle: "移除 Desktop 元件",
+            cleanupSubtitle: "清理 Desktop 擁有的命令列和背景服務，然後結束。",
+            cleanupConfirmTitle: "移除 Desktop 元件並結束？",
+            cleanupConfirmBody: "僅當沒有其他 Desktop 應用程式需要時，才會移除 Desktop 擁有的命令列檔案、PATH 項目和背景服務。共用元件、使用者自行安裝的元件、工作階段歷程和帳戶資料都會保留。被移除的服務會停止，可能中斷執行中的工作階段和遠端存取。\n\n清理完成後 Desktop 將結束。然後請透過作業系統移除應用程式；在 macOS 或可攜版 Linux 上，請刪除應用程式套件或檔案。再次開啟 Desktop 可能會重新設定這些元件。",
+            cleanupConfirmAction: "移除元件並結束",
+            cleanupBusy: "正在移除 Desktop 元件…",
+            cleanupFailed: "清理未完成，請重試。",
+            cleanupQuitFailed: "清理已完成，但 Desktop 無法結束。請先結束應用程式，再將其移除。",
             addTitle: '將 happier 加入 PATH',
             addSubtitle: '讓 happier 指令可在新的終端機中使用。',
             removeTitle: '從 PATH 移除 happier',
@@ -8788,9 +9007,14 @@ settingsSession: {
 
     message: {
         automatedSender: '自動傳送',
+        provenanceFrom: ({ source }: { source: string }) => `來自 ${source}`,
+        provenanceSession: '工作階段',
         sessionReferenceUnavailable: '無法使用的工作階段',
         sessionReferenceOpen: ({ name }: { name: string }) => `開啟工作階段 ${name}`,
         switchedToMode: ({ mode }: { mode: string }) => `已切換到 ${mode} 模式`,
+        readAloudA11y: '朗讀',
+        stopReadAloudA11y: '停止朗讀',
+        readAloudFailed: '無法朗讀此訊息。請檢查語音設定。',
         recoveredHistory: '已復原的歷史記錄',
         unknownEvent: '未知事件',
         contextCompactionStarted: '正在壓縮上下文...',
@@ -8834,7 +9058,7 @@ settingsSession: {
     chatFooter: {
         permissionsTerminalOnly: '權限只會顯示在終端機中。重設或傳送訊息即可從 app 控制。',
         sessionRunningLocally: '此工作階段正在這台電腦上以本機模式執行。你可以切換到遠端，從 app 控制它。',
-        sessionRunningLocallyAndRemotely: '此工作階段已在 OpenCode 中本機附加，且仍可從 app 控制。',
+        sessionRunningLocallyAndRemotely: '此工作階段已在本機連接，且仍可從 app 控制。',
         switchingToRemote: '正在切換到遠端模式…',
         switchToRemote: '切換到遠端',
         detachLocalTerminal: '中斷終端機連線',
@@ -8905,6 +9129,13 @@ settingsSession: {
         codeCopied: '程式碼已複製',
         copyFailed: '複製失敗',
         mermaidRenderFailed: '渲染 mermaid 圖表失敗',
+        table: {
+            open: '開啟表格',
+            copyCsv: '複製為 CSV',
+            copyMarkdown: '複製為 Markdown',
+            csvLabel: 'CSV',
+            viewerTitle: '表格',
+        },
         diffLabel: '差異',
         codeLabel: '程式碼',
 
@@ -9096,6 +9327,7 @@ settingsSession: {
         enterTmuxTempDir: '輸入暫存目錄路徑',
         tmuxUpdateEnvironment: '自動更新環境',
         nameRequired: '設定檔名稱為必填',
+        invalidProfile: '儲存前請檢查設定檔名稱、環境變數和預設設定。',
         deleteConfirm: ({ name }: { name: string }) => `確定要刪除設定檔「${name}」嗎？`,
         editProfile: '編輯設定檔',
         addProfileTitle: '新增設定檔',
@@ -9104,6 +9336,13 @@ settingsSession: {
             message: ({ name }: { name: string }) => `確定要刪除「${name}」嗎？此操作無法復原。`,
             confirm: '刪除',
             cancel: '取消',
+        },
+        defaultBackend: {
+            title: '預設 AI 後端',
+            footer: '選取此設定檔且未選擇其他後端時，新工作階段將使用此後端啟動。',
+            noneTitle: '無預設值',
+            noneSubtitle: 'Happier 會如常選擇後端。',
+            selectedSubtitle: '使用此設定檔啟動工作階段時套用。',
         },
         aiBackend: {
             copilotSubtitleExperimental: 'GitHub Copilot CLI（實驗）',

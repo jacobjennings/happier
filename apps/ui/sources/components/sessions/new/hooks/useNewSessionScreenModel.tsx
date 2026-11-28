@@ -13,9 +13,9 @@ import { getTempData, type NewSessionData } from '@/utils/sessions/tempDataStore
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { tryShowDaemonUnavailableAlertForRpcError } from '@/utils/errors/daemonUnavailableAlert';
 import { type PermissionMode, type ModelMode } from '@/sync/domains/permissions/permissionTypes';
-import { normalizePermissionModeForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
 import {
     getProfileEnvironmentVariables,
+    getProfileDefaultBackendTarget,
     isProfileCompatibleWithBackendTarget,
     type AIBackendProfile,
 } from '@/sync/domains/profiles/profileCompatibility';
@@ -55,6 +55,7 @@ import { resolveNewSessionCapabilityServerId } from '@/components/sessions/new/m
 import { resolveNewSessionCapabilityProbeContext } from '@/components/sessions/new/modules/newSessionCapabilityProbeContext';
 import type { NewSessionTranscriptStorage } from '@/components/sessions/new/modules/newSessionTranscriptStorage';
 import {
+    isBackendEntrySelectableForNewSession,
     resolveNextSelectableBackendEntryForNewSession,
 } from '@/components/sessions/new/modules/newSessionAgentSelection';
 import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
@@ -133,8 +134,10 @@ import { resolveNewSessionDraftAttachmentFlowId } from '@/components/sessions/ne
 
 
 import { useStableValueBySignature } from '@/hooks/ui/useStableValueBySignature';
+import { isActionOperationInFlight } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { useActionOperation, useAllActionOperations } from '@/sync/domains/actionOperations/useActionOperations';
 import { resolvePersistedNewSessionOperationIdentity } from '@/sync/domains/actionOperations/actionOperationReentry';
+import { buildNewSessionTargetFolder, readNewSessionTargetFolder } from '@/sync/domains/session/folders/newSessionTargetFolder';
 import {
     flushSessionDraft,
     writeNewSessionDraft,
@@ -188,7 +191,7 @@ function setNavigationParams(navigation: unknown, params: Record<string, unknown
     return true;
 }
 
-export function useNewSessionScreenModel(params?: Readonly<{ draftId?: string }>): NewSessionScreenModel {
+export function useNewSessionScreenModel(params?: Readonly<{ draftId?: string; onDraftRemoved?: () => void; onStartAnother?: () => void }>): NewSessionScreenModel {
     const { theme, rt } = useUnistyles();
     const router = useRouter();
     const navigation = useNavigation();
@@ -235,6 +238,10 @@ export function useNewSessionScreenModel(params?: Readonly<{ draftId?: string }>
         backendTarget: backendTargetParam,
         backendTargetKey: backendTargetKeyParam,
         actionOperationId: actionOperationIdParam,
+        targetFolderId: targetFolderIdParam,
+        targetFolderMachineId: targetFolderMachineIdParam,
+        targetFolderRootPath: targetFolderRootPathParam,
+        targetFolderServerId: targetFolderServerIdParam,
     } = useLocalSearchParams<{
         prompt?: string;
         draftId?: string | string[];
@@ -262,6 +269,10 @@ export function useNewSessionScreenModel(params?: Readonly<{ draftId?: string }>
         backendTarget?: string;
         backendTargetKey?: string;
         actionOperationId?: string | string[];
+        targetFolderId?: string;
+        targetFolderMachineId?: string;
+        targetFolderRootPath?: string;
+        targetFolderServerId?: string;
     }>();
     const generatedDraftIdRef = React.useRef<string | null>(null);
     const draftId = React.useMemo(() => {
@@ -315,6 +326,19 @@ export function useNewSessionScreenModel(params?: Readonly<{ draftId?: string }>
         [scopedDraftSnapshot],
     );
     const persistedDraft = shouldReplacePersistedDraftSelections ? null : scopedPersistedDraft;
+    const routeTargetFolder = React.useMemo(() => buildNewSessionTargetFolder({
+        folderId: typeof targetFolderIdParam === 'string' ? targetFolderIdParam : null,
+        serverId: typeof targetFolderServerIdParam === 'string' ? targetFolderServerIdParam : null,
+        machineId: typeof targetFolderMachineIdParam === 'string' ? targetFolderMachineIdParam : null,
+        rootPath: typeof targetFolderRootPathParam === 'string' ? targetFolderRootPathParam : null,
+    }), [targetFolderIdParam, targetFolderMachineIdParam, targetFolderRootPathParam, targetFolderServerIdParam]);
+    // Continuing a draft from the sidebar opens `/new` with only the draft id; the folder staged
+    // with the draft is what keeps that continuation folder-scoped.
+    const persistedTargetFolder = React.useMemo(
+        () => readNewSessionTargetFolder(scopedDraftSnapshot?.localSupplement.newSessionLocalState?.targetFolder),
+        [scopedDraftSnapshot],
+    );
+    const targetFolder = routeTargetFolder ?? persistedTargetFolder;
     const [launchUserAttemptId, setLaunchUserAttemptId] = React.useState<string | null>(() => (
         typeof persistedDraft?.launchUserAttemptId === 'string'
             ? persistedDraft.launchUserAttemptId
@@ -573,7 +597,20 @@ export function useNewSessionScreenModel(params?: Readonly<{ draftId?: string }>
         return raw || null;
     }, [worktreeParam]);
 
-    const { backendTarget, setBackendTarget, builtInAgentId: agentType } = useNewSessionBackendTargetState({
+    // The currently selected profile constrains the new-session backend target: its default
+    // backend target seeds the initial agent, and its allowed backends bound later selections.
+    const selectedProfileForBackendTarget = React.useMemo(() => {
+        if (!useProfiles || !selectedProfileId) return null;
+        return profileMap.get(selectedProfileId) ?? getBuiltInProfile(selectedProfileId) ?? null;
+    }, [profileMap, selectedProfileId, useProfiles]);
+
+    const {
+        backendTarget,
+        setBackendTarget,
+        setBackendTargetAutomatically,
+        hasExplicitBackendTarget,
+        builtInAgentId: agentType,
+    } = useNewSessionBackendTargetState({
         entries: resolvedBackendEntries,
         lastUsedAgent,
         lastUsedBackendTarget,
@@ -918,13 +955,6 @@ export function useNewSessionScreenModel(params?: Readonly<{ draftId?: string }>
         hydratedTempAuthoringDraft,
         hydratedPersistedAuthoringDraft: hydratedPersistedContentAuthoringDraft,
     });
-    useNewSessionDraftPromptProjection({
-        scope: draftScope,
-        draftId,
-        promptStore,
-        hasLocalEdit: hasUserEditedSessionPrompt,
-        preferInitialPrompt: hydratedTempAuthoringDraft?.displayText !== undefined || typeof prompt === 'string',
-    });
     const [isCreatingLocally, setIsCreating] = React.useState(false);
     const accountActionOperations = useAllActionOperations(draftScope?.accountId ?? '');
     const persistedOperationReentry = React.useMemo(() => resolvePersistedNewSessionOperationIdentity({
@@ -940,7 +970,7 @@ export function useNewSessionScreenModel(params?: Readonly<{ draftId?: string }>
     const reentryOperation = explicitReentryOperation ?? persistedOperationReentry?.operation ?? null;
     const isCreating = isCreatingLocally || (
         reentryOperation?.actionId === 'session.spawn_new'
-        && (reentryOperation.state === 'accepted' || reentryOperation.state === 'running')
+        && isActionOperationInFlight(reentryOperation)
     );
     const [isResumeSupportChecking, setIsResumeSupportChecking] = React.useState(false);
 
@@ -1133,14 +1163,16 @@ export function useNewSessionScreenModel(params?: Readonly<{ draftId?: string }>
     // Users may resolve secrets for multiple profiles and then switch between them before creating a session.
 
     // On iOS, keep tap handlers extremely light so selection state can commit instantly.
-    // We defer any follow-up adjustments (agent/session-type/permission defaults) until after interactions.
-    const pendingProfileSelectionRef = React.useRef<{ profileId: string; prevProfileId: string | null } | null>(null);
+    // Permission follow-up stays deferred; the effect below owns backend selection.
+    const pendingProfileSelectionRef = React.useRef<{ profileId: string; applyBackendDefault: boolean } | null>(null);
+    const initialProfileIdParamRef = React.useRef(normalizeOptionalParam(profileIdParam));
 
-    const selectProfile = React.useCallback((profileId: string) => {
+    const selectProfile = React.useCallback((profileId: string, applyBackendDefault = true) => {
         prepareSecretPromptForProfileSelection(selectedProfileId);
-        const prevSelectedProfileId = selectedProfileId;
         hasUserTouchedProfileSelectionRef.current = true;
-        pendingProfileSelectionRef.current = { profileId, prevProfileId: prevSelectedProfileId };
+        pendingProfileSelectionRef.current = profileId === selectedProfileId
+            ? null
+            : { profileId, applyBackendDefault };
         setSelectedProfileId(profileId);
     }, [prepareSecretPromptForProfileSelection, selectedProfileId]);
 
@@ -1169,11 +1201,7 @@ export function useNewSessionScreenModel(params?: Readonly<{ draftId?: string }>
     });
     const {
         permissionMode,
-        hasUserSelectedPermissionModeRef,
-        permissionModeRef,
-        applyPermissionMode,
         handlePermissionModeChange,
-        resolveDefaultPermissionMode,
     } = useNewSessionPermissionModeState({
         agentType,
         backendTarget,
@@ -1184,10 +1212,6 @@ export function useNewSessionScreenModel(params?: Readonly<{ draftId?: string }>
         enabledAgentIds,
         sessionDefaultPermissionModeByTargetKey,
     });
-
-    // NOTE: Permission mode reset on agentType change is handled by the validation useEffect below (lines ~670-681)
-    // which intelligently resets only when the current mode is invalid for the new agent type.
-    // A duplicate unconditional reset here was removed to prevent race conditions.
 
     const handleDeleteProfile = React.useCallback((profile: AIBackendProfile) => {
         Modal.alert(
@@ -1368,22 +1392,32 @@ export function useNewSessionScreenModel(params?: Readonly<{ draftId?: string }>
         setSelectedPath,
     ]);
 
-    const resolvePreferredCompatibleProfileBackendEntry = React.useCallback((profile: AIBackendProfile) => {
+    const resolvePreferredCompatibleProfileBackendEntry = React.useCallback((profile: AIBackendProfile, applyDefault: boolean) => {
         const compatibleBackendEntries = getCompatibleProfileBackendEntries(profile);
-        const currentCompatible = compatibleBackendEntries.some((entry) => entry.targetKey === selectedBackendTargetKey);
-
-        if (compatibleBackendEntries.length === 0 || currentCompatible) {
-            return null;
-        }
-
-        return resolveNextSelectableBackendEntryForNewSession({
-            candidateBackendEntries: compatibleBackendEntries,
-            currentTargetKey: selectedBackendTargetKey,
+        if (compatibleBackendEntries.length === 0) return null;
+        const availability = {
             detectionTimestamp: cliAvailability.timestamp,
             availabilityById: cliAvailability.available,
             authStatusById: cliAvailability.authStatus,
             installableDepKeyCountByAgentId,
             selectableWithoutCliByAgentId,
+        };
+        if (applyDefault) {
+            const defaultTarget = getProfileDefaultBackendTarget(profile);
+            const defaultTargetKey = defaultTarget ? buildBackendTargetKey(defaultTarget) : null;
+            const defaultEntry = compatibleBackendEntries.find((entry) => entry.targetKey === defaultTargetKey);
+            if (defaultEntry && isBackendEntrySelectableForNewSession({ ...availability, entry: defaultEntry })) {
+                return defaultEntry.targetKey === selectedBackendTargetKey ? null : defaultEntry;
+            }
+        }
+        const currentEntry = compatibleBackendEntries.find((entry) => entry.targetKey === selectedBackendTargetKey);
+        if (currentEntry && isBackendEntrySelectableForNewSession({ ...availability, entry: currentEntry })) {
+            return null;
+        }
+        return resolveNextSelectableBackendEntryForNewSession({
+            ...availability,
+            candidateBackendEntries: compatibleBackendEntries,
+            currentTargetKey: selectedBackendTargetKey,
         });
     }, [
         cliAvailability.authStatus,
@@ -1395,40 +1429,34 @@ export function useNewSessionScreenModel(params?: Readonly<{ draftId?: string }>
         selectedBackendTargetKey,
     ]);
 
+    const previousBackendProfileIdRef = React.useRef<string | null>(null);
     React.useEffect(() => {
-        if (!selectedProfileId) return;
+        const profile = selectedProfileForBackendTarget;
+        const profileChanged = previousBackendProfileIdRef.current !== (profile?.id ?? null);
+        previousBackendProfileIdRef.current = profile?.id ?? null;
+        if (!profile) return;
         const pending = pendingProfileSelectionRef.current;
-        if (!pending || pending.profileId !== selectedProfileId) return;
-        pendingProfileSelectionRef.current = null;
+        const pendingSelection = pending?.profileId === profile.id ? pending : null;
+        if (pendingSelection) pendingProfileSelectionRef.current = null;
 
-        InteractionManager.runAfterInteractions(() => {
-            // Ensure nothing changed while we waited.
-            if (selectedProfileId !== pending.profileId) return;
-
-            const profile = profileMap.get(pending.profileId) || getBuiltInProfile(pending.profileId);
-            if (!profile) return;
-
-            const nextEntry = resolvePreferredCompatibleProfileBackendEntry(profile);
-            if (nextEntry) {
-                setBackendTarget(nextEntry.target);
-            }
-
-            if (!hasUserSelectedPermissionModeRef.current) {
-                applyPermissionMode(resolveDefaultPermissionMode(profile), 'auto');
-            }
-        });
+        // One decision owns both profile defaults and compatibility corrections. Hydration
+        // preserves authored backend choices; a fresh profile selection applies its default.
+        const preserveAuthoredTarget = hasExplicitBackendTarget && pendingSelection?.applyBackendDefault !== true;
+        const nextEntry = preserveAuthoredTarget ? null : resolvePreferredCompatibleProfileBackendEntry(
+            profile,
+            pendingSelection?.applyBackendDefault === true || profileChanged,
+        );
+        if (nextEntry) setBackendTargetAutomatically(nextEntry.target);
     }, [
         agentType,
-        applyPermissionMode,
-        resolveDefaultPermissionMode,
         cliAvailability.available,
         cliAvailability.timestamp,
         installableDepKeyCountByAgentId,
         selectableWithoutCliByAgentId,
-        profileMap,
+        hasExplicitBackendTarget,
         resolvePreferredCompatibleProfileBackendEntry,
-        selectedProfileId,
-        setBackendTarget,
+        selectedProfileForBackendTarget,
+        setBackendTargetAutomatically,
     ]);
 
     // Keep ProfilesList props stable to avoid rerendering the whole list on
@@ -1497,10 +1525,12 @@ export function useNewSessionScreenModel(params?: Readonly<{ draftId?: string }>
                 setSelectedProfileId(null);
             }
         } else if (typeof nextSelectedProfileId === 'string' && !rejectedProfileIdParam) {
-            selectProfile(nextSelectedProfileId);
+            const isInitialRouteSelection = initialProfileIdParamRef.current === nextSelectedProfileId;
+            selectProfile(nextSelectedProfileId, !isInitialRouteSelection || !hasExplicitBackendTarget);
         }
 
         if (shouldClearParam || rejectedProfileIdParam) {
+            initialProfileIdParamRef.current = undefined;
             if (setNavigationParams(navigation, { profileId: undefined })) {
                 return;
             }
@@ -1509,53 +1539,7 @@ export function useNewSessionScreenModel(params?: Readonly<{ draftId?: string }>
                 payload: { params: { profileId: undefined } },
             } as never);
         }
-    }, [canSelectProfile, navigation, profileIdParam, selectedProfileId, selectProfile, setSelectedProfileId, useProfiles]);
-
-    // Keep agentType compatible with the currently selected profile.
-    React.useEffect(() => {
-        if (!useProfiles || selectedProfileId === null) {
-            return;
-        }
-
-        const profile = profileMap.get(selectedProfileId) || getBuiltInProfile(selectedProfileId);
-        if (!profile) {
-            return;
-        }
-
-        const nextEntry = resolvePreferredCompatibleProfileBackendEntry(profile);
-        if (nextEntry) {
-            setBackendTarget(nextEntry.target);
-        }
-    }, [profileMap, resolvePreferredCompatibleProfileBackendEntry, selectedProfileId, setBackendTarget, useProfiles]);
-
-    const prevAgentTypeRef = React.useRef(agentType);
-
-    // When agent type changes, keep the "permission level" consistent by mapping modes across backends.
-    React.useEffect(() => {
-        const prev = prevAgentTypeRef.current;
-        if (prev === agentType) {
-            return;
-        }
-        prevAgentTypeRef.current = agentType;
-
-        // Defaults should only apply in the new-session flow (not in existing sessions),
-        // and only if the user hasn't explicitly chosen a mode on this screen.
-        if (!hasUserSelectedPermissionModeRef.current) {
-            const profile = selectedProfileId ? (profileMap.get(selectedProfileId) || getBuiltInProfile(selectedProfileId)) : null;
-            applyPermissionMode(resolveDefaultPermissionMode(profile), 'auto');
-            return;
-        }
-
-        const current = permissionModeRef.current;
-        const mapped = normalizePermissionModeForAgentType(current, agentType);
-        applyPermissionMode(mapped, 'auto');
-    }, [
-        agentType,
-        applyPermissionMode,
-        profileMap,
-        resolveDefaultPermissionMode,
-        selectedProfileId,
-    ]);
+    }, [canSelectProfile, hasExplicitBackendTarget, navigation, profileIdParam, selectedProfileId, selectProfile, setSelectedProfileId, useProfiles]);
 
     // Reset model mode when agent type changes to appropriate default
     React.useEffect(() => {
@@ -1734,6 +1718,7 @@ export function useNewSessionScreenModel(params?: Readonly<{ draftId?: string }>
         checkoutCreationDraft,
         checkoutSelectionExplicit,
         promptStore,
+        targetFolder,
         agentType,
         backendTarget,
         transcriptStorage,
@@ -1761,6 +1746,21 @@ export function useNewSessionScreenModel(params?: Readonly<{ draftId?: string }>
         draftScope,
         draftId,
         launchUserAttemptId,
+    });
+
+    const onDraftRemoved = params?.onDraftRemoved;
+    const retireRemovedDraft = React.useCallback(() => {
+        // Launch completion already disables persistence before clearing its draft.
+        // Only an editor that was still active needs a fresh draft route.
+        if (disableDraftPersistence()) onDraftRemoved?.();
+    }, [disableDraftPersistence, onDraftRemoved]);
+    useNewSessionDraftPromptProjection({
+        scope: draftScope,
+        draftId,
+        promptStore,
+        hasLocalEdit: hasUserEditedSessionPrompt,
+        preferInitialPrompt: hydratedTempAuthoringDraft?.displayText !== undefined || typeof prompt === 'string',
+        onDraftRemoved: retireRemovedDraft,
     });
 
     // V1 requires the source Session and the target to share a server. Block
@@ -1844,6 +1844,8 @@ export function useNewSessionScreenModel(params?: Readonly<{ draftId?: string }>
 
     const { handleCreateSession, resumePersistedLaunchKey } = useCreateNewSession({
         router,
+        onStartAnother: params?.onStartAnother,
+        targetFolder,
         selectedMachineId,
         selectedPath,
         getRequestedPath,
@@ -2165,7 +2167,7 @@ export function useNewSessionScreenModel(params?: Readonly<{ draftId?: string }>
         resumePersistedLaunchKey,
     });
 
-    return buildNewSessionScreenVariantModel({
+    const variantModel = buildNewSessionScreenVariantModel({
         useEnhancedSessionWizard,
         popoverBoundaryRef,
         simplePanelProps,
@@ -2174,4 +2176,9 @@ export function useNewSessionScreenModel(params?: Readonly<{ draftId?: string }>
         wizardProfilesProps,
         wizardSections,
     });
+    return {
+        ...variantModel,
+        // An automation draft creates an automation, not a Session that could keep starting behind a new draft.
+        newSessionAfterSendMode: currentAuthoringDraft?.automation?.enabled === true ? undefined : settings.newSessionAfterSendV1,
+    };
 }

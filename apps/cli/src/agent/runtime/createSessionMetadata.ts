@@ -84,6 +84,8 @@ export interface CreateSessionMetadataOptions {
     modelUpdatedAt?: number;
     /** Generic ACP transport marker for sessions that run through an ACP backend. */
     acpProviderId?: string;
+    /** Storage selected for a fresh session whose provider link is still pending. */
+    transcriptStorage?: 'direct' | 'persisted';
 }
 
 function consumeSessionEnv(
@@ -205,6 +207,7 @@ export function createSessionMetadata(opts: CreateSessionMetadataOptions): Sessi
     const projectGroupV1 = parseProjectGroupFromEnvironment();
     const metadataBase: Metadata = {
         ...(projectGroupV1 ? { projectGroupV1 } : {}),
+        ...(opts.transcriptStorage === 'direct' ? { directTranscriptPendingV1: true } : {}),
         ...(nativeAgentEnvironmentV1 ? { nativeAgentEnvironmentV1 } : {}),
         path: sessionPath,
         host: os.hostname(),

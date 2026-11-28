@@ -14,7 +14,7 @@ It is written for developers working on **tool reliability and UX** (not for his
 ## Goals
 
 - Provide stable, renderer-friendly tool shapes across providers and protocols.
-- Preserve raw provider payloads for debugging without leaking provider-specific shapes into the UI.
+- Preserve unique provider details for debugging without leaking provider-specific shapes into the UI.
 - Make provider drift visible and easy to update via trace + fixture-driven regression tests.
 - Keep tool rendering configurable (title/summary/full + optional debug/raw view) without branching per provider.
 
@@ -25,7 +25,7 @@ It is written for developers working on **tool reliability and UX** (not for his
 - **Tool call**: a request from the model to run a tool (e.g. `Read`, `Bash`, `Patch`).
 - **Tool result**: the output from running that tool.
 - **Canonical tool name**: the UI renderer key (e.g. `Read`, `Bash`, `Patch`, `TodoWrite`).
-- **V2 tool payload**: a normalized tool input/result that includes stable tool metadata under `_happier` (and `_raw`).
+- **V2 tool payload**: a normalized tool input/result with stable metadata under `_happier` and optional `_raw` details.
 - **Legacy session**: sessions created before V2 tool normalization was emitted by the CLI.
 - **Claude local-control**: sessions where the app mirrors a local terminal transcript and reconstructs tool events client-side.
 - **Codex local-control**: sessions where the CLI mirrors Codex rollout JSONL (`~/.codex/sessions`) into the session as V2-normalized tool calls/results.
@@ -61,7 +61,7 @@ At the **CLI boundary** (before events become “session messages”), tool call
 
 - tool name is canonicalized (`canonicalToolName`)
 - tool input/result is normalized into a stable shape suitable for rendering
-- `_raw` is preserved for debugging
+- `_raw` retains only provider details absent from the canonical fields, within its existing bounds
 
 This is the **preferred** normalization path.
 
@@ -95,6 +95,33 @@ Diffs and edits:
 - Incremental edits are shown as Patch tool cards (`apply_patch` → `Patch`).
 - Codex per-turn diffs (`turn_diff.unified_diff`) are emitted as a single `CodexDiff` per turn and normalized to canonical `Diff`.
   Multi-file unified diffs are rendered per-file in the app.
+
+### Claude tool-result images (development source)
+
+All Claude transcript write modes, including exact live writes and historical replay,
+pass through `ApiSessionClient.prepareClaudeSessionMessage`. Its Claude-owned media
+adapter reuses the existing content-block extractor and `createAgentSessionMediaPersister`
+before serialization. Image bytes become workspace media files; the tool result keeps
+its identity, text, permissions and sidechain, with the existing `session_media.v1`
+metadata. Recognized inline image payloads, including rejected encodings and duplicate
+native Read bytes, are redacted from the transcript copy only.
+Persistence failures use the shared unavailable-media result. The protocol envelope
+owns the per-row entry budget; overflow is reported in the normal file log.
+
+The default destination is `.happier/uploads/artifacts/...` under the session working
+directory on the Agent machine. The server retains transcript references, not an
+uploaded image blob. Previews read the file through the existing daemon transfer
+path, which can traverse the relay; they require the Agent machine to be reachable.
+
+The reducer splits media metadata when one transcript row contains several tool
+results, using the actual tool origins (and hashed failure origins) before updating
+each tool or buffering an orphan result. Single-result metadata stays on its owning
+row, including ACP sidechains with namespaced display ids. The shared tool row
+passes the selected metadata into the existing tool disclosure. Image previews and
+unavailable items mount only while that tool is expanded, inside the same body as
+its other details; collapsed summary text does not activate media loading. User
+message attachments retain their inline presentation. This requires both
+the corrected CLI writer and UI renderer; it introduces no new server wire format.
 
 ### 3) App rendering normalization (fallback)
 
@@ -145,7 +172,22 @@ Important design choices:
 Normalized tool input/results are wrapped with:
 
 - `_happier`: stable metadata used for routing/rendering and debugging
-- `_raw`: original provider payload (truncated for safety)
+- `_raw`: optional bounded provider details that are not already represented in the canonical input/result
+
+In current development source, normalization omits redundant `_raw` copies.
+Renderers consume canonical fields; the historical `_raw.output` fallback remains
+readable for retained Edit results. This changes new writes only and does not
+rewrite existing transcripts.
+
+Claude stores an exact repeated command/report body once when plain tool text
+matches native `stdout`, `stderr` or `content`: the full native result becomes
+the canonical tool content, including task/status/diff facts. Distinct text,
+annotations and ambiguous associations remain intact. Historical wrappers remain
+readable.
+
+Inline and native image bytes are removed only after the Session media owner
+persists that image. Unsupported images and failed members of a partially
+successful publication keep their inline bytes.
 
 The on-the-wire field name is `_happier`. Older *development* sessions may contain `_happy`; the app treats `_happy` as a legacy alias
 for routing and detail-level decisions.

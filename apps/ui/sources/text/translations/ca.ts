@@ -617,7 +617,9 @@ export const ca: TranslationStructure = {
         commands: {
             composerAbortConfirm: 'Confirma la interrupció',
             composerFocus: 'Enfoca el compositor',
-            composerSendImmediate: 'Envia immediatament',
+            composerSendImmediate: 'Enviament alternatiu (cua / orientar)',
+            composerSendInterrupt: 'Interromp i envia',
+            composerSendAlternateAfterSend: "Envia i comença una altra / obre",
             composerSendPending: 'Envia a la cua pendent',
             commandPaletteOpen: 'Obre la paleta d’ordres',
             modeCycle: 'Canvia de mode',
@@ -653,6 +655,10 @@ export const ca: TranslationStructure = {
     },
 
     transcript: {
+        quote: {
+            action: 'Cita',
+            actionA11y: 'Cita el text seleccionat al teu missatge',
+        },
         selection: {
             enterA11y: 'Entra al mode de selecció',
             exitA11y: 'Surt del mode de selecció',
@@ -725,6 +731,7 @@ export const ca: TranslationStructure = {
         details: 'Detalls',
         fieldStatus: 'Estat',
         fieldAction: 'Acció',
+        fieldFailureReason: 'Per què ha fallat',
         approve: 'Aprova',
         reject: 'Rebutja',
         loadError: 'No s\'ha pogut carregar l\'aprovació.',
@@ -1106,6 +1113,15 @@ export const ca: TranslationStructure = {
     },
 
     appCrash: {
+        saveDiagnostics: "Desa els diagnòstics",
+        diagnosticsSaveFailed: "No s’han pogut desar els diagnòstics. Els detalls de l’error continuen disponibles. Torna-ho a provar o copia’ls.",
+        copyFailed: "No s’han pogut copiar els detalls de l’error. Torna-ho a provar.",
+        discardFailed: "No s’ha pogut descartar l’error desat. Torna-ho a provar.",
+        restartWithoutReport: "Reinicia sense desar",
+        reportSaveFailed: "No s’han pogut desar els detalls de l’error. Copia’ls abans de reiniciar o torna a provar l’informe.",
+        savedReportNotice: "L’error desat es mostra a continuació. Revisa’l i edita’l abans d’enviar-lo. Es conserva en aquest dispositiu fins que l’enviïs o el descartis.",
+        discardSavedReport: "Descarta l’error desat",
+        stackTruncated: "La pila s’ha escurçat per a aquest camp. L’error complet continua desat en aquest dispositiu.",
         title: 'Alguna cosa ha fallat',
         subtitle:
             'Happier ha patit un error inesperat. Pots reiniciar la interfície de l\'app o copiar els detalls per al suport.',
@@ -1200,6 +1216,7 @@ export const ca: TranslationStructure = {
         send: 'Envia',
         attach: 'Adjunta',
         addImage: 'Afegeix imatge',
+        takePhoto: 'Fes una foto',
         addFile: 'Afegeix fitxer',
         linkFile: 'Enllaça fitxer',
         files: 'Fitxers',
@@ -1376,7 +1393,39 @@ export const ca: TranslationStructure = {
     },
 
     bugReports: {
+        reportSession: "Informa d’un problema amb aquesta sessió",
+        sessionPickerTitle: "Sessió relacionada",
+        sessionPickerSubtitle: "Tria la sessió a què fa referència aquest informe.",
+        sessionPickerSearchPlaceholder: "Cerca sessions",
+        sessionPickerNoResults: "No hi ha sessions coincidents",
+        noRelatedSession: "Cap sessió relacionada",
         composer: {
+            scopeChanged: "El compte seleccionat ha canviat. Torna a triar la sessió abans d’adjuntar els diagnòstics.",
+            addMoreDetails: "Afegeix més detalls (opcional)",
+            technicalInformation: "Informació tècnica",
+            relatedSession: "Sessió relacionada (opcional)",
+            chooseSession: "Tria una sessió",
+            changeSession: "Canvia la sessió",
+            removeSession: "Treu la sessió",
+            selectedSession: "Sessió seleccionada",
+            logOptions: {
+                daemonTitle: "Registres de l’app i del daemon",
+                daemonDetail: "Activitat de l’app i registres de connexió de l’ordinador i el servidor seleccionats.",
+                sessionTitle: "Registres de la sessió de Happier",
+                sessionDetail: "Activitat de la sessió que ens ajuda a investigar aquest problema.",
+                providerTitle: "Transcripció del proveïdor",
+                providerDetail: "Transcripció de la sessió del proveïdor, quan calgui.",
+                technicalOnly: "Només informació tècnica",
+                technicalOnlyDetail: "Exclou tots els registres en brut d’aquest informe.",
+            },
+            collection: {
+                collected: "Adjunts",
+                unavailable: "No disponibles",
+                disabled: "No inclosos",
+                unsupported: "Actualitza la CLI per adjuntar aquests registres",
+                skipped: "Omesos",
+                error: "No s’han pogut recollir",
+            },
             alerts: {
                 previewUnavailableTitle: 'Previsualització no disponible',
                 previewUnavailableBody: 'No s\'ha pogut construir la previsualització de diagnòstics.',
@@ -1432,13 +1481,13 @@ export const ca: TranslationStructure = {
             },
             issueDetails: {
                 title: 'Descriu el problema',
-                subtitle: 'Proporciona prou detall perquè el puguem reproduir i diagnosticar ràpidament.',
+                subtitle: "Per començar n’hi ha prou amb un títol i una descripció breu.",
                 titleLabel: 'Títol (obligatori)',
                 titlePlaceholder: 'Títol curt',
                 githubUsernameLabel: 'Usuari de GitHub (opcional)',
                 githubUsernamePlaceholder: 'S’usa com a contacte al cos de l’issue',
-                summaryLabel: 'Resum concís (obligatori)',
-                summaryPlaceholder: 'Resum d’un paràgraf',
+                summaryLabel: "Què ha passat? (obligatori)",
+                summaryPlaceholder: "Explica’ns què ha fallat.",
                 currentBehaviorLabel: 'Comportament actual (opcional)',
                 currentBehaviorPlaceholder: 'Què passa realment?',
                 expectedBehaviorLabel: 'Comportament esperat (opcional)',
@@ -1493,9 +1542,9 @@ export const ca: TranslationStructure = {
                 },
             },
             consent: {
-                title: 'Consentiment',
-                understandTitle: 'Entenc que els diagnòstics poden incloure metadades tècniques',
-                understandSubtitle: 'No incloguis contrasenyes, tokens d’accés o claus privades.',
+                title: "Abans d’enviar",
+                understandTitle: "Comparteix aquest informe i els diagnòstics seleccionats",
+                understandSubtitle: "El text de l’informe és públic. Els adjunts de diagnòstic s’envien de manera privada als mantenidors de Happier. Els registres de sessió poden incloure fragments de converses.",
             },
             submit: {
                 requiredFieldsHint: 'Completa els camps obligatoris per habilitar l’enviament.',
@@ -2385,7 +2434,7 @@ export const ca: TranslationStructure = {
             renewal: "Renovació",
             renewalOn: "Activada",
             renewalOff: "Desactivada",
-            renewalUnknown: "Desconeguda",
+            active: "Activa",
             renews: ({ date }: { date: string }) => `Es renova el ${date}`,
             ends: ({ date }: { date: string }) => `Finalitza el ${date}`,
             renewsInDays: ({ days }: { days: number }) => `Es renova en ${days} ${days === 1 ? 'dia' : 'dies'}`,
@@ -2621,6 +2670,7 @@ export const ca: TranslationStructure = {
             remainingWithReset: ({ percent, reset }: { percent: string; reset: string }) => `${percent} restant · es reinicia d'aquí a ${reset}`,
             usageCount: ({ used, limit }: { used: number; limit: number }) => `${used}/${limit} utilitzat`,
             duration: {
+                seconds: ({ seconds }: { seconds: number }) => `${seconds} s`,
                 now: 'ara',
                 outdated: 'obsolet',
                 daysHours: ({ days, hours }: { days: number; hours: number }) => `${days}d ${hours}h`,
@@ -2633,6 +2683,12 @@ export const ca: TranslationStructure = {
             refreshA11y: 'Actualitza l’ús i els límits',
             usageCaption: 'Ús',
             resetsCaption: 'Restabliments de quota',
+            credits: {
+                title: 'Crèdits',
+                balance: ({ balance }: { balance: string }) => `${balance} crèdits`,
+                spent: 'No en queden',
+                includedUsed: 'Límits inclosos esgotats · crèdits disponibles',
+            },
             usedDetail: ({ used, limit }: { used: string; limit: string }) => `${used}/${limit} usat`,
             capacity: ({ percent }: { percent: number }) => `${percent}% de capacitat`,
             memberEnabledLabel: 'Activat al Pool',
@@ -2667,6 +2723,11 @@ export const ca: TranslationStructure = {
                 confirmMessage: 'Això aplica un restabliment d’ús per recuperar quota ara. No es pot desfer.',
                 confirmCta: 'Usa el restabliment',
             },
+        },
+        requestErrors: {
+            unreachable: 'No es pot connectar amb el servidor de Happier. Comprova la xarxa o la connexió VPN i torna-ho a provar.',
+            timeout: 'El servidor de Happier no ha respost a temps.',
+            serverHttp: ({ status }: { status: string }) => `El servidor de Happier ha retornat un error (${status}). Torna-ho a provar d'aquí a un moment.`,
         },
         oauthPaste: {
             invalidConfig: 'Configuració del servei connectat no vàlida.',
@@ -2710,7 +2771,11 @@ export const ca: TranslationStructure = {
             },
             errors: {
                 missingState: 'Falta l\'estat OAuth a l\'URL de redirecció.',
-                stateMismatch: 'L\'estat OAuth no coincideix.',
+                stateMismatch: 'Aquesta resposta d\'autorització no coincideix amb l\'intent actual. Inicia una autorització nova.',
+                rejected: ({ reason }: { reason: string }) => `El proveïdor ha rebutjat l'autorització: ${reason}`,
+                rejectedGeneric: 'El proveïdor ha rebutjat l\'autorització.',
+                exchangeOutcomeUnknown: "No hem pogut confirmar si s’ha completat l’inici de sessió. Comprova els comptes connectats i, si cal, torna a iniciar sessió amb un codi nou.",
+                responseKept: "La sol·licitud no s’ha enviat. Comprova la connexió i prem Continua per utilitzar la resposta que ja has enganxat.",
             },
         },
         oauthEmbedded: {
@@ -2930,6 +2995,8 @@ export const ca: TranslationStructure = {
                 membersSubtitle: ({ enabled, total }: { enabled: number; total: number }) => `${enabled}/${total} activats`,
                 optionsTitle: 'Opcions',
                 autoSwitchTitle: 'Fallback automàtic',
+                claudeCodeAutoContinueAtUsageLimitTitle: "Permet que Claude esperi als límits d’ús",
+                claudeCodeAutoContinueAtUsageLimitSubtitle: "A les sessions noves, Claude espera i continua automàticament quan es restableix el límit. Desactiva-ho perquè Happier gestioni la recuperació.",
                 autoQuotaResetTitle: "Utilitza els restabliments de quota automàticament",
                 autoQuotaResetSubtitle: "Gasta un restabliment disponible només quan cap compte del grup està preparat i es pot restablir la quota esgotada. Desactivat per defecte.",
                 autoDisablePlanInvalidTitle: "Desactiva els comptes que no poden utilitzar el model seleccionat",
@@ -3100,6 +3167,8 @@ export const ca: TranslationStructure = {
                 `S\'han omès ${count} ${plural({ count, singular: 'fitxer', plural: 'fitxers' })} que superen la mida màxima d\'adjunt.`,
             noClipboardImageTitle: 'No hi ha cap imatge al porta-retalls',
             noClipboardImageBody: 'Copia una imatge i enganxa-la com a adjunt.',
+            cameraPermissionDeniedTitle: 'Cal accés a la càmera',
+            cameraPermissionDeniedBody: 'Permet l\'accés a la càmera a la configuració del dispositiu per fer una foto.',
         },
     },
 
@@ -3341,6 +3410,10 @@ export const ca: TranslationStructure = {
     },
 
     settingsDesktop: {
+        nativeTitleBarTitle: 'Utilitza la barra de títol del Windows',
+        nativeTitleBarSubtitle: 'Mostra el marc i els controls de finestra estàndard del Windows.',
+        nativeTitleBarChangeFailed: 'No s’ha pogut canviar la barra de títol. Torna-ho a provar.',
+        nativeTitleBarPersistenceFailed: 'No s’ha pogut carregar o desar la preferència de la barra de títol. Torna-la a canviar per reintentar-ho.',
         title: 'Escriptori',
         footer: 'Controla com es comporta el Happier en aquest ordinador.',
         backgroundServiceTitle: 'Segueix disponible en segon pla',
@@ -3355,7 +3428,7 @@ export const ca: TranslationStructure = {
         trayOpenInHappier: 'Obre a Happier',
         traySettings: 'Configuració…',
         trayStartAtLogin: 'Inicia en entrar',
-        trayStopAndQuit: 'Atura els serveis en segon pla i surt',
+        trayStopAndQuit: 'Surt de Happier (atura els serveis en segon pla)',
         trayStart: 'Inicia',
         trayRestart: 'Reinicia',
         trayStop: 'Atura',
@@ -3371,6 +3444,7 @@ export const ca: TranslationStructure = {
         trayStopAllConfirmBody: 'Les sessions d’agents que s’executen en aquest ordinador s’acabaran, i el telèfon i el navegador no hi podran arribar fins que tornis a obrir Happier.',
         trayStopConfirmAction: 'Atura',
         trayActionFailedTitle: 'No s’ha pogut fer',
+        trayQuitWaitForSystemTasks: "Happier encara està configurant o eliminant components. Espera que acabi i torna a provar de sortir.",
         trayLoginItemFailed: 'No s’ha pogut actualitzar l’element d’inici de Happier',
         traySessions: ({ count }: { count: string }) => `Sessions: ${count}`,
         closeStopTitle: 'Encara hi ha sessions d’agent en marxa',
@@ -3543,6 +3617,17 @@ export const ca: TranslationStructure = {
             openSettingsFailed: 'No s\'ha pogut obrir la configuració del sistema.',
         },
         pushTroubleshooting: {
+            remoteTest: {
+                title: "Envia una prova remota",
+                subtitle: "Envia una notificació push real a aquest telèfon mitjançant una màquina connectada a aquest Home.",
+                notRegistered: "Registra el token d’aquest telèfon i torna-ho a provar.",
+                noMachine: "Connecta una màquina a aquest Home per enviar una prova remota.",
+                accepted: "El servei push ha acceptat la prova. Això no confirma que el telèfon l’hagi rebut o mostrat. Revisa les notificacions.",
+                rejected: "El servei push no ha confirmat l’acceptació. Revisa les notificacions i el registre abans de tornar-ho a provar.",
+                invalidCredentials: "El proveïdor push ha rebutjat les credencials d’aquesta app. Revisa la configuració d’APNs o FCM.",
+                unsupported: "Actualitza la CLI de Happier de la màquina connectada per enviar proves remotes.",
+                unconfirmed: "No s’ha pogut confirmar el resultat. La sol·licitud encara es pot completar; revisa les notificacions abans de tornar-ho a provar.",
+            },
             status: {
                 title: 'Estat',
                 footer: 'Comprova l’ajust del compte, el permís del sistema i el registre al servidor.',
@@ -3679,7 +3764,12 @@ export const ca: TranslationStructure = {
     },
 
     notifications: {
+        permissionActionNeedsReview: "No s’ha pogut confirmar la resposta enviada des de la notificació. Revisa les sol·licituds pendents abans de tornar a respondre.",
+        permissionActionReviewUnavailable: "No s’han pogut obrir el Home i el compte d’aquesta resposta. Comprova la connexió i l’inici de sessió a Configuració i, després, les sol·licituds pendents.",
         actions: {
+            reviewPendingRequests: "Revisa les sol·licituds pendents",
+            questionReply: "Respon",
+            questionPlaceholder: "La teva resposta",
             allow: 'Permetre',
             deny: 'Denegar',
             answer: 'Respondre',
@@ -3707,6 +3797,39 @@ export const ca: TranslationStructure = {
     },
 
     settingsProviders: {
+        sessionRetention: {
+            invalidSettings: "Repara el JSON dels ajustos de Claude i torna a connectar aquest equip per reintentar-ho.",
+            permissionDenied: "Permet l’accés al fitxer d’ajustos de Claude i torna a connectar aquest equip.",
+            writeFailed: "No s’han pogut desar els ajustos de Claude. Comprova l’accés al fitxer i torna a connectar l’equip.",
+            managedUnreadable: "No s’han pogut llegir els ajustos de l’organització. Comprova els permisos a Claude abans de canviar la conservació.",
+            group: "Grup",
+            title: "Conservació de sessions",
+            footer: "Configura la retenció de Claude a nivell d’usuari a les teves màquines. Els ajustos del projecte, de l’organització o d’inici explícit poden substituir-la.",
+            policy: "Conserva l’historial local",
+            unmanaged: "Mantén els ajustos existents",
+            unmanagedHint: "Deixa de gestionar la conservació; es mantenen els canvis anteriors.",
+            providerDefault: "Predeterminat de Claude",
+            providerDefaultHint: "Elimina el termini de l’usuari i usa el predeterminat de Claude.",
+            year: "1 any (365 dies)",
+            century: "100 anys (36.500 dies)",
+            custom: "Dies personalitzats",
+            customDays: "Nombre de dies",
+            invalidDays: "Introdueix un nombre enter positiu de dies.",
+            machines: "Estat dels equips",
+            noMachines: "Els equips vinculats apareixeran aquí.",
+            native: "Claude natiu",
+            profile: "Perfil",
+            applied: "Configurat",
+            unmanagedStatus: "Sense gestionar",
+            pending: "Esperant l’equip",
+            unknown: "Actualitza el daemon per veure l’estat",
+            error: "No s’ha pogut aplicar la conservació",
+            managed: "La política de l’organització pot substituir la conservació",
+            offline: "Sense connexió · últim estat confirmat",
+            confirmTitle: "Vols reduir la conservació de Claude?",
+            confirmBody: "Un termini més curt pot permetre a Claude eliminar l’historial local antic. L’historial eliminat no es pot recuperar. Els ajustos del projecte o l’organització poden substituir aquest ajust.",
+            confirmAction: "Aplica la conservació",
+        },
         title: 'Configuració del proveïdor d’IA',
         entrySubtitle: 'Configura opcions específiques del proveïdor',
         footer: 'Configura opcions específiques del proveïdor. Aquests ajustos poden afectar el comportament de la sessió.',
@@ -3891,6 +4014,10 @@ export const ca: TranslationStructure = {
                         title: "Experiments de Claude Code",
                         footer: "Aquests paràmetres s’apliquen tant a les sessions locals de Claude (terminal) com a les remotes de Claude (Agent SDK) iniciades per Happier."
                     },
+                    claudeIdleReclaim: {
+                        title: "Sessions inactives",
+                        footer: "El pròxim prompt reprèn la mateixa sessió de Claude i pot trigar una mica més. S’allibera l’estat en memòria. Les tasques en segon pla, la feina programada i els punts de control de fitxers la mantenen activa. Les sessions de terminal unificat continuen actives."
+                    },
                     claudeRemoteSdk: {
                         title: "Entorn clàssic (alternativa Agent SDK)",
                         footer: "Fes servir la ruta Agent SDK quan l'entorn de terminal unificat està desactivat o no disponible."
@@ -3974,6 +4101,14 @@ export const ca: TranslationStructure = {
                     claudeCodeExperimentalAgentTeamsEnabled: {
                         title: "Força l’activació d’Agent Teams",
                         subtitle: "Activa Agent Teams experimental de Claude Code (eixam d’agents) a totes les sessions de Claude iniciades per Happier."
+                    },
+                    claudeRemoteIdleReclaimEnabled: {
+                        title: "Allibera els processos inactius de Claude",
+                        subtitle: "Allibera memòria després d’un període sense activitat. Desactivat per defecte."
+                    },
+                    claudeRemoteIdleReclaimTimeoutMinutes: {
+                        title: "Temps d’inactivitat (minuts)",
+                        subtitle: "Tria quant de temps es manté preparada una sessió remota de Claude amb aquesta opció activada."
                     },
                     claudeRemoteAgentSdkEnabled: {
                         title: "Usa l'alternativa Agent SDK",
@@ -4182,6 +4317,16 @@ export const ca: TranslationStructure = {
 	                    },
 	                },
 	                fields: {
+	                    codexReasoningSummaries: {
+	                        title: "Resums del raonament",
+	                        footer: "Controla si Codex genera resums, independentment de la visualització a la conversa. S’aplica en iniciar o reprendre una sessió. La disponibilitat depèn del model.",
+	                        generation: "Generació",
+	                        options: {
+	                            default: "Fes servir la configuració de Codex o el valor per defecte del model.",
+	                            enabled: "Demana resums si el model els admet.",
+	                            disabled: "No generis resums del raonament.",
+	                        },
+	                    },
 	                    codexBackendMode: {
 	                        title: 'Mode d\'encaminament de Codex',
 	                        subtitle: 'Selecciona el servidor d’aplicacions, ACP o MCP.',
@@ -4217,6 +4362,8 @@ export const ca: TranslationStructure = {
 
     settingsAppearance: {
       tabBarAppearance: {
+        sideRailTitle: "Pestanyes a la barra lateral",
+        sideRailSubtitle: "Desactiva aquesta opció per utilitzar la barra de pestanyes de Happier i els seus gestos de lliscament.",
         title: 'Barra de pestanyes',
         footer: 'Personalitza la barra de pestanyes inferior.',
         showLabels: 'Mostra les etiquetes de les pestanyes',
@@ -4516,6 +4663,8 @@ export const ca: TranslationStructure = {
           hiddenInactiveSessionsEmptyStateSubtitle: 'Les sessions inactives estan ocultes en aquesta llista',
           hiddenInactiveSessionsSectionTitle: 'Sessions inactives',
           hiddenInactiveSessionsSectionSubtitle: 'Ocultes a la llista principal perquè allà només es mostren els xats actius',
+        sessionListGroupGitWorktrees: "Agrupa els worktrees de Git per repositori",
+        sessionListGroupGitWorktreesSubtitle: "Mantén juntes les sessions del mateix repositori. Desactiva-ho per agrupar per directori.",
         sessionListActiveGrouping: 'Agrupació de sessions actives',
         sessionListActiveGroupingSubtitle: 'Tria com s\'agrupen les sessions actives a la barra lateral',
         sessionListInactiveGrouping: 'Agrupació de sessions inactives',
@@ -4545,6 +4694,8 @@ export const ca: TranslationStructure = {
     },
 
     errors: {
+        quotaRefreshFailed: "No s’ha pogut actualitzar l’ús. Torna-ho a provar.",
+        quotaRefreshRetryAt: ({ time }: { time: string }) => `No s’ha pogut actualitzar l’ús. Torna-ho a provar després de ${time}.`,
         machineRpcDecryptionFailed: "No es poden desxifrar les dades d’aquesta màquina. Inicia la sessió amb la clau de compte corresponent i torna-ho a provar.",
         machineRpcContextUnavailable: "La connexió amb aquesta màquina no està disponible. Actualitza les màquines i torna-ho a provar.",
         networkError: 'Error de connexió',
@@ -5009,8 +5160,9 @@ deps: {
             overloadAttempt: ({ attempt }: { attempt: number }) => `Intent ${attempt}`,
             title: 'S’ha assolit el límit d’ús',
             readyTitle: 'El límit d’ús s’ha restablert',
-            resetBody: ({ time }: { time: string }) => `Aquest proveïdor demana esperar fins a ${time} abans de continuar.`,
+            resetBody: ({ time, duration }: { time: string; duration?: string }) => `Aquest proveïdor demana esperar fins a ${time}${duration ? ` (${duration})` : ''} abans de continuar.`,
             genericBody: 'Aquest proveïdor demana esperar abans de continuar.',
+            stoppedBody: 'La recuperació automàtica s’ha aturat i no es tornarà a intentar sola. Torna-ho a provar a sota.',
             resetCreditBody: ({ count }: { count: number }) => `${count} ${count === 1 ? 'restabliment d’ús disponible' : 'restabliments d’ús disponibles'}.`,
             resetCreditExpiresBody: ({ count, time }: { count: number; time: string }) => `${count} ${count === 1 ? 'restabliment d’ús disponible' : 'restabliments d’ús disponibles'}; el següent caduca ${time}.`,
             readyBody: 'Ara pots reprendre aquesta sessió.',
@@ -5589,6 +5741,7 @@ deps: {
 	                waitingForRuntimeActivityNotice: 'Esperant que acabi l’activitat del runtime',
 	                runtimeActivityUnknownNotice: 'Esperant l’estat d’activitat del runtime',
 	                waitingForRuntimeNotice: 'Esperant que el runtime es torni a connectar',
+	                steerUnavailableWaitingForTurnNotice: 'Ara no es pot inserir en aquest torn · s’enviarà quan acabi',
 	                nonSteerableNotice: 'El torn actual no pot acceptar direcció després d’aquest canvi de mode. S’executarà després, o fes servir Envia ara per interrompre.',
 	                steerBlockedTerminalDraftNotice: 'En espera: un esborrany al compositor del terminal bloqueja l\'entrega. Esborra\'l al terminal o interromp el torn.',
 	                clearTerminalComposer: {
@@ -6074,8 +6227,9 @@ deps: {
     },
 
     sessionDrafts: {
-        sectionTitle: 'Esborranys', badge: 'Esborrany', untitled: 'Esborrany sense títol', continueEditing: 'Continua editant', startAnother: 'Comença’n un altre',
-        status: { offline: 'Sense connexió', syncing: 'Sincronitzant', conflict: 'Conflicte', machineUnavailable: 'Màquina no disponible', attachmentNeedsAttention: 'Cal revisar l’adjunt', startInterrupted: 'Inici interromput' },
+        sectionTitle: 'Esborranys', badge: 'Esborrany', untitled: 'Esborrany sense títol', continueEditing: 'Continua editant', startAnother: 'Comença’n un altre', startedOpen: "Sessió iniciada · Obre",
+        status: { offline: 'Sense connexió', syncing: 'Sincronitzant', conflict: 'Conflicte', machineUnavailable: 'Màquina no disponible', attachmentNeedsAttention: 'Cal revisar l’adjunt', starting: 'S’està iniciant', startFailed: 'No s’ha pogut iniciar' },
+        error: { title: 'Error de l\'esborrany', storageDescription: 'Aquest esborrany no s\'ha pogut desar en aquest dispositiu. Copia el text en un lloc segur abans de sortir; es tornarà a intentar desar en la propera edició.', encryptionDescription: "Aquest dispositiu no ha pogut sincronitzar l’esborrany.", showDetailsHint: 'Mostra per què aquest esborrany té un error' },
         new: { action: 'Esborrany nou' }, delete: { action: 'Suprimeix l’esborrany', confirmTitle: 'Vols suprimir l’esborrany?', confirmDescription: 'Aquest esborrany se suprimirà dels teus dispositius.' },
         conflict: { title: 'Conflicte d’esborrany', description: 'Aquest camp ha canviat en un altre dispositiu.', mine: 'En aquest dispositiu', synced: 'Sincronitzat', useSynced: 'Utilitza el sincronitzat', keepDevice: 'Conserva el del dispositiu', copyMine: 'Copia el meu', copied: 'Copiat', copyFailed: 'No s’ha pogut copiar', field: { text: 'Contingut de text', mentions: 'Mencions', attachments: 'Adjunts', recipient: 'Destinatari', agentContinuation: 'Continuació de l’agent', executionRunDelivery: 'Lliurament de l’execució' } },
     },
@@ -6191,6 +6345,17 @@ deps: {
             managePresets: 'Gestiona els predefinits', managePresetsMessage: 'Canvia el nom, l’ordre o elimina les opcions desades.',
             presetName: 'Nom del predefinit', movePresetUp: 'Mou amunt', movePresetDown: 'Mou avall',
             noPresets: 'Cap predefinit desat', noPresetsMessage: 'Desa’n un quan triïs un recordatori personalitzat.',
+        },
+        appearance: {
+            setColor: 'Defineix el color',
+            customColor: 'Color personalitzat…',
+            customColorTitle: 'Color personalitzat',
+            customColorMessage: 'Tria un to o introdueix un valor hexadecimal.',
+            invalidColor: 'Fes servir un valor hexadecimal com #3A7BD5.',
+            removeColor: 'Treu el color',
+            inheritedFromProject: 'Del projecte',
+            customColorLabel: ({ hex }: { hex: string }) => `Color personalitzat ${hex}`,
+            colors: { blue: 'Blau', green: 'Verd', orange: 'Taronja', yellow: 'Groc', red: 'Vermell', indigo: 'Indi', purple: 'Porpra' },
         },
         workingSectionTitle: 'Treballant',
         hideInactiveSessions: 'Amaga sessions inactives',
@@ -6360,6 +6525,9 @@ deps: {
         tmuxFallback: 'Fallback de tmux',
         copyMetadata: 'Copia les metadades',
         copyDebugInformation: 'Copia la informació',
+        sessionInformation: "Informació de la sessió",
+        happierSessionId: "ID de sessió de Happier",
+        providerSessionId: ({ provider }: { provider: string }) => `ID de sessió de ${provider}`,
         debugInformationCopyLabel: 'Informació',
         providerSessionLogs: ({ provider }: { provider: string }) => `Registres de sessió de ${provider}`,
         agentState: 'Estat de l\'agent',
@@ -6372,6 +6540,9 @@ deps: {
         thinking: 'Pensant',
         thinkingSince: 'Pensant des de',
         thinkingLevel: 'Nivell de pensament',
+        peerReportFrom: ({ name }: { name: string }) => `Informe de ${name}`,
+        peerMessageFrom: ({ name }: { name: string }) => `Missatge de ${name}`,
+        peerUnnamedSender: 'un altre agent',
         cliVersion: 'Versió del CLI',
         cliVersionOutdated: 'Actualització del CLI requerida',
         cliVersionOutdatedMessage: ({ currentVersion, requiredVersion }: { currentVersion: string; requiredVersion: string }) =>
@@ -6381,6 +6552,8 @@ deps: {
         deleteSessionSubtitle: 'Elimina permanentment aquesta sessió',
         deleteSessionConfirm: 'Eliminar la sessió permanentment?',
         deleteSessionWarning: 'Aquesta acció no es pot desfer. Tots els missatges i dades associats amb aquesta sessió s\'eliminaran permanentment.',
+        stopAndDeleteSession: "Atura i elimina",
+        stopAndDeleteSessionWarning: "Això aturarà la sessió i eliminarà permanentment tots els seus missatges i dades. Aquesta acció no es pot desfer.",
         failedToDeleteSession: 'Error en eliminar la sessió',
         sessionDeleted: 'Sessió eliminada amb èxit',
         manageSharing: 'Gestiona l\'accés',
@@ -6439,6 +6612,15 @@ deps: {
     },
 
     agentInput: {
+        keepKeyboard: { label: "Mantén el teclat obert després d’enviar" },
+        historyPosition: ({ index, total }: { index: number; total: number }) => `${index} de ${total}`,
+        sendOptions: {
+            title: "Opcions d’enviament",
+            sendAndStartAnother: "Envia i comença una altra",
+            sendAndOpen: "Envia i obre la sessió",
+            queue: "Posa a la cua",
+            hint: "Mantén premut per triar com enviar",
+        },
         chipPicker: {
             selectedOptionAccessibilityLabel: ({ option }: { option: string }) => `${option}. Seleccionat.`,
         },
@@ -6859,7 +7041,10 @@ deps: {
         },
         askUserQuestion: {
             submit: 'Envia resposta',
+            dismiss: 'Descarta la pregunta',
+            dismissed: 'Pregunta descartada',
             submissionFailures: {
+                unconfirmed: "Happier no ha pogut confirmar la teva resposta. Torna-ho a provar o obre el terminal de Claude per revisar-la.",
                 update: 'Actualitza el CLI de Happier i torna-ho a provar.',
                 reconnect: 'Torna a connectar aquesta sessió i torna-ho a provar.',
                 retry: 'No s’ha pogut acceptar la resposta. Revisa-la i torna-ho a provar.',
@@ -7742,6 +7927,7 @@ deps: {
 settingsSession: {
     terminalHostTitle: 'Amfitrió de terminal per a sessions noves',
     terminalHostNone: 'Sense amfitrió de terminal',
+    newSessionAfterSend: { title: "Després d’enviar", footer: "Tria què passa quan envies des del redactor de sessió nova. Mantén premut Envia per triar l’altra opció per a un sol missatge.", openTitle: "Obre la sessió", openSubtitle: "Ves a la sessió tan bon punt comenci.", startAnotherTitle: "Queda’t i comença una altra", startAnotherSubtitle: "Continua iniciant-la en segon pla i obre un esborrany nou." },
     newSessionDraftEntry: {
         title: 'Esborranys de sessió nova',
         footer: 'Tria si Sessió nova continua l’esborrany d’aquest dispositiu o n’obre un de nou.',
@@ -7933,6 +8119,10 @@ settingsSession: {
                 resetHiddenSubtitle: 'Esborra els bàners amagats en aquest dispositiu.',
             },
             inputBehavior: {
+                keepFocusTitle: "Mantén el redactor enfocat després d’enviar",
+                keepFocusSubtitle: "Queda’t al camp del missatge per escriure el següent de seguida.",
+                typeToFocusTitle: "Escriu des de qualsevol lloc",
+                typeToFocusSubtitle: "Comença a escriure fora d’un camp de text per anar al camp del missatge.",
                 title: 'Comportament de l’entrada',
                 footer: 'Configura Enviar amb Retorn i el comportament de l’historial de missatges.',
                 enterToSendEnabledNativeSubtitle: 'Prem Retorn per enviar',
@@ -7959,13 +8149,17 @@ settingsSession: {
                     manualSubtitle: 'Mantén sempre els missatges en cua fins que reprenguis la sessió.',
                 },
                 title: 'Enviament de missatges',
-                footer: 'Controla què passa quan envies un missatge mentre l’agent s’està executant.',
-              queueInAgentTitle: 'Posa a la cua de l’agent (actual)',
-              queueInAgentSubtitle: 'Escriu a la transcripció immediatament; l’agent ho processa quan estigui a punt.',
-              interruptTitle: 'Interromp i envia',
-              interruptSubtitle: 'Avorta el torn actual i envia de seguida.',
-              pendingTitle: 'En espera fins que estigui a punt',
-              pendingSubtitle: 'Mantén els missatges en una cua d’espera; l’agent els agafa quan estigui a punt.',
+                footer: 'Tria què passa quan envies un missatge mentre l’agent treballa.',
+                busySend: {
+                  addToTurnTitle: 'Insereix al torn actual',
+                  addToTurnSubtitle: 'L’agent el llegeix de seguida i continua treballant, com si escrivissis al seu terminal. Si no pot acceptar-lo a mig torn, el missatge espera a Pendents fins que acabi el torn.',
+                  waitForTurnTitle: 'Posa a la cua fins que acabi el torn',
+                  waitForTurnSubtitle: 'Deixa el missatge a Pendents, on el pots editar o reordenar, i envia’l quan acabi el torn.',
+                  interruptTitle: 'Interromp i envia',
+                  interruptSubtitle: 'Atura el que fa l’agent i envia el missatge de seguida.',
+                },
+                inactiveSessionsTitle: 'Sessions inactives',
+                inactiveSessionsFooter: 'S’aplica quan envies a una sessió amb l’agent aturat o la màquina fora de línia.',
               pendingDrainModeTitle: 'Processament de la cua d’espera',
               pendingDrainModeFooter: 'Tria si l’agent agafa un missatge per cada moment de disponibilitat o si agrupa tota la cua pendent.',
               pendingDrainMode: {
@@ -7981,14 +8175,6 @@ settingsSession: {
                   afterForegroundReadySubtitle: 'Envia els missatges pendents tan aviat com l’agent pugui acceptar el següent torn.',
                   afterRuntimeIdleTitle: 'Quan el runtime estigui inactiu',
                   afterRuntimeIdleSubtitle: 'Mantén els missatges pendents en espera mentre encara hi hagi activitat de runtime seguida.',
-              },
-              busySteerPolicyTitle: 'Quan l’agent està ocupat (amb steering)',
-              busySteerPolicyFooter: 'Si l’agent admet steering en curs, tria si els missatges fan steering immediatament o passen primer a En espera.',
-              busySteerPolicy: {
-                  steerImmediatelyTitle: 'Steering immediat',
-                  steerImmediatelySubtitle: 'Envia de seguida i fes steering del torn actual (sense interrupció).',
-                  queueForReviewTitle: 'Posa a En espera',
-                  queueForReviewSubtitle: 'Posa els missatges primer a En espera; envia’ls després amb "Guia ara".',
               },
               nonSteerablePromptTitle: 'Quan un missatge no pot dirigir el torn actiu',
               nonSteerablePromptFooter: 'Els canvis de mode de permisos i /clear o /compact no es poden aplicar a mig torn. Tria què fa Happier amb aquests missatges mentre l\'agent està ocupat.',
@@ -8025,6 +8211,8 @@ settingsSession: {
               customResumePromptPlaceholder: 'Continua des d’on ho vas deixar.',
           },
           providerUsageGauge: {
+              numberTitle: "Número al centre dels anells",
+              numberSubtitle: "Tria el límit del número dins dels anells. Si no està disponible, s’utilitza el límit més restrictiu.",
               title: 'Ús del proveïdor',
               footer: "Tria els indicadors de l’editor per a tots els comptes. Respecten els límits d’ús seleccionats a cada grup. Els preferits afegeixen indicadors per al compte actiu.",
               visibilityTitle: 'Mostra l’indicador d’ús del proveïdor',
@@ -9314,7 +9502,7 @@ settingsSession: {
             offline: 'Algunes màquines estan sense connexió',
             checkedAt: ({ time }: { time: string }) => `Última comprovació: ${time}`,
             upToDateDescription: 'Happier, la seva línia d’ordres i els teus agents estan al dia.',
-            unknownDescription: 'Tot el que s’ha pogut comprovar està al dia. La resta es tornarà a comprovar quan sigui accessible.',
+            unknownDescription: "Alguna informació d’actualització no està disponible o és en memòria cau. Consulta les files afectades.",
             offlineDescription: 'Tot el que és accessible està al dia. Les màquines sense connexió es comprovaran quan tornin.',
         },
         settingsSubtitle: {
@@ -9360,6 +9548,9 @@ settingsSession: {
             appCheckFailed: 'No s’ha pogut comprovar si hi ha una versió més nova.',
             appDownloadFailed: 'La baixada no ha acabat.',
             appInstallFailed: 'No s’ha pogut instal·lar l’actualització.',
+            cachedRelease: 'Informació de versió en memòria cau; no s’actualitza aquí',
+            cachedReleaseChannel: ({ channel }: { channel: string }) => `Informació de versió ${channel} en memòria cau; no s’actualitza aquí`,
+            manualUpdateInterruptsSessions: 'Actualitza en aquesta màquina. Els serveis es poden aturar i les sessions actives poden acabar.',
             latestUnknown: 'No s’ha pogut comprovar si hi ha una versió més nova',
             rolledBack: ({ kept, target }: { kept: string; target: string }) => `${target} no s’ha iniciat en aquesta màquina, així que continua amb la ${kept}.`,
             installedByYou: 'Instal·lat per tu',
@@ -9611,6 +9802,7 @@ settingsSession: {
         failedToConnectTerminal: 'Ha fallat connectar el terminal',
         cameraPermissionsRequiredToConnectTerminal: 'Es requereixen permisos de càmera per connectar el terminal',
         failedToLinkDevice: 'Ha fallat enllaçar el dispositiu',
+        deviceLinkRequestNotFound: "No s’ha trobat cap sol·licitud d’enllaç pendent en aquest relay. Comprova que tots dos dispositius utilitzin el mateix relay i genera un codi QR nou.",
         cameraPermissionsRequiredToScanQr: 'Es requereixen permisos de càmera per escanejar codis QR',
         qrScannerUnavailable: 'No s’ha pogut obrir l’escàner de QR. Torna-ho a provar o introdueix l’URL manualment.'
     },
@@ -9991,7 +10183,15 @@ settingsSession: {
         },
         cliPath: {
             title: 'Terminal',
-            footer: 'Happier Desktop només afegeix o elimina les entrades del PATH que ha creat; les escrites per l\'instal·lador del shell no es toquen.',
+            footer: "Happier Desktop només modifica les entrades PATH que ha creat; conserva les de l’instal·lador de l’intèrpret d’ordres.",
+            cleanupTitle: "Elimina els components de Desktop",
+            cleanupSubtitle: "Elimina la línia d’ordres i els serveis propis de Desktop i surt.",
+            cleanupConfirmTitle: "Vols eliminar els components de Desktop i sortir?",
+            cleanupConfirmBody: "Això elimina els fitxers de línia d’ordres, les entrades PATH i els serveis propis de Desktop quan cap altra aplicació Desktop els necessita. Es conserven els components compartits o instal·lats per tu, l’historial de sessions i les dades del compte. Els serveis que s’eliminen s’aturen, cosa que pot interrompre les sessions en curs i l’accés remot.\n\nDesktop es tancarà després de la neteja. Després elimina l’aplicació amb el sistema operatiu; a macOS o Linux portàtil, elimina el paquet o fitxer de l’aplicació. Si tornes a obrir Desktop, pot tornar a configurar els components.",
+            cleanupConfirmAction: "Elimina els components i surt",
+            cleanupBusy: "S’estan eliminant els components de Desktop…",
+            cleanupFailed: "La neteja no s’ha completat. Torna-ho a provar.",
+            cleanupQuitFailed: "La neteja s’ha completat, però Desktop no s’ha pogut tancar. Tanca l’aplicació abans d’eliminar-la.",
             addTitle: 'Afegeix happier al PATH',
             addSubtitle: 'Fes que l\'ordre happier estigui disponible als terminals nous.',
             removeTitle: 'Elimina happier del PATH',
@@ -10084,10 +10284,15 @@ settingsSession: {
 
     message: {
         automatedSender: 'Automatitzat',
+        provenanceFrom: ({ source }: { source: string }) => `De ${source}`,
+        provenanceSession: 'Sessió',
         sessionReferenceUnavailable: 'Sessió no disponible',
         sessionReferenceOpen: ({ name }: { name: string }) => `Obre la sessió ${name}`,
         switchedToMode: ({ mode }: { mode: string }) => `S'ha canviat al mode ${mode}`,
         discarded: 'Descartat',
+        readAloudA11y: 'Llegeix en veu alta',
+        stopReadAloudA11y: 'Atura la lectura en veu alta',
+        readAloudFailed: 'No s\'ha pogut llegir aquest missatge en veu alta. Revisa la configuració de veu.',
         recoveredHistory: 'Historial recuperat',
         unknownEvent: 'Esdeveniment desconegut',
         contextCompactionStarted: 'Compactant el context...',
@@ -10131,7 +10336,7 @@ settingsSession: {
       chatFooter: {
           permissionsTerminalOnly: 'Els permisos només es mostren al terminal. Reinicia o envia un missatge per controlar des de l\'app.',
           sessionRunningLocally: 'This session is running locally.',
-          sessionRunningLocallyAndRemotely: 'Aquesta sessió està adjunta localment a OpenCode i encara es pot controlar des de l’app.',
+          sessionRunningLocallyAndRemotely: 'Aquesta sessió està adjunta localment i encara es pot controlar des de l’app.',
           switchingToRemote: 'Canviant al mode remot…',
           switchToRemote: 'Canvia a remot',
           detachLocalTerminal: 'Desconnecta el terminal',
@@ -10207,6 +10412,13 @@ settingsSession: {
           codeCopied: 'Codi copiat',
           copyFailed: 'Error al copiar',
           mermaidRenderFailed: 'Error al renderitzar el diagrama mermaid',
+          table: {
+              open: 'Obre la taula',
+              copyCsv: 'Copia com a CSV',
+              copyMarkdown: 'Copia com a Markdown',
+              csvLabel: 'CSV',
+              viewerTitle: 'Taula',
+          },
           diffLabel: 'Diferències',
           codeLabel: 'Codi',
 
@@ -10407,6 +10619,7 @@ settingsSession: {
         tmuxUpdateEnvironment: 'Actualitza l\'entorn tmux',
         deleteConfirm: ({ name }: { name: string }) => `Segur que vols eliminar el perfil "${name}"?`,
         nameRequired: 'El nom del perfil és obligatori',
+        invalidProfile: 'Revisa el nom del perfil, les variables d’entorn i els valors predeterminats abans de desar.',
         builtIn: 'Integrat',
         custom: 'Personalitzat',
         builtInSaveAsHint: 'Desar un perfil integrat crea un nou perfil personalitzat.',
@@ -10538,6 +10751,13 @@ settingsSession: {
                 plan: 'Planifica abans d\'executar',
                 bypassPermissions: 'Salta tots els permisos',
             },
+        },
+        defaultBackend: {
+            title: 'Backend d\'IA predeterminat',
+            footer: 'Inicia sessions noves en aquest backend quan el perfil està seleccionat i no se\'n tria un altre.',
+            noneTitle: 'Sense predeterminat',
+            noneSubtitle: 'Happier tria el backend com de costum.',
+            selectedSubtitle: 'S\'utilitza en iniciar una sessió amb aquest perfil.',
         },
         defaultPermissions: {
             title: 'Permisos per defecte',

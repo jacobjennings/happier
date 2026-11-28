@@ -1,4 +1,5 @@
 import type { PickedAttachment } from '@/components/sessions/attachments/AttachmentFilePicker.types';
+import { AgentInputProviderQuotaLabel } from './components/AgentInputProviderQuotaLabel';
 import * as React from 'react';
 import { View, Platform, useWindowDimensions, ViewStyle, Pressable, ScrollView } from 'react-native';
 import { layout } from '@/components/ui/layout/layout';
@@ -44,6 +45,12 @@ import {
     useSetting,
 } from '@/sync/domains/state/storage';
 import { useUserMessageHistory } from '@/hooks/session/useUserMessageHistory';
+import { useHasHardwareKeyboard } from '@/hooks/ui/useHasHardwareKeyboard';
+import { useComposerKeepsFocusAfterSend } from './hooks/useComposerKeepsFocusAfterSend';
+import type { NewSessionAfterSendMode } from '@/sync/domains/settings/registry/account/accountSessionCreationSettingDefinitions';
+import { ComposerHistorySwipeArea, type ComposerHistoryDirection } from './ComposerHistorySwipeArea';
+import { AgentInputKeepKeyboardToggle } from './components/AgentInputKeepKeyboardToggle';
+import { buildAgentInputSendMenuItems } from './agentInputSendOptions';
 import { Theme } from '@/theme';
 import { t } from '@/text';
 
@@ -146,6 +153,7 @@ import type {
     AgentInputStatusBadge as AgentInputStatusBadgeDescriptor,
 } from './agentInputContracts';
 import type { AgentInputSendIntentOptions, AgentInputSendOptions } from './agentInputSendOptions';
+import type { MessageSendMode } from '@/sync/domains/session/control/submitMode';
 import { APPLIED_RUNTIME_MARKER_ICON, resolveAppliedRuntimeStatus } from './appliedRuntimeMarker';
 import { resolveArmedComposerContinuation } from './components/agentContinuationSubmitPresentation';
 import { AgentInputStatusBadge } from './status/AgentInputStatusBadge';
@@ -167,6 +175,8 @@ import {
     resolveComposerEnterAction,
     resolveComposerEscapeAction,
     resolveComposerSendShortcutAction,
+    buildComposerAfterSendShortcutLabel,
+    buildComposerSendShortcutLabels,
     shouldRunComposerModeCycleShortcut,
 } from '@/keyboard/composer';
 import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider';
@@ -254,6 +264,16 @@ interface AgentInputProps {
     onChangeText: (text: string) => void;
     sessionId?: string;
     onSend: (options?: AgentInputSendOptions) => void;
+    sendMenuModes?: readonly MessageSendMode[];
+    /**
+     * A new-session composer that can choose what follows Send: the configured default. Its send menu
+     * and second send key then offer the other choice. Absent where only one outcome exists.
+     */
+    newSessionAfterSendMode?: NewSessionAfterSendMode;
+    /** Puts the caret in the composer when it opens, for writing the next session right away. */
+    focusOnMount?: boolean;
+    alternateSendMode?: MessageSendMode;
+    canSendNextQueued?: boolean;
     submitAccessibilityLabel?: string;
     sendIcon?: React.ReactNode;
     onMicPress?: () => void;
@@ -579,7 +599,12 @@ function AgentInputHiddenUsageOverflow(props: AgentInputHiddenUsageOverflowProps
                                     {t('agentInput.providerUsage.title')}
                                 </Text>
                                 <Text style={styles.hiddenUsageOverflowDetail}>
-                                    {providerUsageGauge.detailRightLabel}
+                                    <AgentInputProviderQuotaLabel
+                                        resetAtMs={providerUsageGauge.effectiveMeter.resetAtMs ?? providerUsageGauge.effectiveMeter.resetsAt}
+                                        remainingPct={providerUsageGauge.remainingPct}
+                                        detailLabel={providerUsageGauge.detailRightLabel}
+                                        presented={open}
+                                    />
                                 </Text>
                                 {providerUsageGauge.usedLimitLabel ? (
                                     <Text style={styles.hiddenUsageOverflowSubdetail}>
@@ -651,9 +676,9 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         paddingBottom: AGENT_INPUT_PANEL_PADDING_BOTTOM,
         paddingHorizontal: 8,
     },
-    // Opt-in "glass" composer: the Liquid Glass tab bar's solid look — `surface.base`
-    // fill, the glass rim, and a top inset shadow. Fully redefines the border so the
-    // standard hairline + highlight don't leak through. The cast shadow lives on the
+    // Opt-in "glass" composer: the themed glass fill, rim, and a top inset shadow.
+    // Fully redefines the border so the standard hairline + highlight don't leak
+    // through. The cast shadow lives on the
     // `panelShadow` wrapper (glass mode only).
     unifiedPanelGlass: {
         backgroundColor: theme.colors.glass.composerSurface,
@@ -1117,6 +1142,9 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     },
 }));
 
+/** How long the recalled message's place in the history stays on screen after a flick. */
+const HISTORY_POSITION_HINT_MS = 1200;
+
 export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, AgentInputProps>((props, ref) => {
     const styles = stylesheet;
     const { theme } = useUnistyles();
@@ -1236,6 +1264,21 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const liveTextStatusRef = React.useRef(liveTextStatus);
     const hasText = liveTextStatus.hasText;
     const hasSendableContent = hasText || props.hasSendableAttachments === true;
+    const sendMenuShortcuts = React.useMemo(() => buildComposerSendShortcutLabels({
+        alternateMode: props.alternateSendMode ?? 'agent_queue', keyboardShortcutsV2Enabled,
+        keyboardSingleKeyShortcutsEnabled, keyboardShortcutOverridesV1, keyboardShortcutDisabledCommandIdsV1,
+        platformOS: Platform.OS,
+    }), [props.alternateSendMode, keyboardShortcutsV2Enabled, keyboardSingleKeyShortcutsEnabled, keyboardShortcutOverridesV1, keyboardShortcutDisabledCommandIdsV1]);
+    const afterSendShortcut = React.useMemo(() => buildComposerAfterSendShortcutLabel({
+        keyboardShortcutsV2Enabled, keyboardSingleKeyShortcutsEnabled, keyboardShortcutOverridesV1, keyboardShortcutDisabledCommandIdsV1,
+        platformOS: Platform.OS,
+    }), [keyboardShortcutsV2Enabled, keyboardSingleKeyShortcutsEnabled, keyboardShortcutOverridesV1, keyboardShortcutDisabledCommandIdsV1]);
+    const sendMenuItems = React.useMemo(() => buildAgentInputSendMenuItems({
+        modes: props.sendMenuModes,
+        shortcuts: sendMenuShortcuts,
+        newSessionAfterSendMode: props.newSessionAfterSendMode,
+        afterSendShortcut: props.newSessionAfterSendMode ? afterSendShortcut : undefined,
+    }), [afterSendShortcut, props.newSessionAfterSendMode, props.sendMenuModes, sendMenuShortcuts]);
     const micPressHandler = voiceEnabled ? props.onMicPress : undefined;
     const micActive = voiceEnabled && props.isMicActive === true;
     const [fileDragActive, setFileDragActive] = React.useState(false);
@@ -1356,7 +1399,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const sessionPermissionModeApplyTiming = useSetting('sessionPermissionModeApplyTiming');
     const isGlassComposer = isGlassComposerSurface({ setting: useSetting('composerSurfaceStyle') });
 
-    const historyScope = agentInputHistoryScope === 'global' ? 'global' : 'perSession';
+    // A new-session composer has no Session of its own, so its history is the person's recent prompts.
+    const historyScope = !props.sessionId || agentInputHistoryScope === 'global' ? 'global' : 'perSession';
     const messageHistory = useUserMessageHistory({
         scope: historyScope,
         sessionId: props.sessionId ?? null,
@@ -1364,6 +1408,22 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
 
     const sendActionDisabled = Boolean(props.disabled || props.isSendDisabled || props.isSending);
     const inputRef = React.useRef<MultiTextInputHandle>(null);
+    const hasHardwareKeyboard = useHasHardwareKeyboard();
+    const keepFocusAfterSend = useComposerKeepsFocusAfterSend();
+    const showKeepKeyboardToggle = Boolean(props.sessionId) && !hasHardwareKeyboard;
+    // History flicks cycle from an empty field and keep cycling while it shows a recalled message. The
+    // person reaching into that message (focus, a caret move, an edit) ends it until the field is empty again.
+    const [historyFlicksArmed, setHistoryFlicksArmed] = React.useState(false);
+    const [historyPositionHint, setHistoryPositionHint] = React.useState<string | null>(null);
+    React.useEffect(() => {
+        if (!historyPositionHint) return;
+        const timer = setTimeout(() => setHistoryPositionHint(null), HISTORY_POSITION_HINT_MS);
+        return () => clearTimeout(timer);
+    }, [historyPositionHint]);
+    const focusOnMountRef = React.useRef(props.focusOnMount === true);
+    React.useEffect(() => {
+        if (focusOnMountRef.current) inputRef.current?.focus();
+    }, []);
     const initialInputState = React.useMemo<TextInputState>(() => ({
         text: props.value,
         selection: { start: props.value.length, end: props.value.length },
@@ -1437,6 +1497,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         if (!isProgrammaticHistoryApply && hasRetainedHistorySession()) {
             historyAppliedInputStateRef.current = null;
             messageHistory.pause(newState.text);
+            setHistoryFlicksArmed(false);
         }
         // SB-7 — one reconciler for every text change, live edit or programmatic swap alike.
         // It used to be two, because maintaining a mention's `[start, end)` needed the selection
@@ -1603,9 +1664,13 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             updateInputSelectionState(nextState.selection);
         }
         if (props.sessionId) {
-            inputRef.current?.blur();
+            // Clicking Send can move focus to the button before this handler runs.
+            // Restore it during the send gesture, never from a later background update.
+            if (keepFocusAfterSend) inputRef.current?.focus();
+            else inputRef.current?.blur();
         }
         messageHistory.reset();
+        setHistoryFlicksArmed(false);
         const structuredInputMetaOverrides = buildStructuredInputMetaOverrides({
             mentions: structuredInputMentionsRef.current,
             text: liveInputText,
@@ -1613,16 +1678,18 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         const hasStructuredInputMeta = Object.keys(structuredInputMetaOverrides).length > 0;
         const shouldCarryLiveInputText = !props.sessionId || liveInputText !== props.value;
         props.onSend(
-            options?.forceImmediate === true || options?.deliveryIntent != null || hasStructuredInputMeta
+            options?.forceImmediate === true || options?.deliveryIntent != null || options?.afterSend != null || hasStructuredInputMeta
                 ? {
                     ...(options?.forceImmediate === true ? { forceImmediate: true } : {}),
                     ...(options?.deliveryIntent != null ? { deliveryIntent: options.deliveryIntent } : {}),
+                    ...(options?.afterSend != null ? { afterSend: options.afterSend } : {}),
                     ...(hasStructuredInputMeta ? { structuredInputMetaOverrides } : {}),
                     ...(shouldCarryLiveInputText ? { inputTextOverride: liveInputText } : {}),
                 }
                 : (shouldCarryLiveInputText ? { inputTextOverride: liveInputText } : undefined),
         );
     }, [
+        keepFocusAfterSend,
         messageHistory,
         props.onSend,
         props.sessionId,
@@ -1666,6 +1733,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     React.useImperativeHandle(ref, () => inputRef.current!, []);
 
     const handleComposerFocus = React.useCallback(() => {
+        setHistoryFlicksArmed(false);
         composerKeyboardLayoutForFocus?.setComposerInputFocused?.(true);
         setIsInputFocused(true);
         const focusedActiveWord = findActiveWord(
@@ -2224,21 +2292,27 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         && (props.onModelModeChange || hasSettingsAcpConfigSection),
     );
 
+    // The picker retains the running provider's row while the outbound chip follows the armed one.
+    const currentAgentMarkAgentId = props.sessionId && !sessionAgentId
+        ? null : sessionAgentId ?? props.agentType ?? null;
+    const currentAgentPickerLabel = armedComposerTarget
+        ? currentAgentMarkAgentId ? t(getAgentCore(currentAgentMarkAgentId).displayNameKey) : t('status.unknown')
+        : displayedAgentLabel ?? (props.agentType ? t(getAgentCore(props.agentType).displayNameKey) : t('status.unknown'));
     const currentAgentPickerRow = React.useMemo<AgentInputChipPickerOption | null>(() => (
         props.agentType
             ? {
                 id: `engine:${props.agentType}`,
-                label: displayedAgentLabel ?? t(getAgentCore(props.agentType).displayNameKey),
+                label: currentAgentPickerLabel,
                 icon: (
                     <AgentIcon
-                        agentId={engineChipMarkAgentId}
+                        agentId={currentAgentMarkAgentId}
                         size={12}
-                        style={{ transform: [{ scale: engineChipMarkAgentId ? getAgentPickerIconScale(engineChipMarkAgentId) : 1 }] }}
+                        style={{ transform: [{ scale: currentAgentMarkAgentId ? getAgentPickerIconScale(currentAgentMarkAgentId) : 1 }] }}
                     />
                 ),
             }
             : null
-    ), [displayedAgentLabel, engineChipMarkAgentId, props.agentType]);
+    ), [currentAgentMarkAgentId, currentAgentPickerLabel, props.agentType]);
 
     const internalAgentPickerOptions = React.useMemo<ReadonlyArray<AgentInputChipPickerOption>>(() => {
         if (!hasInternalAgentPickerOptions || !props.agentType || !currentAgentPickerRow) return [];
@@ -2533,8 +2607,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // Fade the chip rows out to the composer's own fill: the glass surface in glass
     // mode, the standard input background otherwise.
     const actionBarFadeColor = React.useMemo(() => {
-        return isGlassComposer ? theme.colors.surface.base : theme.colors.input.background;
-    }, [isGlassComposer, theme.colors.surface.base, theme.colors.input.background]);
+        return isGlassComposer ? theme.colors.glass.composerSurface : theme.colors.input.background;
+    }, [isGlassComposer, theme.colors.glass.composerSurface, theme.colors.input.background]);
 
     // Handle abort button press
     const handleAbortPress = React.useCallback(async () => {
@@ -2571,6 +2645,38 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         hapticsError();
         shakerRef.current?.shake();
     }, [handleAbortPress]);
+
+    // The one history step: the arrow keys and the composer swipe differ only in how they ask.
+    const stepMessageHistory = React.useCallback((direction: ComposerHistoryDirection, inputState: TextInputState): boolean => {
+        const historyBrowsing = isHistoryBrowsing();
+        if (direction === 'up' && (historyBrowsing || inputState.selection.start === 0)) {
+            const next = messageHistory.moveUp(inputState.text);
+            if (next !== null) {
+                applyHistoryInputText(next);
+                return true;
+            }
+        }
+        const canResumeRetainedSessionDown = hasRetainedHistorySession()
+            && inputState.selection.end === inputState.text.length;
+        if (direction === 'down' && (historyBrowsing || canResumeRetainedSessionDown)) {
+            const next = messageHistory.moveDown(inputState.text);
+            if (next !== null) {
+                applyHistoryInputText(next);
+                return true;
+            }
+        }
+        return false;
+    }, [applyHistoryInputText, hasRetainedHistorySession, isHistoryBrowsing, messageHistory]);
+    const handleHistorySwipe = React.useCallback((direction: ComposerHistoryDirection) => {
+        // A flick has no caret: up reaches back from the start, down walks forward from the end.
+        const state = inputStateRef.current;
+        const caret = direction === 'up' ? 0 : state.text.length;
+        if (!stepMessageHistory(direction, { text: state.text, selection: { start: caret, end: caret } })) return;
+        hapticsLight();
+        setHistoryFlicksArmed(messageHistory.isBrowsing());
+        const position = messageHistory.readPosition();
+        setHistoryPositionHint(position ? t('agentInput.historyPosition', position) : null);
+    }, [messageHistory, stepMessageHistory]);
 
     const handleComposerFocusShortcut = React.useCallback(() => {
         if (props.disabled) return;
@@ -2747,24 +2853,33 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // Handle keyboard navigation
     const handleKeyPress = React.useCallback((event: KeyPressEvent): boolean => {
         const eventInputText = event.inputState?.text ?? inputRef.current?.getText?.() ?? inputStateRef.current.text;
-        const hasSendableInput = resolveLiveInputTextStatus(eventInputText).hasText || props.hasSendableAttachments === true;
+        const hasSendableInput = resolveLiveInputTextStatus(eventInputText).hasText
+            || props.hasSendableAttachments === true || props.armedContinuationTarget != null;
         const sendShortcutAction = resolveComposerSendShortcutAction(event, {
+            newSessionComposer: props.newSessionAfterSendMode != null,
             keyboardShortcutsV2Enabled,
             keyboardSingleKeyShortcutsEnabled,
             keyboardShortcutOverridesV1,
             keyboardShortcutDisabledCommandIdsV1,
             hasSendableInput,
+            canSendNextQueued: props.canSendNextQueued,
             sendActionDisabled,
             platformOS: Platform.OS,
         });
-        if (sendShortcutAction === 'sendImmediate') {
-            // Explicit immediate-send bypasses autocomplete.
-            handleSend({ forceImmediate: true });
+        if (sendShortcutAction === 'sendAlternateAfterSend') {
+            handleSend({ afterSend: props.newSessionAfterSendMode === 'startAnother' ? 'open' : 'startAnother' });
             return true;
         }
-        if (sendShortcutAction === 'sendPending') {
-            // Explicit pending-send bypasses steering so the message can be reviewed/reordered.
-            handleSend({ deliveryIntent: 'server_pending' });
+        if (sendShortcutAction) {
+            const deliveryIntent = sendShortcutAction === 'sendInterrupt' ? 'interrupt'
+                : sendShortcutAction === 'sendPending' ? 'server_pending'
+                    : hasSendableInput ? (props.alternateSendMode ?? 'agent_queue') : 'agent_queue';
+            if (!hasSendableInput) {
+                if (deliveryIntent === 'server_pending') return false;
+                props.onSend({ deliveryIntent, sendNextQueued: true });
+            } else {
+                handleSend({ deliveryIntent });
+            }
             return true;
         }
 
@@ -2801,26 +2916,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             // Shell-like history: only when suggestions are not visible and cursor is at the boundary.
             const historyInputState = resolveHistoryKeyInputState(event, inputStateRef.current);
             const isCollapsedSelection = historyInputState.selection.start === historyInputState.selection.end;
-            if (isCollapsedSelection && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
-                const historyBrowsing = isHistoryBrowsing();
-                if (event.key === 'ArrowUp' && (historyBrowsing || historyInputState.selection.start === 0)) {
-                    const next = messageHistory.moveUp(historyInputState.text);
-                    if (next !== null) {
-                        applyHistoryInputText(next);
-                        return true;
-                    }
-                }
-
-                const canResumeRetainedSessionDown =
-                    hasRetainedHistorySession()
-                    && historyInputState.selection.end === historyInputState.text.length;
-                if (event.key === 'ArrowDown' && (historyBrowsing || canResumeRetainedSessionDown)) {
-                    const next = messageHistory.moveDown(historyInputState.text);
-                    if (next !== null) {
-                        applyHistoryInputText(next);
-                        return true;
-                    }
-                }
+            if (!props.disabled && isCollapsedSelection && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+                if (stepMessageHistory(event.key === 'ArrowUp' ? 'up' : 'down', historyInputState)) return true;
             }
 
             // Handle Shift+Tab for permission mode switching
@@ -2847,31 +2944,34 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             }
         }
         return false; // Key was not handled
-    }, [handleCommandMenuKey, props.hasSendableAttachments, handleSend, props.onPermissionModeChange, keyboardShortcutsV2Enabled, keyboardSingleKeyShortcutsEnabled, keyboardShortcutOverridesV1, keyboardShortcutDisabledCommandIdsV1, permissionModeOrder, effectivePermissionPolicy.effectiveMode, messageHistory, applyHistoryInputText, sendActionDisabled, isHistoryBrowsing, hasRetainedHistorySession, enterToSendEnabled, canStopFromComposer, isAborting, runAbortShortcutAction]);
+    }, [handleCommandMenuKey, props.disabled, props.hasSendableAttachments, props.armedContinuationTarget, props.canSendNextQueued, props.alternateSendMode, props.onSend, handleSend, props.onPermissionModeChange, keyboardShortcutsV2Enabled, keyboardSingleKeyShortcutsEnabled, keyboardShortcutOverridesV1, keyboardShortcutDisabledCommandIdsV1, permissionModeOrder, effectivePermissionPolicy.effectiveMode, messageHistory, stepMessageHistory, props.newSessionAfterSendMode, sendActionDisabled, enterToSendEnabled, canStopFromComposer, isAborting, runAbortShortcutAction]);
 
     const handleSubmitEditing = React.useCallback(() => {
         if (Platform.OS === 'web') return;
         if (!enterToSendEnabled) return;
         if (sendActionDisabled) return;
-        const hasSendableInput = liveTextStatus.hasText || props.hasSendableAttachments === true;
+        const hasSendableInput = liveTextStatus.hasText || props.hasSendableAttachments === true
+            || props.armedContinuationTarget != null;
         if (!hasSendableInput) return;
         handleSend();
-    }, [enterToSendEnabled, handleSend, liveTextStatus.hasText, props.hasSendableAttachments, sendActionDisabled]);
+    }, [enterToSendEnabled, handleSend, liveTextStatus.hasText, props.hasSendableAttachments, props.armedContinuationTarget, sendActionDisabled]);
 
     const submitBehavior = React.useMemo<MultiTextInputSubmitBehavior | undefined>(() => {
         if (Platform.OS === 'web') return undefined;
         return enterToSendEnabled ? 'submit' : 'newline';
     }, [enterToSendEnabled]);
 
+    // A disabled composer keeps its attachments as submitted: drop, paste and remove all stop here.
+    const onAttachmentsAdded = props.disabled ? undefined : props.onAttachmentsAdded;
     const handlePanelFilesDropped = React.useCallback((event: any) => {
         const files = extractWebAttachmentFilesFromDataTransfer(event?.dataTransfer);
         if (files.length > 0) {
-            props.onAttachmentsAdded?.(files);
+            onAttachmentsAdded?.(files);
         }
-    }, [props.onAttachmentsAdded]);
+    }, [onAttachmentsAdded]);
 
     const panelDropZoneHandlers = useWebFileDropZone({
-        enabled: Platform.OS === 'web' && typeof props.onAttachmentsAdded === 'function',
+        enabled: Platform.OS === 'web' && typeof onAttachmentsAdded === 'function',
         onFilesDropped: handlePanelFilesDropped,
         onFileDragActiveChange: setFileDragActive,
     });
@@ -2894,6 +2994,11 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         uiBackdropBlurEnabled,
     ]);
     const renderComposerInput = () => (
+        <ComposerHistorySwipeArea
+            enabled={!props.disabled && (!liveTextStatus.hasText || historyFlicksArmed)}
+            onStep={handleHistorySwipe}
+            hint={historyPositionHint}
+        >
         <View
             ref={composerAnchorRef}
             collapsable={false}
@@ -2924,7 +3029,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 onSubmitEditing={handleSubmitEditing}
                 maxHeight={resolvedInputMaxHeight}
                 editable={!props.disabled}
-                onFilesPasted={props.onAttachmentsAdded}
+                onFilesPasted={onAttachmentsAdded}
                 onNativeFilesPasted={props.onNativeAttachmentsAdded}
                 onContentHeightChange={handleInputContentHeightChange}
             />
@@ -2948,6 +3053,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 </Pressable>
             ) : null}
         </View>
+        </ComposerHistorySwipeArea>
     );
 
     const renderComposerAttentionRequests = () => (
@@ -3012,6 +3118,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             <AgentInputAttachmentsRow
                 attachments={props.attachments ?? []}
                 composerBadges={composerAttachmentBadges}
+                disabled={props.disabled === true}
             />
         );
 
@@ -3070,7 +3177,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         testID={props.sessionId ? AGENT_INPUT_TEST_IDS.sessionSend : AGENT_INPUT_TEST_IDS.newSessionSend}
                         sessionId={props.sessionId}
                         submitAccessibilityLabel={props.submitAccessibilityLabel}
-                        disabled={Boolean(props.disabled || props.isSendDisabled || props.isSending || (!hasSendableContent && !micPressHandler && !canStopFromComposer))}
+                        disabled={Boolean(props.disabled || props.isSendDisabled || props.isSending)}
                         isSending={props.isSending}
                         isStopping={isAborting}
                         hasSendableContent={hasSendableContent}
@@ -3079,6 +3186,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         micActive={micActive}
                         armedContinuationTarget={props.armedContinuationTarget ?? null}
                         onSend={handleSend}
+                        sendMenuItems={sendMenuItems}
                         onStop={handleAbortPress}
                     />
                 </View>,
@@ -3278,7 +3386,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     testID="agent-input-command-menu"
                 />
                 {/* Connection status, context usage, and permission mode */}
-                {(props.connectionStatus || contextUsageState || props.providerUsageGauge || props.statusTrailingActions || (props.statusBadges && props.statusBadges.length > 0)) && (
+                {(props.connectionStatus || contextUsageState || props.providerUsageGauge || props.statusTrailingActions || showKeepKeyboardToggle || (props.statusBadges && props.statusBadges.length > 0)) && (
                     <View style={styles.statusContainer}>
                         <View style={styles.statusRow}>
                             {props.connectionStatus && (
@@ -3300,7 +3408,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                             {props.statusBadges?.map(({ key, renderPopover, onPress, ...badge }) => (
                                 <AgentInputStatusBadge
                                     key={key}
-                                    anchorRef={renderPopover ? statusBadgeAnchorRef : undefined}
+                                    anchorRef={renderPopover && key === activeStatusBadgeKey ? statusBadgeAnchorRef : undefined}
                                     onPress={renderPopover
                                         ? () => {
                                             setActiveStatusBadgeKey(activeStatusBadgeKey === key ? null : key);
@@ -3314,6 +3422,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         </View>
                         <View testID="agent-input-status-trailing" style={styles.statusTrailing}>
                             {props.statusTrailingActions}
+                            {showKeepKeyboardToggle ? <AgentInputKeepKeyboardToggle /> : null}
                             {props.showStatusPermissionMode !== false ? (
                                 <View style={[
                                     styles.permissionModeContainer,
@@ -3398,7 +3507,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     }}
                     {...panelDropZoneHandlers}
                 >
-                    {fileDragActive && typeof props.onAttachmentsAdded === 'function' ? (
+                    {fileDragActive && typeof onAttachmentsAdded === 'function' ? (
                         <View
                             testID="agent-input-drop-overlay"
                             pointerEvents="none"

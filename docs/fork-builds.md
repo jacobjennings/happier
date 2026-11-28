@@ -7,6 +7,11 @@ also requires OpenSSL and a JDK providing `keytool` on the host. No Expo account
 is needed.
 Do not run tests here. The scheduled runner on main owns tests.
 
+Fork main last merged upstream `main` (`happier-dev/happier`) at
+`04021cc6d859` (2026-11-25, UI 0.2.23, CLI and server 0.2.22).
+`git log 04021cc6d859..main --no-merges` lists the fork's own commits.
+The root `.node-version` names the Node release for every build below.
+
 ## Shared setup
 
 The UI's existing Expo config owns identity overrides. Keep generated files,
@@ -18,7 +23,9 @@ in Settings before signing in (the built-in default remains upstream).
 ```bash
 export RELAY_URL='' # Or https://your-relay.example.com
 export SOURCE_SHA=$(jj log -r @- --no-graph -T 'commit_id')
-export FORK_VERSION="0.2.19-jake.${SOURCE_SHA:0:12}"
+export UI_VERSION=$(python3 -c "import json; print(json.load(open('apps/ui/package.json'))['version'])")
+export FORK_VERSION="${UI_VERSION}-jake.${SOURCE_SHA:0:12}"
+export NODE_IMAGE="node:$(cat .node-version)-bookworm"
 mkdir -p .project/fork-builds
 cat > .project/fork-builds/local-config.cjs <<'CONFIG'
 module.exports = {
@@ -31,7 +38,7 @@ docker run --rm --user "$(id -u):$(id -g)" \
   -e HOME=/repo/.project/home \
   -e HAPPIER_INSTALL_SCOPE=ui,protocol,agents,cli-common,release-runtime,transfers,connection-supervisor,audio-stream-native,sherpa-native \
   -e HAPPIER_UI_VENDOR_WEB_ASSETS=0 \
-  -v "$PWD:/repo" -w /repo node:22.14.0-bookworm bash -c '
+  -v "$PWD:/repo" -w /repo "$NODE_IMAGE" bash -c '
     set -e
     mkdir -p "$HOME"
     npm install --prefix .project/build-tools yarn@1.22.22
@@ -54,7 +61,7 @@ docker run --rm --user "$(id -u):$(id -g)" \
   -e EXPO_PUBLIC_HAPPY_SERVER_URL="$RELAY_URL" \
   -e EXPO_APP_LOCAL_CONFIG_PATH=/repo/.project/fork-builds/local-config.cjs \
   -e HAPPIER_UI_VENDOR_WEB_ASSETS=0 \
-  -v "$PWD:/repo" -w /repo node:22.14.0-bookworm bash -c '
+  -v "$PWD:/repo" -w /repo "$NODE_IMAGE" bash -c '
     set -e
     export PATH="/repo/.project/build-tools/node_modules/.bin:$PATH"
     node scripts/pipeline/release/build-ui-web-bundle.mjs --version "$EXPO_APP_VERSION"
@@ -72,9 +79,10 @@ The fork's Linux operator command is `python3 scripts/fork/web.py deploy`.
 Run it from a task workspace based on the current `main@origin`.
 The command fetches origin, builds that main source through `harness run`, and
 uses the existing web bundle builder. Application source must be unchanged.
-The compute guest uses the same Node 22.14.0 and Yarn 1.22.22 toolchain as the
-Docker recipe above. It downloads Node with checksum verification and runs the
-existing dependency installer with the UI postinstall scope. No tests run.
+The compute guest uses the Node release named in `.node-version` and Yarn
+1.22.22, the same toolchain as the Docker recipe above. It downloads Node with
+checksum verification and runs the existing dependency installer with the UI
+postinstall scope. No tests run.
 Only this operator tooling and its guide may differ from fetched main, including
 committed task changes. Modified application source is rejected before building.
 
@@ -102,7 +110,7 @@ already have Docker Compose, tmux and the base relay
 installation. The authenticated access.key must belong to this relay and is read
 locally for HTTP checks. It is never passed to compute, SSH command arguments or
 logs. The build uses same-origin relay discovery and embeds the full main commit
-in `EXPO_APP_VERSION`, such as `0.2.19-jake.<40-character-commit>`.
+in `EXPO_APP_VERSION`, such as `0.2.23-jake.<40-character-commit>`.
 
 The script records all active and archived session IDs before deployment. On the
 relay, a separate tmux window in session `2` backs up the Compose directory,
@@ -151,7 +159,7 @@ by deployment and its expected full commit or version. First inspect the action:
 ```bash
 python3 scripts/fork/web.py rollback \
   --backup /opt/happier/backups/fork-<commit>-<unique-suffix> \
-  --expect '0.2.19-jake.<previous-commit>' --dry-run
+  --expect '<ui-version>-jake.<previous-commit>' --dry-run
 ```
 
 The dry run checks the selected backup, compares the base configuration and
@@ -243,8 +251,17 @@ happier session create --project-path /absolute/main/checkout --project-label 'M
 grouping only. The runner still uses `--path`, and session rows retain their own
 task title and path. The optional `--project-label` names the project header,
 otherwise the header uses the project path's basename. A saved custom workspace
-label takes precedence. Sessions without the flag retain folder-based grouping.
-Session folders continue to use the resulting project workspace scope. The
+label takes precedence. Session folders continue to use the resulting project
+workspace scope.
+
+Upstream's **Group Git worktrees by repository** setting (Settings → Session,
+on by default) groups sessions whose CLI recorded `sessionRepositoryV1` under
+their main repository. An explicit project path is the stated grouping and takes
+precedence over that derived one. Sessions without the flag follow the upstream
+setting, and fall back to folder-based grouping when no repository was observed.
+A jj workspace backed by a Git worktree of the project checkout gets the same
+header either way. The explicit path remains the only grouping for workspaces
+that are not Git worktrees, and the only source of a project label. The
 development warm-cache correction preserves the grouping hint across reloads and
 refreshes older v1/v2 session-list projections once. Startup and network refresh
 share the same cached-metadata projection. Organization and saved labels are
@@ -266,18 +283,20 @@ Using its package ID requires uninstalling it first, with possible local-data
 loss. Future fork upgrades require this same key and a larger `versionCode`.
 
 Create a reusable Android build environment. This follows upstream Dagger's SDK
-image and Node version without requiring its Expo account or EAS credentials.
+image and the repository Node pin without requiring its Expo account or EAS
+credentials.
 
 ```bash
 mkdir -p .project/fork-builds/toolchain
 cat > .project/fork-builds/toolchain/Dockerfile <<'DOCKER'
-FROM node:22.14.0-bookworm AS node
+ARG NODE_IMAGE
+FROM ${NODE_IMAGE} AS node
 FROM ghcr.io/cirruslabs/android-sdk:34
 COPY --from=node /usr/local/ /usr/local/
 RUN sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.1.12297006" "cmake;3.22.1"
 RUN chmod -R a+rwX /opt/android-sdk-linux
 DOCKER
-docker build -t happier-fork-android:local .project/fork-builds/toolchain
+docker build --build-arg NODE_IMAGE="$NODE_IMAGE" -t happier-fork-android:local .project/fork-builds/toolchain
 
 # Generate once only. Reuse and privately back up both files.
 (
@@ -357,8 +376,10 @@ Built in `/home/jakej/ws/happier/hap-97q` from source commit
 `681a473a08a1c9cf9ed7a7bc3b88dcb41aaafac8`, the fetched `main@origin`
 containing Android-selection fix `ac650983` and steering work `e252b9fb`.
 Only this guide changes tracked source. The version is
-`0.2.19-jake.681a473a08a1`. Update the base version above when main's UI package
-version changes. These artifacts use empty `RELAY_URL`.
+`0.2.19-jake.681a473a08a1`. These artifacts use empty `RELAY_URL`.
+This record predates the 2026-11-28 upstream merge: it used Node 22.14.0 and
+UI 0.2.19. The Android recipe has not been rebuilt on the merged source, which
+adds upstream native modules and moves the Node pin to `.node-version`.
 
 - Web: `.project/fork-builds/681a473a08a1/web/` (89,824,762 payload bytes) and
   `.project/fork-builds/681a473a08a1/ui-web/happier-ui-web-v0.2.19-jake.681a473a08a1-web-any.tar.gz`

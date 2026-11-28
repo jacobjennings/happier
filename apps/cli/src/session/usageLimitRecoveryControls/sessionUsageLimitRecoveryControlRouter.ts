@@ -10,6 +10,7 @@ import {
   SessionUsageLimitRecoveryV1Schema,
   readSessionUsageLimitRecoveryForIssue,
   type SessionUsageLimitRecoveryV1,
+  type SessionRuntimeIssueV1,
 } from '@happier-dev/protocol';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 
@@ -42,6 +43,8 @@ import { resolveUsageLimitRecoverySelectedAuthFromIssue } from './usageLimitReco
 import { persistUsageLimitRecoveryFieldDurably } from './persistUsageLimitRecoveryFieldDurably';
 import { hasSameUsageLimitRecoveryIdentity } from './mergeUsageLimitRecoveryIntent';
 import { readLatestUsageLimitFailureIssue } from './readLatestUsageLimitFailureIssue';
+import { createBackoffSessionUsageLimitRecoveryControlAdapter, DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS } from './createBackoffSessionUsageLimitRecoveryControlAdapter';
+import type { UsageLimitContinuationResult } from '@/daemon/connectedServices/continuation/continueSessionAfterUsageLimitReset';
 
 type RouteSessionUsageLimitRecoveryControlParams = Readonly<{
   token: string;
@@ -63,7 +66,8 @@ type RouteSessionUsageLimitRecoveryControlParams = Readonly<{
     sessionId: string;
     rawSession: RawSessionRecord;
     metadata: Record<string, unknown>;
-  }>) => Promise<boolean> | boolean;
+    readiness?: 'provider_ready';
+  }>) => Promise<boolean | UsageLimitContinuationResult> | boolean | UsageLimitContinuationResult;
   resolveAdapter?: ResolveSessionUsageLimitRecoveryControlAdapter;
   readTemporaryThrottleRecovery?: (sessionId: string) => Readonly<{ issueFingerprint: string; armedAtMs: number }> | null;
   cancelTemporaryThrottleRecovery?: (input: Readonly<{ sessionId: string; issueFingerprint?: string; armedAtMs?: number }>) => Promise<unknown> | unknown;
@@ -222,6 +226,7 @@ function readMetadataResult(value: unknown): Record<string, unknown> | null {
 async function persistAdapterMetadataResult(
   params: RouteSessionUsageLimitRecoveryControlParams,
   result: unknown,
+  observedTiming: boolean,
 ): Promise<unknown> {
   const nextMetadata = readMetadataResult(result);
   if (
@@ -237,6 +242,7 @@ async function persistAdapterMetadataResult(
     rawSession: params.rawSession,
     currentMetadata: params.metadata ?? {},
     nextMetadata,
+    ...(observedTiming ? { mode: 'observed_timing' } : {}),
   });
 
   return {
@@ -259,7 +265,7 @@ function isRetryableTemporaryThrottleIssue(rawSession: RawSessionRecord): boolea
     && issueParsed.data.temporaryThrottle.recoverability === 'retry';
 }
 
-function buildRecoveryIntentFromLatestUsageLimitIssue(
+export function buildRecoveryIntentFromLatestUsageLimitIssue(
   params: Readonly<{
     rawSession: RawSessionRecord;
     issueFingerprint?: string;
@@ -269,6 +275,17 @@ function buildRecoveryIntentFromLatestUsageLimitIssue(
 ): SessionUsageLimitRecoveryV1 | null {
   const issue = readLatestUsageLimitFailureIssue(params.rawSession);
   if (!issue?.usageLimit) return null;
+  return buildRecoveryIntentFromUsageLimitIssue({ ...params, issue });
+}
+
+export function buildRecoveryIntentFromUsageLimitIssue(params: Readonly<{
+  issue: SessionRuntimeIssueV1;
+  issueFingerprint?: string;
+  resumePromptMode: 'standard' | 'off' | 'custom';
+  connectedServices?: unknown;
+}>): SessionUsageLimitRecoveryV1 | null {
+  const issue = params.issue;
+  if (issue.source !== 'usage_limit' || !issue.usageLimit) return null;
 
   const selectedAuth = resolveUsageLimitRecoverySelectedAuthFromIssue({
     issue,
@@ -279,6 +296,7 @@ function buildRecoveryIntentFromLatestUsageLimitIssue(
     occurredAtMs: issue.occurredAt,
     resetAtMs: issue.usageLimit.resetAtMs,
     retryAfterMs: issue.usageLimit.retryAfterMs,
+    windows: issue.usageLimit.allWindows,
   });
 
   return {
@@ -287,7 +305,7 @@ function buildRecoveryIntentFromLatestUsageLimitIssue(
     issueFingerprint: params.issueFingerprint ?? buildUsageLimitIssueFingerprint(issue),
     armedAtMs: issue.occurredAt,
     resetAtMs: timing.resetAtMs,
-    nextCheckAtMs: timing.nextCheckAtMs,
+    nextCheckAtMs: timing.nextCheckAtMs ?? issue.occurredAt + DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS,
     attemptCount: 0,
     maxAttempts: 3,
     lastProbeError: null,
@@ -300,9 +318,14 @@ async function buildEnabledRecoveryIntent(
   params: RouteSessionUsageLimitRecoveryWaitResumeEnableParams,
   metadata: Record<string, unknown>,
 ): Promise<SessionUsageLimitRecoveryV1 | null> {
-  const existing = parseRecoveryIntent(metadata, params.rawSession);
-  const issueFingerprint =
-    typeof params.request.issueFingerprint === 'string' && params.request.issueFingerprint.trim().length > 0
+  const associated = parseRecoveryIntent(metadata, params.rawSession);
+  // A finished daemon attempt can no longer be woken, so its retry is a new wait for the current
+  // issue and takes neither that attempt's id nor the fingerprint it was armed with.
+  const existing = associated?.runtimeAuthRecoveryAttemptId
+    && (associated.status === 'cancelled' || associated.status === 'exhausted') ? null : associated;
+  const issueFingerprint = !existing && associated
+    ? undefined
+    : typeof params.request.issueFingerprint === 'string' && params.request.issueFingerprint.trim().length > 0
       ? params.request.issueFingerprint.trim()
       : undefined;
   const rawExisting = metadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY];
@@ -541,7 +564,20 @@ export async function routeSessionUsageLimitRecoveryCheckNow(
   const resolveAdapter = params.resolveAdapter ?? getSessionUsageLimitRecoveryControlAdapter;
   const adapterAgentId = resolveAgentIdFromFlavor(params.request?.provider) ?? resolveAgentId(context.metadata);
   const adapter = await resolveAdapter(adapterAgentId);
-  const adapterOperation = operation === 'consumeResetCredit' ? adapter?.consumeResetCredit : adapter?.checkNow;
+  const recovery = parseRecoveryIntent(context.metadata, params.rawSession);
+  // A provider-reported reset can drive continuation. A fallback nextCheckAtMs
+  // only wakes recovery and must route to the provider probe when one exists.
+  const useTimedRecovery = operation === 'checkNow' && (
+    !adapter?.checkNow || (recovery?.resetAtMs != null
+      && (recovery.nextCheckAtMs ?? recovery.resetAtMs) <= Date.now())
+  );
+  const timedAdapter = useTimedRecovery ? createBackoffSessionUsageLimitRecoveryControlAdapter({
+    providerId: adapterAgentId ?? readLatestUsageLimitFailureIssue(params.rawSession)?.provider ?? 'unknown',
+  }) : null;
+  if (operation === 'checkNow' && !adapter?.checkNow && !recovery && !readLatestUsageLimitFailureIssue(params.rawSession)) {
+    return operationResult(params, stableError('session_usage_limit_recovery_control_inactive'));
+  }
+  const adapterOperation = operation === 'consumeResetCredit' ? adapter?.consumeResetCredit : timedAdapter?.checkNow ?? adapter?.checkNow;
   if (!adapterOperation) {
     return operationResult(params, stableError('session_usage_limit_recovery_control_provider_unsupported'));
   }
@@ -551,9 +587,23 @@ export async function routeSessionUsageLimitRecoveryCheckNow(
     return operationResult(params, stableRateLimitedError(rateLimit.retryAfterMs));
   }
 
+  const adapterResult = await adapterOperation(await buildAdapterParams(params, context.metadata, context.sessionMachineId));
+  const adapterMetadata = readMetadataResult(adapterResult);
+  const adapterRecovery = adapterMetadata ? parseRecoveryIntent(adapterMetadata) : null;
+  const adapterStatus = adapterResult && typeof adapterResult === 'object' ? (adapterResult as Record<string, unknown>).status : null;
+  // Readiness is evidence, not continuation. Keep custody pending until the canonical
+  // dispatcher accepts the turn; off mode deliberately retains a passive ready state.
+  const preparedResult = adapterStatus === 'ready' && adapterMetadata && adapterRecovery
+    ? { ...(adapterResult as Record<string, unknown>), metadata: { ...adapterMetadata,
+      [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: { ...adapterRecovery,
+        status: adapterRecovery.resumePromptMode === 'off' ? 'paused' : 'waiting',
+        nextCheckAtMs: adapterRecovery.resumePromptMode === 'off' ? null : Date.now(),
+      } } }
+    : adapterResult;
   const result = await persistAdapterMetadataResult(
-    params,
-    await adapterOperation(await buildAdapterParams(params, context.metadata, context.sessionMachineId)),
+    { ...params, metadata: context.metadata },
+    preparedResult,
+    adapterStatus === 'waiting' && adapterRecovery?.status === 'waiting',
   );
   const resultMetadata = readMetadataResult(result);
   const normalizedResult = operationResult(params, result);
@@ -566,8 +616,10 @@ export async function routeSessionUsageLimitRecoveryCheckNow(
       sessionId: params.sessionId,
       rawSession: params.rawSession,
       metadata: resultMetadata ?? context.metadata,
+      ...(!timedAdapter ? { readiness: 'provider_ready' as const } : {}),
     });
-    if (resumed) {
+    const continuationStatus = typeof resumed === 'boolean' ? resumed ? 'continued' : 'runtime_unavailable' : resumed.status;
+    if (continuationStatus === 'continued' || continuationStatus === 'suppressed' || continuationStatus === 'superseded') {
       const settledMetadata = await persistUsageLimitRecoveryMetadata(params, (currentMetadata) => {
         const currentRecovery = parseRecoveryIntent(currentMetadata)
           ?? (resultMetadata ? parseRecoveryIntent(resultMetadata) : null);
@@ -583,10 +635,21 @@ export async function routeSessionUsageLimitRecoveryCheckNow(
       });
       return attachCliSessionUsageLimitRecoveryOperationMetadata(operationResult(params, {
         ...normalizedResult,
-        status: 'resumed',
+        status: continuationStatus === 'continued' ? 'resumed' : 'cancelled',
       }), settledMetadata ?? resultMetadata);
     }
-    return operationResult(params, stableError('session_usage_limit_recovery_resume_failed'));
+    if (continuationStatus === 'disabled') return attachCliSessionUsageLimitRecoveryOperationMetadata(normalizedResult, resultMetadata);
+    const retryMetadata = await persistUsageLimitRecoveryMetadata(params, (metadata) => {
+      const current = parseRecoveryIntent(metadata);
+      return !current || current.status === 'cancelled' || current.status === 'exhausted' ? metadata : {
+        ...metadata, [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: { ...current, status: 'waiting',
+          nextCheckAtMs: Date.now() + DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS,
+          lastProbeError: 'session_usage_limit_recovery_resume_failed' },
+      };
+    });
+    return attachCliSessionUsageLimitRecoveryOperationMetadata(operationResult(params, {
+      ...stableError('session_usage_limit_recovery_resume_failed'), ...(retryMetadata ? { metadata: retryMetadata } : {}),
+    }), retryMetadata);
   }
   return attachCliSessionUsageLimitRecoveryOperationMetadata(normalizedResult, resultMetadata);
 }

@@ -363,6 +363,7 @@ const baseExpoConfig = {
         },
         plugins: [
             expoBuildPropertiesPlugin,
+            ["./plugins/withAndroidNetworkSecurityConfig.js", expoBuildPropertiesPlugin[1].android],
             require("./plugins/withEinkCompatibility.js"),
             require("./plugins/withAndroidReactNativeArchitectures.js"),
             require("./modules/happier-hardware-keyboard-shortcuts/app.plugin.js"),
@@ -448,7 +449,9 @@ const baseExpoConfig = {
                         }
                     }
                 }
-            ]
+            ],
+            require("./plugins/withIosPodDeploymentTargetFloor.js"),
+            require("./plugins/withIosSceneLifecycle.js"),
         ],
         updates: updatesConfig,
         ...(devClientSilentLaunch === true && !iosMemoryProfilingRuntime ? { developmentClient: { silentLaunch: true } } : {}),

@@ -1,4 +1,5 @@
 import type { Metadata, Session } from '@/sync/domains/state/storageTypes';
+import { readSessionRepositoryV1FromMetadata, type SessionRepositoryV1 } from '@happier-dev/protocol';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import { computeHasUnreadActivity } from '@/sync/domains/messages/unread';
 import type {
@@ -35,7 +36,8 @@ import {
     resolveSessionListUnreadEntryActivityAt,
 } from './placement/sessionListPlacementProjection';
 import { didSessionListWorkingRetentionInputsChange } from './placement/sessionListWorkingRetention';
-import { reconcileSessionLifecycleProjection, reconcileSessionRequestProjection } from '../sessionLifecycleProjection';
+import { reconcileSessionSnapshot } from '../sessionLifecycleProjection';
+import { getSessionStorageKind } from '../sessionStorageKind';
 import {
     deriveSessionRuntimePresentationState,
     resolveSessionRuntimePresenceFields,
@@ -51,8 +53,10 @@ export interface SessionListRenderableMetadata {
     homeDir?: string | null;
     host?: string | null;
     machineId?: string | null;
+    sessionRepositoryV1?: SessionRepositoryV1 | null;
     /** Canonical Agent identity resolved before discarding full metadata evidence. */
     flavor?: string | null;
+    directTranscriptPendingV1?: true;
     directSessionV1?: {
         v: 1;
         providerId?: string;
@@ -219,16 +223,21 @@ export function deriveSessionListRenderableHasUnreadMessagesFromPatch(params: Re
         && Number.isFinite(params.explicitReadableSeq)
         ? Math.max(0, Math.trunc(params.explicitReadableSeq))
         : null;
+    const lastViewedSessionSeq = resolveLastViewedSessionSeq({
+        metadata: nextMetadata, lastViewedSessionSeq: nextLastViewedSessionSeq,
+    });
+    // A compact row can lack the transcript activity that proved it unread. Without
+    // that evidence, keep the known unread state until the accepted read cursor advances.
+    if (explicitReadableSeq === null && renderable.hasUnreadMessages === true
+        && (lastViewedSessionSeq ?? 0) < (patch.seq ?? renderable.seq)
+        && (lastViewedSessionSeq ?? 0) <= (resolveLastViewedSessionSeq(renderable) ?? 0)) return true;
 
     return computeHasUnreadActivity({
         sessionSeq: explicitReadableSeq === null
             ? projectedReadableSeq
             : Math.max(projectedReadableSeq, explicitReadableSeq),
         pendingActivityAt: 0,
-        lastViewedSessionSeq: resolveLastViewedSessionSeq({
-            metadata: nextMetadata,
-            lastViewedSessionSeq: nextLastViewedSessionSeq,
-        }),
+        lastViewedSessionSeq,
         lastViewedPendingActivityAt: nextMetadata?.readStateV1?.pendingActivityAt,
     });
 }
@@ -277,7 +286,9 @@ export function buildSessionListRenderableMetadata(metadata: Metadata | null | u
         homeDir: typeof metadata.homeDir === 'string' ? metadata.homeDir : null,
         host: typeof metadata.host === 'string' ? metadata.host : null,
         machineId: typeof metadata.machineId === 'string' ? metadata.machineId : null,
+        sessionRepositoryV1: readSessionRepositoryV1FromMetadata(metadata),
         flavor: resolveAgentIdFromSessionMetadata(metadata),
+        ...(metadata.directTranscriptPendingV1 === true ? { directTranscriptPendingV1: true } : {}),
         directSessionV1,
         readStateV1,
         agentActivityCounts: deriveAgentActivityCounts(agentActivityEntries.map(toAgentActivityCountable)),
@@ -457,14 +468,32 @@ function preserveSessionListRenderableMissingPendingFlags(
     };
 }
 
+function reconcileSessionListRenderableSnapshot(
+    previous: SessionListRenderableSession | undefined,
+    incoming: SessionListRenderableSession,
+    options?: Readonly<{ preserveUnversionedFields?: boolean }>,
+): SessionListRenderableSession {
+    const next = reconcileSessionSnapshot(previous, incoming, options);
+    if (!previous) return next;
+    const unreadInputsChanged = (left: SessionListRenderableSession, right: SessionListRenderableSession) =>
+        left.metadata !== right.metadata || left.seq !== right.seq
+        || (left.latestReadyEventSeq ?? null) !== (right.latestReadyEventSeq ?? null)
+        || (left.latestTurnStatus ?? null) !== (right.latestTurnStatus ?? null)
+        || (left.lastViewedSessionSeq ?? null) !== (right.lastViewedSessionSeq ?? null);
+    if (!unreadInputsChanged(incoming, next)
+        && !(options?.preserveUnversionedFields && unreadInputsChanged(previous, next))) return next;
+    const reconciled = { ...next, hasUnreadMessages: deriveSessionListRenderableHasUnreadMessagesFromPatch({
+        renderable: previous, patch: next, recomputeUnread: true,
+    }) };
+    reconciled.unreadSince = resolveSessionListRenderableUnreadSince(previous, reconciled);
+    return reconciled;
+}
+
 export function preserveSessionListRenderableStaleFields(
     previous: SessionListRenderableSession | undefined,
     next: SessionListRenderableSession,
 ): SessionListRenderableSession {
-    next = preserveSessionListRenderableMissingPendingFlags(previous, reconcileSessionLifecycleProjection(
-        previous,
-        reconcileSessionRequestProjection(previous, next),
-    ));
+    next = preserveSessionListRenderableMissingPendingFlags(previous, reconcileSessionListRenderableSnapshot(previous, next));
     // A projection pass re-derives every renderable, so an unchanged session still arrives as a
     // fresh object. Handing that object on defeats identity all the way up the session list: the
     // row is rebuilt around it, then the array, then the whole list re-renders. Returning the
@@ -481,10 +510,11 @@ export function preserveSessionListRenderableStaleFields(
         && previous?.metadata == null
         && previous?.metadataUnavailable === true;
     const preserveDirectSessionClassification =
-        previous?.metadata?.directSessionV1 != null
+        previous?.metadata != null
         && next.metadata != null
-        && next.metadata.directSessionV1 == null
-        && previous.metadataVersion === next.metadataVersion;
+        && previous.metadataVersion === next.metadataVersion
+        && getSessionStorageKind(previous) === 'direct'
+        && getSessionStorageKind(next) === 'persisted';
 
     if (
         previous == null
@@ -498,6 +528,7 @@ export function preserveSessionListRenderableStaleFields(
         : preserveDirectSessionClassification
             ? {
                 ...(next.metadata as SessionListRenderableMetadata),
+                directTranscriptPendingV1: previous.metadata?.directTranscriptPendingV1,
                 directSessionV1: previous.metadata?.directSessionV1 ?? null,
             }
             : next.metadata;
@@ -512,6 +543,12 @@ export function preserveSessionListRenderableStaleFields(
                 ? true
                 : next.metadataUnavailable,
     };
+}
+
+function areSessionRepositoriesEqual(previous: SessionRepositoryV1 | null | undefined, next: SessionRepositoryV1 | null | undefined): boolean {
+    return (previous?.machineId ?? null) === (next?.machineId ?? null)
+        && (previous?.rootPath ?? null) === (next?.rootPath ?? null)
+        && (previous?.worktreePath ?? null) === (next?.worktreePath ?? null);
 }
 
 function areSessionListRenderableMetadataEqual(
@@ -529,7 +566,9 @@ function areSessionListRenderableMetadataEqual(
         && (previous.homeDir ?? null) === (next.homeDir ?? null)
         && (previous.host ?? null) === (next.host ?? null)
         && (previous.machineId ?? null) === (next.machineId ?? null)
+        && areSessionRepositoriesEqual(previous.sessionRepositoryV1, next.sessionRepositoryV1)
         && (previous.flavor ?? null) === (next.flavor ?? null)
+        && previous.directTranscriptPendingV1 === next.directTranscriptPendingV1
         && (previous.directSessionV1?.v ?? null) === (next.directSessionV1?.v ?? null)
         && (previous.directSessionV1?.providerId ?? null) === (next.directSessionV1?.providerId ?? null)
         && (previous.readStateV1?.v ?? null) === (next.readStateV1?.v ?? null)
@@ -593,6 +632,7 @@ export function areSessionListRenderablesEqual(
 export function applySessionListRenderablePatch(
     renderable: SessionListRenderableSession,
     patch: SessionListRenderablePatchFields,
+    options?: Readonly<{ preserveUnversionedFields?: boolean }>,
 ): SessionListRenderableSession {
     const patched = {
         ...renderable,
@@ -603,10 +643,7 @@ export function applySessionListRenderablePatch(
     // entry fact is re-stamped from the latest activity; keep the row's
     // existing entry time so an unread row does not move on every message.
     patched.unreadSince = resolveSessionListRenderableUnreadSince(renderable, patched);
-    return preserveSessionListRenderableMissingPendingFlags(renderable, reconcileSessionLifecycleProjection(
-        renderable,
-        reconcileSessionRequestProjection(renderable, patched),
-    ));
+    return preserveSessionListRenderableMissingPendingFlags(renderable, reconcileSessionListRenderableSnapshot(renderable, patched, options));
 }
 
 export function isSessionListRenderablePatchNoop(
@@ -742,6 +779,8 @@ export function didSessionListRenderableStructuralFieldsChange(
     if (String(prevMeta?.path ?? '') !== String(nextMeta?.path ?? '')) return true;
     if (String(prevMeta?.homeDir ?? '') !== String(nextMeta?.homeDir ?? '')) return true;
     if ((prevMeta?.hiddenSystemSession === true) !== (nextMeta?.hiddenSystemSession === true)) return true;
+    if (!areSessionRepositoriesEqual(prevMeta?.sessionRepositoryV1, nextMeta?.sessionRepositoryV1)
+        && didSessionListRenderableProjectGroupingFieldsChange(previous, next)) return true;
 
     return false;
 }
@@ -772,7 +811,9 @@ function areSessionListRenderableEmbeddedRowMetadataEqual(
         && (previous.homeDir ?? null) === (next.homeDir ?? null)
         && (previous.host ?? null) === (next.host ?? null)
         && (previous.machineId ?? null) === (next.machineId ?? null)
+        && areSessionRepositoriesEqual(previous.sessionRepositoryV1, next.sessionRepositoryV1)
         && (previous.flavor ?? null) === (next.flavor ?? null)
+        && previous.directTranscriptPendingV1 === next.directTranscriptPendingV1
         && (previous.directSessionV1?.v ?? null) === (next.directSessionV1?.v ?? null)
         && (previous.directSessionV1?.providerId ?? null) === (next.directSessionV1?.providerId ?? null)
         && (previous.readStateV1?.v ?? null) === (next.readStateV1?.v ?? null)
@@ -864,6 +905,7 @@ export function didSessionListRenderableProjectGroupingFieldsChange(
     if (prevMeta?.projectGroupV1?.label !== nextMeta?.projectGroupV1?.label) return true;
     if (Boolean(prevMeta?.projectGroupV1) !== Boolean(nextMeta?.projectGroupV1)) return true;
     if (prevParts.pathKey !== nextParts.pathKey) return true;
+    if (prevParts.repositoryPathKey !== nextParts.repositoryPathKey) return true;
     if (prevParts.machineGroupId !== nextParts.machineGroupId) return true;
 
     return false;
@@ -943,6 +985,7 @@ export function didSessionListRenderableWarmCacheFieldsChange(
     if ((prevMeta?.machineId ?? null) !== (nextMeta?.machineId ?? null)) return true;
     if ((prevMeta?.flavor ?? null) !== (nextMeta?.flavor ?? null)) return true;
     if ((prevMeta?.hiddenSystemSession === true) !== (nextMeta?.hiddenSystemSession === true)) return true;
+    if (prevMeta?.directTranscriptPendingV1 !== nextMeta?.directTranscriptPendingV1) return true;
     if ((prevMeta?.directSessionV1?.v ?? null) !== (nextMeta?.directSessionV1?.v ?? null)) return true;
     if ((prevMeta?.directSessionV1?.providerId ?? null) !== (nextMeta?.directSessionV1?.providerId ?? null)) return true;
 

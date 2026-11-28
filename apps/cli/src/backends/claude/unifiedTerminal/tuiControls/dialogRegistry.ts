@@ -31,7 +31,7 @@ export type ClaudeUnifiedDialogDetectorStateKey =
   | 'effortChangeDialogVisible'
   | 'trustFolderPromptVisible';
 
-export type ClaudeUnifiedDialogOwner = 'slash_controls' | 'resume_startup';
+export type ClaudeUnifiedDialogOwner = 'slash_controls' | 'resume_startup' | 'prompt_injection';
 
 export type ClaudeUnifiedDialogOwnerRegistration = Readonly<{
   kind: ClaudeUnifiedDialogOwner;
@@ -191,7 +191,7 @@ export const CLAUDE_UNIFIED_RECOGNIZED_DIALOG_REGISTRY: readonly ClaudeUnifiedRe
   {
     dialogId: 'usage_limit',
     detectorStateKey: 'usageLimitDialogVisible',
-    owner: null,
+    owner: { kind: 'prompt_injection', controlKeys: [] },
     questionId: 'claudeUnifiedTerminalUsageLimit',
     requestReason: 'claude_unified_terminal_usage_limit',
     header: 'Claude usage limit',
@@ -470,7 +470,14 @@ export function getClaudeUnifiedDialogIdentity(dialog: ClaudeUnifiedVisibleDialo
       dialogId: dialog.dialogId, occurrenceId: dialog.occurrenceId,
       toolName: dialog.toolName, toolInput: dialog.toolInput,
       ...(dialog.dialogId === 'tool_permission'
-        ? { context: dialog.permissionPresentation?.context, options: dialog.options }
+        ? {
+          // Claude's unattended safety countdown changes the display, not the permission.
+          context: dialog.permissionPresentation?.context.replace(
+            /(Claude\s+Code\s+will\s+automatically\s+block\s+this\s+request\s+in\s+)\d+:\d{2}(,)/u,
+            '$1<countdown>$2',
+          ),
+          options: dialog.options,
+        }
         : {}),
     });
   }

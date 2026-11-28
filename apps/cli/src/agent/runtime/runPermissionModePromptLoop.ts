@@ -61,6 +61,7 @@ type QueuedPermissionModeMessage = {
   hash: string;
   maxUserMessageSeq: number | null;
   userMessageLocalIds: readonly string[];
+  providerPromptMeta?: unknown;
 };
 
 export type ReadyNotificationTurnContext = Readonly<{
@@ -213,6 +214,7 @@ export async function runPermissionModePromptLoop(opts: {
   const confirmQueuedUserMessageDeliveredToProvider = (
     message: QueuedPermissionModeMessage,
     appliedModelId?: string | null,
+    delivery?: Readonly<{ kind: 'command' }>,
   ): void => {
     const localIds = normalizePendingDeliveryLocalIds(message.userMessageLocalIds);
     if (localIds.length !== 1) return;
@@ -220,6 +222,7 @@ export async function runPermissionModePromptLoop(opts: {
     opts.providerInputOutcomeObserver?.({
       kind: 'accepted',
       localId: localIds[0],
+      ...(delivery ? { delivery } : {}),
       ...(normalizedAppliedModelId ? { appliedModelId: normalizedAppliedModelId } : {}),
     });
   };
@@ -403,6 +406,7 @@ export async function runPermissionModePromptLoop(opts: {
         hash: next.hash,
         maxUserMessageSeq: next.maxUserMessageSeq ?? null,
         userMessageLocalIds: next.userMessageLocalIds ?? [],
+        providerPromptMeta: next.providerPromptMeta,
       };
     }
     if (!message) continue;
@@ -448,7 +452,7 @@ export async function runPermissionModePromptLoop(opts: {
     if (special.type === 'clear') {
       opts.messageBuffer.addMessage(`Resetting ${opts.providerName} session…`, 'status');
       await opts.runtime.reset();
-      confirmQueuedUserMessageDeliveredToProvider(message);
+      confirmQueuedUserMessageDeliveredToProvider(message, undefined, { kind: 'command' });
       wasStarted = false;
       pendingFreshSessionSystemPrompt = false;
       await opts.onAfterReset?.();
@@ -559,7 +563,7 @@ export async function runPermissionModePromptLoop(opts: {
         localId,
         nowMs,
         refreshMetadataBeforeRead: false,
-        meta: message.message.meta,
+        meta: message.providerPromptMeta,
         catalogs: {
           ...(typeof opts.runtime.listSkills === 'function'
             ? { listSkills: () => opts.runtime.listSkills!() }

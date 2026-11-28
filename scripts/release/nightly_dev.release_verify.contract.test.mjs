@@ -32,14 +32,14 @@ test('nightly-dev verifies exact immutable candidates before promoting rolling r
 
   assert.match(
     raw,
-    /release_verify:[\s\S]*?needs:\s*\[prepare_release_candidate, cli, hstack, server_runtime, ui_web, resolve_validation_risk\][\s\S]*?candidate_source_sha:\s*\$\{\{ needs\.prepare_release_candidate\.outputs\.source_sha \}\}[\s\S]*?candidate_cli_version:\s*\$\{\{ needs\.cli\.outputs\.version \}\}[\s\S]*?candidate_stack_version:\s*\$\{\{ needs\.hstack\.outputs\.version \}\}[\s\S]*?candidate_server_version:\s*\$\{\{ needs\.server_runtime\.outputs\.version \}\}[\s\S]*?candidate_ui_web_version:\s*\$\{\{ needs\.ui_web\.outputs\.version \}\}/,
+    /release_verify:[\s\S]*?needs:\s*\[prepare_release_candidate, cli, hstack, server_runtime, ui_web, resolve_validation_risk, verify_source_ci\][\s\S]*?source_binary_smoke_validated:\s*\$\{\{ needs\.verify_source_ci\.outputs\.binary_smoke_preview == 'success' \}\}[\s\S]*?candidate_source_sha:\s*\$\{\{ needs\.prepare_release_candidate\.outputs\.source_sha \}\}[\s\S]*?candidate_cli_version:\s*\$\{\{ needs\.cli\.outputs\.version \}\}[\s\S]*?candidate_stack_version:\s*\$\{\{ needs\.hstack\.outputs\.version \}\}[\s\S]*?candidate_server_version:\s*\$\{\{ needs\.server_runtime\.outputs\.version \}\}[\s\S]*?candidate_ui_web_version:\s*\$\{\{ needs\.ui_web\.outputs\.version \}\}/,
     'release verification should consume the exact SHA and immutable versions produced by candidate jobs',
   );
 
-  assert.match(raw, /promote_server:[\s\S]*?needs:\s*\[prepare_release_candidate, server_runtime, release_verify\]/);
-  assert.match(raw, /promote_hstack:[\s\S]*?needs:\s*\[prepare_release_candidate, hstack, release_verify\]/);
-  assert.match(raw, /promote_cli:[\s\S]*?needs:\s*\[prepare_release_candidate, cli, release_verify\]/);
-  assert.match(raw, /promote_ui_web:[\s\S]*?needs:\s*\[prepare_release_candidate, ui_web, release_verify\]/);
+  assert.match(raw, /promote_server:[\s\S]*?needs:\s*\[prepare_release_candidate, server_runtime, release_verify, verify_source_ci\]/);
+  assert.match(raw, /promote_hstack:[\s\S]*?needs:\s*\[prepare_release_candidate, hstack, release_verify, verify_source_ci\]/);
+  assert.match(raw, /promote_cli:[\s\S]*?needs:\s*\[prepare_release_candidate, cli, release_verify, verify_source_ci\]/);
+  assert.match(raw, /promote_ui_web:[\s\S]*?needs:\s*\[prepare_release_candidate, ui_web, release_verify, verify_source_ci\]/);
   assert.match(
     raw,
     /docker:[\s\S]*?needs:\s*\[prepare_release_candidate, cli, server_runtime, release_verify\][\s\S]*?server_version:\s*\$\{\{ needs\.server_runtime\.outputs\.version \}\}[\s\S]*?cli_version:\s*\$\{\{ needs\.cli\.outputs\.version \}\}/,
@@ -138,6 +138,24 @@ test('nightly-dev propagates generic unattended copy and terminal status', async
   );
 });
 
+test('nightly-dev publishes the promoted CLI candidate to npm dev after verification', async () => {
+  const raw = await readFile(join(repoRoot, '.github', 'workflows', 'nightly-dev.yml'), 'utf8');
+  const npmBlock = raw.slice(raw.indexOf('\n  publish_npm:'), raw.indexOf('\n  docker:'));
+  assert.match(
+    npmBlock,
+    /publish_npm:[\s\S]*?needs:\s*\[prepare_release_candidate, cli, promote_cli, release_verify\]/,
+    'npm publication must wait for candidate verification and CLI promotion',
+  );
+  assert.match(npmBlock, /uses:\s*\.\/\.github\/workflows\/release-npm\.yml/);
+  assert.match(npmBlock, /channel:\s*dev/);
+  assert.match(npmBlock, /npm_tag:\s*dev/);
+  assert.match(npmBlock, /publish_cli:\s*true/);
+  assert.match(npmBlock, /publish_stack:\s*false/);
+  assert.match(npmBlock, /publish_server:\s*false/);
+  assert.match(npmBlock, /cli_version:\s*\$\{\{ needs\.cli\.outputs\.version \}\}/);
+  assert.match(npmBlock, /authorized_sha:\s*\$\{\{ needs\.prepare_release_candidate\.outputs\.source_sha \}\}/);
+});
+
 test('ordinary nightlies advance the pre-bound source issue snapshot only after dev promotion is verified', async () => {
   const raw = await readFile(join(repoRoot, '.github', 'workflows', 'nightly-dev.yml'), 'utf8');
 
@@ -179,6 +197,7 @@ test('nightly status projector emits the strict summarizer contract', () => {
       MOBILE_RESULT: 'success',
       DESKTOP_RESULT: 'success',
       DOCKER_RESULT: 'success',
+      NPM_RESULT: 'success',
       POST_PROMOTION_RESULT: 'success',
       VERIFY_RESULT: 'success',
       PROMOTE_SERVER_RESULT: 'success',
