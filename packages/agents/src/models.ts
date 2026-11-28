@@ -86,6 +86,8 @@ export type AgentModelConfig = Readonly<{
    * - `static-only`: skip dynamic probing and use catalog defaults only
    */
   dynamicProbe?: 'auto' | 'static-only';
+  /** Use this client's curated catalog if a daemon returns its static probe fallback. */
+  preferLocalStaticModels?: boolean;
   defaultMode: string;
   allowedModes: readonly string[];
   staticModels?: readonly AgentModelDescriptor[];
@@ -217,36 +219,12 @@ const GEMINI_STATIC_MODELS = Object.freeze([
     name: 'Auto',
     description: 'Let Gemini CLI choose the best available model for the request and account.',
   },
-  {
-    id: 'gemini-2.5-pro',
-    name: 'Gemini 2.5 Pro',
-    description: 'Best for complex reasoning, coding, and longer-running tasks.',
-  },
-  {
-    id: 'gemini-2.5-flash',
-    name: 'Gemini 2.5 Flash',
-    description: 'Fast, balanced Gemini model for general-purpose work.',
-  },
-  {
-    id: 'gemini-2.5-flash-lite',
-    name: 'Gemini 2.5 Flash Lite',
-    description: 'Lowest-latency Gemini 2.5 option for lightweight prompts.',
-  },
-  {
-    id: 'gemini-3-flash-preview',
-    name: 'Gemini 3 Flash Preview',
-    description: 'Preview flash model from the Gemini 3 generation.',
-  },
-  {
-    id: 'gemini-3-pro-preview',
-    name: 'Gemini 3 Pro Preview',
-    description: 'Preview pro model with stronger reasoning and coding depth.',
-  },
-  {
-    id: 'gemini-3.1-pro-preview',
-    name: 'Gemini 3.1 Pro Preview',
-    description: 'Latest Gemini 3.1 preview with the strongest reasoning in this static list.',
-  },
+] satisfies readonly AgentModelDescriptor[]);
+
+const ANTIGRAVITY_STATIC_MODELS = Object.freeze([
+  { id: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+  { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+  { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
 ] satisfies readonly AgentModelDescriptor[]);
 
 export const AGENT_MODEL_CONFIG: Readonly<Record<AgentId, AgentModelConfig>> = Object.freeze({
@@ -285,6 +263,7 @@ export const AGENT_MODEL_CONFIG: Readonly<Record<AgentId, AgentModelConfig>> = O
     nonAcpApplyScope: 'next_prompt',
     acpApplyBehavior: 'restart_session',
     acpModelConfigOptionId: 'model',
+    preferLocalStaticModels: true,
     defaultMode: 'auto',
     allowedModes: [
       ...GEMINI_STATIC_MODELS.map((model) => model.id),
@@ -398,8 +377,10 @@ export const AGENT_MODEL_CONFIG: Readonly<Record<AgentId, AgentModelConfig>> = O
     acpApplyBehavior: 'set_model',
     acpModelConfigOptionId: 'model',
     dynamicProbe: 'auto',
+    preferLocalStaticModels: true,
     defaultMode: 'default',
-    allowedModes: ['default'],
+    allowedModes: ['default', ...ANTIGRAVITY_STATIC_MODELS.map((model) => model.id)],
+    staticModels: ANTIGRAVITY_STATIC_MODELS,
   },
   fx: {
     supportsSelection: true,

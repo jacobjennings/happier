@@ -239,6 +239,8 @@ revalidating; failed refreshes retain the last successful observation and its ti
 is scoped to the machine/server, backend target, working directory, profile, runtime and connected
 service context. Existing-session details probe only while mounted, including inactive sessions;
 refreshing choices does not resume the session or claim that a requested model has been applied.
+The current engine row uses the backend recorded for that session, even when the backend is hidden
+from new-session choices. An agent continuation row uses its own target backend.
 
 Manual refresh passes `bypassCache` through the capability RPC and generic probe to provider-owned
 caches. Results distinguish the successful observation time (`observedAt`) from a failed latest
@@ -248,6 +250,9 @@ cannot guarantee a forced provider refresh; both client and daemon must support 
 Successful empty catalogs remain authoritative, while an unavailable observation retains previous
 choices or the curated fallback. A stale catalog's omission is not rejection of an already requested
 or applied model.
+In fork development, Gemini CLI falls back to Auto and Antigravity falls back to its curated Gemini 4
+choices. For those two backends, the UI uses its own curated catalog when an older daemon returns a
+static fallback. Successful discovery and retained account observations still supply the available IDs.
 Runtime catalog timestamps describe model-list observations. Current-model-only updates preserve
 that timestamp, so applied-model telemetry cannot make an old list override a newer probe.
 

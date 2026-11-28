@@ -2617,6 +2617,9 @@ function SessionViewLoaded({
             fallbackAgentId: agentId,
         });
     }, [agentId, liveAuthoringContext]);
+    const currentSessionBackendTarget = React.useMemo(() => (
+        liveAuthoringContext.snapshot.backendTarget ?? { kind: 'builtInAgent' as const, agentId: liveComposerState.agentId }
+    ), [liveAuthoringContext.snapshot.backendTarget, liveComposerState.agentId]);
     const permissionMode = liveComposerState.permissionMode;
     const sessionWorkStateSnapshot = React.useMemo(
         () => readSessionWorkStateFromMetadata(session.metadata),
@@ -3664,7 +3667,7 @@ function SessionViewLoaded({
         const facts: ArmedAgentContinuationCanonicalFacts | null = factsAreReadable
             ? {
                 currentAgentId: liveComposerState.agentId,
-                currentBackendTarget: sessionActionDefaultBackend?.backendTarget ?? { kind: 'builtInAgent', agentId: liveComposerState.agentId },
+                currentBackendTarget: currentSessionBackendTarget,
                 sessionActive: sessionRuntimeStatusSource.active === true,
                 input: armedContinuationInputCustody,
             }
@@ -3679,8 +3682,8 @@ function SessionViewLoaded({
     }, [
         armedContinuationInputCustody,
         activeArmedContinuationOutcome,
+        currentSessionBackendTarget,
         liveComposerState.agentId,
-        sessionActionDefaultBackend?.backendTarget,
         sessionRuntimeStatusSource.active,
     ]);
     // Memoized because it feeds the composer badge list: a fresh object every
@@ -3924,10 +3927,7 @@ function SessionViewLoaded({
         acpCatalogSettingsV1: settings.acpCatalogSettingsV1,
         backendEnabledByTargetKey: settings.backendEnabledByTargetKey,
     }), [enabledAgentIds, settings.acpCatalogSettingsV1, settings.backendEnabledByTargetKey]);
-    const sessionAgentCurrentTargetKey = React.useMemo(() => buildBackendTargetKey(
-        sessionActionDefaultBackend?.backendTarget
-        ?? { kind: 'builtInAgent', agentId: liveComposerState.agentId },
-    ), [liveComposerState.agentId, sessionActionDefaultBackend?.backendTarget]);
+    const sessionAgentCurrentTargetKey = React.useMemo(() => buildBackendTargetKey(currentSessionBackendTarget), [currentSessionBackendTarget]);
     // Each successful connect stamps a new value, which is exactly the lifetime a
     // continuation inspection may be trusted for.
     const socketConnectionGeneration = useSocketStatus().lastConnectedAt;
@@ -3977,8 +3977,7 @@ function SessionViewLoaded({
     }), [accountProfile?.connectedServicesV2, capabilityServerId, connectedServicesAccountGroupsFeatureEnabled,
         connectedServicesFeatureEnabled, liveComposerState.profileId, machineId, session.metadata?.path, settings]);
     const resolveSessionModelDiscoveryContext = React.useCallback((): SessionModelDiscoveryContext => {
-        const backendTarget = sessionActionDefaultBackend?.backendTarget
-            ?? { kind: 'builtInAgent' as const, agentId: liveComposerState.agentId };
+        const backendTarget = currentSessionBackendTarget;
         return {
             backendTarget,
             selectedMachineId: controlMachineTarget?.machineId ?? machineId ?? null,
@@ -3992,9 +3991,9 @@ function SessionViewLoaded({
             }),
             enabled: hasWriteAccess,
         };
-    }, [capabilityServerId, controlMachineTarget?.machineId, hasWriteAccess, liveAuthoringContext.snapshot.directory,
-        liveComposerState.agentId, liveComposerState.profileId, machineId, session.metadata,
-        sessionActionDefaultBackend?.backendTarget, settings]);
+    }, [capabilityServerId, controlMachineTarget?.machineId, currentSessionBackendTarget, hasWriteAccess,
+        liveAuthoringContext.snapshot.directory, liveComposerState.agentId, liveComposerState.profileId, machineId,
+        session.metadata, settings]);
     const currentAgentLabel = t(getAgentCore(liveComposerState.agentId).displayNameKey);
     // `sessions.agentSwitching` is server-represented and fails closed. The
     // canonical decision runtime reads the server bit as

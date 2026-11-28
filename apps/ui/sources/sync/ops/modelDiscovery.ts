@@ -1,3 +1,4 @@
+import { getAgentModelConfig, getAgentStaticModels } from '@happier-dev/agents';
 import type { BackendTargetRefV1 } from '@happier-dev/protocol';
 import type { AgentId } from '@/agents/catalog/catalog';
 import { machineCapabilitiesInvoke } from '@/sync/ops/capabilities';
@@ -39,9 +40,17 @@ export async function discoverMachineModels(params: Readonly<{
             }, { ...(params.serverId ? { serverId: params.serverId } : {}) });
             if (response.supported && response.response.ok) {
                 const result = response.response.result;
-                const parsed = parsePreflightModelListFromProbeModelsResult(result);
-                if (parsed && result && typeof result === 'object' && !Array.isArray(result)) {
-                    const record = result as Record<string, unknown>;
+                const record = result && typeof result === 'object' && !Array.isArray(result)
+                    ? result as Record<string, unknown>
+                    : null;
+                const modelConfig = getAgentModelConfig(params.agentType);
+                // Older daemons can return a retired static list after an unsuccessful probe.
+                const parsed = parsePreflightModelListFromProbeModelsResult(
+                    record?.source === 'static' && modelConfig.preferLocalStaticModels
+                        ? { availableModels: getAgentStaticModels(params.agentType), supportsFreeform: modelConfig.supportsFreeform }
+                        : record,
+                );
+                if (parsed && record) {
                     const previous = readDynamicModelProbeCache(params.cacheKey);
                     const previousList = previous?.kind === 'success' ? previous.value : null;
                     const list = previousList && stableJsonStringify(previousList) === stableJsonStringify(parsed) ? previousList : parsed;
