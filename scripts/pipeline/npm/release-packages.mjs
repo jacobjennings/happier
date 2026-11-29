@@ -241,7 +241,12 @@ function readPackageVersion(repoRoot, pkgDir) {
   return version;
 }
 
-function assertBundledWindowsServiceLauncher(repoRoot, pkgDir) {
+/**
+ * @param {string} repoRoot
+ * @param {string} pkgDir
+ * @param {{ allowMissing: boolean }} opts `allowMissing` relaxes only the absent-file case; a present launcher is always validated.
+ */
+function assertBundledWindowsServiceLauncher(repoRoot, pkgDir, opts) {
   const launcherPath = withinRepo(repoRoot, path.join(
     pkgDir,
     'node_modules',
@@ -254,6 +259,10 @@ function assertBundledWindowsServiceLauncher(repoRoot, pkgDir) {
     'happier-service-launcher.exe',
   ));
   if (!fs.existsSync(launcherPath) || !fs.statSync(launcherPath).isFile()) {
+    if (opts.allowMissing) {
+      console.warn(`WARNING: ${pkgDir} is packed without the Windows service launcher (--allow-missing-windows-service-launcher). This tarball cannot install a Windows background service and must not be published.`);
+      return;
+    }
     fail(`Windows service launcher is missing from the bundled npm package: ${path.relative(repoRoot, launcherPath)}`);
   }
   const bytes = fs.readFileSync(launcherPath);
@@ -293,6 +302,7 @@ async function main() {
       'stack-version': { type: 'string', default: '' },
       'server-version': { type: 'string', default: '' },
       'dry-run': { type: 'boolean', default: false },
+      'allow-missing-windows-service-launcher': { type: 'boolean', default: false },
     },
     allowPositionals: false,
   });
@@ -315,6 +325,7 @@ async function main() {
   const runTests = resolveAutoBool(values['run-tests'], '--run-tests', process.env.GITHUB_ACTIONS === 'true');
   const mode = String(values.mode ?? '').trim() || 'pack+publish';
   const dryRun = values['dry-run'] === true;
+  const allowMissingWindowsServiceLauncher = values['allow-missing-windows-service-launcher'] === true;
   const explicitVersions = {
     cli: String(values['cli-version'] ?? '').trim(),
     stack: String(values['stack-version'] ?? '').trim(),
@@ -324,6 +335,9 @@ async function main() {
   const opts = { dryRun };
   if (mode !== 'pack' && mode !== 'pack+publish') {
     fail(`--mode must be 'pack' or 'pack+publish' (got: ${mode})`);
+  }
+  if (allowMissingWindowsServiceLauncher && mode !== 'pack') {
+    fail('--allow-missing-windows-service-launcher is only valid with --mode pack; published packages always require the bundled Windows service launcher');
   }
 
   /** @type {Array<{ key: 'cli' | 'stack' | 'server'; dir: string; outDir: string; prepare: () => void; }>} */
@@ -417,7 +431,7 @@ async function main() {
 
         pkg.prepare();
         if (!dryRun && (pkg.key === 'cli' || pkg.key === 'stack')) {
-          assertBundledWindowsServiceLauncher(repoRoot, pkg.dir);
+          assertBundledWindowsServiceLauncher(repoRoot, pkg.dir, { allowMissing: allowMissingWindowsServiceLauncher });
         }
 
         const outName = `${pkg.key}-${nextVersion}.tgz`;

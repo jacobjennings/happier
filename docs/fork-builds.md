@@ -251,9 +251,22 @@ harness run compute --keep --timeout 14400 -- bash -lc '
   mkdir -p "$TMPDIR"
   export HAPPIER_INSTALL_SCOPE=cli,protocol,agents,cli-common,release-runtime,transfers,connection-supervisor
   bash scripts/ci/yarn-install-with-retry.sh --frozen-lockfile --ignore-engines --network-timeout 600000 --non-interactive
-  node scripts/pipeline/npm/release-packages.mjs --channel production --publish-cli true --publish-stack false --publish-server false --mode pack --run-tests false
+  node scripts/pipeline/npm/release-packages.mjs --channel production --publish-cli true --publish-stack false --publish-server false --mode pack --run-tests false --allow-missing-windows-service-launcher
 '
 ```
+
+The Linux workstation tarball carries no Windows service launcher. The launcher,
+`happier-service-launcher.exe`, is a native Windows binary that only an MSVC build
+on a Windows runner can produce (`scripts/pipeline/release/build-windows-service-launcher.mjs`),
+and release packaging receives it as a CI artifact. This workstation can run without
+it: its daemon runs as a Linux service unit, and the launcher is used only by
+Windows background-service installs. The `--allow-missing-windows-service-launcher`
+flag lets this local pack proceed when the launcher file is absent. It skips only
+that absence check, so a launcher that is present is still validated. The flag is
+refused with `--mode pack+publish`, and upstream release packaging never passes it,
+so published CLI and stack packages still require the launcher. Do not install this
+tarball on a Windows host to run a background service. The Windows installer stages
+the launcher from the package and fails closed when the file is missing.
 
 Keep CLI temporary files on the package filesystem because postpack atomically
 renames its patched archive. The harness normally removes completed run folders,
