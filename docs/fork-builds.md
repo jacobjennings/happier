@@ -82,7 +82,8 @@ uses the existing web bundle builder. Application source must be unchanged.
 The compute guest uses the Node release named in `.node-version` and Yarn
 1.22.22, the same toolchain as the Docker recipe above. It downloads Node with
 checksum verification and runs the existing dependency installer with the UI
-postinstall scope. No tests run.
+postinstall scope and skips ONNX Runtime's optional CUDA binary, which the web
+export does not load. No tests run.
 Only this operator tooling and its guide may differ from fetched main, including
 committed task changes. Modified application source is rejected before building.
 
