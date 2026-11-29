@@ -99,6 +99,7 @@ type ParkedUnifiedTerminalMessage = Readonly<{
   maxUserMessageSeq: number | null;
   userMessageLocalIds: readonly string[];
   providerAcceptancePending?: boolean;
+  providerPromptMeta?: unknown;
   pendingProviderAction?: import('@/agent/runtime/modeMessageQueue').PendingProviderAction;
   pendingRequestedAction?: import('@happier-dev/protocol').PendingRequestedActionV1;
 }>;
@@ -629,6 +630,7 @@ export async function claudeUnifiedTerminalLauncher(
         mode: batch.mode,
         maxUserMessageSeq: batch.maxUserMessageSeq ?? null,
         userMessageLocalIds: [localId],
+        providerPromptMeta: batch.providerPromptMeta,
         ...(batch.providerAcceptancePending === true ? { providerAcceptancePending: true } : {}),
         ...(batch.pendingProviderAction ? { pendingProviderAction: batch.pendingProviderAction } : {}),
         ...(batch.pendingRequestedAction ? { pendingRequestedAction: batch.pendingRequestedAction } : {}),
@@ -855,6 +857,7 @@ export async function claudeUnifiedTerminalLauncher(
       session.queue.unshift(inFlight.batch.message, inFlight.batch.mode, {
         userMessageSeq: inFlight.batch.maxUserMessageSeq,
         userMessageLocalIds: inFlight.batch.userMessageLocalIds,
+        providerPromptMeta: inFlight.batch.providerPromptMeta,
         ...(inFlight.batch.providerAcceptancePending === true ? { providerAcceptancePending: true } : {}),
         ...(inFlight.batch.pendingProviderAction
           ? { pendingProviderAction: inFlight.batch.pendingProviderAction }
@@ -905,9 +908,8 @@ export async function claudeUnifiedTerminalLauncher(
         allowPendingDeliveryBlock: !effectMayHaveOccurred,
       });
     };
-    const knownClaudeSessionId = typeof session.sessionId === 'string' && session.sessionId.trim().length > 0
-      ? session.sessionId.trim()
-      : null;
+    const resumeIdentity = session.getResumableSessionIdentity();
+    const knownClaudeSessionId = resumeIdentity?.sessionId ?? null;
     const claudeArgs = unifiedTerminalLaunchAttempt === 0
       ? initialPrompt.claudeArgs
       : knownClaudeSessionId
@@ -979,8 +981,8 @@ export async function claudeUnifiedTerminalLauncher(
       dispatch: async () => runClaudeUnifiedTerminalSession({
       path: session.path,
       happySessionId: session.client.sessionId,
-      sessionId: session.sessionId,
-      transcriptPath: session.transcriptPath,
+      sessionId: knownClaudeSessionId,
+      transcriptPath: resumeIdentity?.transcriptPath ?? null,
       claudeArgs,
       expectedProviderResumeSessionId: resumeSessionId,
       hookSettingsPath: session.hookSettingsPath,
@@ -1000,6 +1002,8 @@ export async function claudeUnifiedTerminalLauncher(
       expectedExistingTerminalHostAttachmentId,
       currentTerminalHost: resolveCurrentTerminalHost(session) ?? undefined,
       ...binding.sessionOptions,
+      onProviderEvent: () => session.client.sessionTurnLifecycle?.observeProviderTurnEvent(),
+      readProviderSessionId: () => session.sessionId,
       onHistoricalMessage: async (message) => {
         if (binding.shouldSuppressTranscriptMessage(message)) return;
         await transcriptProjector.observeCommitted(message);
@@ -1091,8 +1095,8 @@ export async function claudeUnifiedTerminalLauncher(
       providerActivityLedger: session.getProviderTaskActivityLedger() ?? undefined,
       registerTerminalComposerClearRuntimeControl: (clearTerminalComposer) =>
         session.client.registerSessionRuntimeControls?.({ clearTerminalComposer }) ?? (() => undefined),
-      registerConnectedServiceExactApplicationHandler: (releaseProviderUi) =>
-        session.registerConnectedServiceExactApplicationHandler(releaseProviderUi),
+      registerConnectedServiceExactApplicationHandler: (wakePendingInput) =>
+        session.registerConnectedServiceExactApplicationHandler(wakePendingInput),
       onConnectedServiceExactApplicationReleased: releaseUsageLimitPendingBlock,
       onPendingInputInterruptAndRunLocalIdChange:
         inFlightSteerCapabilityPublisher.publishPendingInputInterruptAndRunLocalId,
@@ -1167,6 +1171,7 @@ export async function claudeUnifiedTerminalLauncher(
           mode,
           maxUserMessageSeq: batch.maxUserMessageSeq,
           userMessageLocalIds: batch.userMessageLocalIds,
+          providerPromptMeta: batch.providerPromptMeta,
           ...(batch.providerAcceptancePending === true ? { providerAcceptancePending: true } : {}),
           ...(batch.pendingProviderAction ? { pendingProviderAction: batch.pendingProviderAction } : {}),
           ...(batch.pendingRequestedAction ? { pendingRequestedAction: batch.pendingRequestedAction } : {}),

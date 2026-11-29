@@ -136,26 +136,55 @@ interoperability and authenticated launch remain validation gates.
 
 ## Continuing after a usage limit
 
-Development-only usage-limit recovery lets a waiting session continue after a directly selected account's reported
-usage-limit reset. It requires usage-limit recovery support on the relay and
+Development-only usage-limit recovery lets a waiting session continue after a
+reported usage-limit reset, including sessions using a native provider login.
+It requires usage-limit recovery support on the relay and
 automatic resume to be enabled. The same recovery attempt handles checks from
 an active session, the CLI, and MCP; changing how you check does not start a
 separate recovery loop.
 
+Happier waits for all exhausted quota windows reported for the current failure.
+When their reset times are known, the latest one controls the wait. If a reset
+time is missing, automatic recovery needs a quota check that confirms capacity
+before it can continue. Temporary check failures keep the wait active. If the
+agent cannot check quota, choose **Resume now** from the session warning to
+manually retry interrupted work.
+
+The session warning shows the expected time when one is available. Open the
+composer's usage gauge or expand an account to see the time remaining for
+each reported reset.
+
 Happier sends the configured continuation prompt, not a replay of your original
-request. A queued prompt is not confirmation that the Agent recovered: recovery
-remains pending until the Agent runs successfully. Cancelling the wait, stopping
+request. Once the continuation is accepted into Pending, its normal queue and
+delivery status take over from the usage-limit wait. A queued prompt does not
+confirm that the provider will accept another turn. Cancelling the wait, stopping
 the session, or sending newer work takes precedence over automatic continuation.
 
 Development corrections keep recovery state associated with the failure that
 created it. Cancelling an earlier wait does not hide a newer usage-limit failure,
 and checking the newer failure does not revive the earlier wait.
+Quota readiness, an account switch, or a successful runtime launch alone does
+not dismiss the warning. Accepted Pending delivery, explicit cancellation, or
+subsequent Agent activity can end the wait presentation.
+If **Apply reset** fails, its action becomes available again.
+
+If automatic recovery stops without resuming the session, the usage-limit banner stays
+with an action to try again. Depending on the failure, that action switches accounts or
+starts a new wait for the limit to reset. Cancelling a wait yourself still dismisses it.
 
 Pool quota selection determines which meters affect account eligibility before
 a request. A supported limit error that actually fails the Agent's main operation
 still follows the pool's configured switching rules and limits. Create separate
 pools when different sessions should use different quota filters; provider-enforced
 usage and spending limits still apply.
+
+Provider credits count as usable capacity. When an account's included limits are
+used up but the provider can still bill credits (Codex credits, Claude extra usage),
+the account shows its credit balance and "Included limits used · credits available"
+instead of looking used up. Pools keep a session working on that account and prefer
+it only after every account that still has included quota. Happier never buys
+credits or changes whether your provider spends them; if the provider itself reports
+a usage limit, the pool switches as usual.
 
 ## Model-capacity retries
 
@@ -475,7 +504,20 @@ reacts to:
 
 It can also move *before* a hard limit: when the active account drops below
 **15%** remaining and a better member is available. That threshold is
-configurable.
+configurable, and it is measured as the percentage **remaining** on the
+account's most constrained tracked allowance. If the five-hour window has 40%
+left but the weekly allowance has 8% left, the account counts as 8% remaining.
+To switch when about a tenth of the allowance is left, set it to 10, not 90.
+
+Codex and Claude pool sessions apply a switch in the middle of a turn: the
+request already in flight finishes on the previous account and the next request
+uses the new one, so a long turn moves on instead of failing at the limit.
+
+In development builds, Claude pool launches let Happier manage usage-limit
+recovery by default. In the pool's Behavior section, **Let Claude wait for usage
+limits** enables Claude's own waiting instead. This preference applies to new
+launches. Individual connected accounts and native Claude sessions keep their
+existing settings.
 
 ### Bounds that stop it thrashing
 

@@ -17,6 +17,7 @@ export const RPC_METHODS = {
   DAEMON_MEMORY_ENSURE_UP_TO_DATE: 'daemon.memory.ensureUpToDate',
   DAEMON_MEMORY_STATUS: 'daemon.memory.status',
   DAEMON_SERVER_WORK_STATUS: 'daemon.serverWork.status',
+  DAEMON_NOTIFICATIONS_TEST_PUSH: 'daemon.notifications.testPush',
   DAEMON_MEMORY_SETTINGS_GET: 'daemon.memory.settings.get',
   DAEMON_MEMORY_SETTINGS_SET: 'daemon.memory.settings.set',
   DAEMON_MCP_SERVERS_TEST: 'daemon.mcpServers.test',
@@ -273,6 +274,9 @@ export const RPC_ERROR_CODES = {
   METHOD_NOT_FOUND: 'RPC_METHOD_NOT_FOUND',
   FORBIDDEN: 'RPC_FORBIDDEN',
   SESSION_MACHINE_CONTROL_UNAVAILABLE: 'RPC_SESSION_MACHINE_CONTROL_UNAVAILABLE',
+  // Emitted by the daemon reply guard instead of a reply the relay socket would drop the
+  // connection for. Older readers surface it as a generic RPC failure via { error, errorCode }.
+  RESPONSE_TOO_LARGE: 'RPC_RESPONSE_TOO_LARGE',
 } as const;
 
 export type RpcErrorCode = (typeof RPC_ERROR_CODES)[keyof typeof RPC_ERROR_CODES];
@@ -282,11 +286,13 @@ export const RPC_ERROR_MESSAGES = {
   METHOD_NOT_FOUND: 'Method not found',
   FORBIDDEN: 'Forbidden',
   SESSION_MACHINE_CONTROL_UNAVAILABLE: 'Session machine control unavailable',
+  RESPONSE_TOO_LARGE: 'RPC response too large',
 } as const;
 
 // Session-scoped RPC method names (used with `${sessionId}:${method}` over socket RPC).
 export const SESSION_RPC_METHODS = {
   SESSION_PERMISSION_RESPOND_LEGACY: 'permission',
+  SESSION_PERMISSION_RESPOND_TO_OCCURRENCE_V1: 'session.permission.respondToOccurrence.v1',
   SESSION_STRUCTURED_QUESTION_RESPOND_V1: 'session.structuredQuestion.respond.v1',
   SESSION_USER_MESSAGE_SEND: 'session.userMessage.send',
   SESSION_PENDING_QUEUE_MATERIALIZE_NEXT: 'session.pendingQueue.materializeNext',
@@ -328,6 +334,7 @@ export const SESSION_RPC_METHODS = {
 
 export function isDelegatedSessionApprovalRpcMethod(methodSuffix: string): boolean {
   return methodSuffix === SESSION_RPC_METHODS.SESSION_PERMISSION_RESPOND_LEGACY
+    || methodSuffix === SESSION_RPC_METHODS.SESSION_PERMISSION_RESPOND_TO_OCCURRENCE_V1
     || methodSuffix === SESSION_RPC_METHODS.SESSION_STRUCTURED_QUESTION_RESPOND_V1;
 }
 

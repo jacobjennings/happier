@@ -7,6 +7,26 @@ This repo uses a simple three-branch model:
 - `main` is the stable/production release branch.
 - `deploy/**` branches are managed by automation for deployments (do not push to these manually).
 
+Source-suite reuse is additive metadata in the existing CI lane summary: the successful suite must match the exact source SHA, validation profile, and embedded policy. Shared source validation consumes that proof and runs each missing selected policy once before publishers consume its result. A standalone publisher without admitted proof runs its source contracts even when `--run-contracts=false`. `HAPPIER_RELEASE_SOURCE_CONTRACTS_RESULT=success` is the trusted same-host/reusable-workflow admission result, not a cryptographic proof token; only controlled callers project the validator’s result, and manual dispatch exposes no proof override. Local candidate batches pass the result to later products only after the first immutable publisher succeeds for that same fixed source and channel. Source Binary Smoke currently proves preview policy only; production and missing/mismatched evidence retain Binary Smoke. Signed candidate checks, artifact verification, and publication approvals remain required.
+
+
+## Release-only source checks
+
+Development CI selects Windows schtasks self-host E2E, native packaged CLI builds
+and runtime smoke for every published target (including Linux ARM64), and local
+Android/iOS native compilation when their owning source paths change. The existing
+`tests.yml` workflow also selects all three checks nightly. Selection belongs to
+`resolve-source-validation-plan.mjs`, consumed by `ci_plan`; selected failures or
+skips fail the CI verdict. Explicit reusable release-verification inputs retain
+their existing scope.
+
+The mobile checks compile Android Debug and an unsigned iOS simulator app through
+the canonical preview profile and native patch hooks; signing, store credentials,
+and distribution checks remain with release automation. Scheduled checks use the
+line's development branch (`dev` for 0.2, `v0.3` for 0.3). GitHub runs schedules
+only when the workflow is present on the repository's default branch, so landing
+these edits on another branch alone does not activate its nightly schedule.
+
 ## Contributing flow (recommended)
 
 1. Create a feature branch from `dev`.
@@ -38,7 +58,8 @@ and three profiles:
   relay persistence/startup. Candidate existence alone does not select every
   heavy scenario.
 - `stable` additionally selects the full source-check profile and requires the
-  private release agent to review preview candidate equivalence and soak,
+  private release agent to review preview candidate equivalence when promoting
+  an existing preview and any available preview observations,
   breaking changes, reachable version-skew directions, persistence, and
   accidental lockstep requirements.
 - `deep` is manual comprehensive source certification. The manual `deep`
@@ -93,8 +114,11 @@ hmaint release bootstrap --repo <absolute checkout> --json
 
 Use the returned private skill rather than copying a private release policy
 into this repository. A human go-ahead is required before any non-dry release
-dispatch. Qualified V4 activation is not implemented in this release line; its
-separate approval input must remain false. That go-ahead must name the selected profile and the exact SHA of the
+dispatch. One approval covers the reviewed source, notes, versions, profile,
+scope, materialization and ordinary publication. Materializing unchanged
+approved inputs does not require another approval. Qualified V4 activation is
+not implemented or offered in this release line; historical callers requesting
+it are refused. The go-ahead must name the selected profile and the exact SHA of the
 candidate whose evidence was reviewed. Do not substitute a branch name or a
 moving channel pointer for the exact SHA.
 
@@ -129,11 +153,45 @@ cd <absolute-0.3-checkout>
 ```
 
 The launcher's owning checkout and `hmaint --repo` target are independent.
-`--repo` may name a 0.2 checkout, but must use its independently verified absolute
-path on the Mac execution host, not an inferred translation of a VM path.
-If the launcher, configured `mac-host`, Mac wrapper, or Mac-visible target path
+`--repo` names an independently verified Git root available to the conductor.
+The existing synchronized source mirror can supply that root; a separately
+maintained product checkout on the Mac is unnecessary. Keep authoritative source
+work in its owning checkout and verify the synchronized path rather than
+inferring a translation from a VM path.
+If the launcher, configured `mac-host`, Mac wrapper, or synchronized target Git root
 cannot be proved, fail closed; do not translate paths by inspection or fall back
 to a VM-local conductor.
+
+For preview/production, the public `happier.release-dispatch-plan.v3` dry-run
+response includes
+`hostedDispatch`: the repository, workflow, control ref, and complete string
+inputs for the approved source/control SHAs, operation/attempt, modes, profile,
+policy, and approvals. The private conductor submits that transport directly;
+local `gh` dispatch uses the same serialization. Planning needs no GitHub token,
+including when explicit source/control SHAs and a CI run ID are supplied. Hosted
+admission still checks trusted workflow refs, the approved control/source SHAs,
+and the release actor before privileged work.
+
+Approved-packet runs negotiate `approved-release-packet-v1` through the public
+release contract. The packet has kind `happier.approved-release-packet.v1`, the
+analyzed `baseSha`, `releaseId`, the complete approved canonical changelog in
+`notes.content`, an exact component `versions` map, and the reviewed public
+dispatch-plan v3 in `intent`. The public materializer owns the approved child;
+the final planner replays and compares the complete approved intent before
+private admission and dispatch, including nondefault policy and SDK approvals.
+Packets start at `attempt_1` without a resume origin. Existing failed-run resume
+preserves that grant and changes only the origin, next attempt, current control
+SHA and CI binding through the existing resume checks.
+Materialization refuses a `preview` source: production promotes that already
+validated candidate through its prepared operation and never writes a new
+notes/version child onto `preview`.
+`run --operation-id <id>` remains available for an already prepared operation.
+
+The `v0.3` control ref is admitted by workflow code but cannot publish yet.
+Before enabling publication, the release owner must first add a `v0.3` branch
+ruleset matching `dev`, then add `v0.3` to the `release-shared` environment's
+deployment branch policy. Preserve that order so an unprotected control ref
+never gains access to the release environment.
 
 Before changelog/version materialization, the release agent runs
 `node scripts/pipeline/run.mjs release-analyze ...` over the actual source
@@ -141,21 +199,29 @@ range and completes the semantic compatibility review while inspecting that
 same diff for notes and version recommendations. After commit/push, only an
 unexpected runtime-reachable delta invalidates the affected analysis.
 
-Materialize the approved notes and versions for the selected products once on
-that source, commit them, and require completed CI for the resulting exact SHA.
-Prepare the pinned operation from that final SHA; another dev merge does not
-require another editorial or version pass. Version files, manifests, lockfiles,
-native configuration and generated runtime inputs still receive full source CI.
+Run `hmaint release run --repo <absolute checkout> --packet <absolute JSON path>`
+with the approved packet. The public materialization owner writes the approved
+canonical notes and exact component versions and commits only those paths.
+The private conductor pushes the child, waits for its exact-SHA canonical CI,
+then admits once and dispatches. The final plan must preserve the approved
+scope; another dev merge does not
+require another editorial or version pass or a second ordinary publication
+approval. Unexpected runtime-reachable or scope changes require a refreshed
+decision. Dependency, script, native-content, runtime-version and generated
+runtime input changes still receive full source CI.
 
 The release-control speed follow-up adds a narrow exception in the existing
-`tests.yml` CI planner: a push changing only `apps/ui/CHANGELOG.md` can select
-note projection checks instead of runtime suites. It proves that the previous
+`tests.yml` CI planner: a push changing only canonical notes and supported
+materializer JSON version fields can select note projection checks and child
+packaging instead of broad runtime suites. The classifier compares JSON content,
+not just filenames. It proves that the previous
 push SHA is an ancestor with successful canonical full-source CI, downloads and
 validates that run's lane summary, and validates the final commit's canonical
-note projections plus the projection contract suite. The new completed run and
+note projections plus the projection contract suite and build-smoke packaging.
+The new completed run and
 summary identify the final child SHA; a parent run ID is never accepted as child
 evidence. Missing, expired or insufficient baseline evidence selects full source
-CI with an explicit diagnostic. An earlier notes-only run is not a full-source
+CI with an explicit diagnostic. An earlier metadata-only run is not a full-source
 baseline, so repeated editorial pushes can fall back to full CI. This follow-up
 must be integrated before relying on the shortcut; it changes no waiver policy.
 
@@ -219,8 +285,8 @@ already ahead of, or divergent from, that candidate still fails the existing
 fast-forward guard. Synchronizing a published candidate back into development
 is different: it preserves newer dev commits when dev already contains the
 candidate, but still rejects divergent history. Only this synchronization caller
-opts in; preview/main destinations remain exact. Post-promotion candidate
-binding and immutable publication keep their exact-equality checks.
+opts in; preview/main destinations remain exact. Candidate binding and immutable
+publication keep their exact-equality checks before channel promotion.
 
 Normal release issue snapshots intersect the open stage queue with correction
 references in the exact candidate's cumulative commit ancestry. Use a
@@ -240,8 +306,8 @@ When you want to publish/deploy a new preview build:
 1. Run **RELEASE — Publish (preview + production)** with:
    - `environment=preview`
    - `confirm=release dev to preview`
-2. The workflow runs the configured checks against already materialized release-note/version source, then promotes `dev` → `preview` (fast-forward).
-3. Deploy/publish steps for the preview environment build from `preview` (not `dev`).
+2. The workflow runs the configured checks against already materialized release-note/version source.
+3. Deploy/publish steps use that exact admitted SHA, then the workflow promotes `dev` → `preview` only after every selected product has succeeded.
 4. After post-promotion verification, the workflow advances its pre-promotion snapshots of open `stage:source` and `stage:dev` issues to `stage:preview`.
 
 ### Production release (preview → main)
@@ -251,7 +317,7 @@ When you want to ship what’s currently in `preview` to production:
 1. Run **RELEASE — Publish (preview + production)** with:
    - `environment=production`
    - `confirm=release preview to main`
-2. The workflow promotes `preview` → `main` (fast-forward by default; guarded reset is available), then deploys/publishes from `main`.
+2. The workflow deploys/publishes from the exact admitted preview SHA, then promotes `preview` → `main` only after every selected product has succeeded (fast-forward by default; guarded reset is available).
 3. After post-promotion verification, the workflow advances its pre-promotion snapshot of `stage:preview` issues to `stage:stable`.
 
 Notes:
@@ -262,13 +328,18 @@ Notes:
 
 When the same approved source must ship to preview and production without a
 second operator cycle, use the private conductor target
-`preview-and-production`. The target dispatches
-`release-preview-and-production.yml`, which snapshots source/dev/preview issue
-eligibility once and invokes the canonical `release.yml` for both channels in
-parallel.
+`preview-and-production`. The target dispatches the canonical `release.yml`,
+which snapshots source/dev/preview issue eligibility once, validates one source
+risk union, and invokes `release-channel.yml` through one channel matrix with
+`fail-fast: false`. Single-channel releases use the same matrix with one entry.
+Keeping one static call reduces expansion against GitHub's workflow object-size limit;
+the release graph contract caps recursively expanded reusable calls at 100.
+The retired `release-preview-and-production.yml` remains a supported historical
+resume origin; new operations use `release.yml`.
 
-The two calls share the exact authorized source, release notes, and successful
-CI run. Source-only MySQL, platform-service, and installer/updater trust-root
+The two matrix entries share the exact authorized source, release notes, and
+successful CI run. Both channels publish concurrently from the reviewed source; this
+does not establish preview soak before production. Source-only MySQL, platform-service, and installer/updater trust-root
 checks are selected from the union of both release ranges and execute once in
 the combined parent. Each channel retains its own planning and final admission,
 which verifies that the shared evidence covers that channel's selected risks.
@@ -288,7 +359,9 @@ non-cancelling concurrency groups. Issue stages follow the highest channel with
 successful post-promotion verification and canonical terminal completion:
 production completion advances eligible issues to `stage:stable`, while preview
 completion alone advances source/dev issues to `stage:preview`. A failed sibling
-channel does not block verified availability in the completed channel.
+channel does not block verified availability in the completed channel. The
+parent reads the separate terminal status artifacts rather than reusable matrix
+outputs, which expose only one completed entry's value.
 
 Use GitHub's failed-job rerun when workflow control is unchanged. If control
 changes, resume the combined operation from its prior run; each channel reads
@@ -372,7 +445,46 @@ surface, and recovery evidence. The combined preview-and-production mode
 combines channels; it forwards the selected target set to both channels and
 does not couple website and docs publication.
 
+Each immutable product consumes its own artifact and applicable upgrade
+verification before promoting its rolling release. A failed sibling does not
+hold a verified product's promotion or an unrelated deployment. Products that
+consume CLI or server artifacts still wait for those inputs, and required
+platforms remain a single product's verification cohort. The channel summary
+retains every selected failure or pending result; one published product does
+not make the selected release complete. Resume reuses completed products
+through the existing resolver. Issue availability advances only after the
+whole required channel outcome is verified.
+Selected web deployment also waits for its own candidate's signature and source
+identity verification before promoting the UI deploy branch.
+
+Channel branches move last: a failed selected publication or deployment prevents
+`main`/`preview` promotion without rolling back successful sibling products.
+Immutable and rolling component releases explicitly suppress GitHub Latest during
+publication. After production channel promotion, the workflow marks the selected
+immutable component candidates Latest; GitHub has one repository-wide Latest pointer. Preview
+prereleases remain ineligible. Terminal status records channel and Latest failures
+separately while preserving each product's published, pending, or failed outcome.
+These workflow changes apply to the next release dispatch; they do not alter
+already-published releases.
+A configured Homebrew tap is a selected CLI distribution: it waits for the CLI
+verifier and rolling publication, contributes its own status, and must finish
+before the channel branch moves. An unconfigured tap remains unselected.
+
+Linux Tauri jobs acquire prerequisites through
+`.github/actions/install-tauri-linux-dependencies`. Bundled WebKit restores only
+the exact SDK cache key. A valid hit skips the LLVM repository/toolchain setup
+and SDK compilation; the job still installs the native, packaging, and runtime
+libraries needed to build and execute its packages. A miss builds the pinned SDK
+before installing and validating it. Keep those runtime dependencies on warm
+jobs; restoring the SDK does not install its system dependencies.
+
 ### Release authority and binary integrity
+
+Hosted workflows pin operating-system image versions, including runner labels
+provided by matrices, expressions, and output mappings. Image upgrades are
+deliberate workflow changes; run
+`node --test scripts/release/workflow_runner_images.contract.test.mjs` to check
+that floating runner labels have not returned.
 
 The default privileged conductor dispatches the hosted workflow, but the
 semantic release phases remain script-owned. `release-analyze` performs
@@ -389,8 +501,10 @@ prune local branch, remote-tracking, or tag refs.
 
 When a hosted run fails, use native failed-job rerun if workflow code and
 candidate bytes are unchanged. If workflow control changed, resume the failed
-operation through `hmaint release resume`; a new attempt may reuse only
-individually verified immutable candidates from the exact prior run. Any
+operation through `hmaint release resume`; a new attempt reuses exact published
+immutable candidates from the prior run, including candidates whose verification
+failed. Reuse skips rebuilding and signing;
+the candidate verification jobs still run before promotion. Any
 release-output-affecting source change requires new release outputs.
 
 Use this decision table instead of restarting the full graph:
@@ -399,6 +513,8 @@ Use this decision table instead of restarting the full graph:
 | --- | --- |
 | Same control SHA; transient runner, download, read-only API, or safely recoverable external failure | `gh run rerun <run-id> --failed` |
 | Corrected workflow control, tests, or validation; unchanged candidate bytes; terminal origin with verified candidates | `hmaint release resume` from the richest valid origin |
+| Published immutable candidate; verification failed; unchanged candidate bytes | `hmaint release resume` binds the published version and re-verifies existing bytes without rebuilding |
+| Legacy status omitted the published candidate version | Resume resolves a unique public product/channel release whose lightweight tag points to the exact authorized source SHA; missing or ambiguous identity fails closed |
 | Changed source, package/build dependency, signing input, or immutable candidate bytes | Prepare a fresh release |
 | Ambiguous publication mutation | Inspect the canonical remote state, then use the owning recovery-aware job; never blind-retry |
 
@@ -419,17 +535,24 @@ required by release policy.
 
 npm validates the top-level calling workflow identity for an OIDC publication
 through a reusable workflow. Every npm package published by this release graph
-must therefore trust both supported callers in `happier-dev/happier`:
-
-- `release.yml` for an individual preview or production operation;
-- `release-preview-and-production.yml` for the coordinated combined operation.
-
-Both use the `release-shared` GitHub environment. Register the workflow filename
+must therefore trust `release.yml` in `happier-dev/happier` for individual and
+combined operations, with the `release-shared` GitHub environment. The reusable
+`release-channel.yml` is not the top-level OIDC caller. Historical combined run
+status remains resumable after the old wrapper is retired. Registry-side trusted
+publisher configuration must be verified by the release owner before publishing;
+local workflow tests do not verify npm's configuration. Register the workflow filename
 without `.github/workflows/`; do not add a long-lived `NPM_TOKEN` fallback.
 `ENEEDAUTH` in all npm publisher jobs while the release actor and OIDC steps are
 otherwise healthy usually means the top-level caller is absent or mismatched in
 npm's trusted-publisher configuration. Verify the package/version in the npm
 registry after publication rather than relying only on the workflow badge.
+
+The nightly `dev` release promotes the verified CLI candidate first, then calls
+`release-npm.yml` with `channel=dev`, `npm_tag=dev`, and the exact candidate SHA and
+version. This publishes `@happier-dev/cli@dev`; stable remains `latest` and preview
+remains `next`. The reusable workflow uses the existing `release-shared` environment,
+npm trusted publishing, and provenance permissions, so those environment credentials
+must be reachable from the nightly caller.
 
 For CLI, stack, server-runtime, and UI-web binary releases:
 
@@ -449,8 +572,10 @@ For CLI, stack, server-runtime, and UI-web binary releases:
    complete unversioned rolling asset set, and audits that draft by Release id.
    Older staging drafts for the same rolling tag are removed.
 6. If a predecessor exists, promotion preserves it under one bounded backup tag,
-   moves the audited staging Release onto the real rolling tag, verifies the
-   public Release and tag, then removes staging and backup refs. Recovery restores
+   moves the audited staging Release onto the real rolling tag, requires the
+   publication acknowledgement to name that same audited Release id, and then
+   removes staging and backup refs. It does not download the complete bytes a
+   third time after that acknowledgement. Recovery restores
    the predecessor when an interrupted attempt left only the backup visible.
 
 The immutable version-tagged Release remains available throughout. Re-running
@@ -662,26 +787,88 @@ gh workflow run publish-server-runtime.yml \
 
 ## Deploy branches → production infrastructure
 
-Pushes to `deploy/<env>/*` are intended to trigger deployment automation (for example, calling a protected deploy hook behind Cloudflare Access). How deployments are performed is intentionally decoupled from how code is promoted into deploy branches.
+Development change, pending operator switch: server and UI promotion publish
+hosted images in CI before advancing the deploy ref with the existing
+compare-and-swap operation. The publisher builds from that exact candidate and
+returns `hosted_images`, mapping each service to
+`ghcr.io/happier-dev/relay-server:<server-version>-<channel>-<source-sha>@sha256:<digest>`
+for both API and worker, and `ghcr.io/happier-dev/webapp:<ui-version>-<channel>-<source-sha>@sha256:<digest>` for UI.
+Channel tags remain convenient aliases; deployment consumes the digest-pinned
+output. API and worker use the same public relay image with full/Postgres runtime
+env; UI uses the generic webapp stage, published to both GHCR and
+`happierdev/webapp` on Docker Hub. Server promotion requires the exact server
+artifact version, supplied by runtime publication or the `server_version` input;
+the immutable release target must match the hosted image's candidate SHA.
 
-In this repo, the deploy hook is implemented by the **DEPLOY — Deploy Branch** workflow:
+After a changed deploy ref, or when `force_deploy` is selected, promotion updates
+Dokploy's `dockerImage` plus documented runtime env and requests deployment, API before worker. It refuses
+applications still configured with a Git source. Deploy-ref pushes and the
+legacy webhook CLI no longer trigger server/UI builds. API and worker requests
+are sequential, not an atomic rollout; inspect Dokploy completion before retrying
+or rolling back a partially successful deployment.
 
-- Trigger: pushes to `deploy/<env>/<component>` (or a manual workflow dispatch).
-- Action: sends `POST` requests to one or more configured deploy webhook URLs for that component.
-- Auth: adds Cloudflare Access service-token headers (`CF-Access-Client-Id` / `CF-Access-Client-Secret`).
-- Server deploy order: API first, then worker.
+Configure `DOKPLOY_API_URL` (the instance origin), secret `DOKPLOY_API_KEY`, and
+`DOKPLOY_<PRODUCTION|PREVIEW>_<API|WORKER|UI>_APPLICATION_ID` variables in
+`release-shared` for promotion, and in `production` / `preview` for manual
+deployment. Retain `CF_WEBHOOK_DEPLOY_CLIENT_ID` and
+`CF_WEBHOOK_DEPLOY_CLIENT_SECRET` when the API is behind Cloudflare Access.
+For each target environment, the application variables are
+`DOKPLOY_PRODUCTION_API_APPLICATION_ID`, `DOKPLOY_PRODUCTION_WORKER_APPLICATION_ID`,
+`DOKPLOY_PRODUCTION_UI_APPLICATION_ID`, or the corresponding
+`DOKPLOY_PREVIEW_API_APPLICATION_ID`, `DOKPLOY_PREVIEW_WORKER_APPLICATION_ID`,
+`DOKPLOY_PREVIEW_UI_APPLICATION_ID`. Both promotion and manual UI deployment need
+the matching `HAPPIER_PRODUCTION_SERVER_URL` / `HAPPIER_PREVIEW_SERVER_URL`
+variable in their selected GitHub environment; an absent production URL fails
+deployment instead of selecting the preview API.
+The API key needs application read, service update and deployment permissions.
+Public UI build variables belong in the publisher's `release-shared` environment:
+`POSTHOG_API_KEY`, `POSTHOG_HOST`, `SENTRY_DSN` and `REVENUE_CAT_STRIPE`.
+`HAPPIER_PRODUCTION_SERVER_URL` / `HAPPIER_PREVIEW_SERVER_URL` configure the UI
+at runtime through `DOKPLOY_UI_SERVER_URL`, which the adapter writes as
+`HAPPIER_WEBAPP_SERVER_URL`. Self-hosters set that container env directly.
 
-Configuration (recommended as GitHub *Environment* secrets/vars for `production` / `preview`):
+Before enabling this path, disable Dokploy Git auto-deployment for each selected
+application and switch its source to **Docker**, with registry `ghcr.io` and the
+publisher's exact image. Preserve its environment, domains, networks, health
+checks and mounts. Configure GHCR pull credentials in Dokploy if packages are
+private; CI never rewrites those credentials. Keep API routing on port 3005 and
+UI routing on 8080. Preserve migration ownership: the designated API runs
+migrations; workers use `RUN_MIGRATIONS=0`.
 
-- `CF_WEBHOOK_DEPLOY_CLIENT_ID`, `CF_WEBHOOK_DEPLOY_CLIENT_SECRET`
-- `DEPLOY_WEBHOOK_URL`: base URL (e.g. `https://ci.leecloud.ch/api/deploy/`)
-- Newline-separated webhook URL lists:
-  - `HAPPIER_UI_DEPLOY_WEBHOOKS`
-  - `HAPPIER_WEBSITE_DEPLOY_WEBHOOKS`
-  - `HAPPIER_DOCS_DEPLOY_WEBHOOKS`
-  - `HAPPIER_SERVER_API_DEPLOY_WEBHOOKS`
-  - `HAPPIER_SERVER_WORKER_DEPLOY_WEBHOOKS`
-  - `HAPPIER_CLI_DEPLOY_WEBHOOKS`
+Coordinate this operator switch with landing the workflow changes. Release server/UI
+promotion dispatches `deploy.yml` on `deploy/<environment>/<component>`, passing
+the publisher's exact `hosted_images` map, and waits for that run's conclusion.
+Only that deploy job reads environment-scoped Dokploy credentials. This keeps the
+production branch policy (`deploy/production/*`) intact even when release control
+runs from `dev`. The release App token needs Actions write permission to dispatch
+and observe the deploy run; secrets are not copied to `release-shared`.
+
+Direct pushes to server/UI deploy refs no longer start deployment. Resuming a
+failed promotion redeploys the exact map even if the ref already advanced; the
+same image can be deployed again. A manual recovery can also dispatch `deploy.yml`
+on the corresponding deploy ref with an explicit image map. Production fails
+when Dokploy is unconfigured; preview with no applications skips with a notice
+through the same adapter. The replaced webhook path is not an automatic fallback.
+Cancelling release control may leave its already dispatched deploy running;
+operators can inspect or cancel the linked deploy run in GitHub Actions.
+
+The adapter sets API/worker env `HAPPIER_SERVER_FLAVOR=full`,
+`HAPPIER_DB_PROVIDER=postgres`, `HAPPIER_SERVER_UI_REQUIRED=0`,
+`HAPPIER_SERVER_UI_DIR=` (empty), `HAPPIER_SOCKET_ADAPTER=redis-streams`, and
+`SERVER_ROLE=api` or `worker`. It retains the existing `DATABASE_URL`, `REDIS_URL`,
+`RUN_MIGRATIONS` and all other operator env. Set API `RUN_MIGRATIONS=1` and worker
+`RUN_MIGRATIONS=0` during the one-time source switch. No hosted-only image exists.
+
+For redeployment or rollback, use **DEPLOY — Deploy Branch** with the matching
+environment/component and an explicit `hosted_images` JSON map copied from the
+desired prior publication. This does not move deploy refs or reverse database
+migrations. Verify the running image digests, API health/version, worker queue
+processing and UI before accepting the rollout.
+
+Docs and website stay on Cloudflare by owner decision (2026-11-03), outside this
+API/worker/UI change. Existing legacy deploy-branch hooks remain separate. For those hooks,
+`DEPLOY_WEBHOOK_URL` is the base URL and `HAPPIER_DOCS_DEPLOY_WEBHOOKS` /
+`HAPPIER_WEBSITE_DEPLOY_WEBHOOKS` are newline-separated IDs or full URLs.
 
 Repository variables used for exact hosted-server completion proof:
 
@@ -690,12 +877,8 @@ Repository variables used for exact hosted-server completion proof:
 
 Each value must be the public `https://.../v1/version` endpoint for that
 environment. A selected server deployment fails release verification unless
-the endpoint reports the approved release `source_sha`; webhook acceptance alone
+the endpoint reports the approved release `source_sha`; deploy-request acceptance alone
 is not deployment completion.
-
-The `HAPPIER_*_DEPLOY_WEBHOOKS` values can be either:
-- webhook IDs (recommended), which will be called as `${DEPLOY_WEBHOOK_URL}/{id}`
-- full `https://…` URLs (supported for backwards compatibility)
 
 If you only need to move branches (no deploy/publish):
 

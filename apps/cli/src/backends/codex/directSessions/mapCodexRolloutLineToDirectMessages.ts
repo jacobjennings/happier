@@ -67,11 +67,32 @@ export function mapCodexProjectedEventsToDirectMessages(params: Readonly<{
       if (shouldFilterHarnessBlob(action.text)) continue;
       out.push({
         id: stableId,
-        localId: stableId,
+        localId: action.clientId ?? stableId,
         createdAtMs,
         raw: {
           role: 'user',
           content: { type: 'text', text: action.text },
+          ...(action.nativeContent ? { meta: { codexNativeContent: action.nativeContent } } : {}),
+        },
+      });
+      continue;
+    }
+
+    if (action.type === 'thinking') {
+      out.push({
+        id: stableId,
+        localId: stableId,
+        createdAtMs,
+        raw: {
+          role: 'agent',
+          content: {
+            type: 'codex',
+            data: {
+              type: 'thinking',
+              text: action.text,
+              ...(action.sidechainId ? { sidechainId: action.sidechainId } : {}),
+            },
+          },
         },
       });
       continue;

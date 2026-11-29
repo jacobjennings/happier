@@ -13,6 +13,7 @@
  */
 
 import type { AgentId as CatalogAgentId } from '@happier-dev/agents';
+import type { managedMcpDirectEndpoint, ManagedMcpDirectEndpoint } from '@/mcp/servers/managedMcpDirectEndpoint';
 import type { AgentMessageHandler, SessionId } from './AgentMessage';
 import type { AgentPromptPayload } from './AgentPromptPayload';
 
@@ -23,6 +24,7 @@ export interface McpServerConfig {
   command: string;
   args?: string[];
   env?: Record<string, string>;
+  [managedMcpDirectEndpoint]?: ManagedMcpDirectEndpoint;
 }
 
 /** Transport type for agent communication */
@@ -174,6 +176,13 @@ export interface AgentBackend {
    * @param handler - Function to call when messages are received
    */
   onMessage(handler: AgentMessageHandler): void;
+
+  /**
+   * Observe live provider activity attributable to the current session before transcript
+   * filtering. Replay, foreign sessions and host-generated messages are excluded.
+   * Returns a subscription cleanup function.
+   */
+  onProviderTurnEvent?(handler: () => void): () => void;
   
   /**
    * Remove a previously registered message handler.

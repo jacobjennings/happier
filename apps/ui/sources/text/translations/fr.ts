@@ -443,7 +443,9 @@ export const fr: TranslationStructure = {
         commands: {
             composerAbortConfirm: 'Confirmer l’interruption',
             composerFocus: 'Placer le focus sur le composer',
-            composerSendImmediate: 'Envoyer immédiatement',
+            composerSendImmediate: 'Envoi alternatif (file / orienter)',
+            composerSendInterrupt: 'Interrompre et envoyer',
+            composerSendAlternateAfterSend: "Envoyer et en démarrer une autre / ouvrir",
             composerSendPending: 'Envoyer dans la file d’attente',
             commandPaletteOpen: 'Ouvrir la palette de commandes',
             modeCycle: 'Changer de mode',
@@ -479,6 +481,10 @@ export const fr: TranslationStructure = {
     },
 
     transcript: {
+        quote: {
+            action: 'Citer',
+            actionA11y: 'Citer le texte sélectionné dans votre message',
+        },
         selection: {
             enterA11y: 'Activer le mode sélection',
             exitA11y: 'Quitter le mode sélection',
@@ -551,6 +557,7 @@ export const fr: TranslationStructure = {
         details: 'Détails',
         fieldStatus: 'Statut',
         fieldAction: 'Action',
+        fieldFailureReason: 'Raison de l’échec',
         approve: 'Approuver',
         reject: 'Refuser',
         loadError: 'Échec du chargement de l’approbation.',
@@ -1010,6 +1017,15 @@ export const fr: TranslationStructure = {
     },
 
     appCrash: {
+        saveDiagnostics: "Enregistrer les diagnostics",
+        diagnosticsSaveFailed: "Les diagnostics n’ont pas pu être enregistrés. Les détails de l’erreur restent disponibles. Réessayez ou copiez-les.",
+        copyFailed: "Les détails du plantage n’ont pas pu être copiés. Réessayez.",
+        discardFailed: "Le plantage enregistré n’a pas pu être supprimé. Réessayez.",
+        restartWithoutReport: "Redémarrer sans enregistrer",
+        reportSaveFailed: "Les détails du plantage n’ont pas pu être enregistrés. Copiez-les avant de redémarrer ou réessayez le signalement.",
+        savedReportNotice: "Le plantage enregistré figure ci-dessous. Vérifiez et modifiez les détails avant l’envoi. Ils restent sur cet appareil jusqu’à l’envoi ou la suppression.",
+        discardSavedReport: "Supprimer le plantage enregistré",
+        stackTruncated: "Pile abrégée pour ce champ. Le plantage complet reste enregistré sur cet appareil.",
         title: 'Quelque chose s’est mal passé',
         subtitle: 'Happier a rencontré une erreur inattendue. Tu peux redémarrer l’UI de l’app ou copier les détails pour le support.',
         detailsTitle: 'Détails de l’erreur',
@@ -1101,6 +1117,7 @@ export const fr: TranslationStructure = {
         send: 'Envoyer',
         attach: 'Joindre',
         addImage: 'Ajouter une image',
+        takePhoto: 'Prendre une photo',
         addFile: 'Ajouter un fichier',
         linkFile: 'Lier un fichier',
         files: 'Fichiers',
@@ -1287,7 +1304,39 @@ export const fr: TranslationStructure = {
     },
 
     bugReports: {
+        reportSession: "Signaler un problème avec cette session",
+        sessionPickerTitle: "Session liée",
+        sessionPickerSubtitle: "Choisis la session concernée par ce rapport.",
+        sessionPickerSearchPlaceholder: "Rechercher des sessions",
+        sessionPickerNoResults: "Aucune session correspondante",
+        noRelatedSession: "Aucune session liée",
         composer: {
+            scopeChanged: "Le compte sélectionné a changé. Choisis à nouveau la session avant de joindre les diagnostics.",
+            addMoreDetails: "Ajouter des détails (optionnel)",
+            technicalInformation: "Informations techniques",
+            relatedSession: "Session liée (optionnel)",
+            chooseSession: "Choisir une session",
+            changeSession: "Changer de session",
+            removeSession: "Retirer la session",
+            selectedSession: "Session sélectionnée",
+            logOptions: {
+                daemonTitle: "Logs de l’app et du daemon",
+                daemonDetail: "Activité de l’app et logs de connexion de l’ordinateur et du serveur sélectionnés.",
+                sessionTitle: "Logs de session Happier",
+                sessionDetail: "Activité de la session qui nous aide à examiner ce problème.",
+                providerTitle: "Transcription du provider",
+                providerDetail: "Transcription de la session du provider, si nécessaire.",
+                technicalOnly: "Informations techniques uniquement",
+                technicalOnlyDetail: "Exclure tous les logs bruts de ce rapport.",
+            },
+            collection: {
+                collected: "Joints",
+                unavailable: "Indisponibles",
+                disabled: "Non inclus",
+                unsupported: "Mets à jour la CLI pour joindre ces logs",
+                skipped: "Ignorés",
+                error: "Collecte impossible",
+            },
             alerts: {
                 previewUnavailableTitle: 'Aperçu indisponible',
                 previewUnavailableBody: 'Impossible de construire l’aperçu des diagnostics.',
@@ -1343,13 +1392,13 @@ export const fr: TranslationStructure = {
             },
             issueDetails: {
                 title: 'Décris le problème',
-                subtitle: 'Donne assez de détails pour qu’on puisse reproduire et diagnostiquer vite.',
+                subtitle: "Un titre et une courte description suffisent pour commencer.",
                 titleLabel: 'Titre (obligatoire)',
                 titlePlaceholder: 'Titre court du problème',
                 githubUsernameLabel: 'Nom d’utilisateur GitHub (optionnel)',
                 githubUsernamePlaceholder: 'Utilisé comme contact dans le corps de l’issue',
-                summaryLabel: 'Résumé concis (obligatoire)',
-                summaryPlaceholder: 'Résumé en un paragraphe',
+                summaryLabel: "Que s’est-il passé ? (obligatoire)",
+                summaryPlaceholder: "Raconte-nous ce qui n’a pas fonctionné.",
                 currentBehaviorLabel: 'Comportement actuel (optionnel)',
                 currentBehaviorPlaceholder: 'Que se passe-t-il réellement ?',
                 expectedBehaviorLabel: 'Comportement attendu (optionnel)',
@@ -1404,9 +1453,9 @@ export const fr: TranslationStructure = {
                 },
             },
             consent: {
-                title: 'Consentement',
-                understandTitle: 'Je comprends que les diagnostics peuvent inclure des métadonnées techniques',
-                understandSubtitle: 'N’inclus pas de mots de passe, de tokens d’accès ni de clés privées.',
+                title: "Avant l’envoi",
+                understandTitle: "Partager ce rapport et les diagnostics sélectionnés",
+                understandSubtitle: "Le texte du rapport est public. Les pièces jointes de diagnostic sont envoyées en privé aux mainteneurs de Happier. Les logs de session peuvent contenir des extraits de conversation.",
             },
             submit: {
                 requiredFieldsHint: 'Complète les champs obligatoires pour pouvoir envoyer.',
@@ -2299,7 +2348,7 @@ export const fr: TranslationStructure = {
             renewal: "Renouvellement",
             renewalOn: "Activé",
             renewalOff: "Désactivé",
-            renewalUnknown: "Inconnu",
+            active: "Actif",
             renews: ({ date }: { date: string }) => `Renouvellement le ${date}`,
             ends: ({ date }: { date: string }) => `Fin le ${date}`,
             renewsInDays: ({ days }: { days: number }) => `Renouvellement dans ${days} jour${days === 1 ? '' : 's'}`,
@@ -2535,6 +2584,7 @@ export const fr: TranslationStructure = {
             remainingWithReset: ({ percent, reset }: { percent: string; reset: string }) => `${percent} restants · réinit. dans ${reset}`,
             usageCount: ({ used, limit }: { used: number; limit: number }) => `${used}/${limit} utilisés`,
             duration: {
+                seconds: ({ seconds }: { seconds: number }) => `${seconds} s`,
                 now: 'maintenant',
                 outdated: 'obsolète',
                 daysHours: ({ days, hours }: { days: number; hours: number }) => `${days}j ${hours}h`,
@@ -2547,6 +2597,12 @@ export const fr: TranslationStructure = {
             refreshA11y: 'Actualiser l’utilisation et les limites',
             usageCaption: 'Utilisation',
             resetsCaption: 'Réinitialisations de quota',
+            credits: {
+                title: 'Crédits',
+                balance: ({ balance }: { balance: string }) => `${balance} crédits`,
+                spent: 'Plus aucun',
+                includedUsed: 'Limites incluses atteintes · crédits disponibles',
+            },
             usedDetail: ({ used, limit }: { used: string; limit: string }) => `${used}/${limit} utilisés`,
             capacity: ({ percent }: { percent: number }) => `${percent} % de capacité`,
             memberEnabledLabel: 'Activé dans le pool',
@@ -2581,6 +2637,11 @@ export const fr: TranslationStructure = {
                 confirmMessage: 'Ceci applique une réinitialisation d’utilisation pour récupérer du quota maintenant. C’est irréversible.',
                 confirmCta: 'Utiliser',
             },
+        },
+        requestErrors: {
+            unreachable: 'Impossible de se connecter au serveur Happier. Vérifiez votre réseau ou votre connexion VPN, puis réessayez.',
+            timeout: 'Le serveur Happier n’a pas répondu à temps.',
+            serverHttp: ({ status }: { status: string }) => `Le serveur Happier a renvoyé une erreur (${status}). Réessayez dans un instant.`,
         },
         oauthPaste: {
             invalidConfig: 'Configuration de service connecté invalide.',
@@ -2624,7 +2685,11 @@ export const fr: TranslationStructure = {
             },
             errors: {
                 missingState: 'State OAuth manquant dans l’URL de redirection.',
-                stateMismatch: 'State OAuth non concordant.',
+                stateMismatch: 'Cette réponse d’autorisation ne correspond pas à la tentative en cours. Lancez une nouvelle autorisation.',
+                rejected: ({ reason }: { reason: string }) => `Le fournisseur a refusé l’autorisation : ${reason}`,
+                rejectedGeneric: 'Le fournisseur a refusé l’autorisation.',
+                exchangeOutcomeUnknown: "Impossible de confirmer que la connexion a abouti. Vérifiez vos comptes connectés et, si nécessaire, reconnectez-vous avec un nouveau code.",
+                responseKept: "La demande n’a pas été envoyée. Vérifiez votre connexion, puis appuyez sur Continuer pour utiliser la réponse déjà collée.",
             },
         },
         oauthEmbedded: {
@@ -2844,6 +2909,8 @@ export const fr: TranslationStructure = {
                 membersSubtitle: ({ enabled, total }: { enabled: number; total: number }) => `${enabled}/${total} activés`,
                 optionsTitle: 'Options',
                 autoSwitchTitle: 'Repli automatique',
+                claudeCodeAutoContinueAtUsageLimitTitle: "Laisser Claude attendre aux limites d’utilisation",
+                claudeCodeAutoContinueAtUsageLimitSubtitle: "Pour les nouvelles sessions, Claude attend et reprend automatiquement après la réinitialisation de la limite. Désactivez pour confier la reprise à Happier.",
                 autoQuotaResetTitle: "Utiliser automatiquement les resets de quota",
                 autoQuotaResetSubtitle: "Utilise un reset disponible uniquement si aucun compte du pool n’est prêt et que son quota épuisé peut être réinitialisé. Désactivé par défaut.",
                 autoDisablePlanInvalidTitle: "Désactiver les comptes incompatibles avec le modèle sélectionné",
@@ -3014,6 +3081,8 @@ export const fr: TranslationStructure = {
                 `Ignorés : ${count} ${plural({ count, singular: 'fichier', plural: 'fichiers' })} au-delà de la taille max des pièces jointes.`,
             noClipboardImageTitle: 'Aucune image dans le presse-papiers',
             noClipboardImageBody: 'Copie une image, puis colle-la comme pièce jointe.',
+            cameraPermissionDeniedTitle: 'Accès à l\'appareil photo requis',
+            cameraPermissionDeniedBody: 'Autorise l\'accès à l\'appareil photo dans les réglages de l\'appareil pour prendre une photo.',
         },
     },
 
@@ -3255,6 +3324,10 @@ export const fr: TranslationStructure = {
     },
 
     settingsDesktop: {
+        nativeTitleBarTitle: 'Utiliser la barre de titre Windows',
+        nativeTitleBarSubtitle: 'Afficher le cadre et les commandes de fenêtre standard de Windows.',
+        nativeTitleBarChangeFailed: 'Impossible de modifier la barre de titre. Réessayez.',
+        nativeTitleBarPersistenceFailed: 'Impossible de charger ou d’enregistrer la préférence de barre de titre. Modifiez-la à nouveau pour réessayer.',
         title: 'Bureau',
         footer: 'Contrôle le comportement de Happier sur cet ordinateur.',
         backgroundServiceTitle: 'Rester joignable en arrière-plan',
@@ -3269,7 +3342,7 @@ export const fr: TranslationStructure = {
         trayOpenInHappier: 'Ouvrir dans Happier',
         traySettings: 'Réglages…',
         trayStartAtLogin: 'Démarrer à la connexion',
-        trayStopAndQuit: 'Arrêter les services en arrière-plan et quitter',
+        trayStopAndQuit: 'Quitter Happier (arrêter les services en arrière-plan)',
         trayStart: 'Démarrer',
         trayRestart: 'Redémarrer',
         trayStop: 'Arrêter',
@@ -3285,6 +3358,7 @@ export const fr: TranslationStructure = {
         trayStopAllConfirmBody: 'Les sessions d’agent en cours sur cet ordinateur prendront fin, et ton téléphone et ton navigateur ne pourront plus l’atteindre tant que tu n’auras pas rouvert Happier.',
         trayStopConfirmAction: 'Arrêter',
         trayActionFailedTitle: 'Ça n’a pas marché',
+        trayQuitWaitForSystemTasks: "Happier est encore en train de configurer ou de supprimer des composants. Attendez la fin, puis réessayez de quitter.",
         trayLoginItemFailed: 'Impossible de mettre à jour l’élément de connexion de Happier',
         traySessions: ({ count }: { count: string }) => `Sessions : ${count}`,
         closeStopTitle: 'Des sessions d’agent tournent encore',
@@ -3457,6 +3531,17 @@ export const fr: TranslationStructure = {
             openSettingsFailed: 'Impossible d’ouvrir les réglages système.',
         },
         pushTroubleshooting: {
+            remoteTest: {
+                title: "Envoyer un test distant",
+                subtitle: "Envoyez une véritable notification push à ce téléphone via une machine connectée à ce Home.",
+                notRegistered: "Enregistrez le jeton de ce téléphone, puis réessayez.",
+                noMachine: "Connectez une machine à ce Home pour envoyer un test distant.",
+                accepted: "Le service push a accepté le test. Cela ne confirme pas sa réception ou son affichage sur le téléphone. Vérifiez vos notifications.",
+                rejected: "Le service push n’a pas confirmé l’acceptation. Vérifiez vos notifications et l’enregistrement avant de réessayer.",
+                invalidCredentials: "Le fournisseur push a rejeté les identifiants de cette app. Vérifiez la configuration APNs ou FCM.",
+                unsupported: "Mettez à jour la CLI Happier de la machine connectée pour envoyer des tests distants.",
+                unconfirmed: "Le résultat n’a pas pu être confirmé. La demande peut encore aboutir ; vérifiez vos notifications avant de réessayer.",
+            },
             status: {
                 title: 'Statut',
                 footer: 'Vérifie le réglage du compte, la permission de l’OS et l’état d’enregistrement sur le serveur.',
@@ -3592,7 +3677,12 @@ export const fr: TranslationStructure = {
     },
 
     notifications: {
+        permissionActionNeedsReview: "La réponse envoyée depuis la notification n’a pas pu être confirmée. Vérifiez les demandes en attente avant de répondre à nouveau.",
+        permissionActionReviewUnavailable: "Impossible d’ouvrir le Home et le compte de cette réponse. Vérifiez votre connexion et votre identification dans les réglages, puis les demandes en attente.",
         actions: {
+            reviewPendingRequests: "Vérifier les demandes en attente",
+            questionReply: "Répondre",
+            questionPlaceholder: "Votre réponse",
             allow: 'Autoriser',
             deny: 'Refuser',
             answer: 'Répondre',
@@ -3620,6 +3710,39 @@ export const fr: TranslationStructure = {
     },
 
     settingsProviders: {
+        sessionRetention: {
+            invalidSettings: "Corrige le JSON invalide des réglages Claude, puis reconnecte cette machine pour réessayer.",
+            permissionDenied: "Autorise l’accès au fichier de réglages Claude, puis reconnecte cette machine pour réessayer.",
+            writeFailed: "Impossible d’enregistrer les réglages Claude. Vérifie l’accès au fichier et reconnecte cette machine.",
+            managedUnreadable: "Impossible de lire les réglages de l’organisation. Vérifie les autorisations dans Claude avant de modifier la conservation.",
+            group: "Groupe",
+            title: "Conservation des sessions",
+            footer: "Configurez la conservation Claude au niveau utilisateur sur vos machines. Les réglages du projet, de l’organisation ou du lancement explicite peuvent la remplacer.",
+            policy: "Conserver l’historique local",
+            unmanaged: "Garder les réglages existants",
+            unmanagedHint: "Ne plus gérer la conservation ; les modifications précédentes sont conservées.",
+            providerDefault: "Par défaut de Claude",
+            providerDefaultHint: "Supprimer la durée utilisateur pour utiliser la valeur par défaut de Claude.",
+            year: "1 an (365 jours)",
+            century: "100 ans (36 500 jours)",
+            custom: "Durée personnalisée",
+            customDays: "Nombre de jours",
+            invalidDays: "Saisis un nombre entier positif de jours.",
+            machines: "État des machines",
+            noMachines: "Les machines associées apparaîtront ici.",
+            native: "Claude natif",
+            profile: "Profil",
+            applied: "Configuré",
+            unmanagedStatus: "Non géré",
+            pending: "En attente de la machine",
+            unknown: "Mets à jour le daemon pour voir l’état",
+            error: "Impossible d’appliquer la conservation",
+            managed: "Une règle d’organisation peut remplacer la conservation",
+            offline: "Hors ligne · dernier état confirmé",
+            confirmTitle: "Réduire la conservation Claude ?",
+            confirmBody: "Une durée plus courte peut permettre à Claude de supprimer l’ancien historique local. L’historique supprimé est irrécupérable. Les réglages du projet ou de l’organisation peuvent remplacer ce réglage.",
+            confirmAction: "Appliquer la conservation",
+        },
         title: 'Backends IA',
         entrySubtitle: 'Voir les capacités et configurer chaque backend',
         footer: 'Gère la disponibilité des backends, leurs capacités, la prise en charge des modèles et les réglages propres à chaque provider.',
@@ -3802,6 +3925,10 @@ export const fr: TranslationStructure = {
                         title: "Expérimentations Claude Code",
                         footer: "Ces réglages s’appliquent aux sessions Claude locales (terminal) comme distantes (Agent SDK) démarrées par Happier."
                     },
+                    claudeIdleReclaim: {
+                        title: "Sessions inactives",
+                        footer: "Ton prochain prompt reprend la même session Claude et peut prendre un peu plus de temps. L’état en mémoire est libéré. Les tâches en arrière-plan, le travail planifié et les points de contrôle des fichiers la maintiennent active. Les sessions de terminal unifié restent actives."
+                    },
                     claudeRemoteSdk: {
                         title: "Runtime classique (repli Agent SDK)",
                         footer: "Utilise le chemin Agent SDK quand le runtime terminal unifié est désactivé ou indisponible."
@@ -3885,6 +4012,14 @@ export const fr: TranslationStructure = {
                     claudeCodeExperimentalAgentTeamsEnabled: {
                         title: "Forcer l’activation des Agent Teams",
                         subtitle: "Active les Agent Teams expérimentales de Claude Code (essaim d’agents) dans toutes les sessions Claude démarrées par Happier."
+                    },
+                    claudeRemoteIdleReclaimEnabled: {
+                        title: "Libérer les processus Claude inactifs",
+                        subtitle: "Libère de la mémoire après une période calme. Désactivé par défaut."
+                    },
+                    claudeRemoteIdleReclaimTimeoutMinutes: {
+                        title: "Inactivité avant libération (minutes)",
+                        subtitle: "Choisis combien de temps une session Claude distante activée reste prête."
                     },
                     claudeRemoteAgentSdkEnabled: {
                         title: "Utiliser le repli Agent SDK",
@@ -4093,6 +4228,16 @@ export const fr: TranslationStructure = {
 	                    },
 	                },
 	                fields: {
+	                    codexReasoningSummaries: {
+	                        title: "Résumés du raisonnement",
+	                        footer: "Contrôle si Codex génère des résumés, indépendamment de l’affichage dans la conversation. S’applique au démarrage ou à la reprise d’une session. La disponibilité dépend du modèle.",
+	                        generation: "Génération",
+	                        options: {
+	                            default: "Utilise ta configuration Codex ou le choix par défaut du modèle.",
+	                            enabled: "Demande des résumés si le modèle les prend en charge.",
+	                            disabled: "Ne génère pas de résumés du raisonnement.",
+	                        },
+	                    },
 	                    codexBackendMode: {
 	                        title: 'Mode de routage Codex',
 	                        subtitle: 'Choisis App Server, ACP ou MCP.',
@@ -4128,6 +4273,8 @@ export const fr: TranslationStructure = {
 
     settingsAppearance: {
       tabBarAppearance: {
+        sideRailTitle: "Onglets dans la barre latérale",
+        sideRailSubtitle: "Désactivez cette option pour utiliser la barre d’onglets de Happier et ses gestes de balayage.",
         title: 'Barre d’onglets',
         footer: 'Personnalise la barre d’onglets du bas.',
         showLabels: 'Afficher les libellés d’onglets',
@@ -4444,6 +4591,8 @@ export const fr: TranslationStructure = {
         hiddenInactiveSessionsEmptyStateSubtitle: 'Les sessions inactives sont masquées de cette liste',
         hiddenInactiveSessionsSectionTitle: 'Sessions inactives',
         hiddenInactiveSessionsSectionSubtitle: 'Masquées de la liste principale car seuls les chats actifs y sont affichés',
+        sessionListGroupGitWorktrees: "Regrouper les worktrees Git par dépôt",
+        sessionListGroupGitWorktreesSubtitle: "Regrouper les sessions du même dépôt. Désactivez pour regrouper par répertoire.",
         sessionListActiveGrouping: 'Regroupement des sessions actives',
         sessionListActiveGroupingSubtitle: 'Choisis comment les sessions actives sont regroupées dans la barre latérale',
         sessionListInactiveGrouping: 'Regroupement des sessions inactives',
@@ -4473,6 +4622,8 @@ export const fr: TranslationStructure = {
     },
 
     errors: {
+        quotaRefreshFailed: "Impossible d’actualiser l’utilisation. Réessaie.",
+        quotaRefreshRetryAt: ({ time }: { time: string }) => `Impossible d’actualiser l’utilisation. Réessaie après ${time}.`,
         machineRpcDecryptionFailed: "Impossible de déchiffrer les données de cette machine. Connecte-toi avec la clé de compte correspondante et réessaie.",
         machineRpcContextUnavailable: "La connexion à cette machine est indisponible. Actualise tes machines et réessaie.",
         networkError: 'Erreur réseau',
@@ -4993,8 +5144,9 @@ export const fr: TranslationStructure = {
             overloadAttempt: ({ attempt }: { attempt: number }) => `Tentative ${attempt}`,
             title: 'Limite d’utilisation atteinte',
             readyTitle: 'Limite d’utilisation réinitialisée',
-            resetBody: ({ time }: { time: string }) => `Ce provider demande à la session d’attendre jusqu’à ${time} avant de continuer.`,
+            resetBody: ({ time, duration }: { time: string; duration?: string }) => `Ce provider demande à la session d’attendre jusqu’à ${time}${duration ? ` (${duration})` : ''} avant de continuer.`,
             genericBody: 'Ce provider demande à la session d’attendre avant de continuer.',
+            stoppedBody: 'La récupération automatique s’est arrêtée et ne réessaiera pas d’elle-même. Réessayez ci-dessous.',
             resetCreditBody: ({ count }: { count: number }) => `${count} ${count === 1 ? 'réinitialisation de quota' : 'réinitialisations de quota'} en attente.`,
             resetCreditExpiresBody: ({ count, time }: { count: number; time: string }) => `${count} ${count === 1 ? 'réinitialisation de quota' : 'réinitialisations de quota'} en attente ; la prochaine expire ${time}.`,
             readyBody: 'Tu peux reprendre cette session maintenant.',
@@ -5558,6 +5710,7 @@ export const fr: TranslationStructure = {
 	            waitingForRuntimeActivityNotice: 'En attente de la fin de l’activité du runtime',
 	            runtimeActivityUnknownNotice: 'En attente du statut d’activité du runtime',
 	            waitingForRuntimeNotice: 'En attente de la reconnexion du runtime',
+	            steerUnavailableWaitingForTurnNotice: 'Impossible d’orienter ce tour pour l’instant · partira à la fin',
 	            deliveryBlockedReasons: {
 	                terminalComposerDraft: 'Un brouillon du terminal bloque la livraison',
 	                runtimeConfigBlocked: 'Les réglages du runtime bloquent la livraison',
@@ -6060,8 +6213,9 @@ export const fr: TranslationStructure = {
     },
 
     sessionDrafts: {
-        sectionTitle: 'Brouillons', badge: 'Brouillon', untitled: 'Brouillon sans titre', continueEditing: 'Continuer la modification', startAnother: 'En commencer un autre',
-        status: { offline: 'Hors ligne', syncing: 'Synchronisation', conflict: 'Conflit', machineUnavailable: 'Machine indisponible', attachmentNeedsAttention: 'Pièce jointe à vérifier', startInterrupted: 'Démarrage interrompu' },
+        sectionTitle: 'Brouillons', badge: 'Brouillon', untitled: 'Brouillon sans titre', continueEditing: 'Continuer la modification', startAnother: 'En commencer un autre', startedOpen: "Session démarrée · Ouvrir",
+        status: { offline: 'Hors ligne', syncing: 'Synchronisation', conflict: 'Conflit', machineUnavailable: 'Machine indisponible', attachmentNeedsAttention: 'Pièce jointe à vérifier', starting: 'Démarrage', startFailed: 'Échec du démarrage' },
+        error: { title: 'Erreur du brouillon', storageDescription: 'Ce brouillon n\'a pas pu être enregistré sur cet appareil. Copie ton texte en lieu sûr avant de partir ; l\'enregistrement sera retenté à ta prochaine modification.', encryptionDescription: "Cet appareil n’a pas pu synchroniser le brouillon.", showDetailsHint: 'Indique pourquoi ce brouillon est en erreur' },
         new: { action: 'Nouveau brouillon' }, delete: { action: 'Supprimer le brouillon', confirmTitle: 'Supprimer le brouillon ?', confirmDescription: 'Ce brouillon sera supprimé de vos appareils.' },
         conflict: { title: 'Conflit de brouillon', description: 'Ce champ a changé sur un autre appareil.', mine: 'Sur cet appareil', synced: 'Synchronisé', useSynced: 'Utiliser la version synchronisée', keepDevice: 'Garder cette version', copyMine: 'Copier ma version', copied: 'Copié', copyFailed: 'Copie impossible', field: { text: 'Texte', mentions: 'Références', attachments: 'Pièces jointes', recipient: 'Destinataire', agentContinuation: 'Suite de l’agent', executionRunDelivery: 'Livraison de l’exécution' } },
     },
@@ -6177,6 +6331,17 @@ export const fr: TranslationStructure = {
             managePresets: 'Gérer les préréglages', managePresetsMessage: 'Renomme, réorganise ou supprime tes rappels enregistrés.',
             presetName: 'Nom du préréglage', movePresetUp: 'Déplacer vers le haut', movePresetDown: 'Déplacer vers le bas',
             noPresets: 'Aucun préréglage enregistré', noPresetsMessage: 'Enregistre-en un lors de ton prochain rappel personnalisé.',
+        },
+        appearance: {
+            setColor: 'Définir la couleur',
+            customColor: 'Couleur personnalisée…',
+            customColorTitle: 'Couleur personnalisée',
+            customColorMessage: 'Choisissez une teinte ou saisissez une valeur hexadécimale.',
+            invalidColor: 'Utilisez une valeur hexadécimale comme #3A7BD5.',
+            removeColor: 'Retirer la couleur',
+            inheritedFromProject: 'Du projet',
+            customColorLabel: ({ hex }: { hex: string }) => `Couleur personnalisée ${hex}`,
+            colors: { blue: 'Bleu', green: 'Vert', orange: 'Orange', yellow: 'Jaune', red: 'Rouge', indigo: 'Indigo', purple: 'Violet' },
         },
         workingSectionTitle: 'En cours',
         hideInactiveSessions: 'Masquer les sessions inactives',
@@ -6333,6 +6498,9 @@ export const fr: TranslationStructure = {
         tmuxFallback: 'Fallback tmux',
         copyMetadata: 'Copier les métadonnées',
         copyDebugInformation: 'Copier les informations',
+        sessionInformation: "Informations de la session",
+        happierSessionId: "ID de session Happier",
+        providerSessionId: ({ provider }: { provider: string }) => `ID de session ${provider}`,
         debugInformationCopyLabel: 'Informations',
         providerSessionLogs: ({ provider }: { provider: string }) => `${provider} logs de session`,
         agentState: 'État de l’agent',
@@ -6345,6 +6513,9 @@ export const fr: TranslationStructure = {
         thinking: 'Réflexion',
         thinkingSince: 'Réflexion depuis',
         thinkingLevel: 'Niveau de réflexion',
+        peerReportFrom: ({ name }: { name: string }) => `Rapport de ${name}`,
+        peerMessageFrom: ({ name }: { name: string }) => `Message de ${name}`,
+        peerUnnamedSender: 'cet autre agent',
         cliVersion: 'Version du CLI',
         cliVersionOutdated: 'Mise à jour du CLI requise',
         cliVersionOutdatedMessage: ({ currentVersion, requiredVersion }: { currentVersion: string; requiredVersion: string }) =>
@@ -6354,6 +6525,8 @@ export const fr: TranslationStructure = {
         deleteSessionSubtitle: 'Supprimer définitivement cette session',
         deleteSessionConfirm: 'Supprimer définitivement la session ?',
         deleteSessionWarning: 'Cette action est irréversible. Tous les messages et toutes les données associés à cette session seront définitivement supprimés.',
+        stopAndDeleteSession: "Arrêter et supprimer",
+        stopAndDeleteSessionWarning: "Cette action arrêtera la session et supprimera définitivement tous ses messages et toutes ses données. Cette action est irréversible.",
         failedToDeleteSession: 'Échec de la suppression de la session',
         sessionDeleted: 'Session supprimée',
         renameSession: 'Renommer la session',
@@ -6425,6 +6598,15 @@ export const fr: TranslationStructure = {
     },
 
     agentInput: {
+        keepKeyboard: { label: "Garder le clavier ouvert après l’envoi" },
+        historyPosition: ({ index, total }: { index: number; total: number }) => `${index} sur ${total}`,
+        sendOptions: {
+            title: "Options d’envoi",
+            sendAndStartAnother: "Envoyer et en démarrer une autre",
+            sendAndOpen: "Envoyer et ouvrir la session",
+            queue: "Mettre en attente",
+            hint: "Maintiens pour choisir comment envoyer",
+        },
         chipPicker: {
             selectedOptionAccessibilityLabel: ({ option }: { option: string }) => `${option}. Sélectionné.`,
         },
@@ -6830,7 +7012,10 @@ export const fr: TranslationStructure = {
         },
         askUserQuestion: {
             submit: 'Envoyer la réponse',
+            dismiss: 'Ignorer la question',
+            dismissed: 'Question ignorée',
             submissionFailures: {
+                unconfirmed: "Happier n’a pas pu confirmer votre réponse. Réessayez ou ouvrez le terminal Claude pour la vérifier.",
                 update: 'Mets à jour le CLI Happier, puis réessaie.',
                 reconnect: 'Reconnecte cette session, puis réessaie.',
                 retry: 'La réponse n’a pas pu être acceptée. Vérifie-la et réessaie.',
@@ -7732,6 +7917,7 @@ export const fr: TranslationStructure = {
 settingsSession: {
     terminalHostTitle: 'Hôte de terminal pour les nouvelles sessions',
     terminalHostNone: 'Aucun hôte de terminal',
+    newSessionAfterSend: { title: "Après l’envoi", footer: "Choisissez ce qui se passe quand vous envoyez depuis l’éditeur de nouvelle session. Maintenez Envoyer pour choisir l’autre option pour un seul message.", openTitle: "Ouvrir la session", openSubtitle: "Aller à la session dès qu’elle démarre.", startAnotherTitle: "Rester et en démarrer une autre", startAnotherSubtitle: "Continuer le démarrage en arrière-plan et ouvrir un nouveau brouillon." },
     newSessionDraftEntry: {
         title: 'Brouillons de nouvelle session',
         footer: 'Choisissez si Nouvelle session reprend le brouillon de cet appareil ou en ouvre un nouveau.',
@@ -7923,6 +8109,10 @@ settingsSession: {
               resetHiddenSubtitle: 'Efface les bannières masquées sur cet appareil.',
           },
           inputBehavior: {
+              keepFocusTitle: "Garder l’éditeur actif après l’envoi",
+              keepFocusSubtitle: "Rester dans le champ de message pour écrire le suivant tout de suite.",
+              typeToFocusTitle: "Écrire depuis n’importe où",
+              typeToFocusSubtitle: "Commencez à taper hors d’un champ de texte pour passer au champ de message.",
               title: 'Comportement de la saisie',
               footer: 'Configure l’envoi avec Entrée et le comportement de l’historique des messages.',
               enterToSendEnabledNativeSubtitle: 'Appuie sur Entrée pour envoyer',
@@ -7942,13 +8132,17 @@ settingsSession: {
                   manualSubtitle: 'Toujours garder les messages en attente jusqu’à la reprise de la session.',
               },
               title: 'Envoi des messages',
-              footer: 'Contrôle ce qui se passe quand tu envoies un message pendant que l’agent tourne.',
-              queueInAgentTitle: 'Mettre en file dans l’agent (actuel)',
-              queueInAgentSubtitle: 'Écrit dans le transcript immédiatement ; l’agent traite quand il est prêt.',
-              interruptTitle: 'Interrompre et envoyer',
-              interruptSubtitle: 'Interrompt le tour en cours, puis envoie immédiatement.',
-              pendingTitle: 'En attente jusqu’à disponibilité',
-              pendingSubtitle: 'Garde les messages dans une file d’attente ; l’agent les récupère quand il est prêt.',
+              footer: 'Choisis ce qui se passe quand tu envoies un message pendant que l’agent travaille.',
+              busySend: {
+                addToTurnTitle: 'Orienter le tour en cours',
+                addToTurnSubtitle: 'L’agent le lit tout de suite et continue de travailler, comme si tu tapais dans son propre terminal. S’il ne peut pas le prendre en cours de tour, le message attend dans En attente jusqu’à la fin du tour.',
+                waitForTurnTitle: 'Mettre en attente jusqu’à la fin du tour',
+                waitForTurnSubtitle: 'Garde le message dans En attente, où tu peux le modifier ou le réordonner, et l’envoie à la fin du tour.',
+                interruptTitle: 'Interrompre et envoyer',
+                interruptSubtitle: 'Arrête ce que fait l’agent et envoie le message tout de suite.',
+              },
+              inactiveSessionsTitle: 'Sessions inactives',
+              inactiveSessionsFooter: 'S’applique quand tu envoies à une session dont l’agent est arrêté ou dont la machine est hors ligne.',
               pendingDrainModeTitle: 'Traitement de la file d’attente',
               pendingDrainModeFooter: 'Choisis si l’agent prend un seul message en file chaque fois qu’il est prêt ou s’il traite toute la file d’un coup.',
               pendingDrainMode: {
@@ -7964,14 +8158,6 @@ settingsSession: {
                   afterForegroundReadySubtitle: 'Envoie les messages en file dès que l’agent peut accepter le tour suivant.',
                   afterRuntimeIdleTitle: 'Après l’inactivité du runtime',
                   afterRuntimeIdleSubtitle: 'Garde les messages en file tant que l’activité de runtime en arrière-plan est encore active.',
-              },
-              busySteerPolicyTitle: 'Quand l’agent est occupé (steering possible)',
-              busySteerPolicyFooter: 'Si l’agent gère le steering en cours de tour, choisis si les messages le pilotent immédiatement ou passent d’abord en file d’attente.',
-              busySteerPolicy: {
-                  steerImmediatelyTitle: 'Piloter immédiatement',
-                  steerImmediatelySubtitle: 'Envoie tout de suite et pilote le tour en cours (sans interruption).',
-                  queueForReviewTitle: 'Mettre en file d’attente',
-                  queueForReviewSubtitle: 'Met d’abord les messages en file d’attente ; envoie-les ensuite avec « Piloter maintenant ».',
               },
               nonSteerablePromptTitle: 'Quand un message ne peut pas piloter le tour en cours',
               nonSteerablePromptFooter: 'Les changements de mode de permission ainsi que /clear ou /compact ne peuvent pas s’appliquer en cours de tour. Choisis ce que Happier fait de ce type de message quand l’agent est occupé.',
@@ -8008,6 +8194,8 @@ settingsSession: {
               customResumePromptPlaceholder: 'Reprends là où tu t’es arrêté.',
           },
           providerUsageGauge: {
+              numberTitle: "Nombre au centre des anneaux",
+              numberSubtitle: "Choisissez la limite du nombre dans les anneaux. Si elle est indisponible, la limite la plus contraignante est utilisée.",
               title: 'Usage du provider',
               footer: "Choisissez les jauges du composeur pour tous les comptes. Elles respectent les limites sélectionnées dans chaque pool. Les favoris ajoutent des jauges pour le compte actif.",
               visibilityTitle: 'Afficher la jauge d’usage du provider',
@@ -9365,7 +9553,7 @@ settingsSession: {
             offline: 'Certaines machines sont hors ligne',
             checkedAt: ({ time }: { time: string }) => `Dernière vérification : ${time}`,
             upToDateDescription: 'Happier, sa ligne de commande et tes agents sont à jour.',
-            unknownDescription: 'Tout ce qui a pu être vérifié est à jour. Le reste sera vérifié dès qu’il sera joignable.',
+            unknownDescription: "Certaines informations de mise à jour sont indisponibles ou en cache. Consultez les lignes concernées.",
             offlineDescription: 'Tout ce qui est joignable est à jour. Les machines hors ligne seront vérifiées à leur retour.',
         },
         settingsSubtitle: {
@@ -9411,6 +9599,9 @@ settingsSession: {
             appCheckFailed: 'Impossible de vérifier s’il existe une version plus récente.',
             appDownloadFailed: 'Le téléchargement n’a pas abouti.',
             appInstallFailed: 'La mise à jour n’a pas pu être installée.',
+            cachedRelease: "Informations de version en cache ; non actualisées ici",
+            cachedReleaseChannel: ({ channel }: { channel: string }) => `Informations de version ${channel} en cache ; non actualisées ici`,
+            manualUpdateInterruptsSessions: "Mettez à jour sur cette machine. Les services peuvent s’arrêter et les sessions en cours peuvent se terminer.",
             latestUnknown: 'Impossible de vérifier s’il existe une version plus récente',
             rolledBack: ({ kept, target }: { kept: string; target: string }) => `${target} n’a pas démarré sur cette machine, elle reste donc en version ${kept}.`,
             installedByYou: 'Installé par toi',
@@ -9662,6 +9853,7 @@ settingsSession: {
         failedToConnectTerminal: 'Échec de la connexion du terminal',
         cameraPermissionsRequiredToConnectTerminal: 'L’accès à la caméra est nécessaire pour connecter le terminal',
         failedToLinkDevice: 'Échec de la liaison de l’appareil',
+        deviceLinkRequestNotFound: "Aucune demande d’association en attente n’a été trouvée sur ce relais. Vérifiez que les deux appareils utilisent le même relais, puis générez un nouveau code QR.",
         cameraPermissionsRequiredToScanQr: 'L’accès à la caméra est nécessaire pour scanner les QR codes',
         qrScannerUnavailable: 'Impossible d’ouvrir le scanner de QR code. Réessaie ou saisis l’URL manuellement.'
     },
@@ -10042,7 +10234,15 @@ settingsSession: {
         },
         cliPath: {
             title: 'Terminal',
-            footer: 'Happier Desktop n\'ajoute ou ne retire que les entrées PATH qu\'il a créées ; celles écrites par l\'installateur shell restent intactes.',
+            footer: "Happier Desktop ne modifie que les entrées PATH qu’il a créées ; celles de l’installateur shell restent intactes.",
+            cleanupTitle: "Supprimer les composants Desktop",
+            cleanupSubtitle: "Supprimer la ligne de commande et les services appartenant à Desktop, puis quitter.",
+            cleanupConfirmTitle: "Supprimer les composants Desktop et quitter ?",
+            cleanupConfirmBody: "Cette action supprime les fichiers de ligne de commande, les entrées PATH et les services appartenant à Desktop si aucune autre application Desktop n’en a besoin. Les composants partagés ou installés par vous sont conservés, ainsi que l’historique des sessions et les données du compte. Les services supprimés sont arrêtés, ce qui peut interrompre les sessions en cours et l’accès à distance.\n\nDesktop quittera après le nettoyage. Supprimez ensuite l’application avec votre système d’exploitation ; sur macOS ou Linux portable, supprimez le paquet ou le fichier de l’application. Rouvrir Desktop peut réinstaller ses composants.",
+            cleanupConfirmAction: "Supprimer les composants et quitter",
+            cleanupBusy: "Suppression des composants Desktop…",
+            cleanupFailed: "Le nettoyage n’a pas abouti. Réessayez.",
+            cleanupQuitFailed: "Le nettoyage est terminé, mais Desktop n’a pas pu quitter. Quittez l’application avant de la supprimer.",
             addTitle: 'Ajouter happier au PATH',
             addSubtitle: 'Rends la commande happier disponible dans les nouveaux terminaux.',
             removeTitle: 'Retirer happier du PATH',
@@ -10135,10 +10335,15 @@ settingsSession: {
 
     message: {
         automatedSender: 'Automatisé',
+        provenanceFrom: ({ source }: { source: string }) => `De ${source}`,
+        provenanceSession: 'Session',
         sessionReferenceUnavailable: 'Session indisponible',
         sessionReferenceOpen: ({ name }: { name: string }) => `Ouvrir la session ${name}`,
         switchedToMode: ({ mode }: { mode: string }) => `Mode ${mode} activé`,
         discarded: 'Abandonné',
+        readAloudA11y: 'Lire à voix haute',
+        stopReadAloudA11y: 'Arrêter la lecture à voix haute',
+        readAloudFailed: 'Impossible de lire ce message à voix haute. Vérifiez vos paramètres vocaux.',
         recoveredHistory: 'Historique récupéré',
         unknownEvent: 'Événement inconnu',
         contextCompactionStarted: 'Compactage du contexte…',
@@ -10182,7 +10387,7 @@ settingsSession: {
     chatFooter: {
         permissionsTerminalOnly: 'Les permissions ne s’affichent que dans le terminal. Réinitialise ou envoie un message pour piloter depuis l’app.',
         sessionRunningLocally: 'Cette session tourne localement sur cet ordinateur. Tu peux passer en distant pour la piloter depuis l’app.',
-        sessionRunningLocallyAndRemotely: 'Cette session est attachée localement dans OpenCode et reste pilotable depuis l’app.',
+        sessionRunningLocallyAndRemotely: 'Cette session est attachée localement et reste pilotable depuis l’app.',
         switchingToRemote: 'Passage en mode distant…',
         switchToRemote: 'Passer en distant',
         detachLocalTerminal: 'Détacher le terminal',
@@ -10258,6 +10463,13 @@ settingsSession: {
         codeCopied: 'Code copié',
         copyFailed: 'Échec de la copie',
         mermaidRenderFailed: 'Échec du rendu du diagramme mermaid',
+        table: {
+            open: 'Ouvrir le tableau',
+            copyCsv: 'Copier en CSV',
+            copyMarkdown: 'Copier en Markdown',
+            csvLabel: 'CSV',
+            viewerTitle: 'Tableau',
+        },
         diffLabel: 'Diff',
         codeLabel: 'Code',
 
@@ -10539,6 +10751,7 @@ settingsSession: {
         enterTmuxTempDir: 'Saisis le chemin du répertoire temporaire',
         tmuxUpdateEnvironment: 'Mettre à jour l’environnement automatiquement',
         nameRequired: 'Le nom du profil est obligatoire',
+        invalidProfile: 'Vérifiez le nom du profil, les variables d’environnement et les valeurs par défaut avant d’enregistrer.',
         deleteConfirm: ({ name }: { name: string }) => `Veux-tu vraiment supprimer le profil "${name}"?`,
         editProfile: 'Modifier le profil',
         addProfileTitle: 'Nouveau profil',
@@ -10673,6 +10886,13 @@ settingsSession: {
                 plan: 'Planifier avant d’exécuter',
                 bypassPermissions: 'Ignorer toutes les permissions',
             },
+        },
+        defaultBackend: {
+            title: 'Backend d\'IA par défaut',
+            footer: 'Démarre les nouvelles sessions sur ce backend lorsque le profil est sélectionné et qu\'aucun autre backend n\'est choisi.',
+            noneTitle: 'Aucun backend par défaut',
+            noneSubtitle: 'Happier choisit le backend comme d\'habitude.',
+            selectedSubtitle: 'Utilisé lors du démarrage d\'une session avec ce profil.',
         },
         defaultPermissions: {
             title: 'Permissions par défaut',

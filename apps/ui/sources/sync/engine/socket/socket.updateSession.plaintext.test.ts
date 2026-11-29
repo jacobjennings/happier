@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { socketApplyFrame } from '@/sync/engine/sessions/socketApplyFrame';
 
 import type { ApiUpdateContainer } from '@/sync/api/types/apiTypes';
 import { clearActiveViewingSessionsForServerScopeReset, markSessionVisible } from '@/sync/domains/session/activeViewingSession';
@@ -18,9 +19,11 @@ import { EncryptionCache } from '@/sync/encryption/encryptionCache';
 import { SecretBoxEncryption, type Decryptor, type Encryptor } from '@/sync/encryption/encryptor';
 import { getSessionStatus } from '@/utils/sessions/sessionUtils';
 import { subscribeActivityLocalNotifications, type ActivityLocalNotificationEvent } from '@/activity/notifications/runtime/activityLocalNotificationBus';
+import { buildActivityLocalNotificationContent } from '@/activity/notifications/buildActivityLocalNotificationContent';
 import {
     flushActivityUpdates,
     handleUpdateContainer,
+    retireSessionSocketState,
     resetSocketSessionProjectionStateForServerScope,
     parseUpdateContainer,
 } from './socket';
@@ -56,6 +59,7 @@ function buildBaseParams(overrides: Partial<HandleUpdateContainerBaseParams> = {
             removeSessionEncryption: () => {},
         } as unknown as HandleUpdateContainerBaseParams['encryption'],
         artifactDataKeys: new Map(),
+        retireSession: retireSessionSocketState,
         applySessions: vi.fn(),
         fetchSessions: vi.fn(),
         applyMessages: vi.fn(),
@@ -96,6 +100,88 @@ describe('socket update handling: plaintext update-session', () => {
             bindingsByConversationSessionId: {},
         }));
         storage.setState(initialStorageState, true);
+    });
+
+    it.each(['permission request', 'turn end'] as const)('applies a %s at once instead of holding it for the streaming frame', async (boundary) => {
+        vi.useFakeTimers();
+        vi.setSystemTime(10_000);
+        const session = {
+            ...buildSession(`s_frame_boundary_${boundary.replace(' ', '_')}`),
+            thinking: true, thinkingAt: 100, latestReadyEventSeq: 1, latestReadyEventAt: 100,
+        };
+        storage.getState().applySessions([session]);
+        markSessionVisible(session.id);
+        const params = buildBaseParams({ applySessions: (rows) => storage.getState().applySessions(rows) });
+        // A streamed update that only needs to reach the screen with its frame.
+        await handleUpdateContainer({ ...params, updateData: {
+            id: 'streamed', seq: 2, createdAt: 200,
+            body: { t: 'update-session', id: session.id, active: true, activeAt: 200 },
+        } });
+        await handleUpdateContainer({ ...params, updateData: {
+            id: 'boundary', seq: 3, createdAt: 300,
+            body: boundary === 'permission request'
+                ? { t: 'update-session', id: session.id, pendingPermissionRequestCount: 1, pendingRequestObservedAt: 300,
+                    agentState: { version: 2, value: JSON.stringify({ requests: { r1: { tool: 'Bash', arguments: { command: 'ls' } } } }) } }
+                : { t: 'update-session', id: session.id, active: true, activeAt: 300, thinking: false, thinkingAt: 300,
+                    latestReadyEventSeq: 2, latestReadyEventAt: 300 },
+        } });
+
+        // No frame has run: the boundary and the update queued before it are both already applied.
+        const applied = storage.getState().sessions[session.id];
+        expect(applied.activeAt).toBe(boundary === 'permission request' ? 200 : 300);
+        if (boundary === 'permission request') {
+            expect(Object.keys(applied.agentState?.requests ?? {})).toEqual(['r1']);
+        } else {
+            expect(applied.latestReadyEventSeq).toBe(2);
+        }
+    });
+
+    it('keeps local permission notifications bound to producer occurrences across republishing and request-ID reuse', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(10_000);
+        const sessionId = 's_local_permission_occurrences';
+        storage.getState().applySessions([buildSession(sessionId)]);
+        markSessionVisible(sessionId);
+        const params = buildBaseParams({ applySessions: rows => storage.getState().applySessions(rows) });
+        const events: ActivityLocalNotificationEvent[] = [];
+        const unsubscribe = subscribeActivityLocalNotifications(event => {
+            if (event.kind === 'agent-request' && event.sessionId === sessionId) events.push(event);
+        });
+        const publish = async (requests: unknown, version: number) => {
+            await handleUpdateContainer({
+                ...params,
+                updateData: {
+                    id: `request-update-${version}`, seq: version, createdAt: version * 100,
+                    body: { t: 'update-session', id: sessionId,
+                        agentState: { version, value: JSON.stringify({ requests }) } },
+                },
+            });
+            await vi.advanceTimersByTimeAsync(100);
+        };
+        const occurrenceA = { tool: 'Bash', arguments: { command: 'git status' }, occurrenceId: 'producer-occurrence-a' };
+        const occurrenceB = { ...occurrenceA, occurrenceId: 'producer-occurrence-b' };
+        try {
+            await publish({ reused: occurrenceA }, 2);
+            await publish({ reused: occurrenceA }, 3);
+            // A newer occurrence may arrive without an intermediate empty requests snapshot.
+            await publish({ reused: occurrenceB }, 4);
+            await publish({ reused: occurrenceB, legacy: { tool: 'Read', arguments: { path: '/tmp/file' } } }, 5);
+
+            // Build after the replacement is stored: old events must retain their original
+            // identity, while a legacy request must not borrow a token from current state.
+            const session = storage.getState().sessions[sessionId];
+            const notifications = events.map(event => buildActivityLocalNotificationContent({
+                event, session, serverUrl: 'https://stack.example.test',
+            }));
+            expect(notifications.map(notification => notification.data)).toEqual([
+                { sessionId, serverUrl: 'https://stack.example.test', requestId: 'reused', kind: 'permission', occurrenceId: 'producer-occurrence-a' },
+                { sessionId, serverUrl: 'https://stack.example.test', requestId: 'reused', kind: 'permission', occurrenceId: 'producer-occurrence-b' },
+                { sessionId, serverUrl: 'https://stack.example.test', requestId: 'legacy', kind: 'permission' },
+            ]);
+        } finally {
+            unsubscribe();
+            vi.useRealTimers();
+        }
     });
 
     it.each(['agent-state', 'metadata-without-counts'] as const)('does not restore settled pending counts after delayed %s decryption', async (payload) => {
@@ -550,6 +636,7 @@ describe('socket update handling: plaintext update-session', () => {
     });
 
     afterEach(() => {
+        socketApplyFrame.flushNow();
         clearActiveViewingSessionsForServerScopeReset();
         clearMountedSessionRealtimeTranscriptConsumers();
         useVoiceTargetStore.setState({
@@ -726,6 +813,7 @@ describe('socket update handling: plaintext update-session', () => {
                 },
             },
         });
+        socketApplyFrame.flushNow();
         const equalSpy = equalParams.applySessions as unknown as ReturnType<typeof vi.fn>;
         const equalSession = equalSpy.mock.calls[0]?.[0]?.[0] as Session;
         expect(equalSession.metadata).toEqual({ path: '/tmp', host: 'localhost', name: 'Original title' });
@@ -746,6 +834,7 @@ describe('socket update handling: plaintext update-session', () => {
                 },
             },
         });
+        socketApplyFrame.flushNow();
         const higherSpy = higherParams.applySessions as unknown as ReturnType<typeof vi.fn>;
         const higherSession = higherSpy.mock.calls[0]?.[0]?.[0] as Session;
         expect(higherSession.metadata).toEqual({ path: '/new', host: 'newbox', name: 'Newer title' });
@@ -1407,7 +1496,7 @@ describe('socket update handling: plaintext update-session', () => {
         }));
     });
 
-    it('drops queued durable session updates when the session is deleted before the coalesced flush', async () => {
+    it.each(['explicit', 'delete-session', 'session-share-revoked', 'remote-same-id'] as const)('drops queued durable session updates only for the retired server: %s', async (retirement) => {
         vi.useFakeTimers();
         storage.getState().applySessions([buildSession('s1')]);
         markSessionVisible('s1');
@@ -1445,23 +1534,30 @@ describe('socket update handling: plaintext update-session', () => {
                 },
             },
         });
-        await handleUpdateContainer({
-            ...params,
-            updateData: {
-                id: 'u_plain_session_delete_3',
-                seq: 12,
-                createdAt: 102,
-                body: {
-                    t: 'delete-session',
-                    sid: 's1',
+        if (retirement === 'explicit' || retirement === 'remote-same-id') {
+            const { sync } = await import('@/sync/sync');
+            const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+            const remote = upsertServerProfile({ serverUrl: 'https://queued-retirement-remote.example', name: 'Queued retirement remote' });
+            sync.retireLocalSession('s1', retirement === 'remote-same-id' ? remote.id : undefined);
+        } else {
+            await handleUpdateContainer({
+                ...params,
+                updateData: {
+                    id: 'u_plain_session_delete_3', seq: 12, createdAt: 102,
+                    body: retirement === 'delete-session'
+                        ? { t: retirement, sid: 's1' }
+                        : { t: retirement, sessionId: 's1', shareId: 'retirement-share' },
                 },
-            },
-        });
+            });
+        }
 
         await vi.runAllTimersAsync();
 
-        expect(applySessions).toHaveBeenCalledTimes(1);
-        expect(storage.getState().sessions.s1).toBeUndefined();
+        if (retirement === 'remote-same-id') {
+            expect(storage.getState().sessions.s1).toEqual(expect.objectContaining({ pendingPermissionRequestCount: 7 }));
+        } else {
+            expect(storage.getState().sessions.s1).toBeUndefined();
+        }
     });
 
     it('invalidates sessions when an unpatchable agentState update-session targets a cache-only row', async () => {
@@ -1935,6 +2031,7 @@ describe('socket update handling: plaintext update-session', () => {
                 },
             } as ApiUpdateContainer,
         });
+        socketApplyFrame.flushNow();
 
         const applySessionsSpy = params.applySessions as unknown as ReturnType<typeof vi.fn>;
         expect(applySessionsSpy).toHaveBeenCalledTimes(1);
@@ -1970,6 +2067,7 @@ describe('socket update handling: plaintext update-session', () => {
                 },
             } as ApiUpdateContainer,
         });
+        socketApplyFrame.flushNow();
 
         const applySessionsSpy = params.applySessions as unknown as ReturnType<typeof vi.fn>;
         expect(applySessionsSpy).toHaveBeenCalledTimes(1);
@@ -2153,6 +2251,79 @@ describe('socket update handling: plaintext update-session', () => {
             latestReadyEventSeq: 3,
             latestReadyEventAt: 3,
         }));
+    });
+
+    it.each([
+        { kind: 'runtime-activity', createdAt: 300 },
+        { kind: 'turn', createdAt: 300 },
+        { kind: 'ready', createdAt: 300 },
+        { kind: 'runtime-activity', createdAt: 400 },
+    ] as const)('accepts independently newer $kind facts behind an unrelated row timestamp ($createdAt)', async ({ kind, createdAt }) => {
+        vi.useFakeTimers();
+        const sessionId = 's_independent_projection_ordering';
+        storage.getState().replaceSessionListRenderables([{
+            ...buildSession(sessionId), updatedAt: 400, activeAt: 10_000,
+            latestTurnId: 'turn-1', latestTurnStatus: kind === 'turn' ? 'in_progress' : 'completed',
+            latestTurnStatusObservedAt: 100,
+            runtimeActivityState: kind === 'runtime-activity' ? 'active' : 'idle',
+            runtimeActivityActiveCount: kind === 'runtime-activity' ? 1 : 0,
+            runtimeActivityObservedAt: 100, runtimeActivityRevision: 1,
+            latestReadyEventSeq: 1, latestReadyEventAt: 100,
+            archivedAt: null, lastViewedSessionSeq: 1, hasUnreadMessages: false,
+        }]);
+        const params = buildBaseParams();
+        if (createdAt === 400) {
+            await handleUpdateContainer({ ...params, updateData: { id: 'newer-envelope', seq: 6, createdAt,
+                body: { t: 'update-session', id: sessionId, archivedAt: null } } });
+            await vi.advanceTimersByTimeAsync(100);
+        }
+        const lifecycle = kind === 'runtime-activity'
+            ? { runtimeActivityState: 'idle' as const, runtimeActivityActiveCount: 0,
+                runtimeActivityObservedAt: 300, runtimeActivityRevision: 2 }
+            : kind === 'turn'
+                ? { latestTurnStatus: 'completed' as const, latestTurnStatusObservedAt: 300 }
+                : { latestReadyEventSeq: 2, latestReadyEventAt: 300 };
+        await handleUpdateContainer({
+            ...params,
+            updateData: { id: 'independently-newer', seq: 4, createdAt,
+                body: { t: 'update-session', id: sessionId, archivedAt: 250, ...lifecycle } },
+        });
+        await vi.advanceTimersByTimeAsync(100);
+
+        expect(storage.getState().sessionListRenderables[sessionId]).toMatchObject({
+            ...lifecycle, updatedAt: 400, archivedAt: null,
+        });
+        if (kind === 'ready') expect(storage.getState().sessionListRenderables[sessionId].hasUnreadMessages).toBe(true);
+        else expect(deriveSessionRuntimePresentationState(storage.getState().sessionListRenderables[sessionId], 10_000).working).toBe(false);
+        expect(params.invalidateSessions).not.toHaveBeenCalled();
+
+        const settledRow = storage.getState().sessionListRenderables[sessionId];
+        let rowNotifications = 0;
+        const unsubscribe = storage.subscribe((state, previous) => {
+            if (state.sessionListRenderables[sessionId] !== previous.sessionListRenderables[sessionId]) rowNotifications++;
+        });
+        try {
+            await handleUpdateContainer({ ...params, updateData: { id: 'duplicate-lifecycle', seq: 4, createdAt,
+                body: { t: 'update-session', id: sessionId, archivedAt: 250, ...lifecycle } } });
+            await vi.advanceTimersByTimeAsync(100);
+            expect(storage.getState().sessionListRenderables[sessionId]).toBe(settledRow);
+            expect(rowNotifications).toBe(0);
+        } finally {
+            unsubscribe();
+        }
+
+        // A later envelope cannot roll back independently ordered facts either.
+        await handleUpdateContainer({
+            ...params,
+            updateData: { id: 'older-lifecycle-newer-envelope', seq: 7, createdAt: 500,
+                body: { t: 'update-session', id: sessionId,
+                    runtimeActivityState: 'active', runtimeActivityActiveCount: 1,
+                    runtimeActivityObservedAt: 50, runtimeActivityRevision: 0,
+                    latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: 50,
+                    latestReadyEventSeq: 0, latestReadyEventAt: 50 } },
+        });
+        await vi.advanceTimersByTimeAsync(100);
+        expect(storage.getState().sessionListRenderables[sessionId]).toMatchObject({ ...lifecycle, updatedAt: 500 });
     });
 
     it('updates cache-only renderables for runtime activity projection payloads without forcing hydration', async () => {
@@ -2664,7 +2835,7 @@ describe('socket update handling: plaintext update-session', () => {
         expect(storage.getState().sessionListRenderables.s_cached_metadata_clock_only?.metadataVersion).toBe(2);
     });
 
-    it('drops queued cache-only metadata hydration when the session is deleted', async () => {
+    it.each(['delete-session', 'session-share-revoked'] as const)('drops queued cache-only metadata hydration on %s', async (retirement) => {
         vi.useFakeTimers();
         const sessionId = 's_deleted_before_metadata_hydration';
         const buildRenderable = (metadataVersion: number) => ({
@@ -2711,7 +2882,9 @@ describe('socket update handling: plaintext update-session', () => {
                 id: 'u_delete_before_metadata_hydration',
                 seq: 13,
                 createdAt: 4,
-                body: { t: 'delete-session', sid: sessionId },
+                body: retirement === 'delete-session'
+                    ? { t: retirement, sid: sessionId }
+                    : { t: retirement, sessionId, shareId: 'retirement-share' },
             },
         });
         storage.getState().replaceSessionListRenderables([buildRenderable(1)]);
@@ -3173,72 +3346,80 @@ describe('socket update handling: plaintext update-session', () => {
         expect((params.applySessions as unknown as ReturnType<typeof vi.fn>)).not.toHaveBeenCalled();
     });
 
-    it('defers cache-only encrypted metadata and agent state while applying public projections', async () => {
-        storage.getState().replaceSessionListRenderables([
-            {
-                id: 's_cached_encrypted_metadata',
-                seq: 1,
-                createdAt: 1,
-                updatedAt: 1,
-                active: true,
-                activeAt: 1,
-                archivedAt: null,
-                metadataVersion: 1,
-                agentStateVersion: 1,
-                metadata: { path: '/tmp', host: 'localhost' },
-                thinking: true,
-                thinkingAt: 1,
-                presence: 'online',
-            },
-        ]);
-
-        const decryptMetadata = vi.fn(async () => ({ path: '/work', host: 'devbox', name: 'Renamed' }));
-        const decryptAgentState = vi.fn(async () => ({ controlledByUser: true }));
-        const markSessionStateHydrationDeferred = vi.fn();
-        const params = buildBaseParams({
-            encryption: {
-                getSessionEncryption: () => ({
-                    decryptMetadata,
-                    decryptAgentState,
-                }),
-                getMachineEncryption: () => null,
-                removeSessionEncryption: () => {},
-            } as unknown as HandleUpdateContainerBaseParams['encryption'],
-            markSessionStateHydrationDeferred,
-        });
-
-        await handleUpdateContainer({
-            ...params,
-            updateData: {
-                id: 'u_encrypted_metadata_cache_only',
-                seq: 15,
-                createdAt: 1239,
-                body: {
-                    t: 'update-session',
+    it.each([false, true])('decrypts cache-only metadata only for a displayed row (displayed=%s)', async (displayed) => {
+        const { registerSessionListViewportDemand } = await import('@/sync/domains/session/listing/sessionListViewportDemand');
+        const serverId = 'server-a';
+        const release = registerSessionListViewportDemand(displayed ? [{ serverId, sessionId: 's_cached_encrypted_metadata' }] : []);
+        try {
+            storage.getState().replaceSessionListRenderables([
+                {
                     id: 's_cached_encrypted_metadata',
-                    metadata: { version: 2, value: 'encrypted-metadata' },
-                    agentState: { version: 3, value: 'encrypted-agent-state' },
+                    seq: 1,
+                    createdAt: 1,
+                    updatedAt: 1,
+                    active: true,
+                    activeAt: 1,
+                    archivedAt: null,
+                    metadataVersion: 1,
+                    agentStateVersion: 1,
+                    metadata: { path: '/tmp', host: 'localhost' },
+                    thinking: true,
+                    thinkingAt: 1,
+                    presence: 'online',
+                },
+            ]);
+
+            const decryptMetadata = vi.fn(async () => ({ path: '/work', host: 'devbox', name: 'Renamed' }));
+            const decryptAgentState = vi.fn(async () => ({ controlledByUser: true }));
+            const markSessionStateHydrationDeferred = vi.fn();
+            const params = buildBaseParams({
+                encryption: {
+                    getSessionEncryption: () => ({
+                        decryptMetadata,
+                        decryptAgentState,
+                    }),
+                    getMachineEncryption: () => null,
+                    removeSessionEncryption: () => {},
+                } as unknown as HandleUpdateContainerBaseParams['encryption'],
+                markSessionStateHydrationDeferred,
+            });
+
+            await handleUpdateContainer({
+                ...params,
+                sourceServerId: serverId,
+                updateData: {
+                    id: 'u_encrypted_metadata_cache_only',
+                    seq: 15,
+                    createdAt: 1239,
+                    body: {
+                        t: 'update-session',
+                        id: 's_cached_encrypted_metadata',
+                        metadata: { version: 2, value: 'encrypted-metadata' },
+                        agentState: { version: 3, value: 'encrypted-agent-state' },
+                        latestTurnStatus: 'completed',
+                        latestTurnStatusObservedAt: 1239,
+                    },
+                },
+            });
+
+            expect(decryptMetadata).toHaveBeenCalledTimes(displayed ? 1 : 0);
+            expect(decryptAgentState).not.toHaveBeenCalled();
+            expect(markSessionStateHydrationDeferred).toHaveBeenCalledWith('s_cached_encrypted_metadata');
+            expect(storage.getState().sessionListRenderables['s_cached_encrypted_metadata']).toEqual(
+                expect.objectContaining({
+                    metadata: expect.objectContaining(displayed ? { path: '/work', name: 'Renamed' } : { path: '/tmp' }),
+                    metadataVersion: displayed ? 2 : 1,
+                    agentStateVersion: 1,
                     latestTurnStatus: 'completed',
                     latestTurnStatusObservedAt: 1239,
-                },
-            },
-        });
-
-        expect(decryptMetadata).not.toHaveBeenCalled();
-        expect(decryptAgentState).not.toHaveBeenCalled();
-        expect(markSessionStateHydrationDeferred).toHaveBeenCalledWith('s_cached_encrypted_metadata');
-        expect(storage.getState().sessionListRenderables['s_cached_encrypted_metadata']).toEqual(
-            expect.objectContaining({
-                metadata: expect.objectContaining({ path: '/tmp', host: 'localhost' }),
-                metadataVersion: 1,
-                agentStateVersion: 1,
-                latestTurnStatus: 'completed',
-                latestTurnStatusObservedAt: 1239,
-                updatedAt: 1239,
-            }),
-        );
-        expect(params.invalidateSessions).not.toHaveBeenCalled();
-        expect((params.applySessions as unknown as ReturnType<typeof vi.fn>)).not.toHaveBeenCalled();
+                    updatedAt: 1239,
+                }),
+            );
+            expect(params.invalidateSessions).not.toHaveBeenCalled();
+            expect((params.applySessions as unknown as ReturnType<typeof vi.fn>)).not.toHaveBeenCalled();
+        } finally {
+            release();
+        }
     });
 
     it('skips fresh cache-only timestamp-only activity patches until runtime freshness needs refresh', async () => {

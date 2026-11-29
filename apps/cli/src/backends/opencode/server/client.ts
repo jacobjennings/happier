@@ -9,11 +9,15 @@ import {
   parseOpenCodeBrokerSelections,
 } from '@/backends/opencode/brokerPlugin';
 
-import { resolveOpenCodeServerAuthHeaders, resolveOpenCodeServerAuthHeadersFromEnv, type OpenCodeServerAuthCredential } from './openCodeServerAuth';
+import {
+  resolveOpenCodeServerAuthHeaders,
+  resolveOpenCodeServerAuthHeadersFromEnv,
+  type OpenCodeServerAuthCredential,
+} from './openCodeServerAuth';
 import { subscribeSseJson } from './openCodeSse';
 import type { OpenCodeGlobalEvent, OpenCodeModelRef, OpenCodeSession } from './types';
 import { waitForOpenCodeServerHealth } from './waitForOpenCodeServerHealth';
-import { isOpenCodeServerReadyResponse } from './openCodeServerReadiness';
+import { isOpenCodeServerReadyResponse, OPEN_CODE_AUTO_READINESS_PATHS, OPEN_CODE_V2_READINESS_PATHS } from './openCodeServerReadiness';
 import { normalizeOpenCodeV2Event, normalizeOpenCodeV2PermissionRequest } from './openCodeV2EventAdapter';
 import {
   buildOpenCodeV2FormAnswer,
@@ -25,6 +29,8 @@ import {
   isLoopbackManagedOpenCodeBaseUrl,
   readSharedManagedOpenCodeServerStateByBaseUrlBestEffort,
   readSharedManagedOpenCodeServerStateBestEffort,
+  retainSharedManagedOpenCodeServerClient,
+  withSharedManagedOpenCodeServerAccess,
   type SharedManagedOpenCodeServerState,
 } from './sharedManagedServer';
 import {
@@ -106,7 +112,7 @@ export function resolveOpenCodeSseReadIdleTimeoutMs(env: NodeJS.ProcessEnv): num
   return Math.max(5_000, Math.min(120_000, Math.trunc(parsed)));
 }
 
-async function fetchJson<T>(params: {
+async function fetchOpenCodeJson<T>(params: {
   url: string;
   method: 'GET' | 'PATCH' | 'POST' | 'PUT' | 'DELETE';
   headers: Record<string, string>;
@@ -577,20 +583,64 @@ async function sleepUntilOrAbort(ms: number, signal: AbortSignal): Promise<void>
   });
 }
 
-export async function createOpenCodeServerRuntimeClient(params: Readonly<{
+type OpenCodeServerRuntimeClientParams = Readonly<{
   directory: string;
   messageBuffer: MessageBuffer;
   baseUrlOverride?: string | null;
   managedServerLaunchFingerprint?: string | null;
   env?: NodeJS.ProcessEnv;
   onManagedServerIdentityChanged?: (change: OpenCodeManagedServerIdentityChange) => void;
-}>): Promise<OpenCodeServerRuntimeClient> {
+}>;
+
+export async function createOpenCodeServerRuntimeClient(params: OpenCodeServerRuntimeClientParams): Promise<OpenCodeServerRuntimeClient> {
   const env = params.env ?? process.env;
+  const explicitBaseUrl = params.baseUrlOverride?.trim() || env.HAPPIER_OPENCODE_SERVER_URL?.trim();
+  return await withSharedManagedOpenCodeServerAccess(async () => {
+    const { client, baseUrl } = await createOpenCodeServerRuntimeClientUnderLock({ ...params, env }, explicitBaseUrl);
+    let release: () => Promise<void>;
+    try {
+      release = await retainSharedManagedOpenCodeServerClient(baseUrl, !explicitBaseUrl, params.managedServerLaunchFingerprint);
+    } catch (error) {
+      await client.dispose();
+      throw error;
+    }
+    const dispose = client.dispose;
+    let disposal: Promise<void> | undefined;
+    return {
+      ...client,
+      dispose: () => disposal ??= (async () => {
+        await dispose();
+        await release().catch(error => logger.warn('[OpenCodeServer] Client release failed; retaining custody', error));
+      })(),
+    };
+  }, explicitBaseUrl, params.managedServerLaunchFingerprint);
+}
+
+async function createOpenCodeServerRuntimeClientUnderLock(
+  params: OpenCodeServerRuntimeClientParams & { env: NodeJS.ProcessEnv },
+  explicitBaseUrl: string | undefined,
+): Promise<{
+  client: OpenCodeServerRuntimeClient; baseUrl: string;
+}> {
+  const env = params.env;
+  let disposed = false;
+  const commandAbort = new AbortController();
+  const pendingRequests = new Set<Promise<unknown>>();
+  const trackRequest = <T>(promise: Promise<T>): Promise<T> => {
+    pendingRequests.add(promise);
+    void promise.then(() => pendingRequests.delete(promise), () => pendingRequests.delete(promise));
+    return promise;
+  };
+  const fetchJson = <T>(request: Parameters<typeof fetchOpenCodeJson>[0]): Promise<T> => {
+    if (disposed) return Promise.reject(new Error('OpenCode client disposed'));
+    return trackRequest(fetchOpenCodeJson<T>({
+      ...request,
+      signal: request.signal ? AbortSignal.any([request.signal, commandAbort.signal]) : commandAbort.signal,
+    }));
+  };
   const httpTimeoutMs = resolveOpenCodeServerHttpTimeoutMs(env);
   const readIdleTimeoutMs = resolveOpenCodeSseReadIdleTimeoutMs(env);
-  const baseUrlOverrideRaw = typeof params.baseUrlOverride === 'string' ? params.baseUrlOverride.trim() : '';
-  const envUrlRaw = typeof env.HAPPIER_OPENCODE_SERVER_URL === 'string' ? env.HAPPIER_OPENCODE_SERVER_URL.trim() : '';
-  const usingManagedServer = baseUrlOverrideRaw.length === 0 && envUrlRaw.length === 0;
+  const usingManagedServer = !explicitBaseUrl;
 
   const headers = resolveOpenCodeServerAuthHeadersFromEnv(env);
 
@@ -605,25 +655,26 @@ export async function createOpenCodeServerRuntimeClient(params: Readonly<{
     apiGeneration: 'auto' | 'v2' = 'auto',
     auth?: OpenCodeServerAuthCredential | null,
   ): Promise<boolean> => {
-    // Reuse is decided before this client adopts the candidate's retained credential.
-    // Probing with ambient headers instead would turn a healthy V2 server's 401 into
-    // a replacement, interrupting sessions that are still starting on that server.
-    const probeHeaders = auth === undefined ? headers : resolveOpenCodeServerAuthHeaders(auth);
     try {
+      const probeHeaders = auth === undefined ? headers : resolveOpenCodeServerAuthHeaders(auth);
       const probeTimeoutMs = httpTimeoutMs ? Math.min(2_000, httpTimeoutMs) : 900;
-      await waitForOpenCodeServerHealth({
-        baseUrl: candidateBaseUrl, timeoutMs: probeTimeoutMs, pollIntervalMs: 200,
-        apiGeneration, headers: probeHeaders,
-      });
-      return true;
+      const paths = apiGeneration === 'v2'
+          ? OPEN_CODE_V2_READINESS_PATHS
+          : OPEN_CODE_AUTO_READINESS_PATHS;
+      for (const path of paths) {
+        const body = await fetchJson<unknown>({
+          url: buildUrl(candidateBaseUrl, path), method: 'GET', headers: probeHeaders, timeoutMs: probeTimeoutMs,
+        }).catch(() => null);
+        if (isOpenCodeServerReadyResponse(path, body)) return true;
+      }
+      return false;
     } catch {
       return false;
     }
   };
 
   let baseUrl = normalizeBaseUrl(
-    baseUrlOverrideRaw
-      || envUrlRaw
+    explicitBaseUrl
       || await ensureSharedManagedOpenCodeServerBaseUrl({
         probeHealth,
         requireBrokerLoadNonce: requiresOpenCodeBrokerLoadNonce(env),
@@ -710,7 +761,7 @@ export async function createOpenCodeServerRuntimeClient(params: Readonly<{
     allowEnsure: boolean;
     reason: OpenCodeManagedServerIdentityChangeReason;
   }>): Promise<void> => {
-    if (!usingManagedServer) return;
+    if (!usingManagedServer || disposed) return;
 
     const state = await readSharedManagedOpenCodeServerStateBestEffort().catch(() => null);
     applyManagedOpenCodeBrokerLoadNonce(env, state);
@@ -749,6 +800,7 @@ export async function createOpenCodeServerRuntimeClient(params: Readonly<{
       }
     }
 
+    if (disposed) return;
     try {
       baseUrl = normalizeBaseUrl(
         await ensureSharedManagedOpenCodeServerBaseUrl({
@@ -769,14 +821,15 @@ export async function createOpenCodeServerRuntimeClient(params: Readonly<{
   };
 
   const waitForManagedServerHealthAfterRefreshBestEffort = async (): Promise<void> => {
-    if (!usingManagedServer) return;
+    if (!usingManagedServer || disposed) return;
     try {
-      await waitForOpenCodeServerHealth({
+      await trackRequest(waitForOpenCodeServerHealth({
         baseUrl,
         timeoutMs: 2_000,
         pollIntervalMs: 100,
         headers,
-      });
+        signal: commandAbort.signal,
+      }));
     } catch {
       // best-effort only; caller will decide whether to propagate the original error
     }
@@ -870,8 +923,6 @@ export async function createOpenCodeServerRuntimeClient(params: Readonly<{
   let subscriptionLoop: Promise<void> | null = null;
   let subscriptionLoopAbort: AbortController | null = null;
   let connectionGeneration = 0;
-  let disposed = false;
-  const commandAbort = new AbortController();
 
   const rememberRequestSessions = (items: unknown[], target: Map<string, string>): void => {
     for (const item of items) {
@@ -1765,8 +1816,9 @@ export async function createOpenCodeServerRuntimeClient(params: Readonly<{
         subscriptionLoop = null;
       }
       subscriptionLoopAbort = null;
+      await Promise.allSettled([...pendingRequests]);
     },
   };
 
-  return client;
+  return { client, baseUrl };
 }

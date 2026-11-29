@@ -12,6 +12,7 @@ export type SessionListIndexItem =
         title: string;
         headerKind?: 'date' | 'server' | 'active' | 'inactive' | 'sessions' | 'project' | 'pinned' | 'attention' | 'working' | 'shared' | 'folder';
         groupKey?: string;
+        projectSection?: Extract<SessionListViewItem, { type: 'header' }>['projectSection'];
         workspaceKey?: string;
         seedSessionId?: string | null;
         workspaceScopeHint?: Readonly<{ serverId: string; machineId: string; rootPath: string }> | null;
@@ -46,7 +47,6 @@ export type SessionListIndexItem =
 export type SessionListIndexFolderDragEligibilityReason =
     | 'eligible'
     | 'feature-disabled'
-    | 'direct-session'
     | 'unsupported-item';
 
 export type SessionListIndexFolderDragEligibility = Readonly<{
@@ -129,6 +129,7 @@ export function areSessionListIndexItemsEqual(
     return previous.title === next.title
         && previous.headerKind === next.headerKind
         && previous.groupKey === next.groupKey
+        && previous.projectSection === next.projectSection
         && previous.workspaceKey === next.workspaceKey
         && (previous.seedSessionId ?? null) === (next.seedSessionId ?? null)
         && previous.serverId === next.serverId
@@ -150,6 +151,7 @@ export function buildSessionListIndexItemFromViewItem(item: SessionListViewItem)
             title: item.title,
             headerKind: item.headerKind,
             groupKey: item.groupKey,
+            projectSection: item.projectSection,
             workspaceKey: item.workspaceKey,
             seedSessionId: item.seedSessionId ?? null,
             workspaceScopeHint: item.workspaceScopeHint ?? null,
@@ -191,6 +193,7 @@ export function buildSessionListIndexItemFromViewItem(item: SessionListViewItem)
 type SessionListNodeIdHeaderInput = Readonly<{
     headerKind?: string;
     groupKey?: string;
+    projectSection?: Extract<SessionListViewItem, { type: 'header' }>['projectSection'];
     serverId?: string;
     workspaceKey?: string;
     folderId?: string;
@@ -210,10 +213,13 @@ function buildSessionListIndexHeaderNodeId(item: SessionListNodeIdHeaderInput): 
     const hintMachineId = String(workspaceScopeHint?.machineId ?? '').trim();
     const hintRootPath = String(workspaceScopeHint?.rootPath ?? '').trim();
 
-    if (groupKey) return `header:${headerKind}:${groupKey}${folderId ? `:${folderId}` : ''}`;
+    // Collapse/order keys identify the project across sections; node ids identify each rendered row.
+    const sectionSuffix = item.projectSection ? `:section:${item.projectSection}` : '';
+    if (groupKey) return `header:${headerKind}:${groupKey}${folderId ? `:${folderId}` : ''}${sectionSuffix}`;
 
     const parts = [
         `header:${headerKind}`,
+        item.projectSection ? `section:${item.projectSection}` : null,
         serverId ? `server:${serverId}` : null,
         workspaceKey ? `workspace:${workspaceKey}` : null,
         folderId ? `folder:${folderId}` : null,
@@ -317,14 +323,6 @@ export function resolveSessionListIndexFolderDragEligibility(
 
     if (item.type === 'session') {
         const storageKind = item.storageKind ?? 'persisted';
-        if (storageKind === 'direct') {
-            return {
-                canUseSessionFolders: false,
-                foldersFeatureEnabled: true,
-                reason: 'direct-session',
-                storageKind,
-            };
-        }
         return {
             canUseSessionFolders: true,
             foldersFeatureEnabled: true,

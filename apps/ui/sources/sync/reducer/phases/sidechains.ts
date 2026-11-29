@@ -3,13 +3,14 @@ import type { TracedMessage } from '../reducerTracer';
 import type { ReducerMessage, ReducerState } from '../reducer';
 import { getSidechainThinkingMergeCursor, setSidechainThinkingMergeCursor } from '../helpers/mergeCursors';
 import { applyToolResultUpdateToReducerMessage } from '../helpers/applyToolResultUpdateToReducerMessage';
+import { selectToolResultSessionMediaMeta } from '@/sync/domains/sessionMedia/sessionMediaMessageMeta';
 import { normalizeThinkingChunk, unwrapThinkingText } from '../helpers/thinkingText';
 import { readStreamSegmentMetaV1 } from '../helpers/streamSegmentMeta';
 import { upsertStreamSegmentSnapshotMessage } from '../helpers/upsertStreamSegmentSnapshotMessage';
 import { restoreSubagentToolFromSyntheticInterruption } from '../helpers/subagentSyntheticInterruption';
 import { normalizeTranscriptSeq } from '../../domains/messages/transcriptOrdering';
 import { drainAndApplyOrphanToolResultsToMessage } from '../helpers/drainAndApplyOrphanToolResultsToMessage';
-import { resolveSidechainToolMessage, resolveSidechainPermissionMirror } from './toolResults';
+import { resolveSidechainToolMessage, resolveSidechainPermissionMirror, resolveSidechainParentMessageId } from './toolResults';
 
 export function runSidechainsPhase(params: Readonly<{
     state: ReducerState;
@@ -43,7 +44,7 @@ export function runSidechainsPhase(params: Readonly<{
 
         // Get or create the sidechain array for this Task
         const existingSidechain = state.sidechains.get(sidechainId) || [];
-        const parentMessageId = state.toolIdToMessageId.get(sidechainId) ?? null;
+        const parentMessageId = resolveSidechainParentMessageId(state, sidechainId);
 
         // Process and add new sidechain messages
         if (msg.role === 'agent' && msg.content[0]?.type === 'sidechain') {
@@ -127,6 +128,7 @@ export function runSidechainsPhase(params: Readonly<{
                             createdAt: msg.createdAt,
                             text: c.text,
                             isThinking: false,
+                            ...(c.peer ? { peer: c.peer } : {}),
                             tool: null,
                             event: null,
                             meta: msg.meta,
@@ -265,6 +267,7 @@ export function runSidechainsPhase(params: Readonly<{
                     // Map sidechain tool separately to avoid overwriting permission mapping
                     state.sidechainToolIdToMessageId.set(c.id, mid);
                 } else if (c.type === 'tool-result') {
+                    const resultMeta = selectToolResultSessionMediaMeta(msg, c.tool_use_id);
                     // Process tool result in sidechain - update BOTH messages
                     const toolResult = {
                         tool_use_id: c.tool_use_id,
@@ -283,7 +286,7 @@ export function runSidechainsPhase(params: Readonly<{
                                 messageId: sidechainMessageId,
                                 toolResult,
                                 resultCreatedAt: msg.createdAt,
-                                meta: msg.meta,
+                                meta: resultMeta,
                                 changed,
                             });
                         }
@@ -299,7 +302,7 @@ export function runSidechainsPhase(params: Readonly<{
                                 messageId: permissionMessageId,
                                 toolResult,
                                 resultCreatedAt: msg.createdAt,
-                                meta: msg.meta,
+                                meta: resultMeta,
                                 changed,
                             });
                         }
@@ -329,8 +332,6 @@ export function runSidechainsPhase(params: Readonly<{
         const sidechain = resolveSidechainToolMessage(state, toolUseId);
         if (!sidechain) continue;
         drainAndApplyOrphanToolResultsToMessage({ state, toolUseId, messageId: sidechain.messageId, changed });
-        const parentId = state.toolIdToMessageId.get(sidechain.sidechainId);
-        if (parentId) changed.add(parentId);
         stateChanged = true;
     }
     return stateChanged;

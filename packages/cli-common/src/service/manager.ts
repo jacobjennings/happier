@@ -1,5 +1,5 @@
-import { dirname, join } from 'node:path';
-import { chmod, mkdir, rename, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
+import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import type { SpawnSyncReturns } from 'node:child_process';
 import { userInfo } from 'node:os';
 
@@ -7,6 +7,7 @@ import { commandExistsOnPath, spawnBackgroundSync } from '../process/index.js';
 import { buildLaunchdPlistXml } from './launchd.js';
 import { mergeServiceEnvWithPath } from './path.js';
 import { renderSystemdServiceUnit } from './systemd.js';
+import { runWindowsScheduledTaskQuery } from './runWindowsScheduledTaskQuery.js';
 import {
   buildReadWindowsScheduledTaskStatusPowerShellCommand,
   buildRegisterWindowsUserScheduledTaskPowerShellCommand,
@@ -18,6 +19,15 @@ import {
   renderWindowsScheduledTaskWrapperPs1,
   splitQualifiedWindowsScheduledTaskName,
 } from './windows.js';
+import {
+  readValidatedWindowsServiceLauncher,
+  planWindowsServiceLauncher,
+  resolveInstalledWindowsServiceLauncherPaths,
+  resolveInstalledWindowsServiceLauncherRootPath,
+  resolvePackagedWindowsServiceLauncherInstallSpec,
+  WINDOWS_SERVICE_LAUNCHER_BUILD_VERSION,
+  type WindowsServiceLauncherInstallSpec,
+} from './windowsLauncher.js';
 
 export type ServiceMode = 'user' | 'system';
 
@@ -49,6 +59,11 @@ export type ServiceDefinition = Readonly<{
 }>;
 
 export type PlannedWrite = Readonly<{ path: string; contents: string; mode?: number }>;
+export type PlannedCopy = Readonly<{
+  sourcePath: string;
+  destinationPath: string;
+  validation: 'windows-service-launcher-x64-v1';
+}>;
 export type PlannedCommand = Readonly<{
   cmd: string;
   args: readonly string[];
@@ -56,7 +71,8 @@ export type PlannedCommand = Readonly<{
   expectedFailure?: 'service-absent';
   completePlanOnExpectedFailure?: boolean;
 }>;
-export type ServicePlan = Readonly<{ writes: PlannedWrite[]; commands: PlannedCommand[] }>;
+export type PlannedRemoval = Readonly<{ path: string; beforeCommandIndex: number; recursive?: boolean }>;
+export type ServicePlan = Readonly<{ writes: PlannedWrite[]; copies?: PlannedCopy[]; commands: PlannedCommand[]; removals?: PlannedRemoval[] }>;
 export type ServiceRegistrationState = 'registered' | 'absent';
 
 function windowsPowerShellCommandArgs(command: string): readonly string[] {
@@ -259,6 +275,7 @@ export function planServiceAction(params: Readonly<{
   persistent?: boolean;
   uid?: number | null;
   restartPolicy?: 'always' | 'on-failure' | 'no';
+  windowsLauncher?: WindowsServiceLauncherInstallSpec;
 }>): ServicePlan {
   const backend = String(params.backend ?? '').trim() as ServiceBackend;
   const action = String(params.action ?? '').trim();
@@ -274,6 +291,7 @@ export function planServiceAction(params: Readonly<{
   if (!label) throw new Error('label is required');
 
   const writes: PlannedWrite[] = [];
+  const copies: PlannedCopy[] = [];
   const commands: PlannedCommand[] = [];
 
   if (action === 'install') {
@@ -283,7 +301,7 @@ export function planServiceAction(params: Readonly<{
 
   if (backend === 'systemd-user' || backend === 'systemd-system') {
     const prefix = backend === 'systemd-user' ? ['--user'] : [];
-    const unitName = `${label}.service`;
+    const unitName = definitionPath.endsWith('.timer') ? basename(definitionPath) : `${label}.service`;
     if (action === 'install') {
       commands.push({ cmd: 'systemctl', args: [...prefix, 'daemon-reload'] });
       if (persistent) {
@@ -297,10 +315,9 @@ export function planServiceAction(params: Readonly<{
         cmd: 'systemctl',
         args: [...prefix, 'disable', '--now', unitName],
         expectedFailure: 'service-absent',
-        completePlanOnExpectedFailure: true,
       });
       commands.push({ cmd: 'systemctl', args: [...prefix, 'daemon-reload'] });
-      return { writes, commands };
+      return { writes, commands, removals: definitionPath ? [{ path: definitionPath, beforeCommandIndex: 1 }] : [] };
     }
     if (action === 'start') {
       commands.push({ cmd: 'systemctl', args: persistent ? [...prefix, 'enable', '--now', unitName] : [...prefix, 'start', unitName] });
@@ -353,7 +370,7 @@ export function planServiceAction(params: Readonly<{
           ...(action === 'uninstall' ? { expectedFailure: 'service-absent' } : { allowFail: true }),
         });
       }
-      return { writes, commands };
+      return { writes, commands, ...(action === 'uninstall' ? { removals: [{ path: definitionPath, beforeCommandIndex: commands.length }] } : {}) };
     }
     if (action === 'restart') {
       if (preferBootstrap) {
@@ -371,17 +388,36 @@ export function planServiceAction(params: Readonly<{
     if (action !== 'start' && !definitionPath) {
       throw new Error(`definitionPath is required for schtasks ${action}`);
     }
+    // Only installation needs the packaged asset. Lifecycle control validates the task-owned
+    // launcher root and arguments, so it also works after the original CLI package is removed.
+    const launcherPlan = action === 'install' && modeForWindowsBackend(backend) === 'user' && definitionPath
+      ? planWindowsServiceLauncher({
+        definitionPath,
+        label,
+        windowsLauncher: params.windowsLauncher,
+      })
+      : null;
+    const launcherPaths = launcherPlan ?? (modeForWindowsBackend(backend) === 'user' && definitionPath
+      ? resolveInstalledWindowsServiceLauncherPaths({ definitionPath, label, version: WINDOWS_SERVICE_LAUNCHER_BUILD_VERSION })
+      : null);
     const stopIfRunning = (): PlannedCommand => ({
       cmd: 'powershell.exe',
       args: windowsPowerShellCommandArgs(buildStopWindowsScheduledTaskIfRunningPowerShellCommand({
         qualifiedTaskName: name,
         definitionPath,
+        ...(launcherPaths ? {
+          launcherPath: launcherPaths.launcherPath,
+          diagnosticLogPath: launcherPaths.diagnosticLogPath,
+        } : {}),
       })),
     });
-    const mode: ServiceMode = backend === 'schtasks-system' ? 'system' : 'user';
+    const mode: ServiceMode = modeForWindowsBackend(backend);
     if (action === 'install') {
       if (!definitionPath) throw new Error('definitionPath is required for schtasks install');
-      const ps = buildWindowsScheduledTaskPowerShellAction({ definitionPath });
+      const scheduledTaskAction = launcherPlan?.action ?? null;
+      const ps = scheduledTaskAction
+        ? `${scheduledTaskAction.executable} ${scheduledTaskAction.arguments}`
+        : buildWindowsScheduledTaskPowerShellAction({ definitionPath });
       const schedule = persistent ? 'ONSTART' : 'ONCE';
       const args = [
         '/Create',
@@ -402,11 +438,13 @@ export function planServiceAction(params: Readonly<{
         ...(mode === 'system' ? ['/RU', 'SYSTEM', '/RL', 'HIGHEST'] : []),
       ];
       commands.push(stopIfRunning());
+      if (launcherPlan) copies.push(launcherPlan.copy);
       commands.push(mode === 'user'
         ? {
           cmd: 'powershell.exe',
           args: windowsPowerShellCommandArgs(buildRegisterWindowsUserScheduledTaskPowerShellCommand({
             qualifiedTaskName: name, definitionPath, persistent,
+            ...(scheduledTaskAction ? { action: scheduledTaskAction } : {}),
           })),
         }
         : { cmd: 'schtasks', args });
@@ -424,7 +462,7 @@ export function planServiceAction(params: Readonly<{
         })),
       });
       commands.push({ cmd: 'schtasks', args: ['/Run', '/TN', name] });
-      return { writes, commands };
+      return { writes, copies, commands };
     }
     if (action === 'uninstall') {
       commands.push(stopIfRunning());
@@ -434,7 +472,10 @@ export function planServiceAction(params: Readonly<{
           qualifiedTaskName: name,
         })),
       });
-      return { writes, commands };
+      return { writes, commands, removals: [
+        { path: definitionPath, beforeCommandIndex: commands.length },
+        { path: resolveInstalledWindowsServiceLauncherRootPath({ definitionPath, label }), beforeCommandIndex: commands.length, recursive: true },
+      ] };
     }
     if (action === 'start') {
       commands.push({ cmd: 'schtasks', args: ['/Run', '/TN', name] });
@@ -454,13 +495,61 @@ export function planServiceAction(params: Readonly<{
   throw new Error(`Unsupported plan: ${backend} ${action}`);
 }
 
-export async function applyServicePlan(plan: ServicePlan, options: Readonly<{ runCommands?: boolean }> = {}): Promise<void> {
+/**
+ * Validates the packaged assets an install plan for `backend` will copy. Consumers that stop
+ * or replace a running service before applying their install plan call this first, so a
+ * missing asset cannot leave the old service stopped with an install and rollback that both fail.
+ */
+export async function preflightServiceInstallAssets(params: Readonly<{
+  backend: ServiceBackend;
+  windowsLauncher?: WindowsServiceLauncherInstallSpec;
+}>): Promise<void> {
+  // Only current-user scheduled tasks use the packaged launcher (see planServiceAction).
+  if (params.backend !== 'schtasks-user') return;
+  const launcher = params.windowsLauncher ?? resolvePackagedWindowsServiceLauncherInstallSpec();
+  await readValidatedWindowsServiceLauncher(launcher.sourcePath);
+}
+
+/**
+ * Reads and validates every planned copy and rejects a destination that already holds different
+ * bytes, without writing. Callers that remove or stop services before applying a plan run this
+ * first, so a copy that would fail cannot leave those services removed without a replacement.
+ */
+export async function prepareServicePlanCopies(
+  copies: readonly PlannedCopy[] = [],
+): Promise<Array<Readonly<{ copy: PlannedCopy; bytes: Buffer }>>> {
+  return await Promise.all(copies.map(async (copy) => {
+    const bytes = copy.validation === 'windows-service-launcher-x64-v1'
+      ? await readValidatedWindowsServiceLauncher(copy.sourcePath)
+      : await readFile(copy.sourcePath);
+    assertCopyDestinationAccepts(copy.destinationPath, await readCopyDestination(copy.destinationPath), bytes);
+    return { copy, bytes };
+  }));
+}
+
+export async function applyServicePlan(plan: ServicePlan, options: Readonly<{
+  runCommands?: boolean;
+  commandTimeoutMs?: number;
+}> = {}): Promise<void> {
   let launchdUsedLegacyLoadFallback = false;
+  const preparedCopies = await prepareServicePlanCopies(plan.copies);
+  for (const prepared of preparedCopies) {
+    await writeAtomicBinaryFile(prepared.copy.destinationPath, prepared.bytes);
+  }
   for (const w of plan.writes) {
     await writeAtomicTextFile(w.path, w.contents, w.mode ?? 0o644);
   }
   if (options.runCommands === false) return;
-  for (const c of plan.commands) {
+  const applyRemovals = async (beforeCommandIndex: number): Promise<void> => {
+    for (const removal of plan.removals ?? []) {
+      if (removal.beforeCommandIndex === beforeCommandIndex) {
+        await rm(removal.path, { force: true, recursive: removal.recursive ?? false });
+      }
+    }
+  };
+  for (let commandIndex = 0; commandIndex < plan.commands.length; commandIndex += 1) {
+    await applyRemovals(commandIndex);
+    const c = plan.commands[commandIndex]!;
     if (launchdUsedLegacyLoadFallback && c.cmd === 'launchctl') {
       const first = Array.isArray(c.args) ? String(c.args[0] ?? '').trim() : '';
       if (first === 'enable' || first === 'kickstart') {
@@ -473,6 +562,7 @@ export async function applyServicePlan(plan: ServicePlan, options: Readonly<{ ru
     let res = spawnBackgroundSync(c.cmd, c.args, {
       encoding: 'utf8',
       env: buildServiceCommandEnv({ cmd: c.cmd, args: c.args, env: process.env }),
+      ...(options.commandTimeoutMs === undefined ? {} : { timeout: options.commandTimeoutMs }),
     });
     if (res.error) {
       if (c.allowFail) continue;
@@ -533,6 +623,11 @@ export async function applyServicePlan(plan: ServicePlan, options: Readonly<{ ru
       throw new Error(`[service] command failed (${status ?? 'unknown'}): ${c.cmd} ${c.args.join(' ')}${details}`.trim());
     }
   }
+  await applyRemovals(plan.commands.length);
+}
+
+function modeForWindowsBackend(backend: ServiceBackend): ServiceMode {
+  return backend === 'schtasks-system' ? 'system' : 'user';
 }
 
 export function isBenignServiceAbsenceFailure(params: Readonly<{
@@ -584,7 +679,9 @@ export function inspectServiceRegistration(params: Readonly<{
     args = [...windowsPowerShellCommandArgs(buildReadWindowsScheduledTaskStatusPowerShellCommand({ taskName, taskPath }))];
   }
   if (!commandExistsOnPath(cmd, { path: process.env.PATH })) throw new Error(`[service] command not found: ${cmd}`);
-  const res = spawnBackgroundSync(cmd, args, { encoding: 'utf8', env: buildServiceCommandEnv({ cmd, args, env: process.env, uid }) });
+  const res = cmd === 'powershell.exe'
+    ? runWindowsScheduledTaskQuery(cmd, args)
+    : spawnBackgroundSync(cmd, args, { encoding: 'utf8', env: buildServiceCommandEnv({ cmd, args, env: process.env, uid }) });
   if (res.error) throw new Error(`[service] failed to inspect ${label}: ${res.error.message}`);
   const status = typeof res.status === 'number' ? res.status : null;
   const stdout = String(res.stdout ?? '').trim();
@@ -652,5 +749,37 @@ async function writeAtomicTextFile(path: string, contents: string, mode: number)
     await chmod(path, mode);
   } catch {
     // ignore
+  }
+}
+
+/** Only a missing destination is absent; any other read failure (a directory, denied access) rejects. */
+async function readCopyDestination(path: string): Promise<Buffer | null> {
+  try {
+    return await readFile(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function assertCopyDestinationAccepts(path: string, current: Buffer | null, bytes: Buffer): void {
+  if (current && !current.equals(bytes)) {
+    throw new Error(`[service] refusing to replace a different versioned Windows service launcher: ${path}`);
+  }
+}
+
+async function writeAtomicBinaryFile(path: string, bytes: Buffer): Promise<void> {
+  const current = await readCopyDestination(path);
+  assertCopyDestinationAccepts(path, current, bytes);
+  if (current) return;
+  const dir = dirname(path);
+  await mkdir(dir, { recursive: true });
+  const tmp = join(dir, `.tmp.${Date.now()}.${Math.random().toString(16).slice(2)}`);
+  try {
+    await writeFile(tmp, bytes, { flag: 'wx' });
+    await rename(tmp, path);
+  } catch (error) {
+    await import('node:fs/promises').then(({ rm }) => rm(tmp, { force: true })).catch(() => {});
+    throw error;
   }
 }

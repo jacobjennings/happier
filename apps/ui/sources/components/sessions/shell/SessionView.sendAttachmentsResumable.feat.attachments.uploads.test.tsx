@@ -1,6 +1,8 @@
 import * as React from 'react';
 import renderer, { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SessionAgentTransitionResultV1 } from '@happier-dev/protocol';
+import type { SessionComposerSendResolution } from '@/sync/domains/input/slashCommands/resolveSessionComposerSend';
 import { findTestInstanceByTypeWithProps, invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
 import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
 import { clearSessionAttachmentDrafts } from '@/components/sessions/attachments/sessionAttachmentDraftStore';
@@ -57,13 +59,10 @@ const clearArmedContinuationSubmissionSpy = vi.hoisted(() => vi.fn(() => true));
 const recordArmedContinuationSubmissionSpy = vi.hoisted(() => vi.fn());
 const useFeatureEnabledSpy = vi.hoisted(() => vi.fn());
 const useFeatureDecisionSpy = vi.hoisted(() => vi.fn());
-const runSessionAgentTransitionSpy = vi.hoisted(() => vi.fn(async (..._args: any[]) => ({
+const runSessionAgentTransitionSpy = vi.hoisted(() => vi.fn(async (..._args: any[]): Promise<SessionAgentTransitionResultV1> => ({
     type: 'accepted' as const,
     localId: 'agent-transition:armed-local-id',
 })));
-const chooseSubmitModeState = vi.hoisted(() => ({
-    mode: 'agent_queue',
-}));
 const permissionApplyTimingState = vi.hoisted(() => ({ value: 'immediate' as 'immediate' | 'next_prompt' }));
 const reviewCommentDraftsState = vi.hoisted(() => ({
     current: [] as any[],
@@ -96,7 +95,7 @@ function readLatestChatListPropsWithPendingEdit() {
 
 const pendingFireAndForget: Promise<unknown>[] = [];
 
-const resolveSessionComposerSendMock = vi.fn((..._args: any[]) => ({ kind: 'send', text: 'hello' }));
+const resolveSessionComposerSendMock = vi.fn((..._args: any[]): SessionComposerSendResolution => ({ kind: 'send', text: 'hello' }));
 
 vi.mock('react-native-reanimated', async () => {
     const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
@@ -597,11 +596,6 @@ vi.mock('@/hooks/server/useAutomationsSupport', () => ({
     useAutomationsSupport: () => ({ enabled: false }),
 }));
 
-vi.mock('@/utils/system/versionUtils', () => ({
-    isVersionSupported: () => true,
-    MINIMUM_CLI_VERSION: '0.0.0',
-}));
-
 vi.mock('@/agents/hooks/useResumeCapabilityOptions', () => ({
     useResumeCapabilityOptions: () => ({ resumeCapabilityOptions: { accountSettings: { codexBackendMode: 'acp' } } }),
 }));
@@ -651,28 +645,6 @@ vi.mock('@/sync/domains/input/slashCommands/resolveSessionComposerSend', () => (
 vi.mock('@/sync/domains/input/slashCommands/executeSessionComposerResolution', () => ({
     executeSessionComposerResolution: vi.fn(),
 }));
-vi.mock('@/sync/domains/session/control/submitMode', () => ({
-    decideSessionMessageDelivery: () => ({
-        mode: chooseSubmitModeState.mode,
-        intent: 'default',
-        reason: 'test_decision',
-        pendingSupportState: chooseSubmitModeState.mode === 'agent_queue' ? 'unsupported' : 'supported',
-        requestedAction: {
-            v: 1,
-            kind: chooseSubmitModeState.mode === 'interrupt' ? 'steer_now' : 'send_now',
-        },
-        ...(chooseSubmitModeState.mode === 'agent_queue'
-            ? { directBypassReason: 'selected_direct' }
-            : chooseSubmitModeState.mode === 'interrupt'
-                ? { directBypassReason: 'interrupt' }
-                : {}),
-    }),
-    chooseSubmitMode: () => chooseSubmitModeState.mode,
-    chooseForceImmediateSubmitMode: () => chooseSubmitModeState.mode,
-    canDirectSubmitUserMessageNow: () => true,
-    getPendingQueueSubmitSupportState: () => chooseSubmitModeState.mode === 'agent_queue' ? 'unsupported' : 'supported',
-    isPendingQueueSubmitKnownUnsupported: () => chooseSubmitModeState.mode === 'agent_queue',
-}));
 vi.mock('@/sync/domains/session/control/localControlSwitch', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/sync/domains/session/control/localControlSwitch')>()),
     shouldRenderChatTimelineForSession: () => true,
@@ -701,7 +673,8 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         // Most cases exercise the legacy direct-send compatibility path: an
         // agent queue whose runtime is known not to support durable pending input.
         // Pending delivery has explicit cases below.
-        chooseSubmitModeState.mode = 'agent_queue';
+        sessionState.session.metadata.version = '0.0.1';
+        sessionState.session.pendingVersion = 2;
         permissionApplyTimingState.value = 'immediate';
         enqueuePendingMessageSpy.mockClear();
         updatePendingMessageSpy.mockClear();
@@ -987,7 +960,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                 await pendingFireAndForget[0];
             });
 
-            expect(updatePendingMessageSpy).toHaveBeenCalledWith('s1', 'p1', 'edited queued message');
+            expect(updatePendingMessageSpy).toHaveBeenCalledWith('s1', 'p1', 'edited queued message', {});
             expect(sendMessageSpy).not.toHaveBeenCalled();
             expect(enqueuePendingMessageSpy).not.toHaveBeenCalled();
 
@@ -997,6 +970,59 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             act(() => {
                 tree?.unmount();
             });
+            pendingFireAndForget.length = 0;
+        }
+    });
+
+    it.each(['save', 'cancel'] as const)('hydrates queued session bindings and restores the prior draft after %s', async (action) => {
+        const originalMention = { kind: 'session' as const, sessionId: 'draft-session', tokenText: '@draft' };
+        const queuedMention = { kind: 'session' as const, sessionId: 'queued-session', tokenText: '@queued', label: 'Queued' };
+        const nextReference = { kind: 'happier.session', ref: 'session:new-session', token: '@new' };
+        sessionPendingMessagesState.current = [{
+            id: 'p1', localId: 'p1', text: 'ask @queued', createdAt: 0, updatedAt: 0,
+            rawRecord: { role: 'user', content: { type: 'text', text: 'ask @queued' }, meta: {
+                happierStructuredInputV1: { v: 1, mentions: [{ kind: 'happier.session', ref: 'session:queued-session', token: '@queued', label: 'Queued' }] },
+            } },
+        }];
+        sessionTranscriptIdsState.current = ['m1'];
+        let tree: renderer.ReactTestRenderer | undefined;
+        try {
+            tree = (await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>)).tree;
+            const renderedTree = tree;
+            if (!renderedTree) throw new Error('SessionView test renderer did not mount');
+            let agentInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput' as any, {}) as any;
+            await act(async () => {
+                invokeTestInstanceHandler(agentInput, 'onChangeText', 'prior @draft', 'AgentInput');
+                existingSessionDraftSemanticValues.write(TEST_SERVER_ACCOUNT_SCOPE, 's1', 'structuredInput.mentions', [originalMention]);
+            });
+            await act(async () => {
+                await readLatestChatListPropsWithPendingEdit().onEditPendingMessage({
+                    id: 'p1', text: 'ask @queued', message: sessionPendingMessagesState.current[0],
+                });
+            });
+            expect(existingSessionDraftSemanticValues.read(TEST_SERVER_ACCOUNT_SCOPE, 's1', 'structuredInput.mentions')).toEqual([queuedMention]);
+            agentInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput' as any, {}) as any;
+            if (action === 'save') {
+                await act(async () => { invokeTestInstanceHandler(agentInput, 'onChangeText', 'ask @new', 'AgentInput'); });
+                agentInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput' as any, {}) as any;
+                pendingFireAndForget.length = 0;
+                await act(async () => {
+                    invokeTestInstanceHandler(agentInput, 'onSend', {
+                        structuredInputMetaOverrides: { happierStructuredInputV1: { v: 1, mentions: [nextReference] } },
+                    }, 'AgentInput');
+                });
+                await act(async () => { await Promise.all(pendingFireAndForget); });
+                expect(updatePendingMessageSpy).toHaveBeenCalledWith('s1', 'p1', 'ask @new', {
+                    happierStructuredInputV1: { v: 1, mentions: [nextReference] },
+                });
+            } else {
+                await act(async () => { agentInput.props.statusBadges.find((badge: { key: string }) => badge.key === 'pending-message-edit').onPress(); });
+            }
+            agentInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput' as any, {}) as any;
+            expect(agentInput.props.value).toBe('prior @draft');
+            expect(existingSessionDraftSemanticValues.read(TEST_SERVER_ACCOUNT_SCOPE, 's1', 'structuredInput.mentions')).toEqual([originalMention]);
+        } finally {
+            act(() => { tree?.unmount(); });
             pendingFireAndForget.length = 0;
         }
     });
@@ -1425,7 +1451,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         sessionState.session.presence = 'offline';
         sessionMachineTargetState.available = true;
         machineEncryptionState.available = true;
-        chooseSubmitModeState.mode = 'server_pending';
+        sessionState.session.metadata.version = '999.0.0';
         featureEnabledState.reviewComments = false;
         sendMessageSpy.mockClear();
         enqueuePendingMessageSpy.mockClear();
@@ -2120,7 +2146,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         beforeEach(() => {
             // These cases exercise the transition-owned outbound handoff. The
             // outer suite defaults to the legacy unsupported-queue fallback.
-            chooseSubmitModeState.mode = 'interrupt';
+            sessionState.session.metadata.version = '999.0.0';
         });
 
         const armSecondAgent = () => {
@@ -2136,6 +2162,40 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             armedContinuationState.submission = null;
             armedContinuationState.submissionIntent = null;
         };
+
+        it.each(['', ' \n\t '])('continues with a default prompt while retaining the real blank draft snapshot (%j)', async (text) => {
+            armSecondAgent();
+            sendMessageSpy.mockClear();
+            featureEnabledState.reviewComments = false;
+            reviewCommentDraftsState.current = [];
+            const realResolver = (await vi.importActual<typeof import('@/sync/domains/input/slashCommands/resolveSessionComposerSend')>(
+                '@/sync/domains/input/slashCommands/resolveSessionComposerSend',
+            )).resolveSessionComposerSend;
+            resolveSessionComposerSendMock.mockImplementationOnce(realResolver);
+            runSessionAgentTransitionSpy.mockResolvedValueOnce({ type: 'outcome_unknown', localId: 'armed-local-id' });
+            const { t } = await import('@/text');
+            const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>);
+            try {
+                pendingFireAndForget.length = 0;
+                const agentInput = screen.tree && findTestInstanceByTypeWithProps(screen.tree, 'AgentInput', {});
+                if (!agentInput) throw new Error('AgentInput not mounted');
+                await act(async () => { invokeTestInstanceHandler(agentInput, 'onChangeText', text, 'AgentInput'); });
+                await act(async () => { invokeTestInstanceHandler(agentInput, 'onSend', undefined, 'AgentInput'); });
+                for (const pending of [...pendingFireAndForget]) await pending;
+                expect(runSessionAgentTransitionSpy).toHaveBeenCalledWith(expect.objectContaining({
+                    request: expect.objectContaining({ input: expect.objectContaining({ text: t('common.continue') }) }),
+                }));
+                expect(armedContinuationState.submission).toMatchObject({
+                    input: { text: t('common.continue'), localId: 'armed-local-id' },
+                    currentness: { text },
+                });
+                expect(draftHookState.valuesBySessionId.get('s1') ?? '').toBe(text);
+                expect(sendMessageSpy).not.toHaveBeenCalled();
+            } finally {
+                await screen.unmount();
+                pendingFireAndForget.length = 0;
+            }
+        });
 
         async function sendOneAttachment(tree: renderer.ReactTestRenderer, structuredInputMetaOverrides?: Record<string, unknown>) {
             const agentInput = findTestInstanceByTypeWithProps(tree, 'AgentInput' as any, {}) as any;

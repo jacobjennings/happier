@@ -1,5 +1,18 @@
 # Pending delivery architecture
 
+## Idleness evidence (development)
+
+The single-session `GET /v2/sessions/:sessionId` response includes optional
+`pendingBlockedNoEffectCount`: queued blocked inputs whose protocol delivery
+status proves that no provider effect is possible. The database reads this count
+with the session's existing Pending counters in one snapshot. Uncertain delivery,
+unknown reasons, and missing reasons do not contribute to this proof.
+
+The CLI subtracts only this proven subset when checking for an in-flight turn.
+An older server's missing proof preserves conservative treatment of all Pending
+input. `pendingCount` and `pendingBlockedCount` keep their existing meanings;
+list and socket payloads do not carry the additional detail-only count.
+
 ## Explicit non-interrupting delivery (development)
 
 **Steer now** requests immediate delivery of the exact Pending row without
@@ -32,29 +45,104 @@ itself does not establish provider acceptance of that follow-up.
 ## Composer busy-steer policy (development)
 
 `decideSessionMessageDelivery` owns the requested action for ordinary composer
-sends. Both configured delivery modes, **Queue in agent** and **Pending until
-ready**, honor **Steer immediately** by durably enqueuing `steer_if_active` when
-the session supports steering. An explicit per-send Pending intent or the
-**Server pending** busy policy keeps `enqueue`. Runtime readiness and payload
-steerability still gate delivery through the existing Pending owner.
+sends. With a Pending-capable CLI, the `agent_queue` and `server_pending`
+values of `sessionMessageSendMode` take the same durable Pending path, so the
+settings screen exposes one choice (**Steer into the current turn**, **Queue
+until the turn ends**, **Interrupt and send**) through
+`resolveSessionBusySendBehavior` / `getSessionBusySendBehaviorSettings` in
+`submitMode.ts`. It writes the two existing keys, so older clients keep reading
+them. A `steer_immediately` busy policy durably enqueues `steer_if_active` when
+the session supports steering; an explicit per-send Pending intent or the
+`server_pending` busy policy keeps `enqueue`. Runtime readiness and payload
+steerability still gate delivery through the existing Pending owner, and a
+`steer_if_active` row that cannot steer the active turn shows the
+`steer_unavailable_waiting_for_turn` wait reason.
+
+The existing-session composer's send button offers per-message choices on long
+press (or right-click on web): **Steer now** when steering is supported, **Queue**,
+and **Send now (interrupt)**. Selecting a choice submits the current draft through
+the same submission owner, overriding the saved send preference for that message.
+A normal tap keeps the saved behavior; dismissing the menu preserves the draft.
+Voice, Stop, pending-message editing, participant routing, and armed Agent
+continuations retain their own actions without this menu.
+
+Composer shortcuts in development source use the platform modifier: Command on
+Apple platforms and Control elsewhere. Normal submit follows the saved delivery
+preference. `Mod+Enter` selects the other noninterrupting action (steer when the
+default queues; queue when the default steers). `Mod+Shift+Enter` explicitly
+interrupts and sends. With no composer text or attachments, these two shortcuts
+instead steer or interrupt-and-send the first queued row, respectively; they do
+not replay history or create a new copy. An unavailable row or empty queue is a
+no-op. Pending interrupt actions retain their confirmation, and failures leave
+queued custody intact.
+
+The send menu and hover/focus tooltip show the effective shortcuts, including
+custom bindings. The existing persisted `composer.sendImmediate` command id now
+names alternate send; `composer.sendPending` remains rebindable with no default,
+and `composer.sendInterrupt` owns the new Shift binding. No settings format or
+Pending wire shape changes. Explicit steering never selects interrupt as a fallback.
+
 
 ## UI settlement convergence (development)
+
+Voice-agent speech and composer text share `submitDurableVoiceTextTurn`. After
+a successful external handoff, it calls the existing Pending handled operation,
+which commits the original user message and retires its exact pending row in one
+server transaction. This also persists input for the OpenAI-compatible backend,
+whose conversation history otherwise lives in UI memory. Definite pre-provider
+rejections remain failed sends. Aborted or unknown-outcome dispatches and settlement
+failures remain ambiguous and do not automatically resend the provider input. The `handoff_acknowledged` result remains distinct from
+runner-proven provider acceptance.
 
 Provider acceptance carries the exact Pending `localId` to `SessionClient`, which
 requests server settlement. The server transaction commits or updates the
 transcript message and removes that Pending row before publishing the message
 event and the separate Pending count/version event.
 
+In development source, native Codex app-server acceptance explicitly identifies
+primary-turn delivery. `SessionClient` retains the exact Pending row until its
+bound canonical turn's begin has been acknowledged through the existing durable
+mutation outbox. Local journal admission alone does not establish publication.
+The target may already be terminal; delayed acceptance still belongs to the
+captured input and turn. Native steering binds to the existing turn before
+provider dispatch, and retries before acceptance can bind the same input to a
+new turn. Locally handled clear and compact commands explicitly require no turn.
+Provider dispatch does not wait for network publication, and transcript anchors
+still wait for accepted input commitment.
+
+Other accepted-input producers retain their released opaque delivery contract
+and emit a default-level file diagnostic when using it. Their exact Pending
+acceptance does not yet establish a canonical primary-turn publication barrier.
+In particular, Claude terminal queued steering may be consumed by a later turn;
+its submission or acceptance callback cannot safely bind to whichever turn is
+currently active. Missing delivery classification is never interpreted as a
+no-turn command.
+
 In development source, Claude's Agent SDK and legacy remote runtimes share
 `createClaudeRemotePromptSettlementTracker`. They request the documented
 [`--replay-user-messages`](https://code.claude.com/docs/en/cli-reference) acknowledgment and correlate its main-chain user UUID
-with the exact submitted Pending prompt. Local enqueue, SDK iterable consumption,
-and stdin writes do not settle Pending or retire its replay handoff. A submitted
-prompt without acknowledgment has an uncertain delivery outcome; its handoff
+with the exact submitted Pending prompt. Native results that identify an answered
+prompt through `user_message_uuids` (or the older `user_message_uuid`) also settle
+that prompt; their result output remains visible. Local enqueue, SDK iterable
+consumption, and stdin writes do not settle Pending or retire its replay handoff.
+A submitted prompt without acknowledgment has an uncertain delivery outcome; its handoff
 remains available and Pending does not automatically resend it. Inputs rejected
 before submission remain retryable. Matching acknowledgment echoes carry
 provider-only context and are excluded from the visible transcript. Locally
 handled commands retain their explicit local settlement.
+
+The same owner tracks which submitted prompts still await results, separately
+from delivery acknowledgement. An attributable result can finish those prompts
+while `queued_turn_count` still reports other native sends. Earlier or partial
+results retain foreground custody until the remaining submitted prompts have
+outcomes. Attribution is consumed by the ordered result handler, so raw ingress
+read-ahead cannot make an older result finish a newer prompt. Native results
+without attribution retain the existing queue-count boundary. Because native
+attribution lists are capped at 64 entries, an empty-queue result also retains
+the existing closeout for omitted older IDs once the latest submitted prompt
+has an attributable outcome; it does not acknowledge omitted delivery receipts.
+Elapsed silence, server snapshots, background-task counts, and unattributed
+idle events do not establish that a submitted prompt completed or was discarded.
 
 In development source, Claude unified terminal reports exact transcript-proven acceptance before stopping
 for missing required session hooks. The hook failure still stops the wrapper and
@@ -62,11 +150,22 @@ surfaces a runtime issue; it does not make an already accepted prompt undelivere
 or eligible for replay. The arbiter owns this ordering even when the transcript
 evidence arrives while the terminal injection is still completing.
 
+Claude unified-terminal prompt identity uses one normalizer for submission hooks,
+transcript acceptance, and echo suppression. In development source it accounts
+for native paste wrappers, line endings, and Claude's expansion of each pasted
+tab to four spaces (observed in Claude Code 2.1.316). A replay seed containing
+tab-indented history must therefore correlate with the provider's space-expanded
+prompt; other indentation and content differences remain distinct.
+
 An in-flight Claude unified-terminal steer stays pending while Claude holds it in
 its native queue. `UserPromptSubmit` can fire at enqueue and does not prove that
 Claude has consumed the steer. The arbiter accepts a steer from its exact
 transcript consumption evidence; the existing queued-command matcher correlates
 the native enqueue/remove episode with its main-chain `queued_command` attachment.
+The attachment may precede native queue consumption, so the custody episode joins
+both facts in either order. Native cancellation and plugin-discard removals do
+not establish acceptance, and available native command and delivery identities
+keep a canceled episode separate from an identical replacement.
 The session scanner observes that evidence after awaiting earlier visible-message
 commits, including known resumes and rows appended while the replay baseline loads.
 There is no separate acceptance-only follower of the resume transcript.
@@ -232,8 +331,10 @@ turns unresolved delivery claims into `delivery_outcome_uncertain`.
 Pending Queue V2 remains the sole durable owner of message custody, ordering, and exact-row actions. An inactive-session start request is a small session-level authorization for one exact eligible queued row; it is not another message-delivery state machine and does not change that row's delivery priority.
 
 - The server transaction that mutates Pending rows is the only writer of the current activation authorization. Pending Input V2 accepts `resumeWhenAvailable` as a mutation command, applies it atomically to the existing Session authorization, and never persists it as a second row-level desired state.
+- In development, explicit `steer_now` requests authorize runtime activation just like `send_now`, unless the mutation explicitly sets `resumeWhenAvailable: false`. The row retains its non-interrupting steering action. Ordinary `enqueue` and conditional `steer_if_active` requests need an explicit resume authorization.
 - `Session.lastActiveAt` is the lifecycle fence. An authorization at or before that value is stale and is not projected. Publisher activity therefore invalidates an old start request without a second client-owned timestamp.
 - The Pending activation hint is lossy notification only. The authorization persisted on `Session` is authoritative.
+- A retained resume recipe may name a replaced Machine. Activation uses the existing authenticated Machine-locality resolver to recognize its successor and targets that daemon without rewriting historical Session metadata. An unrelated or unverified Machine remains ineligible to start the Session.
 - The daemon on the session's exact owning machine is the only unattended starter. It consumes live hints and one finite reconnect scan through the same activator, re-reads the session and exact Pending row, and then uses the existing inactive-session resume path.
 - Machine unreachability leaves the request in `waiting`. A genuine terminal inability to start records `failed`; it is not retried merely because a daemon reconnects. When the machine is reachable, explicit **Retry** uses the canonical manual resume action. While it is offline, **Process when online** re-arms the same exact Session authorization without changing the row's delivery action.
 - Current clients delegate unattended starts only when the server advertises Pending Input V2 and the exact target machine advertises daemon activation support. Otherwise they retain the released direct-resume compatibility path.

@@ -73,6 +73,8 @@ export interface EnhancedMode {
 
     // Claude remote-mode (provider-scoped) settings forwarded via message meta.
     claudeRemoteAgentSdkEnabled?: boolean;
+    claudeRemoteIdleReclaimEnabled?: boolean;
+    claudeRemoteIdleReclaimTimeoutMinutes?: number;
     claudeUnifiedTerminalEnabled?: boolean;
     claudeUnifiedTerminalHost?: ClaudeUnifiedTerminalHost;
     claudeUnifiedTerminalResumeChoice?: ClaudeUnifiedTerminalResumeChoice;
@@ -248,6 +250,7 @@ export async function loop(opts: LoopOptions): Promise<number> {
                 logger.infoFile('[CLAUDE_STARTUP] stage=provider_launcher_entered', { runtime: 'local' });
                 const result = await claudeLocalLauncher(session, {
                     entry: localEntry,
+                    startupModelId: opts.model,
                     remoteSwitchingEnabled: true,
                     signal: opts.signal,
                 });

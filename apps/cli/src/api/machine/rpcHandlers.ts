@@ -19,6 +19,7 @@ import {
   AcpConfigOptionOverridesV1Schema,
   AgentRuntimeDescriptorV1Schema,
   BackendTargetRefSchema,
+  BugReportLogSelectionSchema,
   ConnectedServiceBindingsV1Schema,
   PendingFirstInputV1Schema,
   RestartAllSessionRunnersRequestV1Schema,
@@ -36,8 +37,10 @@ import {
   SessionMcpSelectionV1Schema,
   ProjectGroupV1Schema,
   SessionRunnerStatusGetRequestV1Schema,
+  StopSessionRequestSchema,
   SessionSpawnSourceContextV1Schema,
   getActionSpec,
+  resolveSessionWorkspaceRootForMachine,
   type ConnectedServiceBindingsV1,
   type SessionForkRpcResult,
   type SessionHandoffStartRequest,
@@ -76,6 +79,7 @@ import {
   type StopSessionResult,
 } from '@/daemon/sessions/stopSessionContract';
 import type { DaemonExecutionRunEntry, DaemonExecutionRunProcessInfo } from '@happier-dev/protocol';
+import type { StopSessionOptions } from '@/daemon/sessions/stopSession';
 
 import type { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 import type { MemoryWorkerHandle } from '@/daemon/memory/memoryWorker';
@@ -102,6 +106,8 @@ import {
 } from './rpcHandlers.promptRegistryTransfers';
 import { registerMachineSessionGoalRpcHandlers } from './rpcHandlers.sessionGoals';
 import { registerMachineServerWorkRpcHandlers } from './rpcHandlers.serverWork';
+import { registerMachineNotificationRpcHandlers } from './rpcHandlers.notifications';
+import type { PushNotificationClient } from '../pushNotifications';
 import type { DaemonServerWorkScheduler } from '@/daemon/serverWork';
 import type {
   CancelConnectedServiceRuntimeAuthRecovery,
@@ -248,7 +254,7 @@ export type MachineRpcHandlers = {
     | { status: 'completed'; sessionId: string }
     | { status: 'pending' | 'not_found' | 'unsupported' | 'failed' }
   >;
-  stopSession: (sessionId: string) => Promise<MachineStopSessionHandlerResult>;
+  stopSession: (sessionId: string, options?: StopSessionOptions) => Promise<MachineStopSessionHandlerResult>;
   isSessionActive?: (sessionId: string) => Promise<boolean>;
   loadLocalSessionMetadata?: (sessionId: string) => Promise<SessionHandoffLocalMetadataSource | null>;
   resolveExistingStateEnvironment?: NonNullable<Parameters<typeof registerMachineSessionHandoffRpcHandlers>[0]['resolveExistingStateEnvironment']>;
@@ -263,6 +269,7 @@ export type MachineRpcHandlers = {
 };
 
 export type MachineRpcHandlerDeps = Readonly<{
+  pushNotifications?: PushNotificationClient;
   connectedServiceImportAccount?: ConnectedServiceImportAccount;
   runReplaySummaryForDialog?: typeof runReplaySummaryForDialog;
   promptAssetsHomedir?: () => string;
@@ -401,10 +408,15 @@ function parseEnvBoundedInt(
 
 export function registerMachineRpcHandlers(params: Readonly<{
   rpcHandlerManager: RpcHandlerManager;
+  /** Receiver identity; callers without it retain raw paths but cannot use workspace mappings. */
+  machineId?: string;
   handlers: MachineRpcHandlers;
   deps?: MachineRpcHandlerDeps;
 }>): MachineRpcLifecycleRegistration {
   const { rpcHandlerManager, handlers } = params;
+  if (params.deps?.pushNotifications) {
+    registerMachineNotificationRpcHandlers({ rpcHandlerManager, pushNotifications: params.deps.pushNotifications });
+  }
   const { spawnSession, stopSession, requestShutdown, resolveSpawnSessionByNonce, abandonSpawnSessionByNonce } = handlers;
   const stopSessionConfirmed = async (sessionId: string): Promise<boolean> => (
     normalizeMachineStopSessionResult(await stopSession(sessionId)).status === 'stopped'
@@ -1554,9 +1566,11 @@ export function registerMachineRpcHandlers(params: Readonly<{
       };
     }
 
-    const directory = typeof parentMetadata.path === 'string' && parentMetadata.path.trim().length > 0
-      ? parentMetadata.path.trim()
-      : '';
+    const directory = resolveSessionWorkspaceRootForMachine({
+      metadata: parentMetadata,
+      machineId: params.machineId ?? '',
+      candidatePath: typeof parentMetadata.path === 'string' ? parentMetadata.path.trim() : '',
+    }).machinePath;
     if (!directory) {
       return {
         ok: false,
@@ -2174,14 +2188,13 @@ export function registerMachineRpcHandlers(params: Readonly<{
   });
 
   // Register stop session handler
-  rpcHandlerManager.registerHandler(RPC_METHODS.STOP_SESSION, async (params: any) => {
-    const { sessionId } = params || {};
-
-    if (!sessionId) {
+  rpcHandlerManager.registerHandler(RPC_METHODS.STOP_SESSION, async (params: unknown) => {
+    const parsed = StopSessionRequestSchema.safeParse(params);
+    if (!parsed.success || !parsed.data.sessionId) {
       throw new Error('Session ID is required');
     }
-
-    const result = normalizeMachineStopSessionResult(await stopSession(sessionId));
+    const { sessionId, source } = parsed.data;
+    const result = normalizeMachineStopSessionResult(await stopSession(sessionId, { source, transport: 'machine_rpc' }));
     logger.debug(`[API MACHINE] Stop session ${sessionId}: ${result.status}`);
     return result;
   });
@@ -2338,8 +2351,19 @@ export function registerMachineRpcHandlers(params: Readonly<{
     }
   });
 
-  rpcHandlerManager.registerHandler(RPC_METHODS.BUGREPORT_COLLECT_DIAGNOSTICS, async () => {
-    return await collectBugReportMachineDiagnosticsSnapshotForBugReport();
+  rpcHandlerManager.registerHandler(RPC_METHODS.BUGREPORT_COLLECT_DIAGNOSTICS, async (rawParams: unknown) => {
+    const request = rawParams && typeof rawParams === 'object' ? rawParams as Record<string, unknown> : null;
+    if (!request || (!('sessionId' in request) && !('logSelection' in request))) {
+      return await collectBugReportMachineDiagnosticsSnapshotForBugReport();
+    }
+    const logSelection = BugReportLogSelectionSchema.partial().safeParse(request.logSelection ?? {});
+    if (!logSelection.success || (request.sessionId !== undefined && typeof request.sessionId !== 'string')) {
+      throw new Error('Invalid bug report diagnostics request');
+    }
+    return await collectBugReportMachineDiagnosticsSnapshotForBugReport({
+      sessionId: typeof request.sessionId === 'string' ? request.sessionId : undefined,
+      logSelection: logSelection.data,
+    }, { machineId: params.machineId });
   });
 
   rpcHandlerManager.registerHandler(RPC_METHODS.BUGREPORT_GET_LOG_TAIL, async (params: any) => {

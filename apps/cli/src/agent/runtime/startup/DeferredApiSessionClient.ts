@@ -24,7 +24,8 @@ import type { SessionTranscriptObservationProvenanceV1 } from '@happier-dev/prot
 import type { StreamedTranscriptWriterSession } from '@/api/session/streamedTranscriptWriter';
 
 export type DeferredApiSessionTarget = Readonly<{
-  subscribeToSessionConnectionState?: StreamedTranscriptWriterSession['subscribeToSessionConnectionState'];
+  sessionTurnLifecycle?: SessionClientPort['sessionTurnLifecycle'];
+  subscribeToTranscriptReplayReady?: StreamedTranscriptWriterSession['subscribeToTranscriptReplayReady'];
   sessionId: string;
   rpcHandlerManager: RpcHandlerManagerLike;
   setSessionRuntimeControls?: (controls: SessionRuntimeControls | null) => void;
@@ -95,6 +96,10 @@ export type DeferredApiSessionTarget = Readonly<{
  * implemented via TDD in follow-up commits.
  */
 export class DeferredApiSessionClient {
+  get sessionTurnLifecycle(): SessionClientPort['sessionTurnLifecycle'] {
+    return this.target?.sessionTurnLifecycle;
+  }
+
   sessionId: string;
   private readonly limits: DeferredSessionBufferLimits;
   readonly rpcHandlerManager: RpcHandlerManagerLike;
@@ -246,13 +251,13 @@ export class DeferredApiSessionClient {
     return this.target?.hasPendingProviderInputAcceptance?.(localId) ?? false;
   }
 
-  subscribeToSessionConnectionState(
-    listener: Parameters<NonNullable<StreamedTranscriptWriterSession['subscribeToSessionConnectionState']>>[0],
+  subscribeToTranscriptReplayReady(
+    listener: Parameters<NonNullable<StreamedTranscriptWriterSession['subscribeToTranscriptReplayReady']>>[0],
   ): () => void {
     if (this.cancelled) return () => {};
     let disposeTarget: (() => void) | undefined;
     const bind = (target: DeferredApiSessionTarget) => {
-      disposeTarget = target.subscribeToSessionConnectionState?.(listener);
+      disposeTarget = target.subscribeToTranscriptReplayReady?.(listener);
     };
     if (this.target) bind(this.target);
     else this.pendingSessionBindings.add(bind);

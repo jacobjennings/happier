@@ -288,6 +288,7 @@ describe('RelayHostEngine (installOrUpdate local legacy unit name)', () => {
 
   it('ignores and removes the legacy unsuffixed Windows wrapper when it is owned by the preview install root', async () => {
     const originalPlatform = process.platform;
+    const originalExecPath = process.execPath;
 
     const homeDir = await mkdtemp(join(tmpdir(), 'happier-relay-host-legacy-windows-$HOME-'));
     const payloadRoot = join(homeDir, 'payload');
@@ -341,6 +342,22 @@ describe('RelayHostEngine (installOrUpdate local legacy unit name)', () => {
         };
       });
 
+      // The packaged Windows service launcher is a release-built native asset that clean checkouts
+      // and non-Windows runners do not have; this Windows-target install stages a minimal launcher PE.
+      const launcherFixturePath = join(homeDir, 'launcher-fixture', 'happier-service-launcher.exe');
+      const launcherBytes = Buffer.alloc(512);
+      launcherBytes.writeUInt16LE(0x5a4d, 0);
+      launcherBytes.writeUInt32LE(0x80, 0x3c);
+      launcherBytes.writeUInt32LE(0x00004550, 0x80);
+      launcherBytes.writeUInt16LE(0x8664, 0x84);
+      launcherBytes.writeUInt16LE(0x20b, 0x98);
+      launcherBytes.writeUInt16LE(2, 0x98 + 68);
+      launcherBytes.write('HAPPIER_SERVICE_LAUNCHER_V1', 0x120, 'ascii');
+      await mkdir(join(homeDir, 'launcher-fixture'), { recursive: true });
+      await writeFile(launcherFixturePath, launcherBytes);
+      // Model the bundled executable at the OS boundary so the real resolver and planner run.
+      Object.defineProperty(process, 'execPath', { value: join(homeDir, 'launcher-fixture', 'happier.exe') });
+
       const previewInstallRoot = `${homeDir}\\.happier\\self-host-preview`;
       const legacyWrapperPath = `${homeDir}\\.happier\\services\\happier-server.ps1`;
       await mkdir(join(homeDir, '.happier', 'services'), { recursive: true });
@@ -376,6 +393,7 @@ describe('RelayHostEngine (installOrUpdate local legacy unit name)', () => {
       await expect(access(legacyWrapperPath)).rejects.toBeDefined();
       await expect(access(`${homeDir}\\.happier\\services\\happier-server-preview.ps1`)).resolves.toBeUndefined();
     } finally {
+      Object.defineProperty(process, 'execPath', { value: originalExecPath });
       Object.defineProperty(process, 'platform', { value: originalPlatform });
       vi.resetModules();
       vi.clearAllMocks();

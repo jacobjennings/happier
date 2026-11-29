@@ -1,5 +1,5 @@
 import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
 import type { SessionArmedAgentContinuation } from '@/sync/domains/input/draftValues/sessionDraftValueTypes';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
@@ -20,7 +20,7 @@ import {
 } from '@happier-dev/protocol';
 import type { connectedServiceQuotaRecoveryCreditConsume } from '@/sync/ops/connectedServiceQuotaRecoveryCredits';
 import type { RestartStaleSessionRunnerResult } from '@/sync/ops/sessionRunnerRestart';
-import type { SessionUsageLimitRecoveryOperationResult } from '@/sync/ops/sessionUsageLimitRecovery';
+import type { Metadata } from '@/sync/domains/state/storageTypes';
 
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { createActionOperationFixture } from '@/dev/testkit/fixtures/actionOperationFixtures';
@@ -42,6 +42,7 @@ let operationAccountScope: { serverId: string; accountId: string } = TEST_SERVER
 const machineDirectSessionStatusGetSpy = vi.hoisted(() => vi.fn());
 const machineDirectSessionTakeoverSpy = vi.hoisted(() => vi.fn(async () => ({ ok: true })));
 const actionOperationRpcSpy = vi.hoisted(() => vi.fn());
+const usageLimitSessionRpcSpy = vi.hoisted(() => vi.fn());
 let operationAccountId = '';
 let operationTestIndex = 0;
 const syncRefreshSessionsSpy = vi.hoisted(() => vi.fn(async () => {}));
@@ -67,27 +68,10 @@ const sessionUsageLimitWaitResumeCancelSpy = vi.hoisted(() =>
   vi.fn(async (_sessionId: string, _opts?: unknown) => ({ ok: true })),
 );
 const sessionUsageLimitCheckNowSpy = vi.hoisted(() =>
-  vi.fn<
-    (
-      _sessionId: string,
-      _opts?: unknown,
-    ) => Promise<SessionUsageLimitRecoveryOperationResult>
-  >(async (_sessionId: string, _opts?: unknown) => ({ ok: true })),
+  vi.fn<typeof import('@/sync/ops/sessionUsageLimitRecovery').sessionUsageLimitCheckNow>(async () => ({ ok: true })),
 );
 const sessionUsageLimitSwitchAccountNowSpy = vi.hoisted(() =>
-  vi.fn<
-    (
-      _sessionId: string,
-      _opts?: unknown,
-    ) => Promise<{
-      ok: true;
-      status?: 'ready' | 'waiting' | 'resumed' | 'exhausted' | 'inactive';
-    } | {
-      ok: false;
-      error: string;
-      errorCode?: string;
-    }>
-  >(async (_sessionId: string, _opts?: unknown) => ({ ok: true })),
+  vi.fn<typeof import('@/sync/ops/sessionUsageLimitRecovery').sessionUsageLimitSwitchAccountNow>(async () => ({ ok: true })),
 );
 const sessionUsageLimitConsumeResetCreditSpy = vi.hoisted(() =>
   vi.fn<
@@ -129,7 +113,7 @@ const deleteWorkspaceReviewCommentDraftSpy = vi.hoisted(() => vi.fn());
 const clearWorkspaceReviewCommentDraftsSpy = vi.hoisted(() => vi.fn());
 const setWorkspaceReviewCommentDraftIncludedSpy = vi.hoisted(() => vi.fn());
 const publishSessionAcpSessionModeOverrideToMetadataSpy = vi.hoisted(() => vi.fn(async () => {}));
-const publishSessionAcpConfigOptionOverrideToMetadataSpy = vi.hoisted(() => vi.fn(async () => {}));
+const configOptionMetadataWrites = vi.hoisted(() => [] as Metadata[]);
 const modalAlertSpy = vi.hoisted(() => vi.fn());
 const modalConfirmSpy = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => false));
 const routerPushSpy = vi.hoisted(() => vi.fn());
@@ -527,6 +511,12 @@ vi.mock('@/voice/session/voiceSession', () => ({
 
 vi.mock('@/sync/sync', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/sync/sync')>();
+  // The real sync graph imports the Action executor while this partial mock loads.
+  // Substitute its outbound persistence boundary on both references, not the executor.
+  const patchSessionMetadataWithRetry = vi.spyOn(actual.sync, 'patchSessionMetadataWithRetry')
+    .mockImplementation(async (sessionId, updater) => {
+      configOptionMetadataWrites.push(updater(storageState.sessions[sessionId as keyof typeof storageState.sessions].metadata));
+    });
   return {
     sync: {
       markSessionViewed: async () => {},
@@ -534,7 +524,8 @@ vi.mock('@/sync/sync', async (importOriginal) => {
       publishSessionPermissionModeToMetadata: async () => {},
       publishNextPromptPermissionModeAfterAdmission: actual.sync.publishNextPromptPermissionModeAfterAdmission.bind(actual.sync),
       publishSessionAcpSessionModeOverrideToMetadata: publishSessionAcpSessionModeOverrideToMetadataSpy,
-      publishSessionAcpConfigOptionOverrideToMetadata: publishSessionAcpConfigOptionOverrideToMetadataSpy,
+      // Outbound metadata persistence boundary; Action dispatch and its updater stay real.
+      patchSessionMetadataWithRetry,
       publishSessionModelOverrideToMetadata: async () => {},
       materializeExistingSessionDraft: async () => {},
       ensureSessionVisibleForMessageRoute: async () => ({ kind: 'available' }),
@@ -570,14 +561,17 @@ vi.mock('@/sync/ops/machineDirectSessions', async (importOriginal) => ({
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
   machineRpcWithServerScope: actionOperationRpcSpy,
 }));
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc', () => ({
+  sessionRpcWithServerScope: usageLimitSessionRpcSpy,
+}));
 vi.mock('@/sync/ops/sessionUsageLimitRecovery', () => ({
   sessionUsageLimitWaitResumeEnable: (sessionId: string, request?: unknown, opts?: unknown) =>
     sessionUsageLimitWaitResumeEnableSpy(sessionId, request, opts),
   sessionUsageLimitWaitResumeCancel: (sessionId: string, opts?: unknown) =>
     sessionUsageLimitWaitResumeCancelSpy(sessionId, opts),
-  sessionUsageLimitCheckNow: (sessionId: string, opts?: unknown) =>
+  sessionUsageLimitCheckNow: (sessionId: string, opts?: Parameters<typeof import('@/sync/ops/sessionUsageLimitRecovery').sessionUsageLimitCheckNow>[1]) =>
     sessionUsageLimitCheckNowSpy(sessionId, opts),
-  sessionUsageLimitSwitchAccountNow: (sessionId: string, opts?: unknown) =>
+  sessionUsageLimitSwitchAccountNow: (sessionId: string, opts?: Parameters<typeof import('@/sync/ops/sessionUsageLimitRecovery').sessionUsageLimitSwitchAccountNow>[1]) =>
     sessionUsageLimitSwitchAccountNowSpy(sessionId, opts),
   sessionUsageLimitConsumeResetCredit: (sessionId: string, opts?: unknown) =>
     sessionUsageLimitConsumeResetCreditSpy(sessionId, opts),
@@ -589,9 +583,6 @@ vi.mock('@/sync/ops/sessionRunnerRestart', () => ({
 }));
 vi.mock('@/sync/ops/connectedServiceQuotaRecoveryCredits', () => ({
   connectedServiceQuotaRecoveryCreditConsume: connectedServiceQuotaRecoveryCreditConsumeSpy,
-}));
-vi.mock('@/sync/ops/actions/defaultActionExecutor', () => ({
-  createDefaultActionExecutor: () => ({ execute: vi.fn() }),
 }));
 vi.mock('@/components/sessions/agentInput', () => ({
   AgentInput: (props: any) => React.createElement('AgentInput', { testID: 'session-agent-input', ...props }),
@@ -1172,6 +1163,7 @@ describe('SessionView (direct sessions)', () => {
   }
 
   beforeEach(async () => {
+    configOptionMetadataWrites.length = 0;
     await resetBrowserSessionDraftPersistenceForTest();
     __resetConnectedServiceQuotaSnapshotStore();
     sessionRunnerRuntimeStatusRetention.clear();
@@ -1228,6 +1220,7 @@ describe('SessionView (direct sessions)', () => {
     operationAccountScope = { ...TEST_SERVER_ACCOUNT_SCOPE, accountId: operationAccountId };
     actionOperationRpcSpy.mockReset();
     actionOperationRpcSpy.mockResolvedValue({ items: [], nextCursor: null });
+    usageLimitSessionRpcSpy.mockReset();
     syncRefreshSessionsSpy.mockReset();
     machineDirectSessionStatusGetSpy.mockReset();
     showDirectSessionTakeoverDialogSpy.mockReset();
@@ -2182,10 +2175,23 @@ describe('SessionView (direct sessions)', () => {
     expect(screen.findByTestId('session-usageLimit-recovery')).toBeNull();
   });
 
-  it('clears the stale usage-limit warning when an active check-now resumes the provider runtime', async () => {
+  it.each([
+    ['ready', 'session.usageLimitRecovery.statusReady'],
+    ['resumed', 'session.usageLimitRecovery.statusWaiting'],
+    ['cancelled', 'session.usageLimitRecovery.statusLimitReached'],
+    ['not_found', 'session.usageLimitRecovery.statusLimitReached'],
+  ])('keeps the usage-limit warning actionable after an active check-now returns %s', async (status, statusLabel) => {
     featureEnabledState['sessions.usageLimitRecovery'] = true;
-    settingByKeyState.current.usageLimitRecoverySettingsV1 = { v: 1, mode: 'ask' };
-    sessionUsageLimitCheckNowSpy.mockResolvedValueOnce({ ok: true, status: 'resumed' });
+    settingByKeyState.current.usageLimitRecoverySettingsV1 = { v: 1, mode: 'ask', resumePromptMode: 'off' };
+    const operations = await vi.importActual<typeof import('@/sync/ops/sessionUsageLimitRecovery')>('@/sync/ops/sessionUsageLimitRecovery');
+    sessionUsageLimitCheckNowSpy.mockImplementationOnce(operations.sessionUsageLimitCheckNow);
+    usageLimitSessionRpcSpy.mockImplementation(async ({ method }: { method: string }) => (
+      method === SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW
+        ? status === 'cancelled' || status === 'not_found'
+          ? { ok: false, status, errorCode: status === 'cancelled' ? 'session_rpc_cancelled' : 'usage_limit_issue_unavailable', sessionId: 's1' }
+          : { ok: true, status, sessionId: 's1' }
+        : undefined
+    ));
     storageState.sessions.s1 = {
       ...storageState.sessions.s1,
       active: true,
@@ -2209,13 +2215,18 @@ describe('SessionView (direct sessions)', () => {
 
     const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
     await pressTestInstanceAsync(screen.findByTestId('session-usageLimit-recovery-checkNow'));
+    await settleDirectSessionView();
 
     expect(sessionUsageLimitCheckNowSpy).toHaveBeenCalledWith('s1', expect.objectContaining({
       provider: 'codex',
       serverId: 'server-route-1',
     }));
     expect(resumeSessionSpy).not.toHaveBeenCalled();
-    expect(screen.findByTestId('session-usageLimit-recovery')).toBeNull();
+    expect(screen.findByTestId('session-usageLimit-recovery')).toBeTruthy();
+    expect(findUsageLimitStatusBadge(screen)).toEqual(expect.objectContaining({ label: statusLabel }));
+    if (status === 'ready') expect(screen.findByTestId('session-usageLimit-recovery-resumeNow')).toBeTruthy();
+    if (status === 'cancelled' || status === 'not_found') expect(modalAlertSpy).toHaveBeenCalled();
+    expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
   });
 
   it('does not offer a resume-now action for an active reset-elapsed issue when no interrupted work remains', async () => {
@@ -2250,10 +2261,16 @@ describe('SessionView (direct sessions)', () => {
     expect(screen.findByTestId('session-usageLimit-recovery-resumeNow')).toBeNull();
   });
 
-  it('clears a switchable group usage-limit warning when fallback switching resumes the provider runtime', async () => {
+  it('keeps a switchable group usage-limit warning until the provider confirms recovery', async () => {
     featureEnabledState['sessions.usageLimitRecovery'] = true;
     settingByKeyState.current.usageLimitRecoverySettingsV1 = { v: 1, mode: 'ask' };
-    sessionUsageLimitSwitchAccountNowSpy.mockResolvedValueOnce({ ok: true, status: 'resumed' });
+    const operations = await vi.importActual<typeof import('@/sync/ops/sessionUsageLimitRecovery')>('@/sync/ops/sessionUsageLimitRecovery');
+    sessionUsageLimitSwitchAccountNowSpy.mockImplementationOnce(operations.sessionUsageLimitSwitchAccountNow);
+    usageLimitSessionRpcSpy.mockImplementation(async ({ method }: { method: string }) => (
+      method === SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW
+        ? { ok: true, status: 'resumed', sessionId: 's1' }
+        : undefined
+    ));
     storageState.sessions.s1 = {
       ...storageState.sessions.s1,
       active: true,
@@ -2291,7 +2308,10 @@ describe('SessionView (direct sessions)', () => {
       serverId: 'server-route-1',
     }));
     expect(sessionUsageLimitCheckNowSpy).not.toHaveBeenCalled();
-    expect(screen.findByTestId('session-usageLimit-recovery')).toBeNull();
+    expect(screen.findByTestId('session-usageLimit-recovery')).toBeTruthy();
+    expect(findUsageLimitStatusBadge(screen)).toEqual(expect.objectContaining({
+      label: 'session.usageLimitRecovery.statusWaiting',
+    }));
   });
 
   it('surfaces switch-account recovery progress while the control request is in flight', async () => {
@@ -2547,7 +2567,7 @@ describe('SessionView (direct sessions)', () => {
     expect(findAgentInput(screen).props.connectionStatus?.isPulsing).toBe(true);
   });
 
-  it('uses runtime quota evidence for the provider usage account label when it overrides launch-time profile quota', async () => {
+  it('keeps the fixed profile when this and other sessions report a different login', async () => {
     featureEnabledState['connectedServices.quotas'] = true;
     storageState.sessions.s1 = {
       ...storageState.sessions.s1,
@@ -2594,26 +2614,53 @@ describe('SessionView (direct sessions)', () => {
       },
     };
 
-    settingByKeyState.current.sessionProviderUsageGaugeWindowModes = ['weekly'];
-    settingByKeyState.current.connectedServicesQuotaPinnedMeterIdsByKey = {
-      'openai-codex/launch-profile': ['daily'],
-      'openai-codex/backup-profile': ['five_hour'],
+    quotaSnapshotsState.current = {
+      'openai-codex/launch-profile': {
+        ...buildOpenAiCodexWorkQuotaSnapshot({ fetchedAt: 12_000, used: 18 }),
+        profileId: 'launch-profile',
+      },
+    };
+    const issue = storageState.sessions.s1.lastRuntimeIssue!;
+    const sessions = storageState.sessions as Record<string, any>;
+    sessions.s2 = {
+      ...storageState.sessions.s1,
+      id: 's2',
+      lastRuntimeIssue: {
+        ...issue, occurredAt: 20_000,
+        usageLimit: { ...issue.usageLimit!,
+          quotaSnapshotRef: { serviceId: 'openai-codex', profileId: 'backup-profile', fetchedAtMs: 20_000 },
+          allWindows: [{ meterId: 'weekly', scope: 'Weekly', remainingPct: 30 }],
+          effectiveMeterId: 'weekly', effectiveRemainingPct: 30,
+        },
+      },
+    };
+    sessions.s3 = {
+      ...sessions.s2,
+      id: 's3',
+      lastRuntimeIssue: {
+        ...issue, occurredAt: 30_000,
+        usageLimit: { ...issue.usageLimit!,
+          quotaSnapshotRef: { serviceId: 'openai-codex', profileId: 'other-login', fetchedAtMs: 30_000 },
+        },
+      },
     };
     const screen = await renderSessionViewAndSettle();
 
+    expect(quotaSnapshotsState.requestedProfiles).toEqual([
+      expect.objectContaining({ serviceId: 'openai-codex', profileId: 'launch-profile' }),
+    ]);
     expect(findAgentInput(screen).props.providerUsageGauge).toEqual(expect.objectContaining({
       serviceId: 'openai-codex',
-      providerDisplayName: 'connectedServices.serviceNames.openaiCodex',
-      activeAccountDisplayLabel: 'backup-account',
+      ringValueLabel: '82',
     }));
-    expect(findAgentInput(screen).props.providerUsageGauge.usageRings.map((ring: { meterId: string }) => ring.meterId))
-      .toEqual(['weekly', 'five_hour']);
   });
 
   it('uses runtime quota evidence for provider usage title when no launch-time profile binding exists', async () => {
     featureEnabledState['connectedServices.quotas'] = true;
     storageState.sessions.s1 = {
       ...storageState.sessions.s1,
+      // The evidence is Claude's, so the composer must be on Claude to show it.
+      metadata: { ...storageState.sessions.s1.metadata, flavor: 'claude' },
       lastRuntimeIssue: {
         v: 1,
         scope: 'primary_session',
@@ -2647,6 +2694,27 @@ describe('SessionView (direct sessions)', () => {
       providerDisplayName: 'connectedServices.serviceNames.claudeSubscription',
       activeAccountDisplayLabel: 'claude-backup',
     }));
+  });
+
+  it('does not fetch or show another login’s usage before a direct session publishes its own refs', async () => {
+    featureEnabledState['connectedServices.quotas'] = true;
+    const snapshot = buildProviderAccountUsageSnapshot({ used: 100, accountLabel: 'Last-used Codex account' });
+    providerAccountUsageSnapshotsState.current = { [snapshot.recordId]: snapshot };
+    const currentSessions = storageState.sessions;
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const previousState = storage.getState();
+    storage.setState({ isDataReady: true, sessions: Object.assign({}, currentSessions, {
+      earlier: { ...currentSessions.s1, id: 'earlier', updatedAt: 1_000, metadata: {
+        ...currentSessions.s1.metadata, directSessionV1: undefined,
+        providerAccountUsageRefsV1: { v: 1, recordIds: [snapshot.recordId], updatedAtMs: 1_000 },
+      } },
+    }) });
+    try {
+      const screen = await renderSessionViewAndSettle();
+      expect(providerAccountUsageSnapshotsState.requestedRecordIds).toEqual([]);
+      expect(findAgentInput(screen).props.providerUsageGauge ?? null).toBeNull();
+      expect(machineDirectSessionTakeoverSpy).not.toHaveBeenCalled();
+    } finally { await act(async () => storage.setState(previousState)); }
   });
 
   it('falls back to native provider account usage metadata for the provider usage badge without a connected binding', async () => {
@@ -2941,6 +3009,57 @@ describe('SessionView (direct sessions)', () => {
     expect(screen.findByTestId('session-usageLimit-recovery-consumeResetCredit')).toBeNull();
   });
 
+  it('does not show the default connected login\'s quota for a session bound to its native login', async () => {
+    featureEnabledState['connectedServices.quotas'] = true;
+    storageState.profile = {
+      connectedServicesV2: [{
+        serviceId: 'openai-codex',
+        profiles: [{ profileId: 'work', status: 'connected', kind: 'oauth' }],
+      }],
+    };
+    storageState.sessions.s1 = {
+      ...storageState.sessions.s1,
+      metadata: {
+        ...storageState.sessions.s1.metadata,
+        connectedServices: { bindingsByServiceId: { 'openai-codex': { source: 'native' } } },
+      },
+    };
+    quotaSnapshotsState.current = {
+      'openai-codex/work': buildOpenAiCodexWorkQuotaSnapshot({ fetchedAt: 2_000, used: 82 }),
+    };
+
+    const screen = await renderSessionViewAndSettle();
+
+    expect(quotaSnapshotsState.requestedProfiles).toEqual([]);
+    expect(findAgentInput(screen).props.providerUsageGauge ?? null).toBeNull();
+  });
+
+  it('keeps usage unavailable when the session has no login evidence', async () => {
+    featureEnabledState['connectedServices.quotas'] = true;
+    storageState.profile = {
+      connectedServicesV2: [{
+        serviceId: 'openai-codex',
+        profiles: [{ profileId: 'work', status: 'connected', kind: 'oauth' }],
+      }],
+    };
+    const unrelated = buildProviderAccountUsageSnapshot({ accountSubjectId: 'different-login', used: 99 });
+    providerAccountUsageSnapshotsState.current = { [unrelated.recordId]: unrelated };
+    const sessions = storageState.sessions as Record<string, typeof storageState.sessions.s1>;
+    sessions.s2 = {
+      ...sessions.s1,
+      id: 's2',
+      metadata: {
+        ...sessions.s1.metadata,
+        providerAccountUsageRefsV1: { v: 1, recordIds: [unrelated.recordId], updatedAtMs: 2_000 },
+      },
+    };
+    const screen = await renderSessionViewAndSettle();
+
+    expect(quotaSnapshotsState.requestedProfiles).toEqual([]);
+    expect(providerAccountUsageSnapshotsState.requestedRecordIds).toEqual([]);
+    expect(findAgentInput(screen).props.providerUsageGauge ?? null).toBeNull();
+  });
+
   it('combines global windows with the active connected account favorites', async () => {
     featureEnabledState['connectedServices.quotas'] = true;
     installConnectedServiceWorkProfileRecoveryCreditSession();
@@ -2955,11 +3074,13 @@ describe('SessionView (direct sessions)', () => {
 
     settingByKeyState.current.connectedServicesQuotaPinnedMeterIdsByKey = { 'openai-codex/work': ['daily'] };
     settingByKeyState.current.sessionProviderUsageGaugeWindowModes = ['weekly', 'session'];
+    settingByKeyState.current.sessionProviderUsageGaugeNumberWindowMode = 'session';
 
     const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+    expect(findAgentInput(screen).props.providerUsageGauge.ringValueLabel).toBe('70');
     expect(findAgentInput(screen).props.providerUsageGauge.usageRings
       .map((ring: { meterId: string; ringValueLabel: string }) => [ring.meterId, ring.ringValueLabel]))
-      .toEqual([['weekly', '18'], ['five_hour', '70'], ['daily', '5']]);
+      .toEqual([['weekly', '18'], ['daily', '5'], ['five_hour', '70']]);
   });
 
   it('uses connected-service reset-credit consumption from the connected-service quota view for connected-service-bound account usage', async () => {
@@ -3046,6 +3167,42 @@ describe('SessionView (direct sessions)', () => {
       profileId: 'work',
     }));
     expect(sessionUsageLimitConsumeResetCreditSpy).not.toHaveBeenCalled();
+  });
+
+  it.each(['rejected', 'transport_error'])('settles checking and preserves retry after Apply reset %s', async (failure) => {
+    featureEnabledState['connectedServices.quotas'] = true;
+    featureEnabledState['sessions.usageLimitRecovery'] = true;
+    installConnectedServiceWorkProfileRecoveryCreditSession();
+    quotaSnapshotsState.current = {
+      'openai-codex/work': buildOpenAiCodexWorkQuotaSnapshot({
+        fetchedAt: 2_000,
+        used: 82,
+        recoveryCredits: {
+          kind: 'usage_limit_resets',
+          availableCount: 1,
+          credits: [{ kind: 'usage_limit_reset', status: 'available' }],
+        },
+      }),
+    };
+    const operations = await vi.importActual<typeof import('@/sync/ops/connectedServiceQuotaRecoveryCredits')>('@/sync/ops/connectedServiceQuotaRecoveryCredits');
+    connectedServiceQuotaRecoveryCreditConsumeSpy.mockImplementationOnce(operations.connectedServiceQuotaRecoveryCreditConsume);
+    // Exercise the real redemption/cache/presentation path beneath the machine transport.
+    actionOperationRpcSpy.mockImplementation(async (request: { method: string }) => {
+      if (request.method !== RPC_METHODS.DAEMON_CONNECTED_SERVICE_QUOTA_RECOVERY_CREDIT_CONSUME) {
+        return { items: [], nextCursor: null };
+      }
+      if (failure === 'transport_error') throw new Error('connection_lost');
+      return { ok: false, errorCode: 'no_recovery_credit_available', error: 'no_recovery_credit_available' };
+    });
+    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+
+    await pressTestInstanceAsync(screen.findByTestId('session-usageLimit-recovery-consumeResetCredit'));
+    await settleDirectSessionView();
+
+    expect(modalAlertSpy).toHaveBeenCalled();
+    expect(screen.findByTestId('session-usageLimit-recovery')).toBeTruthy();
+    expect(screen.findByTestId('session-usageLimit-recovery-consumeResetCredit')?.props.disabled).not.toBe(true);
+    expect(findUsageLimitStatusBadge(screen)?.label).not.toBe('session.usageLimitRecovery.statusChecking');
   });
 
   it('uses later polled quota after connected-service reset-credit consume returns no snapshot', async () => {
@@ -3548,11 +3705,9 @@ describe('SessionView (direct sessions)', () => {
       sessionId: 's1',
       modeId: 'plan',
     }));
-    expect(publishSessionAcpConfigOptionOverrideToMetadataSpy).toHaveBeenCalledWith(expect.objectContaining({
-      sessionId: 's1',
-      configId: 'thinking',
-      value: 'high',
-    }));
+    expect(configOptionMetadataWrites.at(-1)).toMatchObject({
+      sessionConfigOptionOverridesV1: { overrides: { thinking: { value: 'high' } } },
+    });
   });
 
   it('applies ACP config-option overrides optimistically to existing-session AgentInput props', async () => {
@@ -3607,11 +3762,9 @@ describe('SessionView (direct sessions)', () => {
         },
       },
     });
-    expect(publishSessionAcpConfigOptionOverrideToMetadataSpy).toHaveBeenCalledWith(expect.objectContaining({
-      sessionId: 's1',
-      configId: 'thinking',
-      value: 'high',
-    }));
+    expect(configOptionMetadataWrites.at(-1)).toMatchObject({
+      sessionConfigOptionOverridesV1: { overrides: { thinking: { value: 'high' } } },
+    });
   });
 
   it('includes the optimistic Claude reasoning effort override in the next submitted message', async () => {

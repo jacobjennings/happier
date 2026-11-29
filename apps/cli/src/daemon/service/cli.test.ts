@@ -3,15 +3,21 @@ import { mkdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
+import { resolveInstalledFirstPartyComponentPaths } from '@happier-dev/cli-common/firstPartyRuntime';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { buildLaunchdPlistXml, renderSystemdServiceUnit, renderWindowsScheduledTaskWrapperPs1 } from '@happier-dev/cli-common/service';
+import {
+  buildLaunchdPlistXml,
+  buildWindowsScheduledTaskLauncherAction,
+  renderSystemdServiceUnit,
+  renderWindowsScheduledTaskWrapperPs1,
+} from '@happier-dev/cli-common/service';
 import { withConfiguredDaemonTestHome, writeDaemonSettingsFixture } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { captureStderr, captureStdout, captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import type { DaemonLocallyPersistedState } from '@/persistence';
-import { planDaemonServiceInstall, planDaemonServiceLifecycle } from './plan';
+import { planDaemonServiceInstall, planDaemonServiceLifecycle, resolveDaemonServiceSystemdUnitName } from './plan';
 const stopDaemonMock = vi.fn(async () => ({ status: 'stopped' as const, method: 'graceful' as const }));
 const restartDaemonAndWaitMock = vi.fn(async () => true);
 
@@ -24,13 +30,20 @@ vi.mock('@/daemon/doctor', async (importOriginal) => {
 });
 
 function doMockChildProcessSpawnSync(
-  spawnSyncImpl: (command: string, args?: readonly string[]) => unknown,
+  spawnSyncImpl: (command: string, args?: readonly string[], options?: { encoding?: BufferEncoding | 'buffer'; timeout?: number }) => unknown,
 ): void {
   vi.doMock('node:child_process', async (importOriginal) => {
     const actual = await importOriginal<typeof import('node:child_process')>();
     return {
       ...actual,
-      spawnSync: vi.fn(spawnSyncImpl),
+      // Like the real spawnSync, return strings when the caller requests an encoding.
+      spawnSync: vi.fn((command: string, args?: readonly string[], options?: { encoding?: BufferEncoding | 'buffer'; timeout?: number }) => {
+        const result = spawnSyncImpl(command, args, options) as { stdout?: unknown; stderr?: unknown } | null;
+        const encoding = options?.encoding;
+        if (!encoding || encoding === 'buffer' || !result || typeof result !== 'object') return result;
+        const decode = (value: unknown) => (Buffer.isBuffer(value) ? value.toString(encoding) : value);
+        return { ...result, stdout: decode(result.stdout), stderr: decode(result.stderr) };
+      }),
     };
   });
 }
@@ -39,6 +52,34 @@ function isHappierTaskFolderListing(command: string, args: readonly string[]): b
   return command === 'powershell.exe' && args.some((arg) => arg.includes('.GetFolder("\\Happier")'));
 }
 
+function isWindowsScheduledTaskStatusRead(command: string, args: readonly string[]): boolean {
+  return command === 'powershell.exe' && args.some((arg) => arg.includes('Get-ScheduledTaskInfo'));
+}
+
+type WindowsNativeTaskPaths = Readonly<{
+  installedPath: string;
+  launcherPath: string;
+  launcherDiagnosticLogPath: string;
+}>;
+
+/** What the ScheduledTasks status read reports for a task registered with the native launcher action. */
+function windowsNativeLauncherTaskStatusStdout(paths: WindowsNativeTaskPaths): Buffer {
+  const action = buildWindowsScheduledTaskLauncherAction({
+    launcherPath: paths.launcherPath,
+    definitionPath: paths.installedPath,
+    diagnosticLogPath: paths.launcherDiagnosticLogPath,
+  });
+  return Buffer.from(JSON.stringify({
+    exists: true,
+    enabled: true,
+    active: true,
+    stateLabel: 'running',
+    stateValue: 4,
+    lastRunTime: '',
+    lastTaskResult: 0,
+    taskToRun: `${action.executable} ${action.arguments}`,
+  }));
+}
 const SCOPED_ENV_KEYS = [
   'HAPPIER_DAEMON_SERVICE_PLATFORM',
   'HAPPIER_DAEMON_SERVICE_USER_HOME_DIR',
@@ -51,6 +92,7 @@ const SCOPED_ENV_KEYS = [
   'HAPPIER_DAEMON_SERVICE_CHANNEL',
   'HAPPIER_DAEMON_SERVICE_TARGET_MODE',
   'HAPPIER_DAEMON_SERVICE_AUTOSTART',
+  'HAPPIER_WINDOWS_SCHTASKS_TIMEOUT_MS',
   'HAPPIER_PUBLIC_RELEASE_CHANNEL',
   'HAPPIER_SERVER_URL',
   'HAPPIER_PUBLIC_SERVER_URL',
@@ -77,13 +119,14 @@ function writeValidInstalledDaemonServiceFile(
     activeServerId?: string;
     releaseChannel?: 'stable' | 'preview' | 'dev';
     targetMode?: 'default-following' | 'pinned';
+    execStart?: string[];
   }> = {},
 ): void {
   writeFileSync(
     installedPath,
     renderSystemdServiceUnit({
       description: 'Happier Daemon',
-      execStart: ['/Users/tester/.happier/cli/current/happier', 'daemon', 'start-sync'],
+      execStart: options.execStart ?? ['/Users/tester/.happier/cli/current/happier', 'daemon', 'start-sync'],
       env: {
         HAPPIER_HOME_DIR: process.env.HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR ?? process.env.HAPPIER_HOME_DIR ?? '',
         HAPPIER_DAEMON_STARTUP_SOURCE: 'background-service',
@@ -2023,10 +2066,13 @@ describe('runDaemonServiceCliCommand', () => {
     });
   });
 
-  it('preserves a running Windows service across install and retry', async () => {
+  it.each([false, true])('honors configured Windows action verification deadlines across install and retry (query timeout: %s)', async (queryTimesOut) => {
     await withTempDir('happier-service-install-win32-same-owner-', async (homeDir) => {
       const happierHomeDir = `${homeDir}/.happier`;
       const lifecycleEvents: string[] = [];
+      const observedQueryTimeouts: Array<number | undefined> = [];
+      const observedTaskStatusTimeouts: Array<number | undefined> = [];
+      const expectedQueryTimeout = queryTimesOut ? 7_300 : undefined;
       let writeDaemonStateImpl: ((state: DaemonLocallyPersistedState) => void) | null = null;
       envScope.patch({
         HAPPIER_HOME_DIR: happierHomeDir,
@@ -2034,49 +2080,56 @@ describe('runDaemonServiceCliCommand', () => {
         HAPPIER_DAEMON_SERVICE_USER_HOME_DIR: homeDir,
         HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: happierHomeDir,
         HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'default-following',
+        HAPPIER_WINDOWS_SCHTASKS_TIMEOUT_MS: queryTimesOut ? String(expectedQueryTimeout) : undefined,
         HAPPIER_DAEMON_SERVICE_OWNERSHIP_WAIT_TIMEOUT_MS: '120',
         HAPPIER_DAEMON_SERVICE_OWNERSHIP_WAIT_POLL_MS: '10',
         HAPPIER_DAEMON_SERVICE_OWNERSHIP_STABLE_MS: '20',
       });
       vi.resetModules();
-      vi.doMock('node:child_process', async (importOriginal) => {
-        const actual = await importOriginal<typeof import('node:child_process')>();
-        return {
-          ...actual,
-          spawnSync: vi.fn((command: string, args: readonly string[] = []) => {
-            if (isHappierTaskFolderListing(command, args)) {
-              return { status: 0, stdout: Buffer.from('[]'), stderr: Buffer.from('') };
-            }
-            if (command === 'powershell.exe' && args.some((arg) => arg.includes('.RegisterTask('))) {
-              lifecycleEvents.push('registerTask');
-            }
-            if (command !== 'schtasks') {
-              return { status: 0, stdout: Buffer.from(''), stderr: Buffer.from('') };
-            }
-            const action = String(args[0] ?? '');
-            lifecycleEvents.push(action);
-            if (action === '/Run' && writeDaemonStateImpl) {
-              writeDaemonStateImpl({
-                pid: process.pid,
-                httpPort: 43141,
-                startedAt: Date.now(),
-                startedWithCliVersion: configuration.currentCliVersion,
-                startedWithPublicReleaseChannel: currentPublicReleaseChannel,
-                startupSource: 'background-service',
-                serviceLabel: paths.label,
-                runtimeId: 'runtime-win32-install',
-              });
-            }
-            if (action === '/Query') {
-              return {
-                status: 0,
-                stdout: Buffer.from('Status: Running\nScheduled Task State: Enabled\n'),
-                stderr: Buffer.from(''),
-              };
-            }
-            return { status: 0, stdout: Buffer.from(''), stderr: Buffer.from('') };
-          }),
-        };
+      doMockChildProcessSpawnSync((command: string, args: readonly string[] = [], options?: { timeout?: number }) => {
+        if (isHappierTaskFolderListing(command, args)) {
+          return { status: 0, stdout: Buffer.from('[]'), stderr: Buffer.from('') };
+        }
+        if (command === 'powershell.exe' && args.some((arg) => arg.includes('.RegisterTask('))) {
+          lifecycleEvents.push('registerTask');
+        }
+        if (isWindowsScheduledTaskStatusRead(command, args)) {
+          observedQueryTimeouts.push(options?.timeout);
+          if (queryTimesOut && options?.timeout) {
+            return {
+              status: null,
+              error: Object.assign(new Error('query timed out'), { code: 'ETIMEDOUT' }),
+              stdout: Buffer.from(''), stderr: Buffer.from(''),
+            };
+          }
+          return { status: 0, stdout: windowsNativeLauncherTaskStatusStdout(paths), stderr: Buffer.from('') };
+        }
+        if (command !== 'schtasks') {
+          return { status: 0, stdout: Buffer.from(''), stderr: Buffer.from('') };
+        }
+        const action = String(args[0] ?? '');
+        lifecycleEvents.push(action);
+        if (action === '/Run' && writeDaemonStateImpl) {
+          writeDaemonStateImpl({
+            pid: process.pid,
+            httpPort: 43141,
+            startedAt: Date.now(),
+            startedWithCliVersion: configuration.currentCliVersion,
+            startedWithPublicReleaseChannel: currentPublicReleaseChannel,
+            startupSource: 'background-service',
+            serviceLabel: paths.label,
+            runtimeId: 'runtime-win32-install',
+          });
+        }
+        if (action === '/Query') {
+          observedTaskStatusTimeouts.push(options?.timeout);
+          return {
+            status: 0,
+            stdout: Buffer.from('Status: Running\nScheduled Task State: Enabled\n'),
+            stderr: Buffer.from(''),
+          };
+        }
+        return { status: 0, stdout: Buffer.from(''), stderr: Buffer.from('') };
       });
       vi.doMock('./commandExistsInPath', () => ({
         commandExistsInPath: vi.fn(() => true),
@@ -2116,6 +2169,14 @@ describe('runDaemonServiceCliCommand', () => {
 
       const output = captureStdoutJsonOutput<{ ok: boolean; platform: string }>();
       try {
+        if (queryTimesOut) {
+          await expect(runDaemonServiceCliCommand({ argv: ['install', '--yes', '--json'] }))
+            .rejects.toThrow(/did not become the active daemon/i);
+          expect(observedQueryTimeouts.length).toBeGreaterThan(0);
+          expect(new Set(observedQueryTimeouts)).toEqual(new Set([expectedQueryTimeout]));
+          expect(new Set(observedTaskStatusTimeouts)).toEqual(new Set([expectedQueryTimeout]));
+          return;
+        }
         await runDaemonServiceCliCommand({ argv: ['install', '--yes', '--json'] });
         const payload = output.json();
         expect(payload.ok).toBe(true);
@@ -2139,6 +2200,83 @@ describe('runDaemonServiceCliCommand', () => {
         expect(await readDaemonState()).toMatchObject({ runtimeId: 'runtime-win32-install' });
       } finally {
         repeated.restore();
+      }
+      expect(observedQueryTimeouts.length).toBeGreaterThan(0);
+      expect(new Set(observedQueryTimeouts)).toEqual(new Set([expectedQueryTimeout]));
+      expect(new Set(observedTaskStatusTimeouts)).toEqual(new Set([expectedQueryTimeout]));
+    });
+  });
+
+  it.each([
+    { action: 'start', targetMode: 'default-following', channel: 'stable' },
+    { action: 'restart', targetMode: 'default-following', channel: 'stable' },
+    { action: 'restart', targetMode: 'pinned', channel: 'preview' },
+  ] as const)('converges a Windows bootstrap launcher to the managed shim on $action ($targetMode, $channel)', async ({ action, targetMode, channel }) => {
+    await withConfiguredDaemonTestHome({ prefix: 'service-launcher-convergence-', env: {
+      HAPPIER_DAEMON_SERVICE_PLATFORM: 'win32',
+      HAPPIER_DAEMON_SERVICE_TARGET_MODE: targetMode,
+      HAPPIER_DAEMON_SERVICE_CHANNEL: channel,
+      HAPPIER_PUBLIC_RELEASE_CHANNEL: channel,
+      HAPPIER_DAEMON_SERVICE_OWNERSHIP_WAIT_TIMEOUT_MS: '120',
+      HAPPIER_DAEMON_SERVICE_OWNERSHIP_ACTIVE_GRACE_TIMEOUT_MS: '0',
+      HAPPIER_DAEMON_SERVICE_OWNERSHIP_WAIT_POLL_MS: '10',
+      HAPPIER_DAEMON_SERVICE_OWNERSHIP_STABLE_MS: '20',
+    } }, async ({ homeDir }) => {
+      await writeDaemonSettingsFixture(homeDir);
+      // The OS boundary reports an installed, active task; definition discovery,
+      // launcher selection, drift detection and the rewrite all stay real.
+      doMockChildProcessSpawnSync((command, args = []) => ({
+        status: 0,
+        stdout: Buffer.from(isHappierTaskFolderListing(command, args) ? '[]' : 'Status: Running\n'),
+        stderr: Buffer.from(''),
+      }));
+      const toolDir = join(homeDir, 'test-bin');
+      mkdirSync(toolDir, { recursive: true });
+      for (const command of ['schtasks', 'powershell.exe']) {
+        writeFileSync(join(toolDir, command), '', { mode: 0o755 });
+      }
+      envScope.patch({ PATH: `${toolDir}${process.platform === 'win32' ? ';' : ':'}${process.env.PATH ?? ''}` });
+      vi.resetModules();
+      const cli = await loadCliModule();
+      const runtime = cli.resolveDaemonServiceCliRuntimeFromEnv();
+      const install = resolveInstalledFirstPartyComponentPaths({ componentId: 'happier-cli', channel, processEnv: process.env });
+      const bootstrapEntry = join(install.installRoot, 'versions', '0.2.17', 'package-dist', 'index.mjs');
+      const managedShim = install.shimPaths[0]!;
+      mkdirSync(dirname(managedShim), { recursive: true });
+      writeFileSync(managedShim, '', { mode: 0o755 });
+      const plan = planDaemonServiceInstall({
+        ...runtime, mode: 'user', uid: runtime.uid ?? undefined,
+        nodePath: runtime.nodePath, entryPath: bootstrapEntry,
+        autostart: 'on-demand', managedBy: 'desktop', bundleId: 'dev.happier.app',
+      });
+      const installedFile = plan.files[0]!;
+      mkdirSync(dirname(installedFile.path), { recursive: true });
+      writeFileSync(installedFile.path, installedFile.content);
+
+      const expectedFile = planDaemonServiceInstall({
+        ...runtime, mode: 'user', uid: runtime.uid ?? undefined,
+        nodePath: managedShim, entryPath: '',
+        autostart: 'on-demand', managedBy: 'desktop', bundleId: 'dev.happier.app',
+      }).files[0]!;
+      const output = captureStdoutJsonOutput<{ ok: boolean }>();
+      try {
+        await cli.runDaemonServiceCliCommand({ argv: [action, '--json'] });
+        expect(output.json().ok).toBe(true);
+        expect(readFileSync(installedFile.path, 'utf8')).toBe(expectedFile.content);
+      } finally {
+        output.restore();
+      }
+      if (targetMode === 'default-following') {
+        const entries = await cli.resolveDaemonServiceListEntries(runtime, { mode: 'user' });
+        expect(entries.find((entry) => entry.path === installedFile.path)?.installedDefinitionMatchesExpected).toBe(true);
+      }
+      const repeatedOutput = captureStdoutJsonOutput<{ ok: boolean }>();
+      try {
+        await cli.runDaemonServiceCliCommand({ argv: [action, '--json'] });
+        expect(repeatedOutput.json().ok).toBe(true);
+        expect(readFileSync(installedFile.path, 'utf8')).toBe(expectedFile.content);
+      } finally {
+        repeatedOutput.restore();
       }
     });
   });
@@ -3007,6 +3145,7 @@ describe('runDaemonServiceCliCommand', () => {
       expect(payload.commands).toContain('list');
       expect(payload.commands).toContain('install');
       expect(payload.flags).toContain('--json');
+      expect(payload.flags).toContain('--install-root');
     } finally {
       output.restore();
     }
@@ -4073,6 +4212,106 @@ describe('runDaemonServiceCliCommand', () => {
       } finally {
         output.restore();
       }
+    });
+  });
+
+  it('uninstalls only services using --install-root, including managed shims and pinned profiles', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'happier-uninstall-installation-' }, async ({ homeDir }) => {
+      const happierHomeDir = join(homeDir, '.happier');
+      envScope.patch({ HAPPIER_DAEMON_SERVICE_PLATFORM: 'linux', HAPPIER_DAEMON_SERVICE_USER_HOME_DIR: homeDir, HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: happierHomeDir });
+      doMockChildProcessSpawnSync(() => ({ status: 0, stdout: Buffer.from(''), stderr: Buffer.from('') }));
+      const { runDaemonServiceCliCommand } = await loadCliModule();
+      const installRoot = join(happierHomeDir, 'cli');
+      const unitDir = join(homeDir, '.config/systemd/user');
+      mkdirSync(unitDir, { recursive: true });
+      const selected = [join(unitDir, 'happier-daemon.alpha.service'), join(unitDir, 'happier-daemon.beta.service')];
+      const kept = [join(unitDir, 'happier-daemon.gamma.service'), join(unitDir, 'happier-daemon.delta.service')];
+      for (const [index, executable] of [join(installRoot, 'current/happier'), join(happierHomeDir, 'bin/happier'), join(happierHomeDir, 'bin/hprev'), `${installRoot}2/current/happier`].entries()) {
+        const path = [...selected, ...kept][index]!;
+        writeValidInstalledDaemonServiceFile(path, { activeServerId: ['alpha', 'beta', 'gamma', 'delta'][index], targetMode: 'pinned', execStart: [executable, 'daemon', 'start-sync'] });
+      }
+      const output = captureStdoutJsonOutput<{ removed: number }>();
+      try {
+        await runDaemonServiceCliCommand({ argv: ['uninstall', '--all', '--install-root', installRoot, '--yes', '--json'] });
+        expect(output.json().removed).toBe(2);
+        expect(selected.map(existsSync)).toEqual([false, false]);
+        expect(kept.map(existsSync)).toEqual([true, true]);
+      } finally {
+        output.restore();
+      }
+    });
+  });
+
+  it('releases only the requested Desktop consumer across rings and reports surviving CLI dependencies', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'happier-uninstall-desktop-' }, async ({ homeDir }) => {
+      const happierHomeDir = join(homeDir, '.happier');
+      const binDir = join(homeDir, 'bin');
+      mkdirSync(binDir);
+      writeFileSync(join(binDir, 'systemctl'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      envScope.patch({ HAPPIER_DAEMON_SERVICE_PLATFORM: 'linux', HAPPIER_DAEMON_SERVICE_USER_HOME_DIR: homeDir, HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: happierHomeDir, PATH: `${binDir}:${process.env.PATH}` });
+      doMockChildProcessSpawnSync(() => ({ status: 0, stdout: Buffer.from(''), stderr: Buffer.from('') }));
+      const { runDaemonServiceCliCommand, recordDesktopDaemonServiceUse } = await loadCliModule();
+      const { recordDesktopResourceUse } = await import('@happier-dev/cli-common/firstPartyRuntime');
+      const unitDir = join(homeDir, '.config/systemd/user');
+      mkdirSync(unitDir, { recursive: true });
+      const paths = ['alpha', 'beta', 'gamma'].map((id, index) => join(unitDir, resolveDaemonServiceSystemdUnitName(id, index === 1 ? 'preview' : 'stable', 'pinned')));
+      for (const [index, path] of paths.entries()) {
+        writeValidInstalledDaemonServiceFile(path, { activeServerId: ['alpha', 'beta', 'gamma'][index], targetMode: 'pinned', releaseChannel: index === 1 ? 'preview' : 'stable' });
+      }
+      const foreignPath = join(unitDir, resolveDaemonServiceSystemdUnitName('foreign', 'stable', 'pinned'));
+      writeFileSync(foreignPath, renderSystemdServiceUnit({
+        description: 'Happier Daemon', execStart: ['/foreign/cli/current/happier', 'daemon', 'start-sync'],
+        env: { HAPPIER_HOME_DIR: join(homeDir, '.other-happier'), HAPPIER_DAEMON_STARTUP_SOURCE: 'background-service', HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'pinned', HAPPIER_ACTIVE_SERVER_ID: 'foreign', HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable' },
+        wantedBy: 'default.target',
+      }));
+      await recordDesktopResourceUse({ resourcePath: foreignPath, bundleId: 'dev.happier.app', created: true });
+      await recordDesktopResourceUse({ resourcePath: paths[0]!, bundleId: 'dev.happier.app', created: true });
+      await recordDesktopResourceUse({ resourcePath: paths[1]!, bundleId: 'dev.happier.app', created: true });
+      envScope.patch({ HAPPIER_DAEMON_SERVICE_CHANNEL: 'preview', HAPPIER_DAEMON_SERVICE_INSTANCE_ID: 'beta', HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'pinned' });
+      await recordDesktopDaemonServiceUse('dev.happier.preview');
+      const beforePreview = paths.map((path) => readFileSync(path, 'utf8'));
+      const previewOutput = captureStdoutJsonOutput<{ remainingServiceLaunchers: string[][] }>();
+      try {
+        await runDaemonServiceCliCommand({ argv: ['uninstall', '--all', '--desktop-bundle-id', 'dev.happier.app', '--dry-run', '--json'] });
+        expect(previewOutput.json().remainingServiceLaunchers).toHaveLength(4);
+        expect(paths.map((path) => readFileSync(path, 'utf8'))).toEqual(beforePreview);
+      } finally { previewOutput.restore(); }
+      const output = captureStdoutJsonOutput<{ removed: number; remainingServiceLaunchers: string[][] }>();
+      try {
+        await runDaemonServiceCliCommand({ argv: ['uninstall', '--all', '--desktop-bundle-id', 'dev.happier.app', '--yes', '--json'] });
+        expect(output.json().removed).toBe(1);
+        expect(existsSync(foreignPath)).toBe(true);
+        expect(paths.map(existsSync)).toEqual([false, true, true]);
+        expect(output.json().remainingServiceLaunchers.map((launcher) => JSON.stringify(launcher)).sort()).toEqual([
+          ['/Users/tester/.happier/cli/current/happier'], ['/foreign/cli/current/happier'], ['/Users/tester/.happier/cli/current/happier'],
+        ].map((launcher) => JSON.stringify(launcher)).sort());
+      } finally { output.restore(); }
+    });
+  });
+
+  it('includes matching system services in installation-scoped user-mode removal', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'happier-uninstall-system-dependency-' }, async ({ homeDir }) => {
+      const happierHomeDir = join(homeDir, '.happier');
+      const installRoot = join(happierHomeDir, 'cli');
+      const systemDir = join(homeDir, 'system-units');
+      envScope.patch({ HAPPIER_DAEMON_SERVICE_PLATFORM: 'linux', HAPPIER_DAEMON_SERVICE_USER_HOME_DIR: homeDir, HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: happierHomeDir });
+      mkdirSync(systemDir, { recursive: true });
+      writeValidInstalledDaemonServiceFile(join(systemDir, 'happier-daemon.company.service'), { activeServerId: 'company', targetMode: 'pinned', execStart: [join(installRoot, 'current/happier'), 'daemon', 'start-sync'] });
+      // Redirect only the OS system-unit filesystem boundary; discovery and identity logic stay real.
+      vi.doMock('node:fs', async (importOriginal) => {
+        const actual = await importOriginal<typeof import('node:fs')>();
+        const redirect = (path: unknown) => typeof path === 'string' && path.startsWith('/etc/systemd/system') ? path.replace('/etc/systemd/system', systemDir) : path;
+        return { ...actual,
+          readdirSync: (...args: Parameters<typeof actual.readdirSync>) => Reflect.apply(actual.readdirSync, actual, [redirect(args[0]), ...args.slice(1)]),
+          readFileSync: (...args: Parameters<typeof actual.readFileSync>) => Reflect.apply(actual.readFileSync, actual, [redirect(args[0]), ...args.slice(1)]),
+        };
+      });
+      const { runDaemonServiceCliCommand } = await loadCliModule();
+      const output = captureStdoutJsonOutput<{ removed: number }>();
+      try {
+        await runDaemonServiceCliCommand({ argv: ['uninstall', '--all', '--install-root', installRoot, '--dry-run', '--json'] });
+        expect(output.json().removed).toBe(1);
+      } finally { output.restore(); vi.doUnmock('node:fs'); }
     });
   });
 

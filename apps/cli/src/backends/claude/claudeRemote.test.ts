@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SDKMessage, SDKUserMessage } from '@/backends/claude/sdk';
 import type { EnhancedMode } from './loop';
+import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
 
 const mockQuery = vi.fn();
 const ensureJavaScriptRuntimeExecutableMock = vi.fn(async () => '/managed/js-runtime');
@@ -109,6 +110,67 @@ describe('claudeRemote', () => {
     ensureJavaScriptRuntimeExecutableMock.mockResolvedValue('/managed/js-runtime');
     resolveClaudeCliPathMock.mockReset();
     resolveClaudeCliPathMock.mockReturnValue('/resolved/claude-cli.js');
+  });
+
+  it('completes the /clear turn before returning so the next queued prompt can start', async () => {
+    const lifecycle = createSessionTurnLifecycle({
+      sessionId: 'clear-session', enqueueSessionTurn: async () => {},
+    });
+    const accepted: string[] = [];
+    const { claudeRemote } = await import('./claudeRemote');
+    await lifecycle.beginTurn({ provider: 'claude' });
+    try {
+      await claudeRemote(createBaseOptions({
+        nextMessage: async () => ({ message: '/clear', mode: defaultMode(), userMessageLocalIds: ['clear'] }),
+        onPromptAcceptedByProvider: ({ userMessageLocalIds }) => { accepted.push(...userMessageLocalIds); },
+        onReady: async () => {
+          expect(accepted).toEqual(['clear']);
+          await lifecycle.completeTurn({ provider: 'claude' });
+        },
+      }));
+      expect(lifecycle.hasActiveTurn()).toBe(false);
+      expect(mockQuery).not.toHaveBeenCalled();
+    } finally {
+      await lifecycle.endSession();
+    }
+  });
+
+
+  it('does not refresh turn silence from replay, foreign sessions or sidechain SDK traffic', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const notices: unknown[] = [];
+    const lifecycle = createSessionTurnLifecycle({ sessionId: 'legacy-happier', enqueueSessionTurn: async () => {},
+      turnStallWarnMs: 100, onTurnStallNotice: notice => notices.push(notice) });
+    // The Claude SDK query is the boundary; its callback and turn observer remain real.
+    mockQuery.mockImplementation((config: QueryCall) => ({
+      async *[Symbol.asyncIterator]() {
+        config.onMessageReceived?.(systemInitMessage('native-main'));
+        // Stdout can advance ahead of the iterator while transcript work is pending.
+        config.onMessageReceived?.({ type: 'system', subtype: 'compact_boundary', session_id: 'native-compacted' });
+        yield systemInitMessage('native-main');
+        await vi.advanceTimersByTimeAsync(75);
+        config.onMessageReceived?.({ type: 'assistant', session_id: 'native-compacted', message: { role: 'assistant', content: [] } });
+        await vi.advanceTimersByTimeAsync(99);
+        expect(notices).toEqual([]);
+        config.onMessageReceived?.({ type: 'assistant', session_id: 'foreign', message: { role: 'assistant', content: [] } });
+        config.onMessageReceived?.({ type: 'assistant', session_id: 'native-compacted', parent_tool_use_id: 'child', message: { role: 'assistant', content: [] } });
+        config.onMessageReceived?.({ type: 'assistant', session_id: 'native-compacted', isSidechain: true, message: { role: 'assistant', content: [] } });
+        config.onMessageReceived?.({ type: 'assistant', session_id: 'native-compacted', isReplay: true, message: { role: 'assistant', content: [] } });
+        await vi.advanceTimersByTimeAsync(1);
+        expect(notices).toHaveLength(1);
+        expect(notices[0]).toMatchObject({ lastEventAgeMs: 100 });
+        yield resultMessage();
+      },
+    }));
+    try {
+      await lifecycle.beginTurn({ provider: 'claude' });
+      const { claudeRemote } = await import('./claudeRemote');
+      await claudeRemote(createBaseOptions({ onProviderEvent: () => lifecycle.observeProviderTurnEvent() }));
+    } finally {
+      await lifecycle.endSession();
+      vi.useRealTimers();
+    }
   });
 
   it('keeps resume sessionId even if claudeCheckSession returns false (avoid false-negative context loss)', async () => {
@@ -429,7 +491,25 @@ describe('claudeRemote', () => {
 
   it('injects --effort when the mode specifies a non-default reasoningEffort', async () => {
     const onEffectiveModel = vi.fn();
-    mockQuery.mockReturnValue(messageStream({ ...systemInitMessage('effort-init'), model: 'claude-opus-4-6' }, resultMessage()));
+    mockQuery.mockImplementation((config: QueryCall) => ({
+      async *[Symbol.asyncIterator]() {
+        const init = { ...systemInitMessage('effort-init'), model: 'claude-opus-4-6' };
+        config.onMessageReceived?.(init);
+        yield init;
+        expect(onEffectiveModel).not.toHaveBeenCalled();
+        const assistant: SDKMessage = { type: 'assistant', message: {
+          role: 'assistant', model: 'claude-opus-4-6', content: [{ type: 'text', text: 'Response' }],
+        } };
+        config.onMessageReceived?.(assistant);
+        yield assistant;
+        const nextAssistant: SDKMessage = { type: 'assistant', message: {
+          role: 'assistant', model: 'claude-next', content: [{ type: 'text', text: 'Next response' }],
+        } };
+        config.onMessageReceived?.(nextAssistant);
+        yield nextAssistant;
+        yield resultMessage();
+      },
+    }));
 
     const { claudeRemote } = await import('./claudeRemote');
 
@@ -447,6 +527,7 @@ describe('claudeRemote', () => {
     const call = mockQuery.mock.calls[0]?.[0] as QueryCall | undefined;
     expect(call?.options?.extraArgs).toEqual(['--replay-user-messages', '--effort', 'medium']);
     expect(onEffectiveModel).toHaveBeenCalledWith({ modelId: 'claude-opus-4-6', reasoningEffort: 'medium' });
+    expect(onEffectiveModel).toHaveBeenLastCalledWith({ modelId: 'claude-next' });
   });
 
   it('injects --effort high for Opus 4.7 because xhigh is the model default', async () => {

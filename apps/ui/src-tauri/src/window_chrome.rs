@@ -2,11 +2,22 @@
 use serde::Serialize;
 
 #[cfg(desktop)]
+#[path = "window_chrome_preferences.rs"]
+mod preferences;
+
+#[cfg(desktop)]
+struct DesktopWindowChromeState(std::sync::Mutex<preferences::WindowChromePreferences>);
+
+#[cfg(desktop)]
 use tauri::{App, Emitter, Manager, Runtime, TitleBarStyle, WebviewWindow, Window, WindowEvent};
 
 #[cfg(target_os = "macos")]
 #[path = "macos_window_frame.rs"]
 mod macos_window_frame;
+
+#[cfg(all(desktop, not(target_os = "macos")))]
+#[path = "window_frame.rs"]
+mod window_frame;
 
 #[cfg(desktop)]
 const MAIN_WINDOW_LABEL: &str = "main";
@@ -20,6 +31,7 @@ const DESKTOP_WINDOW_STATE_EVENT: &str = "desktopWindow://state";
 pub enum DesktopWindowChromeStrategy {
     None,
     NativeMacosTrafficLights,
+    NativeWindowsFrame,
     CustomControls,
 }
 
@@ -46,6 +58,10 @@ struct DesktopWindowChromeRuntimePolicy {
 #[serde(rename_all = "camelCase")]
 pub struct DesktopWindowChromePolicyPayload {
     pub strategy: DesktopWindowChromeStrategy,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub can_set_native_title_bar: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub native_title_bar_persistence_error: bool,
 }
 
 #[cfg(desktop)]
@@ -53,6 +69,58 @@ pub struct DesktopWindowChromePolicyPayload {
 #[serde(rename_all = "camelCase")]
 pub struct DesktopWindowStatePayload {
     pub is_maximized: bool,
+}
+
+#[cfg(desktop)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NativeWindowPresentation {
+    pub minimized: bool,
+    pub maximized: bool,
+    pub fullscreen: bool,
+}
+
+/// Reads the native presentation state before deciding whether geometry is a normal frame.
+#[cfg(desktop)]
+pub(crate) fn read_native_window_presentation<R: Runtime>(
+    window: &Window<R>,
+) -> Result<NativeWindowPresentation, String> {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::*;
+
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        let retained = window.clone();
+        window
+            .run_on_main_thread(move || {
+                let presentation = retained
+                    .gtk_window()
+                    .map_err(|error| error.to_string())
+                    .map(|window| {
+                        // New geometry can arrive before GTK and Tao refresh their cached flags.
+                        // Read GDK's current state so a maximized rect cannot become normal.
+                        let state = window
+                            .window()
+                            .map(|window| window.state())
+                            .unwrap_or_else(gtk::gdk::WindowState::empty);
+                        NativeWindowPresentation {
+                            minimized: state.contains(gtk::gdk::WindowState::ICONIFIED),
+                            maximized: state.contains(gtk::gdk::WindowState::MAXIMIZED),
+                            fullscreen: state.contains(gtk::gdk::WindowState::FULLSCREEN),
+                        }
+                    });
+                let _ = send.send(presentation);
+            })
+            .map_err(|error| error.to_string())?;
+        receive.recv().map_err(|error| error.to_string())?
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(NativeWindowPresentation {
+            minimized: window.is_minimized().map_err(|error| error.to_string())?,
+            maximized: window.is_maximized().map_err(|error| error.to_string())?,
+            fullscreen: window.is_fullscreen().map_err(|error| error.to_string())?,
+        })
+    }
 }
 
 #[cfg(desktop)]
@@ -101,6 +169,7 @@ fn resolve_current_desktop_window_platform() -> DesktopWindowPlatform {
 fn resolve_desktop_window_chrome_runtime_policy(
     window_label: &str,
     platform: DesktopWindowPlatform,
+    use_native_title_bar: bool,
 ) -> DesktopWindowChromeRuntimePolicy {
     if window_label != MAIN_WINDOW_LABEL {
         return DesktopWindowChromeRuntimePolicy {
@@ -112,6 +181,14 @@ fn resolve_desktop_window_chrome_runtime_policy(
     }
 
     match platform {
+        DesktopWindowPlatform::Windows if use_native_title_bar => {
+            DesktopWindowChromeRuntimePolicy {
+                strategy: DesktopWindowChromeStrategy::NativeWindowsFrame,
+                use_window_decorations: true,
+                title_bar_style: None,
+                hide_native_title: false,
+            }
+        }
         DesktopWindowPlatform::MacOs => DesktopWindowChromeRuntimePolicy {
             strategy: DesktopWindowChromeStrategy::NativeMacosTrafficLights,
             use_window_decorations: true,
@@ -173,7 +250,45 @@ fn build_desktop_window_chrome_policy_payload(
 ) -> DesktopWindowChromePolicyPayload {
     DesktopWindowChromePolicyPayload {
         strategy: policy.strategy,
+        can_set_native_title_bar: false,
+        native_title_bar_persistence_error: false,
     }
+}
+
+#[cfg(desktop)]
+fn resolve_window_chrome_policy<R: Runtime>(
+    app: &tauri::AppHandle<R>,
+    label: &str,
+) -> DesktopWindowChromeRuntimePolicy {
+    let state = app.state::<DesktopWindowChromeState>();
+    let preferences = state
+        .0
+        .lock()
+        .expect("window chrome preference lock poisoned");
+    resolve_desktop_window_chrome_runtime_policy(
+        label,
+        resolve_current_desktop_window_platform(),
+        preferences.use_native_title_bar,
+    )
+}
+
+#[cfg(desktop)]
+fn window_chrome_policy_payload(
+    label: &str,
+    preferences: &preferences::WindowChromePreferences,
+) -> DesktopWindowChromePolicyPayload {
+    let platform = resolve_current_desktop_window_platform();
+    let mut payload =
+        build_desktop_window_chrome_policy_payload(resolve_desktop_window_chrome_runtime_policy(
+            label,
+            platform,
+            preferences.use_native_title_bar,
+        ));
+    payload.can_set_native_title_bar =
+        label == MAIN_WINDOW_LABEL && platform == DesktopWindowPlatform::Windows;
+    payload.native_title_bar_persistence_error =
+        payload.can_set_native_title_bar && preferences.persistence_error;
+    payload
 }
 
 #[cfg(desktop)]
@@ -198,16 +313,18 @@ fn resolve_desktop_window_state_payload_for_policy(
 #[cfg(desktop)]
 fn resolve_desktop_window_state_payload_for_window<R: Runtime>(
     window: &Window<R>,
-) -> DesktopWindowStatePayload {
-    let policy = resolve_desktop_window_chrome_runtime_policy(
-        window.label(),
-        resolve_current_desktop_window_platform(),
-    );
+) -> Result<DesktopWindowStatePayload, String> {
+    let policy = resolve_window_chrome_policy(window.app_handle(), window.label());
     if !desktop_window_chrome_policy_tracks_maximized_state(policy) {
-        return resolve_desktop_window_state_payload_for_policy(policy, false);
+        return Ok(resolve_desktop_window_state_payload_for_policy(
+            policy, false,
+        ));
     }
 
-    resolve_desktop_window_state_payload_for_policy(policy, window.is_maximized().unwrap_or(false))
+    Ok(resolve_desktop_window_state_payload_for_policy(
+        policy,
+        read_native_window_presentation(window)?.maximized,
+    ))
 }
 
 #[cfg(desktop)]
@@ -235,20 +352,21 @@ fn apply_desktop_window_chrome_runtime_policy<R: Runtime>(
 
 #[cfg(desktop)]
 fn emit_desktop_window_state<R: Runtime>(window: &WebviewWindow<R>) {
-    let policy = resolve_desktop_window_chrome_runtime_policy(
-        window.label(),
-        resolve_current_desktop_window_platform(),
-    );
+    let policy = resolve_window_chrome_policy(window.app_handle(), window.label());
     if !desktop_window_chrome_policy_tracks_maximized_state(policy) {
         return;
     }
 
+    let presentation = match read_native_window_presentation(&window.as_ref().window()) {
+        Ok(presentation) => presentation,
+        Err(error) => {
+            log::warn!("could not read native window presentation for state event: {error}");
+            return;
+        }
+    };
     let _ = window.emit(
         DESKTOP_WINDOW_STATE_EVENT,
-        resolve_desktop_window_state_payload_for_policy(
-            policy,
-            window.is_maximized().unwrap_or(false),
-        ),
+        resolve_desktop_window_state_payload_for_policy(policy, presentation.maximized),
     );
 }
 
@@ -310,6 +428,15 @@ pub(crate) fn present_main_window_for_lifecycle_event(
     }
 }
 
+/// Writes a pending window frame to disk; the app exit path calls this so a move or resize made
+/// just before quitting is kept.
+#[cfg(all(desktop, not(target_os = "macos")))]
+pub(crate) fn flush_main_window_frame(app: &tauri::AppHandle) {
+    if let Some(tracker) = app.try_state::<window_frame::FrameTracker>() {
+        tracker.flush();
+    }
+}
+
 /// The main window, built from its `tauri.conf.json` entry (`"create": false`: the app creates it
 /// here, so a login start in menu-bar mode never loads a web UI).
 #[cfg(desktop)]
@@ -322,7 +449,16 @@ pub(crate) fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<Webvie
         .find(|window| window.label == MAIN_WINDOW_LABEL)
         .cloned()
         .ok_or_else(|| tauri::Error::WindowNotFound)?;
-    let window = tauri::WebviewWindowBuilder::from_config(app, &config)?.build()?;
+    let policy = resolve_window_chrome_policy(app, MAIN_WINDOW_LABEL);
+    let window = tauri::WebviewWindowBuilder::from_config(app, &config)?
+        .decorations(policy.use_window_decorations)
+        .build()?;
+    // macOS autosaves its own frame in `configure_main_window`; elsewhere restore it while the
+    // window is still hidden so it never flashes at the default size first.
+    #[cfg(not(target_os = "macos"))]
+    if let Some(tracker) = app.try_state::<window_frame::FrameTracker>() {
+        tracker.track(&window);
+    }
     configure_main_window(app, &window);
     Ok(window)
 }
@@ -332,27 +468,48 @@ pub(crate) fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<Webvie
 pub async fn desktop_get_window_chrome_policy(
     window: Window,
 ) -> Result<DesktopWindowChromePolicyPayload, String> {
-    Ok(build_desktop_window_chrome_policy_payload(
-        resolve_desktop_window_chrome_runtime_policy(
-            window.label(),
-            resolve_current_desktop_window_platform(),
-        ),
-    ))
+    let state = window.state::<DesktopWindowChromeState>();
+    let preferences = state.0.lock().map_err(|error| error.to_string())?;
+    Ok(window_chrome_policy_payload(window.label(), &preferences))
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn desktop_set_native_title_bar(
+    window: WebviewWindow,
+    use_native_title_bar: bool,
+) -> Result<DesktopWindowChromePolicyPayload, String> {
+    if window.label() != MAIN_WINDOW_LABEL
+        || resolve_current_desktop_window_platform() != DesktopWindowPlatform::Windows
+    {
+        return Err(
+            "native title bar preference is only available for the Windows main window".into(),
+        );
+    }
+    let state = window.state::<DesktopWindowChromeState>();
+    let policy = resolve_desktop_window_chrome_runtime_policy(
+        window.label(),
+        DesktopWindowPlatform::Windows,
+        use_native_title_bar,
+    );
+    // Applying decorations may synchronously deliver resize events, whose state
+    // projection reads the preferences too. Never hold that lock across the OS call.
+    apply_desktop_window_chrome_runtime_policy(&window, policy)?;
+    let mut preferences = state.0.lock().map_err(|error| error.to_string())?;
+    preferences.save_applied(use_native_title_bar);
+    Ok(window_chrome_policy_payload(window.label(), &preferences))
 }
 
 #[cfg(desktop)]
 #[tauri::command]
 pub async fn desktop_get_window_state(window: Window) -> Result<DesktopWindowStatePayload, String> {
-    Ok(resolve_desktop_window_state_payload_for_window(&window))
+    resolve_desktop_window_state_payload_for_window(&window)
 }
 
 #[cfg(desktop)]
 #[tauri::command]
 pub async fn desktop_minimize_window(window: Window) -> Result<bool, String> {
-    let policy = resolve_desktop_window_chrome_runtime_policy(
-        window.label(),
-        resolve_current_desktop_window_platform(),
-    );
+    let policy = resolve_window_chrome_policy(window.app_handle(), window.label());
     if !desktop_window_chrome_policy_supports_controls(policy) {
         return Ok(false);
     }
@@ -360,7 +517,7 @@ pub async fn desktop_minimize_window(window: Window) -> Result<bool, String> {
     window.minimize().map_err(|error| error.to_string())?;
     let _ = window.emit(
         DESKTOP_WINDOW_STATE_EVENT,
-        resolve_desktop_window_state_payload_for_window(&window),
+        resolve_desktop_window_state_payload_for_window(&window)?,
     );
     Ok(true)
 }
@@ -368,22 +525,19 @@ pub async fn desktop_minimize_window(window: Window) -> Result<bool, String> {
 #[cfg(desktop)]
 #[tauri::command]
 pub async fn desktop_toggle_window_maximize(window: Window) -> Result<bool, String> {
-    let policy = resolve_desktop_window_chrome_runtime_policy(
-        window.label(),
-        resolve_current_desktop_window_platform(),
-    );
+    let policy = resolve_window_chrome_policy(window.app_handle(), window.label());
     if !desktop_window_chrome_policy_supports_controls(policy) {
         return Ok(false);
     }
 
-    if window.is_maximized().unwrap_or(false) {
+    if read_native_window_presentation(&window)?.maximized {
         window.unmaximize().map_err(|error| error.to_string())?;
     } else {
         window.maximize().map_err(|error| error.to_string())?;
     }
     let _ = window.emit(
         DESKTOP_WINDOW_STATE_EVENT,
-        resolve_desktop_window_state_payload_for_window(&window),
+        resolve_desktop_window_state_payload_for_window(&window)?,
     );
     Ok(true)
 }
@@ -391,10 +545,7 @@ pub async fn desktop_toggle_window_maximize(window: Window) -> Result<bool, Stri
 #[cfg(desktop)]
 #[tauri::command]
 pub async fn desktop_close_window(window: Window) -> Result<bool, String> {
-    let policy = resolve_desktop_window_chrome_runtime_policy(
-        window.label(),
-        resolve_current_desktop_window_platform(),
-    );
+    let policy = resolve_window_chrome_policy(window.app_handle(), window.label());
     if !desktop_window_chrome_policy_supports_controls(policy) {
         return Ok(false);
     }
@@ -421,10 +572,7 @@ pub async fn desktop_show_main_window(app: tauri::AppHandle) -> Result<bool, Str
 #[cfg(desktop)]
 #[tauri::command]
 pub async fn desktop_start_window_dragging(window: Window) -> Result<bool, String> {
-    let policy = resolve_desktop_window_chrome_runtime_policy(
-        window.label(),
-        resolve_current_desktop_window_platform(),
-    );
+    let policy = resolve_window_chrome_policy(window.app_handle(), window.label());
     if !desktop_window_chrome_policy_supports_controls(policy) {
         return Ok(false);
     }
@@ -437,6 +585,26 @@ pub async fn desktop_start_window_dragging(window: Window) -> Result<bool, Strin
 /// which has no window until the tray's Open asks for one.
 #[cfg(desktop)]
 pub fn register(app: &mut App) -> tauri::Result<()> {
+    let preferences = if resolve_current_desktop_window_platform() == DesktopWindowPlatform::Windows
+    {
+        preferences::WindowChromePreferences::load(
+            app.path()
+                .app_config_dir()?
+                .join("window-state/main-window-chrome.json"),
+        )
+    } else {
+        preferences::WindowChromePreferences::default()
+    };
+    app.manage(DesktopWindowChromeState(std::sync::Mutex::new(preferences)));
+    #[cfg(not(target_os = "macos"))]
+    match app.path().app_config_dir() {
+        Ok(dir) => {
+            app.manage(window_frame::FrameTracker::new(
+                dir.join("window-state/main-window-frame.json"),
+            ));
+        }
+        Err(error) => log::warn!("could not initialize main-window frame persistence: {error}"),
+    }
     if crate::menu_bar::launched_in_menu_bar_mode(app.handle()) {
         return Ok(());
     }
@@ -446,10 +614,7 @@ pub fn register(app: &mut App) -> tauri::Result<()> {
 
 #[cfg(desktop)]
 fn configure_main_window(app: &tauri::AppHandle, window: &WebviewWindow) {
-    let policy = resolve_desktop_window_chrome_runtime_policy(
-        window.label(),
-        resolve_current_desktop_window_platform(),
-    );
+    let policy = resolve_window_chrome_policy(window.app_handle(), window.label());
 
     if let Err(error) = apply_desktop_window_chrome_runtime_policy(window, policy) {
         log::warn!("failed to apply main-window chrome policy: {error}");
@@ -466,7 +631,12 @@ fn configure_main_window(app: &tauri::AppHandle, window: &WebviewWindow) {
         eprintln!("failed to configure main-window frame autosave: {error}");
     }
 
-    if desktop_window_chrome_policy_tracks_maximized_state(policy) {
+    // Windows can switch back to custom controls without recreating the window.
+    if matches!(
+        policy.strategy,
+        DesktopWindowChromeStrategy::CustomControls
+            | DesktopWindowChromeStrategy::NativeWindowsFrame
+    ) {
         emit_desktop_window_state(window);
 
         let window_for_events = window.clone();
@@ -508,6 +678,7 @@ mod tests {
         let policy = resolve_desktop_window_chrome_runtime_policy(
             MAIN_WINDOW_LABEL,
             DesktopWindowPlatform::MacOs,
+            false,
         );
 
         assert_eq!(
@@ -524,6 +695,7 @@ mod tests {
         let policy = resolve_desktop_window_chrome_runtime_policy(
             MAIN_WINDOW_LABEL,
             DesktopWindowPlatform::Windows,
+            false,
         );
 
         assert_eq!(policy.strategy, DesktopWindowChromeStrategy::CustomControls);
@@ -533,10 +705,29 @@ mod tests {
     }
 
     #[test]
+    fn windows_native_title_bar_restores_decorations_without_disabling_actions() {
+        let policy = resolve_desktop_window_chrome_runtime_policy(
+            MAIN_WINDOW_LABEL,
+            DesktopWindowPlatform::Windows,
+            true,
+        );
+        assert!(policy.use_window_decorations);
+        assert!(desktop_window_chrome_policy_supports_controls(policy));
+        assert!(!desktop_window_chrome_policy_tracks_maximized_state(policy));
+        for platform in [DesktopWindowPlatform::MacOs, DesktopWindowPlatform::Linux] {
+            assert_eq!(
+                resolve_desktop_window_chrome_runtime_policy(MAIN_WINDOW_LABEL, platform, true),
+                resolve_desktop_window_chrome_runtime_policy(MAIN_WINDOW_LABEL, platform, false),
+            );
+        }
+    }
+
+    #[test]
     fn non_main_windows_do_not_receive_main_window_chrome_policy() {
         let policy = resolve_desktop_window_chrome_runtime_policy(
             "pet_overlay",
             DesktopWindowPlatform::MacOs,
+            false,
         );
 
         assert_eq!(policy.strategy, DesktopWindowChromeStrategy::None);
@@ -608,6 +799,7 @@ mod tests {
             resolve_desktop_window_chrome_runtime_policy(
                 MAIN_WINDOW_LABEL,
                 DesktopWindowPlatform::Windows,
+                false,
             ),
         );
 
@@ -635,6 +827,7 @@ mod tests {
         let policy = resolve_desktop_window_chrome_runtime_policy(
             "pet_overlay",
             DesktopWindowPlatform::Windows,
+            false,
         );
 
         assert!(!desktop_window_chrome_policy_supports_controls(policy));
@@ -646,6 +839,7 @@ mod tests {
             resolve_desktop_window_chrome_runtime_policy(
                 MAIN_WINDOW_LABEL,
                 DesktopWindowPlatform::MacOs,
+                false,
             ),
             true,
         );
@@ -659,6 +853,7 @@ mod tests {
             resolve_desktop_window_chrome_runtime_policy(
                 MAIN_WINDOW_LABEL,
                 DesktopWindowPlatform::Windows,
+                false,
             ),
             true,
         );
@@ -671,6 +866,7 @@ mod tests {
         let policy = resolve_desktop_window_chrome_runtime_policy(
             MAIN_WINDOW_LABEL,
             DesktopWindowPlatform::MacOs,
+            false,
         );
 
         assert!(!desktop_window_chrome_policy_tracks_maximized_state(policy));
@@ -681,6 +877,7 @@ mod tests {
         let policy = resolve_desktop_window_chrome_runtime_policy(
             MAIN_WINDOW_LABEL,
             DesktopWindowPlatform::Windows,
+            false,
         );
 
         assert!(desktop_window_chrome_policy_tracks_maximized_state(policy));

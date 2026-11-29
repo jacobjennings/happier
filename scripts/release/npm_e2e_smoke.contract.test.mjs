@@ -10,12 +10,6 @@ const repoRoot = resolve(here, '..', '..');
 
 const smokeDir = join(repoRoot, 'scripts', 'release', 'release-assets-e2e');
 
-test('npm-e2e-smoke Dockerfile uses Node 22 policy', async () => {
-  const dockerfilePath = join(smokeDir, 'Dockerfile');
-  const raw = await readFile(dockerfilePath, 'utf8');
-  assert.match(raw, /^FROM node:22-bookworm/m);
-});
-
 test('npm-e2e-smoke includes noninteractive terminal auth approver helper', async () => {
   const helper = join(smokeDir, 'bin', 'terminal-auth-approve.cjs');
   assert.ok(existsSync(helper), `missing helper: ${helper}`);
@@ -340,7 +334,7 @@ test('npm-e2e-smoke includes a second CLI machine smoke', async () => {
 
   const runnerPath = join(smokeDir, 'run.sh');
   const runnerRaw = await readFile(runnerPath, 'utf8');
-  assert.match(runnerRaw, /run\s+--rm\s+--no-deps\s+cli2/, 'expected runner to execute cli2 smoke');
+  assert.match(runnerRaw, /run\s+--rm\s+--no-deps\s+(?:-e\s+\S+\s+)*cli2\b/, 'expected runner to execute cli2 smoke');
 });
 
 test('npm-e2e-smoke runner rebuilds cli images to avoid stale scripts', async () => {

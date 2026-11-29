@@ -2,9 +2,9 @@ import { Socket } from 'socket.io-client';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { Encryption } from '@/sync/encryption/encryption';
 import { observeServerTimestamp } from '@/sync/runtime/time';
-import { createRpcCallError } from '@/sync/runtime/rpcErrors';
+import { createRpcCallError, interpretRpcResult } from '@/sync/runtime/rpcErrors';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
-import { serverFetch, StaleServerGenerationError } from '@/sync/http/client';
+import { serverFetch, StaleServerGenerationError, type ServerReadRequestInit } from '@/sync/http/client';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resolveSocketIoTransports } from '@/sync/runtime/socketIoTransports';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
@@ -12,20 +12,22 @@ import { storage } from '@/sync/domains/state/storage';
 import { canonicalizeServerUrl, createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import {
     type ManagedConnectionState,
+    type ManagedConnectionSupervisor,
     type ManagedConnectionTransport,
     type TransportDisconnectEvent,
 } from '@happier-dev/connection-supervisor';
 import { createSyncSocketTransport } from '@/sync/api/session/connection/createSyncSocketTransport';
+import { createSocketConnectionSupervisor } from '@/sync/runtime/connectivity/createSocketConnectionSupervisor';
 import {
-    reportServerUnreachable,
-    invalidateServerReachabilitySupervisor,
     reportServerRestarting,
     startServerReachabilitySupervisor,
     stopServerReachabilitySupervisor,
     subscribeServerReachabilityState,
 } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { createNotAuthenticatedError } from '@/sync/runtime/connectivity/authErrors';
-import { isSocketIoAckTimeoutError, raceSocketIoAckTimeout } from '@/sync/runtime/socketIoAckTimeout';
+import { isRetryOfKnownFailure } from '@/sync/runtime/connectivity/isRetryOfKnownFailure';
+import { isSocketIoAckTimeoutError } from '@happier-dev/protocol/rpcErrors';
+import { raceSocketIoAckTimeout } from '@/sync/runtime/socketIoAckTimeout';
 import type { SocketRpcAuthorizationContext } from '@happier-dev/protocol/rpc';
 import { t } from '@/text';
 
@@ -210,6 +212,7 @@ class ApiSocket {
     private reachabilityUnsubscribe: (() => void) | null = null;
     private reachabilityServerUrl: string | null = null;
     private socketTransport: ManagedConnectionTransport | null = null;
+    private socketSupervisor: ManagedConnectionSupervisor | null = null;
     private detachSocketTransportListeners: Array<() => void> = [];
 
     //
@@ -235,6 +238,7 @@ class ApiSocket {
         const serverUrl = canonicalizeServerUrl(endpoint) || endpoint;
 
         if (this.reachabilityUnsubscribe && this.reachabilityServerUrl && this.reachabilityServerUrl !== serverUrl) {
+            this.stopSocketSupervisor();
             const previousServerUrl = this.reachabilityServerUrl;
             this.reachabilityUnsubscribe();
             this.reachabilityUnsubscribe = null;
@@ -258,6 +262,7 @@ class ApiSocket {
         this.reachabilityUnsubscribe?.();
         this.reachabilityUnsubscribe = null;
         this.reachabilityServerUrl = null;
+        this.stopSocketSupervisor();
         if (previousServerUrl) {
             void stopServerReachabilitySupervisor(previousServerUrl);
         }
@@ -379,7 +384,7 @@ class ApiSocket {
         }
 
         if (result.ok) {
-            if (usePlaintextParams) return result.result as R;
+            if (usePlaintextParams) return interpretRpcResult(result.result) as R;
             if (!sessionEncryption) throw new Error(`Session encryption not found for ${sessionId}`);
             const decrypted = await sessionEncryption.decryptRaw(result.result);
             if (scmDebug) {
@@ -396,7 +401,7 @@ class ApiSocket {
                     ),
                 });
             }
-            return decrypted as R;
+            return interpretRpcResult(decrypted) as R;
         }
         throw createRpcCallError({
             error: typeof result.error === 'string' ? result.error : 'RPC call failed',
@@ -475,10 +480,10 @@ class ApiSocket {
     // HTTP Requests
     //
 
-    request(path: string, options?: RequestInit): Promise<Response>;
+    request(path: string, options?: ServerReadRequestInit): Promise<Response>;
     /** Consume the response body while HTTP cancellation and the initiating Home scope remain enforced. */
-    request<T>(path: string, options: RequestInit | undefined, consumeResponse: (response: Response) => Promise<T>): Promise<T>;
-    async request<T>(path: string, options?: RequestInit, consumeResponse?: (response: Response) => Promise<T>): Promise<Response | T> {
+    request<T>(path: string, options: ServerReadRequestInit | undefined, consumeResponse: (response: Response) => Promise<T>): Promise<T>;
+    async request<T>(path: string, options?: ServerReadRequestInit, consumeResponse?: (response: Response) => Promise<T>): Promise<Response | T> {
         if (!this.config) {
             throw new Error('SyncSocket not initialized');
         }
@@ -542,7 +547,7 @@ class ApiSocket {
         const requestKey = canDedupe
             // Intentionally exclude `snapshot.generation` from the de-dupe key so concurrent callers still share
             // a single in-flight fetch even if the active server generation changes while bootstrapping.
-            ? `${snapshot.serverId ?? ''}:${method}:${url}:tk:${getOrCreateTokenCacheKey(credentials.token)}`
+            ? `${snapshot.serverId ?? ''}:${method}:${url}:bounded:${options?.responseSizeBounded === true}:tk:${getOrCreateTokenCacheKey(credentials.token)}`
             : null;
 
         let response: Response;
@@ -622,41 +627,53 @@ class ApiSocket {
             if (this.hasConnectedOnce) {
                 this.pendingReconnectNotification = true;
             }
-            void this.socketTransport?.disconnect({ intentional: true });
+            this.stopSocketSupervisor();
             return;
         }
 
-        try {
-            this.ensureSocketTransport();
-        } catch (error) {
-            this.setError(error instanceof Error ? error : new Error(String(error)));
-            this.updateStatus('error');
-            return;
+        if (!this.socketSupervisor) {
+            const supervisor = createSocketConnectionSupervisor({
+                createTransport: () => {
+                    this.ensureSocketTransport(true);
+                    return this.socketTransport!;
+                },
+                onStateChange: (next) => {
+                    if (this.socketSupervisor === supervisor) this.applySocketConnectionState(next);
+                },
+            });
+            this.socketSupervisor = supervisor;
         }
 
-        if (!this.socketTransport || this.socketTransport.isConnected()) {
-            return;
-        }
-
-        this.updateStatus('connecting');
-        void this.socketTransport.connect().catch((error) => {
+        const supervisor = this.socketSupervisor;
+        void supervisor.start().catch((error) => {
+            if (this.socketSupervisor !== supervisor) return;
             this.setError(error instanceof Error ? error : new Error(String(error)));
             this.updateStatus('error');
         });
+        this.applySocketConnectionState(supervisor.getState());
     }
 
-    private invalidateReachabilityAfterSocketTransportFailure(error: unknown): void {
-        const config = this.config;
-        if (!config) return;
-        void invalidateServerReachabilitySupervisor({ serverUrl: config.endpoint, token: config.token }).catch(() => {
-            reportServerUnreachable(config.endpoint, error);
-        });
+    private isFailurePresented(): boolean {
+        return this.currentStatus === 'disconnected' || this.currentStatus === 'error';
     }
 
-    private ensureSocketTransport(): void {
+    private applySocketConnectionState(state: ManagedConnectionState): void {
+        if (isRetryOfKnownFailure(state, this.isFailurePresented())) return;
+        if (state.phase === 'online') this.updateStatus('connected');
+        else if (state.phase === 'connecting') this.updateStatus('connecting');
+        else this.updateStatus(state.phase === 'auth_failed' ? 'error' : 'disconnected');
+    }
+
+    private stopSocketSupervisor(): void {
+        const supervisor = this.socketSupervisor;
+        this.socketSupervisor = null;
+        void supervisor?.stop();
+    }
+
+    private ensureSocketTransport(forceNew = false): void {
         if (!this.config) return;
         const key = `${this.config.endpoint}|${this.config.token}`;
-        if (this.socketTransport && this.socketTransportKey === key && this.socket) {
+        if (!forceNew && this.socketTransport && this.socketTransportKey === key && this.socket) {
             return;
         }
 
@@ -694,11 +711,10 @@ class ApiSocket {
                     return;
                 }
                 this.pendingReconnectNotification = true;
-                this.invalidateReachabilityAfterSocketTransportFailure(event.error ?? new Error(event.reason ?? 'socket disconnect'));
             }),
             transport.onError((error: unknown) => {
                 this.setError(error instanceof Error ? error : new Error(String(error)));
-                this.invalidateReachabilityAfterSocketTransportFailure(error);
+                this.updateStatus('error');
             }),
         ];
     }
@@ -730,7 +746,7 @@ class ApiSocket {
         }
         switch (state.phase) {
             case 'connecting':
-                this.updateStatus('connecting');
+                if (!isRetryOfKnownFailure(state, this.isFailurePresented())) this.updateStatus('connecting');
                 return;
             case 'auth_failed':
                 this.updateStatus('error');
@@ -738,8 +754,6 @@ class ApiSocket {
             case 'online':
                 if (this.socketTransport?.isConnected() === true) {
                     this.updateStatus('connected');
-                } else if (this.currentStatus === 'disconnected') {
-                    this.updateStatus('connecting');
                 }
                 return;
             case 'offline':

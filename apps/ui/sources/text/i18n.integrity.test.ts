@@ -92,6 +92,8 @@ const IGNORED_UNTRANSLATED_KEYS_BY_LOCALE: Readonly<Record<string, ReadonlySet<s
     //   and true cognates that are simply the same word (Actions, Options, Description, Sources).
     // A key here is a decision, not a gap; translating one of them would make the UI read worse.
     fr: new Set([
+        // "Session" is also the French noun for an agent session.
+        'message.provenanceSession',
         'machine.thisComputer.cliChannelStable',
         // "Machine" is the French word for a computer here, not an untranslated fallback.
         'updates.sections.machine',
@@ -787,7 +789,8 @@ const UNTRANSLATED_PREFIX_BASELINE_COUNTS: Record<string, Record<string, number>
         'settingsSession.promptPersonalization.': 0,
         'commandPalette.commands.': 3,
         'releaseNotes.onboardingShowcase.': 0,
-        'sessionsList.': 6,
+        // +2: "Orange" and "Indigo" are the French colour names (sessionsList.appearance.colors).
+        'sessionsList.': 8,
     },
     ru: {
         'settingsAppearance.themeProfiles.': 106,
@@ -877,7 +880,8 @@ const UNTRANSLATED_PREFIX_BASELINE_COUNTS: Record<string, Record<string, number>
         'settingsSession.promptPersonalization.': 0,
         'commandPalette.commands.': 6,
         'releaseNotes.onboardingShowcase.': 0,
-        'sessionsList.': 1,
+        // +2: "Orange" and "Indigo" are the German colour names (sessionsList.appearance.colors).
+        'sessionsList.': 3,
     },
 };
 

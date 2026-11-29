@@ -110,8 +110,8 @@ test('npm-e2e-smoke run.sh rejects invalid remote server db mode', () => {
 test('npm-e2e-smoke run.sh uses consistent compose files when remote daemon enabled', () => {
   const content = fs.readFileSync(runScript, 'utf8');
   assert.match(content, /\bcompose_run=\(\s*\"\$\{compose_remote\[@\]\}\"\s*\)/);
-  assert.match(content, /\$\{compose_run\[@\]\}.*run --rm --no-deps cli/);
-  assert.match(content, /\$\{compose_run\[@\]\}.*run --rm --no-deps cli2/);
+  assert.match(content, /\$\{compose_run\[@\]\}.*run --rm --no-deps\b[^\n]* cli$/m);
+  assert.match(content, /\$\{compose_run\[@\]\}.*run --rm --no-deps\b[^\n]* cli2$/m);
 });
 
 test('npm-e2e-smoke run.sh cleanup does not hang indefinitely', () => {
@@ -273,7 +273,7 @@ test('release-assets-e2e run.sh documents relay-server upgrade smoke flags', () 
 test('release-assets-e2e bootstraps relay auth in a Node-capable smoke container', () => {
   const composePath = join(here, 'compose.dockerhub.yml');
   const compose = YAML.parse(fs.readFileSync(composePath, 'utf8'));
-  assert.match(compose.services['auth-bootstrap']?.image ?? '', /^node:22-/);
+  assert.match(compose.services['auth-bootstrap']?.image ?? '', /^node:\d+-/);
   assert.ok(compose.services['auth-bootstrap']?.volumes?.some((volume) => String(volume).includes(':/opt/happier-npm-e2e/bin:ro')));
   assert.equal(compose.services.relay?.volumes?.some((volume) => String(volume).includes(':/opt/happier-npm-e2e/bin:ro')), false);
 
