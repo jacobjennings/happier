@@ -6019,6 +6019,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               extendedContextToggleLabel: '1M 上下文',
               extendedContextToggleDescription: '為此模型使用擴充的 100 萬 token 上下文視窗。',
               extendedContextLabel: ({ model }: { model: string }) => `${model} (1M)`,
+              geminiAntigravityRedirectTitle: 'Gemini 4 模型使用 Antigravity',
+              geminiAntigravityRedirectDescription: 'Gemini CLI 無法執行 Gemini 4 模型。切換到 Antigravity 以選擇含推理等級的 Gemini 4 Neon、Carbon 與 Hydrogen。',
+              geminiAntigravityRedirectAction: '切換到 Antigravity',
           },
         codexPermissionMode: {
             title: '權限模式',

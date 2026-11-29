@@ -550,6 +550,9 @@ export function useNewSessionAgentPickerControls(rawParams: Readonly<{
         const favoriteBackendEntries = params.resolvedBackendEntries.filter((entry) => (
             !profileForAgentSelection || compatibleBackendTargetKeys.has(entry.targetKey)
         ));
+        const antigravityEntry = favoriteBackendEntries.find((candidate) => (
+            candidate.targetKey === 'agent:agy'
+        )) ?? null;
         const favoriteModelSelectionsForVisibleBackends = favoriteModelSelections.filter((favorite) => (
             favoriteBackendEntries.some((entry) => (
                 favoriteModelSelectionMatchesBackend(favorite, buildFavoriteBackendIdentity(entry))
@@ -677,6 +680,13 @@ export function useNewSessionAgentPickerControls(rawParams: Readonly<{
                             onToggle: () => {
                                 handleToggleFavoriteBackendTarget(entry.targetKey);
                             },
+                        } : undefined,
+                        onSwitchToAntigravity: entry.providerAgentId === 'gemini' && antigravityEntry ? () => {
+                            params.onRememberAgentPickerView?.({
+                                kind: 'backend',
+                                backendTargetKey: antigravityEntry.targetKey,
+                            });
+                            applyEngineSelection(antigravityEntry, getEngineSelectionForTargetKey(antigravityEntry.targetKey));
                         } : undefined,
                         onSelectionChange: (nextSelection) => {
                             engineSelectionByTargetKeyRef.current.set(entry.targetKey, nextSelection);

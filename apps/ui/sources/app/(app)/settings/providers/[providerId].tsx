@@ -696,6 +696,18 @@ const ProviderSettingsScreenInner = React.memo(function ProviderSettingsScreenIn
                 </ItemGroup>
 
                 <ItemGroup title={t('settingsProviders.models')}>
+                    {providerId === 'gemini' ? (
+                        <Item
+                            testID="settings-provider-gemini-switch-to-antigravity"
+                            title={t('agentInput.model.geminiAntigravityRedirectTitle')}
+                            subtitle={t('agentInput.model.geminiAntigravityRedirectDescription')}
+                            icon={<Icon name="arrow-right" size={29} color={theme.colors.accent.blue} />}
+                            onPress={() => router.push({
+                                pathname: '/settings/providers/[providerId]',
+                                params: { providerId: 'agy' },
+                            })}
+                        />
+                    ) : null}
                     <Item
                         title={t('settingsProviders.modelSelectionTitle')}
                         subtitle={core.model.supportsSelection ? t('settingsProviders.supported') : t('settingsProviders.notSupported')}

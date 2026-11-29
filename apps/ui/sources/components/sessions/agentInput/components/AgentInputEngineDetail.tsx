@@ -31,6 +31,7 @@ type AgentInputEngineDetailProps = Readonly<{
   modelOptions?: ReadonlyArray<AgentInputEngineModelOption>;
   selectedModelId?: string;
   modelSummary?: React.ReactNode;
+  modelBanner?: React.ReactNode;
   modelNotes?: ReadonlyArray<string>;
   modelEmptyText?: string;
   canEnterCustomModel?: boolean;
@@ -154,6 +155,7 @@ export function AgentInputEngineDetail(props: AgentInputEngineDetailProps) {
             <OptionPickerOverlay
               title={t("agentInput.model.title")}
               summary={props.modelSummary}
+              banner={props.modelBanner}
               notes={props.modelProbe?.error ? [...(props.modelNotes ?? []), t("errors.unknownError")] : props.modelNotes ?? []}
               options={resolvedModelOptions}
               selectedValue={props.selectedModelId ?? "default"}

@@ -122,6 +122,8 @@ export {
   AGENT_MODEL_CONFIG,
   getAgentModelConfig,
   getAgentStaticModels,
+  isGemini4ModelId,
+  isRetiredGeminiModelId,
   type AgentModelConfig,
   type AgentModelDescriptor,
   type AgentModelNonAcpApplyScope,

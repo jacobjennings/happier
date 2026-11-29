@@ -55,6 +55,7 @@ export function buildSessionAgentPickerDetailContent(params: Readonly<{
         favorite: boolean;
         onToggle: () => void;
     }>;
+    onSwitchToAntigravity?: () => void;
     onSelectionChange: (selection: SessionAgentPickerSelection) => void;
 }>): React.ReactElement {
     const capabilityProbeContext = resolveNewSessionCapabilityProbeContext({
@@ -79,6 +80,7 @@ export function buildSessionAgentPickerDetailContent(params: Readonly<{
             favoriteModelSelections={params.favoriteModelSelections ?? []}
             onToggleFavoriteModel={params.onToggleFavoriteModel}
             favoriteEngine={params.favoriteEngine}
+            onSwitchToAntigravity={params.onSwitchToAntigravity}
             onSelectionChange={(next) => params.onSelectionChange({
                 modelId: next.modelId,
                 modelLabel: next.modelLabel,

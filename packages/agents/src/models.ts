@@ -222,10 +222,29 @@ const GEMINI_STATIC_MODELS = Object.freeze([
 ] satisfies readonly AgentModelDescriptor[]);
 
 const ANTIGRAVITY_STATIC_MODELS = Object.freeze([
-  { id: 'gemini-4-neon', name: 'Gemini 4 Neon' },
-  { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
-  { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
+  { id: 'gemini-4-neon-xhigh', name: 'Gemini 4 Neon (XHigh)' },
+  { id: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+  { id: 'gemini-4-neon-medium', name: 'Gemini 4 Neon (Medium)' },
+  { id: 'gemini-4-neon-low', name: 'Gemini 4 Neon (Low)' },
+  { id: 'gemini-4-carbon-high', name: 'Gemini 4 Carbon (High)' },
+  { id: 'gemini-4-carbon-medium', name: 'Gemini 4 Carbon (Medium)' },
+  { id: 'gemini-4-carbon-low', name: 'Gemini 4 Carbon (Low)' },
+  { id: 'gemini-4-hydrogen-xhigh', name: 'Gemini 4 Hydrogen (XHigh)' },
+  { id: 'gemini-4-hydrogen-high', name: 'Gemini 4 Hydrogen (High)' },
+  { id: 'gemini-4-hydrogen-medium', name: 'Gemini 4 Hydrogen (Medium)' },
+  { id: 'gemini-4-hydrogen-low', name: 'Gemini 4 Hydrogen (Low)' },
 ] satisfies readonly AgentModelDescriptor[]);
+
+const RETIRED_GEMINI_MODEL_ID_PATTERN = /(?:^|\/)gemini-(?:2|3)(?:\.|-|$)/i;
+const GEMINI_4_MODEL_ID_PATTERN = /(?:^|\/)gemini-4(?:\.|-|$)/i;
+
+export function isRetiredGeminiModelId(modelId: string): boolean {
+  return RETIRED_GEMINI_MODEL_ID_PATTERN.test(modelId.trim());
+}
+
+export function isGemini4ModelId(modelId: string): boolean {
+  return GEMINI_4_MODEL_ID_PATTERN.test(modelId.trim());
+}
 
 export const AGENT_MODEL_CONFIG: Readonly<Record<AgentId, AgentModelConfig>> = Object.freeze({
   claude: {

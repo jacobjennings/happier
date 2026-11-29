@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { AGENT_IDS } from './types.js';
 import type { AgentId } from './types.js';
-import { AGENT_MODEL_CONFIG, getAgentModelConfig, getAgentStaticModels } from './models.js';
+import { AGENT_MODEL_CONFIG, getAgentModelConfig, getAgentStaticModels, isGemini4ModelId, isRetiredGeminiModelId } from './models.js';
 import { CURRENT_FLAGSHIP_CLAUDE_MODEL_ID } from './providers/claude/flagshipModel.js';
 
 const cursorAgentId = 'cursor' as AgentId;
@@ -139,16 +139,29 @@ describe('agent model config', () => {
     expect(geminiModels[0]?.name).toBe('Auto');
   });
 
-  it('keeps retired Gemini generations out of the curated fallbacks and lists the Gemini 4 models for Antigravity', () => {
+  it('keeps retired Gemini generations out of the curated fallbacks and lists the Gemini 4 models with reasoning levels for Antigravity', () => {
     expect(getAgentStaticModels('gemini').map((model) => model.id)).toEqual(['auto']);
     expect(getAgentStaticModels('agy').map((model) => model.id)).toEqual([
-      'gemini-4-neon',
-      'gemini-4-carbon',
-      'gemini-4-hydrogen',
+      'gemini-4-neon-xhigh',
+      'gemini-4-neon-high',
+      'gemini-4-neon-medium',
+      'gemini-4-neon-low',
+      'gemini-4-carbon-high',
+      'gemini-4-carbon-medium',
+      'gemini-4-carbon-low',
+      'gemini-4-hydrogen-xhigh',
+      'gemini-4-hydrogen-high',
+      'gemini-4-hydrogen-medium',
+      'gemini-4-hydrogen-low',
     ]);
     for (const agentId of ['gemini', 'agy'] as const) {
       expect(getAgentModelConfig(agentId).preferLocalStaticModels).toBe(true);
     }
+    expect(isRetiredGeminiModelId('gemini-2.5-pro')).toBe(true);
+    expect(isRetiredGeminiModelId('gemini-3.8-flash-high')).toBe(true);
+    expect(isRetiredGeminiModelId('gemini-4-neon-xhigh')).toBe(false);
+    expect(isGemini4ModelId('gemini-4-carbon-high')).toBe(true);
+    expect(isGemini4ModelId('auto')).toBe(false);
   });
 
   it('adds an Ultracode boolean model option only to xhigh-capable Claude models', () => {

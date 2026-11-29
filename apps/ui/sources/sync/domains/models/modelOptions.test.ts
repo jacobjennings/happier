@@ -140,12 +140,100 @@ describe('modelOptions', () => {
         });
     });
 
-    it('offers the Gemini 4 models for Antigravity without retired Gemini generations', () => {
+    it('offers the Gemini 4 models with reasoning levels for Antigravity without retired Gemini generations', () => {
         expect(getModelOptionsForAgentType('agy').map((o) => o.value)).toEqual([
             'default',
-            'gemini-4-neon',
-            'gemini-4-carbon',
-            'gemini-4-hydrogen',
+            'gemini-4-neon-xhigh',
+            'gemini-4-neon-high',
+            'gemini-4-neon-medium',
+            'gemini-4-neon-low',
+            'gemini-4-carbon-high',
+            'gemini-4-carbon-medium',
+            'gemini-4-carbon-low',
+            'gemini-4-hydrogen-xhigh',
+            'gemini-4-hydrogen-high',
+            'gemini-4-hydrogen-medium',
+            'gemini-4-hydrogen-low',
+        ]);
+    });
+
+    it('strips retired Gemini 2.x and 3.x models from dynamic Gemini and Antigravity model lists', () => {
+        const agyOut = getModelOptionsForSession(
+            'agy',
+            withMetadata({
+                sessionModelsV1: {
+                    v: 1,
+                    provider: 'agy',
+                    updatedAt: 10,
+                    currentModelId: 'gemini-4-neon-xhigh',
+                    availableModels: [
+                        { id: 'gemini-4-neon-xhigh', name: 'Gemini 4 Neon (XHigh)' },
+                        { id: 'gemini-4-carbon-high', name: 'Gemini 4 Carbon (High)' },
+                        { id: 'gemini-3.8-flash-high', name: 'Gemini 3.8 Flash (High)' },
+                        { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro' },
+                    ],
+                },
+            }),
+        );
+        expect(agyOut.map((o) => o.value)).toEqual([
+            'default',
+            'gemini-4-neon-xhigh',
+            'gemini-4-carbon-high',
+        ]);
+
+        const geminiOut = getModelOptionsForSession(
+            'gemini',
+            null,
+            {
+                preflight: {
+                    availableModels: [
+                        { id: 'auto', name: 'Auto' },
+                        { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash' },
+                        { id: 'gemini-3-pro-preview', name: 'Gemini 3 Pro' },
+                    ],
+                    supportsFreeform: true,
+                },
+            },
+        );
+        expect(geminiOut.map((o) => o.value)).toEqual(['default', 'auto']);
+    });
+
+    it('expands bare Antigravity Gemini 4 family ids from ACP config-option updates into suffixed reasoning-level ids', () => {
+        const out = getModelOptionsForSession(
+            'agy',
+            withMetadata({
+                sessionModelsV1: {
+                    v: 1,
+                    provider: 'agy',
+                    updatedAt: 20,
+                    currentModelId: 'gemini-4-carbon-high',
+                    availableModels: [
+                        { id: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+                        { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+                        { id: 'gemini-4-argon', name: 'Gemini 4 Argon' },
+                        { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
+                        { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash' },
+                    ],
+                },
+            }),
+            { selectedModelId: 'gemini-4-carbon-high' },
+        );
+        expect(out.map((o) => o.value)).toEqual([
+            'default',
+            'gemini-4-neon-xhigh',
+            'gemini-4-neon-high',
+            'gemini-4-neon-medium',
+            'gemini-4-neon-low',
+            'gemini-4-carbon-high',
+            'gemini-4-carbon-medium',
+            'gemini-4-carbon-low',
+            'gemini-4-argon-high',
+            'gemini-4-argon-medium',
+            'gemini-4-argon-low',
+            'gemini-4-hydrogen-xhigh',
+            'gemini-4-hydrogen-high',
+            'gemini-4-hydrogen-medium',
+            'gemini-4-hydrogen-low',
         ]);
     });
 

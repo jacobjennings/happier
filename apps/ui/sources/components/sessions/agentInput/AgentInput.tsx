@@ -92,6 +92,10 @@ import { resolveContextWindowTokens } from './resolveContextWarningWindowTokens'
 import { shouldRenderPermissionChip } from './permissionChipVisibility';
 import { AgentInputContentPopover, type AgentInputContentPopoverConfig } from './components/AgentInputContentPopover';
 import { AgentInputEngineDetail } from './components/AgentInputEngineDetail';
+import {
+    GeminiAntigravityRedirectBanner,
+    shouldShowGeminiAntigravityRedirect,
+} from './components/GeminiAntigravityRedirectBanner';
 import { AgentInputModelDiscoveryDetail, type AgentInputModelDetailState, type SessionModelDiscoveryContext } from './components/AgentInputModelDiscoveryDetail';
 import { AgentInputContextUsageBadge } from './components/AgentInputContextUsageBadge';
 import { AgentInputProviderUsageBadge } from './components/AgentInputProviderUsageBadge';
@@ -2206,6 +2210,18 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             props.onSessionConfigOptionChange?.(configId, valueId);
         };
 
+        const antigravityContinuationOption = agentId === 'gemini' && props.composeAgentPickerOptions
+            ? props.composeAgentPickerOptions([]).find((option) => (
+                option.id === 'agent:agy'
+                && option.disabled !== true
+                && typeof option.onSelectImmediate === 'function'
+            )) ?? null
+            : null;
+        const showGeminiAntigravityRedirect = shouldShowGeminiAntigravityRedirect({
+            agentId,
+            modelOptions,
+        });
+
         const shouldShowModelOptionDescriptions = (() => {
             return modelOptions.some((option) => {
                 if (option.value === 'default') return false;
@@ -2243,6 +2259,11 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 modelSummary={appliedModelPresentation?.summary
                     ? `${appliedModelPresentation.summary} · ${modelApplyTiming}`
                     : modelApplyTiming}
+                modelBanner={showGeminiAntigravityRedirect ? (
+                    <GeminiAntigravityRedirectBanner
+                        onSwitchToAntigravity={antigravityContinuationOption?.onSelectImmediate}
+                    />
+                ) : undefined}
                 modelNotes={modelNotes}
                 modelEmptyText={t('agentInput.model.configureInCli')}
                 canEnterCustomModel={canEnterCustomModel}
@@ -2281,6 +2302,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         modelApplyTiming,
         appliedModelPresentation,
         unifiedEnginePickerProbe,
+        props.composeAgentPickerOptions,
         props.onSessionConfigOptionChange,
         props.onModelModeChange,
         theme.colors.text.secondary,

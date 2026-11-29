@@ -57,6 +57,7 @@ export type OptionPickerOverlayProps = Readonly<{
     notes?: ReadonlyArray<string>;
     summary?: React.ReactNode;
     summaryTestID?: string;
+    banner?: React.ReactNode;
     headerAccessory?: React.ReactNode;
     options: ReadonlyArray<OptionPickerOption>;
     selectedValue: string;
@@ -407,6 +408,11 @@ export function OptionPickerOverlay(props: OptionPickerOverlayProps) {
                     </View>
                 ) : null}
             </View>
+            {props.banner ? (
+                <View style={styles.bannerWrap}>
+                    {props.banner}
+                </View>
+            ) : null}
             {(filteredOptions.length > 0 || props.canEnterCustomValue) ? (
                 <>
                         {showSearch ? (
@@ -690,6 +696,10 @@ const stylesheet = StyleSheet.create((theme) => ({
     noteText: {
         fontSize: 11,
         color: theme.colors.text.tertiary,
+    },
+    bannerWrap: {
+        paddingTop: 2,
+        paddingBottom: 6,
     },
     searchContainer: {
         paddingHorizontal: 0,

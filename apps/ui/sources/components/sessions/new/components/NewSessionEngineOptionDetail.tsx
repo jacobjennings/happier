@@ -7,6 +7,10 @@ import { buildBackendTargetKey, type BackendTargetRefV1, type ConnectedServiceBi
 import { resolveProviderAgentIdForBackendTarget } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { getAgentCore } from '@/agents/catalog/catalog';
 import { AgentInputEngineDetail } from '@/components/sessions/agentInput/components/AgentInputEngineDetail';
+import {
+    GeminiAntigravityRedirectBanner,
+    shouldShowGeminiAntigravityRedirect,
+} from '@/components/sessions/agentInput/components/GeminiAntigravityRedirectBanner';
 import { mergeOptionPickerProbes } from '@/components/sessions/pickers/mergeOptionPickerProbes';
 import type { OptionPickerProbeState } from '@/components/sessions/pickers/OptionPickerOverlay';
 import { useNewSessionPreflightConfigOptionsState } from '@/components/sessions/new/hooks/screenModel/useNewSessionPreflightConfigOptionsState';
@@ -62,6 +66,7 @@ export type NewSessionEngineOptionDetailProps = Readonly<{
         favorite: boolean;
         onToggle: () => void;
     }>;
+    onSwitchToAntigravity?: () => void;
     onSelectionChange?: (selection: Readonly<{
         modelId: string;
         sessionModeId: string;
@@ -343,9 +348,17 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
         ]);
     }, [configProbe, modelProbe, props.refreshProbe]);
 
+    const showGeminiAntigravityRedirect = shouldShowGeminiAntigravityRedirect({
+        agentId: providerAgentId,
+        modelOptions,
+    });
+
     return (
         <AgentInputEngineDetail
             modelOptions={modelOptions}
+            modelBanner={showGeminiAntigravityRedirect ? (
+                <GeminiAntigravityRedirectBanner onSwitchToAntigravity={props.onSwitchToAntigravity} />
+            ) : undefined}
             selectedModelId={canonicalSelectedModelId}
             modelNotes={props.modelSummary ? [props.modelSummary] : []}
             modelEmptyText={t('agentInput.model.configureInCli')}

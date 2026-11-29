@@ -827,6 +827,9 @@ export function useInSessionAgentPickerControls(
         const eligibilityByTargetKey = new Map(
             targetRows.map(({ entry, eligibility }) => [entry.targetKey, eligibility] as const),
         );
+        const antigravityTargetEntry = targetRows.find((row) => (
+            row.entry.targetKey === 'agent:agy' && row.eligibility.status === 'eligible'
+        ))?.entry ?? null;
         return buildSessionAgentPickerOptions({
             entries: targetEntries,
             favoriteBackendTargetKeys: params.favoriteBackendTargetKeys ?? [],
@@ -901,6 +904,16 @@ export function useInSessionAgentPickerControls(
                             ? t('session.agentContinuation.detailDescription')
                             : t('session.agentContinuation.detailDescriptionEmpty'),
                         selection: readTargetSelection(entry.targetKey),
+                        onSwitchToAntigravity: entry.providerAgentId === 'gemini' && antigravityTargetEntry ? () => {
+                            armExactSelection(
+                                antigravityTargetEntry,
+                                sourceAgentId,
+                                readTargetSelection(antigravityTargetEntry.targetKey),
+                            );
+                            announceAccessibilityMessage(
+                                t('session.agentContinuation.announcement', { agent: antigravityTargetEntry.title }),
+                            );
+                        } : undefined,
                         onSelectionChange: (next) => {
                             setSelectionByTargetKey((current) => {
                                 const nextMap = new Map(current);

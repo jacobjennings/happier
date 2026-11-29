@@ -5,6 +5,7 @@ import type { Metadata } from '../state/storageTypes';
 import { normalizeSessionConfigOptionsArray, type SessionConfigOption } from '@/sync/domains/sessionControl/configOptionsControl';
 import {
     getAgentStaticModels,
+    isRetiredGeminiModelId,
 } from '@happier-dev/agents';
 import { readNonBlankSessionControlIdentifier } from '@/sync/domains/sessionControl/opaqueIdentifiers';
 import { matchesSessionControlProvider, readSessionModelsState } from '@/sync/domains/sessionControl/readSessionControlMetadata';
@@ -314,19 +315,82 @@ export function getModelOptionsForAgentType(agentType: AgentType): readonly Mode
     return getStaticModelOptionsForAgentType(agentType);
 }
 
+const AGY_DYNAMIC_BARE_FAMILY_LEVELS: Readonly<Record<string, readonly Readonly<{ id: string; label: string }>[]>> = {
+    'gemini-4-argon': [
+        { id: 'gemini-4-argon-high', label: 'Gemini 4 Argon (High)' },
+        { id: 'gemini-4-argon-medium', label: 'Gemini 4 Argon (Medium)' },
+        { id: 'gemini-4-argon-low', label: 'Gemini 4 Argon (Low)' },
+    ],
+};
+
+function expandAgyBareFamilyOptions(
+    options: readonly ModelOption[],
+    catalogOptions: readonly ModelOption[],
+): readonly ModelOption[] {
+    const suffixedFamilies = new Set<string>();
+    for (const option of options) {
+        const match = option.value.match(/^(gemini-4-[a-z0-9]+)-(?:xhigh|high|medium|low)$/i);
+        if (match) suffixedFamilies.add(match[1].toLowerCase());
+    }
+
+    const expanded: ModelOption[] = [];
+    for (const option of options) {
+        const bareKey = option.value.trim().toLowerCase();
+        if (!/^gemini-4-[a-z0-9]+$/.test(bareKey)) {
+            expanded.push(option);
+            continue;
+        }
+        if (suffixedFamilies.has(bareKey)) {
+            continue;
+        }
+        const catalogVariants = catalogOptions.filter((entry) =>
+            entry.value.toLowerCase().startsWith(`${bareKey}-`),
+        );
+        if (catalogVariants.length > 0) {
+            expanded.push(...catalogVariants);
+            continue;
+        }
+        const dynamicVariants = AGY_DYNAMIC_BARE_FAMILY_LEVELS[bareKey];
+        if (dynamicVariants) {
+            for (const variant of dynamicVariants) {
+                expanded.push({ value: variant.id, label: variant.label, description: '' });
+            }
+            continue;
+        }
+        expanded.push(option);
+    }
+
+    return dedupeModelOptionsByValue(expanded);
+}
+
+function normalizeGeminiAndAgyOptions(
+    agentType: AgentType,
+    options: readonly ModelOption[],
+    catalogOptions: readonly ModelOption[],
+): readonly ModelOption[] {
+    if (agentType !== 'gemini' && agentType !== 'agy') return options;
+    const filtered = options.filter((option) => !isRetiredGeminiModelId(option.value));
+    if (agentType !== 'agy') return filtered;
+    return expandAgyBareFamilyOptions(filtered, catalogOptions);
+}
+
 export function getModelOptionsForAgentTypeOrPreflight(params: {
     agentType: AgentType;
     preflight: PreflightModelList | null | undefined;
 }): readonly ModelOption[] {
+    const catalogOptions = getModelOptionsForAgentType(params.agentType);
     if (params.preflight && Array.isArray(params.preflight.availableModels)) {
         const preflightOptions = getModelOptionsForPreflightModelList(params.preflight);
-        const catalogOptions = getModelOptionsForAgentType(params.agentType);
-        return mergeModelOptionsWithCatalog({
-            options: preflightOptions,
+        return normalizeGeminiAndAgyOptions(
+            params.agentType,
+            mergeModelOptionsWithCatalog({
+                options: preflightOptions,
+                catalogOptions,
+            }),
             catalogOptions,
-        });
+        );
     }
-    return getModelOptionsForAgentType(params.agentType);
+    return normalizeGeminiAndAgyOptions(params.agentType, catalogOptions, catalogOptions);
 }
 
 /** Discovery belongs to the caller's backend/machine context; runtime metadata owns applied state. */
