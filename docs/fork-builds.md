@@ -81,6 +81,13 @@ Monaco and Kokoro payloads out of the export. The [UI postinstall switch](../app
 enables those payloads together with the Pierre diff worker and the native
 WebView rebuilds.
 
+The switch is all or nothing. Measured on the fork's web export, turning it on
+adds about 51.7 MB of raw static files: Monaco 15.7 MB, Kokoro with ONNX
+Runtime 34.9 MB and the Pierre worker pair 1.1 MB. The fork keeps it off to
+leave that weight out of the export. The fork history does not record the
+original reason, so the size is the documented one. The Pierre worker alone is
+small, but no setting ships it without the rest.
+
 - **Diffs.** The default Pierre renderer requests `/pierre-diff-worker.js`
   during startup. The worker and its WebAssembly helper are missing from this
   export. Pierre loses background rendering, and a worker that fails to load
