@@ -148,7 +148,7 @@ export async function sendGeminiPromptWithRetry(params: {
           const parts = resetTimeMatch.slice(1).filter(Boolean).join('');
           resetTimeMsg = ` Quota resets in ${parts}.`;
         }
-        const quotaMsg = `Gemini quota exceeded.${resetTimeMsg} Try using a different model (gemini-2.5-flash-lite) or wait for quota reset.`;
+        const quotaMsg = `Gemini quota exceeded.${resetTimeMsg} Switch to a different model or wait for your quota to reset.`;
         params.messageBuffer.addMessage(quotaMsg, 'status');
         params.session.sendAgentMessage('gemini', { type: 'message', message: quotaMsg });
         if (providerPromptAttemptStarted) {

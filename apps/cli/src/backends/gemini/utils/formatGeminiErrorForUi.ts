@@ -75,7 +75,7 @@ export function formatGeminiErrorForUi(error: unknown, displayedModel?: string |
                     resetTimeMsg = ` Quota resets in ${parts}.`;
                 }
             }
-            errorMsg = `Gemini quota exceeded.${resetTimeMsg} Try using a different model (gemini-2.5-flash-lite) or wait for quota reset.`;
+            errorMsg = `Gemini quota exceeded.${resetTimeMsg} Switch to a different model or wait for your quota to reset.`;
         }
         // Check for authentication error (Google Workspace accounts need project ID)
         else if (
