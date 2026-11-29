@@ -178,7 +178,13 @@ def build(sha):
     env['EXPO_APP_VERSION'] = f'{package_version}-jake.{sha}'
     run(['bash', 'scripts/ci/yarn-install-with-retry.sh', '--frozen-lockfile', '--ignore-engines',
          '--network-timeout', '600000', '--non-interactive'], cwd=ROOT, env=env)
+    # Bulk web vendoring stays off because Monaco and Kokoro add about 50 MB. Without its worker the
+    # default Pierre diff renders blank, so build only Pierre's 1.1 MB worker pair into public/.
+    run(['node', 'apps/ui/tools/diffs/buildPierreWorker.mjs'], cwd=ROOT, env=env)
     run(['node', 'scripts/pipeline/release/build-ui-web-bundle.mjs', '--version', env['EXPO_APP_VERSION']], cwd=ROOT, env=env)
+    for worker in ('pierre-diff-worker.js', 'pierre-diff-worker-wasm.js'):
+        if (ROOT / 'apps/ui/dist' / worker).stat().st_size == 0:
+            raise ValueError(f'Export has an empty Pierre worker file: {worker}')
     # Check the compiled entry before transferring it, using the same parser as the live probe.
     parser = Scripts()
     parser.feed((ROOT / 'apps/ui/dist/index.html').read_text())

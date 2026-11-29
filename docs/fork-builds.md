@@ -50,6 +50,7 @@ docker run --rm --user "$(id -u):$(id -g)" \
     npm install --prefix .project/build-tools yarn@1.22.22
     export PATH="/repo/.project/build-tools/node_modules/.bin:$PATH"
     bash scripts/ci/yarn-install-with-retry.sh --frozen-lockfile --ignore-engines --network-timeout 600000 --non-interactive
+    node apps/ui/tools/diffs/buildPierreWorker.mjs
   '
 ```
 
@@ -95,22 +96,27 @@ The switch is all or nothing. Measured on the fork's web export, turning it on
 adds about 51.7 MB of raw static files: Monaco 15.7 MB, Kokoro with ONNX
 Runtime 34.9 MB and the Pierre worker pair 1.1 MB. The fork keeps it off to
 leave that weight out of the export. The fork history does not record the
-original reason, so the size is the documented one. The Pierre worker alone is
-small, but no setting ships it without the rest.
+original reason, so the size is the documented one. After installation, both
+recipes run the [Pierre worker builder](../apps/ui/tools/diffs/buildPierreWorker.mjs)
+on its own, so the export ships `pierre-diff-worker.js` and
+`pierre-diff-worker-wasm.js` without the rest. The scripted build fails if
+either file is missing from the export.
 
-- **Diffs.** The default Pierre renderer requests `/pierre-diff-worker.js`
-  during startup. The worker and its WebAssembly helper are missing from this
-  export. Pierre loses background rendering, and a worker that fails to load
-  can leave the diff waiting for its pool. In **Settings → Files & Source
-  Control → Files display**, choose **Diff renderer: Happier** to read diffs
-  without Pierre.
+- **Diffs.** The default renderer, **Diff renderer: Pierre**, needs that worker
+  pair. Without it, a signed-in Pierre diff on the deployed site showed its
+  file row with an empty body for 45 seconds, while every
+  `/pierre-diff-worker.js` request returned 404. Review-comment diffs, such as
+  Edit and Write cards in a session with a workspace, use the built-in
+  renderer whatever the setting says. **Diff renderer: Happier**, in
+  **Settings → Files & Source Control → Files display**, also avoids Pierre.
 - **File editing.** Without Monaco, the code editor stays on its multiline
   text field. Basic edits still work, with plain text in place of Monaco's
   syntax highlighting and editor controls.
 - **Local Neural speech.** The Kokoro worker script ships, but its runtime
-  module and ONNX WebAssembly files are missing. Kokoro voice preview and
-  synthesis need those files. Choose another available speech provider for
-  browser playback.
+  module and ONNX WebAssembly files are missing. The **Local neural (beta)**
+  settings still open, and **Test TTS** fails within about a second with
+  "TTS test failed" and `worker_load_failed:worker_error`. Choose another
+  available speech provider for browser playback.
 - **CanvasKit and native WebViews.** The export still copies the checked-in
   CanvasKit binary. Web QR codes and pixel avatars have their own web
   renderers. The CodeMirror, xterm, Tiptap and Mermaid rebuilds refresh native
