@@ -73,6 +73,33 @@ precompresses assets and produces an archive and checksums in
 `dist/release-assets/ui-web/`. Settings reads the Expo version, including `-jake`
 and the source commit. An explicit relay URL is embedded at build time.
 
+### Vendored web assets
+
+The fork's Docker recipe and scripted deploy set `HAPPIER_UI_VENDOR_WEB_ASSETS=0`
+during dependency installation. On a fresh checkout this keeps the optional
+Monaco and Kokoro payloads out of the export. The [UI postinstall switch](../apps/ui/tools/resolveUiPostinstallTasks.mjs)
+enables those payloads together with the Pierre diff worker and the native
+WebView rebuilds.
+
+- **Diffs.** The default Pierre renderer requests `/pierre-diff-worker.js`
+  during startup. The worker and its WebAssembly helper are missing from this
+  export. Pierre loses background rendering, and a worker that fails to load
+  can leave the diff waiting for its pool. In **Settings → Files & Source
+  Control → Files display**, choose **Diff renderer: Happier** to read diffs
+  without Pierre.
+- **File editing.** Without Monaco, the code editor stays on its multiline
+  text field. Basic edits still work, with plain text in place of Monaco's
+  syntax highlighting and editor controls.
+- **Local Neural speech.** The Kokoro worker script ships, but its runtime
+  module and ONNX WebAssembly files are missing. Kokoro voice preview and
+  synthesis need those files. Choose another available speech provider for
+  browser playback.
+- **CanvasKit and native WebViews.** The export still copies the checked-in
+  CanvasKit binary. Web QR codes and pixel avatars have their own web
+  renderers. The CodeMirror, xterm, Tiptap and Mermaid rebuilds refresh native
+  WebView assets. The browser uses Monaco for code editing and separate web
+  implementations for the terminal, rich Markdown editor and Mermaid diagrams.
+
 ### Scripted web deployment and rollback
 
 The fork's Linux operator command is `python3 scripts/fork/web.py deploy`.
