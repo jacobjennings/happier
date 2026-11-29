@@ -59,7 +59,8 @@ class HappierFileActionsModule : Module() {
       if (!enabled) {
         previous?.let { ViewCompat.setOnReceiveContentListener(it, null, null) }
       } else {
-        val view = requireNotNull(appContext.throwingActivity.findViewById<View>(target)) {
+        // Resolve the React tag through its UI manager, including inputs hosted in modals.
+        val view = requireNotNull(appContext.findView<View>(target)) {
           "Image paste input is unavailable"
         }
         imagePasteTargets[target] = view
