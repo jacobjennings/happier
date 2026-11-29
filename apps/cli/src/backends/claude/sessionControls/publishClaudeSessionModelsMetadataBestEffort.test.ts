@@ -205,8 +205,19 @@ describe('publishClaudeSessionModelsMetadataBestEffort', () => {
     );
   });
 
-  it('does not publish metadata when currentModelId is blank', async () => {
-    const state: { metadata: Metadata } = { metadata: {} as Metadata };
+  it('publishes the catalog without retiring effort overrides when the launch model is unknown', async () => {
+    const overrides = {
+      v: 1 as const,
+      updatedAt: 1,
+      overrides: { reasoning_effort: { updatedAt: 1, value: 'high' } },
+    };
+    const state = {
+      metadata: createTestMetadata({
+        flavor: 'claude',
+        sessionConfigOptionOverridesV1: overrides,
+        acpConfigOptionOverridesV1: overrides,
+      }),
+    };
 
     await publishClaudeSessionModelsMetadataBestEffort({
       accountSettings: { claudeDynamicModelProbeEnabled: false },
@@ -223,8 +234,15 @@ describe('publishClaudeSessionModelsMetadataBestEffort', () => {
       },
     });
 
-    expect(state.metadata.sessionModelsV1).toBeUndefined();
-    expect(state.metadata.acpSessionModelsV1).toBeUndefined();
+    const catalog = state.metadata.sessionModelsV1;
+    expect(catalog?.currentModelId).toBe('default');
+    expect(catalog?.availableModels).toContainEqual(expect.objectContaining({
+      id: 'claude-opus-5-5',
+      name: 'Opus 5.5',
+    }));
+    expect(state.metadata.acpSessionModelsV1).toEqual(catalog);
+    expect(state.metadata.sessionConfigOptionOverridesV1).toEqual(overrides);
+    expect(state.metadata.acpConfigOptionOverridesV1).toEqual(overrides);
   });
 
   it('does not reject when metadata persistence fails', async () => {
