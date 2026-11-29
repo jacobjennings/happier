@@ -1105,6 +1105,31 @@ describe('OptionPickerOverlay', () => {
         expect(hovered.backgroundColor).not.toBe(base.backgroundColor);
     });
 
+    it('shows the probe failure reason, and the generic error only when no reason is known', async () => {
+        const { OptionPickerOverlay } = await import('./OptionPickerOverlay');
+        const renderWithProbe = (probe: React.ComponentProps<typeof OptionPickerOverlay>['probe']) => renderScreen(<OptionPickerOverlay
+            title="Model"
+            effectiveLabel="Default"
+            notes={[]}
+            options={[{ value: 'default', label: 'Default', description: '' }]}
+            selectedValue="default"
+            emptyText="empty"
+            canEnterCustomValue={false}
+            probe={probe}
+            onSelect={() => {}}
+        />);
+
+        const withReason = await renderWithProbe({ phase: 'idle', error: true, errorMessage: 'Gemini CLI not detected' });
+        expect(withReason.getTextContent()).toContain('Gemini CLI not detected');
+        expect(withReason.getTextContent()).not.toContain('errors.unknownError');
+
+        const withoutReason = await renderWithProbe({ phase: 'idle', error: true });
+        expect(withoutReason.getTextContent()).toContain('errors.unknownError');
+
+        const healthy = await renderWithProbe({ phase: 'idle', error: false });
+        expect(healthy.getTextContent()).not.toContain('errors.unknownError');
+    });
+
     it('applies hover background styling to the custom option card on web', async () => {
         const { OptionPickerOverlay } = await import('./OptionPickerOverlay');
 

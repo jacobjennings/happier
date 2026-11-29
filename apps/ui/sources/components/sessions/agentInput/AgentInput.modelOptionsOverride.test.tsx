@@ -409,13 +409,14 @@ describe('AgentInput (modelOptionsOverride)', () => {
                     modelOptionsOverride: [
                         { value: 'default', label: 'Default (override)', description: '' },
                     ],
-                    modelOptionsOverrideProbe: { phase: 'loading', error: true, onRefresh },
+                    modelOptionsOverrideProbe: { phase: 'loading', error: true, errorMessage: 'Gemini CLI not detected', onRefresh },
                 } as any));
         expect(screen.findByTestId('agent-input-action-menu-button')).toBeNull();
         await screen.pressByTestIdAsync('agent-input-agent-chip');
 
         expect(lastModelPickerOverlayProps?.probe?.phase).toBe('loading');
-        expect(lastModelPickerOverlayProps?.notes).toContain('errors.unknownError');
+        expect(lastModelPickerOverlayProps?.probe?.error).toBe(true);
+        expect(lastModelPickerOverlayProps?.probe?.errorMessage).toBe('Gemini CLI not detected');
         expect(typeof lastModelPickerOverlayProps?.probe?.onRefresh).toBe('function');
         lastModelPickerOverlayProps?.probe?.onRefresh?.();
         expect(onRefresh).toHaveBeenCalledTimes(1);
