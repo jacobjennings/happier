@@ -132,23 +132,21 @@ describe('modelOptions', () => {
         expect(options.map((o) => o.value)).toEqual([
             'default',
             'auto',
-            'gemini-2.5-pro',
-            'gemini-2.5-flash',
-            'gemini-2.5-flash-lite',
-            'gemini-3-flash-preview',
-            'gemini-3-pro-preview',
-            'gemini-3.1-pro-preview',
         ]);
         expect(options.find((option) => option.value === 'auto')).toMatchObject({
             value: 'auto',
             label: 'Auto',
             description: expect.any(String),
         });
-        expect(options.find((option) => option.value === 'gemini-3.1-pro-preview')).toMatchObject({
-            value: 'gemini-3.1-pro-preview',
-            label: 'Gemini 3.1 Pro Preview',
-            description: expect.any(String),
-        });
+    });
+
+    it('offers the Gemini 4 models for Antigravity without retired Gemini generations', () => {
+        expect(getModelOptionsForAgentType('agy').map((o) => o.value)).toEqual([
+            'default',
+            'gemini-4-neon',
+            'gemini-4-carbon',
+            'gemini-4-hydrogen',
+        ]);
     });
 
     it('returns a default-only option for selection-capable agents without static lists', () => {

@@ -123,11 +123,6 @@ describe('agent model config', () => {
         }),
       ]),
     });
-    expect(gemini.staticModels?.find((model) => model.id === 'gemini-3.1-pro-preview')).toMatchObject({
-      id: 'gemini-3.1-pro-preview',
-      name: 'Gemini 3.1 Pro Preview',
-      description: expect.any(String),
-    });
     expect(gemini.staticModels?.find((model) => model.id === 'auto')).toMatchObject({
       id: 'auto',
       name: 'Auto',
@@ -142,6 +137,18 @@ describe('agent model config', () => {
       contextWindowTokens: 1_000_000,
     });
     expect(geminiModels[0]?.name).toBe('Auto');
+  });
+
+  it('keeps retired Gemini generations out of the curated fallbacks and lists the Gemini 4 models for Antigravity', () => {
+    expect(getAgentStaticModels('gemini').map((model) => model.id)).toEqual(['auto']);
+    expect(getAgentStaticModels('agy').map((model) => model.id)).toEqual([
+      'gemini-4-neon',
+      'gemini-4-carbon',
+      'gemini-4-hydrogen',
+    ]);
+    for (const agentId of ['gemini', 'agy'] as const) {
+      expect(getAgentModelConfig(agentId).preferLocalStaticModels).toBe(true);
+    }
   });
 
   it('adds an Ultracode boolean model option only to xhigh-capable Claude models', () => {

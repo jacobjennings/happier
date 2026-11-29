@@ -16,7 +16,7 @@ describe('formatGeminiErrorForUi', () => {
     const out = formatGeminiErrorForUi({ code: 404 }, 'gemini-x');
     expect(out).toContain('Model "gemini-x" not found');
     expect(out).toContain('Available models:');
-    expect(out).toContain('gemini-3.1-pro-preview');
+    expect(out).toContain('auto');
   });
 
   it('formats rate-limit errors by numeric status', () => {

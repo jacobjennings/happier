@@ -183,6 +183,6 @@ describe('GeminiTransport handleStderr', () => {
       throw new Error('Expected a status message');
     }
     expect(res.message.detail ?? '').toContain('Model not found');
-    expect(res.message.detail ?? '').toContain('gemini-3.1-pro-preview');
+    expect(res.message.detail ?? '').toContain('auto');
   });
 });
