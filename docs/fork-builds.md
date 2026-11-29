@@ -74,7 +74,8 @@ The command fetches origin, builds that main source through `harness run`, and
 uses the existing web bundle builder. Application source must be unchanged.
 The compute guest uses the same Node 22.14.0 and Yarn 1.22.22 toolchain as the
 Docker recipe above. It downloads Node with checksum verification and runs the
-existing dependency installer with the UI postinstall scope. No tests run.
+existing dependency installer with the UI postinstall scope and skips ONNX Runtime's
+optional CUDA binary, which the web export does not load. No tests run.
 Only this operator tooling and its guide may differ from fetched main, including
 committed task changes. Modified application source is rejected before building.
 

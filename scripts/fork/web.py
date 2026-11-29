@@ -163,6 +163,8 @@ def build(sha):
     env.update(HOME=str(work / 'home'), CI='1', APP_ENV='production',
                HAPPIER_INSTALL_SCOPE='ui,protocol,agents,cli-common,release-runtime,transfers,connection-supervisor,audio-stream-native,sherpa-native',
                HAPPIER_UI_VENDOR_WEB_ASSETS='0', EXPO_APP_NAME='Happier (Jake)',
+               # The web export never loads ONNX Runtime's CUDA provider, and its release asset now returns 404.
+               ONNXRUNTIME_NODE_INSTALL_CUDA='skip',
                EXPO_PUBLIC_HAPPY_SERVER_URL='',
                EXPO_APP_LOCAL_CONFIG_PATH=str(work / 'local-config.cjs'))
     env['PATH'] = str(work / f'node-v{version}-linux-x64/bin') + ':' + env['PATH']
