@@ -5962,6 +5962,8 @@ export const fr: TranslationStructure = {
         refreshModelsA11y: 'Actualiser les modèles',
         loadingModelsA11y: 'Chargement des modèles…',
         refreshingModelsA11y: 'Actualisation des modèles…',
+        cliSignInRequired: ({ cli }: { cli: string }) => `Connecte-toi à la CLI de ${cli}, puis actualise la liste.`,
+        loadModelsFailed: 'Impossible de charger les modèles. Essaie d’actualiser la liste.',
         searchPlaceholder: 'Rechercher des modèles…',
         customTitle: 'Personnalisé…',
         effectiveLabel: ({ label }: { label: string }) => `Effectif : ${label}`,

@@ -28,10 +28,12 @@ export function mergeOptionPickerProbes(
         || candidate.loadingAccessibilityLabel
         || candidate.refreshingAccessibilityLabel
     )) ?? null;
+    const errorMessage = candidates.find((candidate) => candidate.errorMessage)?.errorMessage;
 
     const merged: OptionPickerProbeState = {
         phase,
         ...(candidates.some((candidate) => candidate.error === true) ? { error: true } : {}),
+        ...(errorMessage ? { errorMessage } : {}),
         ...(refreshFns.length > 0
             ? {
                 onRefresh: () => {
@@ -45,7 +47,7 @@ export function mergeOptionPickerProbes(
     };
 
     // If there's nothing to render, return undefined so consumers don't reserve space.
-    if (merged.phase === 'idle' && !merged.error && typeof merged.onRefresh !== 'function') {
+    if (merged.phase === 'idle' && !merged.error && !merged.errorMessage && typeof merged.onRefresh !== 'function') {
         return undefined;
     }
 

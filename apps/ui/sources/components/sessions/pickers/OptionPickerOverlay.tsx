@@ -38,6 +38,7 @@ export type OptionPickerOption = Readonly<{
 export type OptionPickerProbeState = Readonly<{
     phase: 'idle' | 'loading' | 'refreshing';
     error?: boolean;
+    errorMessage?: string;
     onRefresh?: () => void;
     refreshAccessibilityLabel?: string;
     loadingAccessibilityLabel?: string;
@@ -101,7 +102,8 @@ export function OptionPickerOverlay(props: OptionPickerOverlayProps) {
     const shouldRenderProbeControl = probe ? typeof probe.onRefresh === 'function' || probe.phase !== 'idle' : false;
     const showSearch = props.options.length >= 10;
     const normalizedQuery = query.trim().toLowerCase();
-    const notes = props.notes ?? [];
+    const probeErrorMessage = probe?.errorMessage ?? (probe?.error ? t('errors.unknownError') : null);
+    const notes = probeErrorMessage ? [...(props.notes ?? []), probeErrorMessage] : props.notes ?? [];
     const optionTestIDPrefix = props.optionTestIDPrefix ?? 'model-picker-overlay-option';
     const refreshTestID = props.refreshTestID ?? 'model-picker-overlay-refresh';
     const selectedIndicatorColor = theme.dark ? theme.colors.text.primary : theme.colors.button.primary.background;

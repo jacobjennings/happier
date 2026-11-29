@@ -156,7 +156,7 @@ export function AgentInputEngineDetail(props: AgentInputEngineDetailProps) {
               title={t("agentInput.model.title")}
               summary={props.modelSummary}
               banner={props.modelBanner}
-              notes={props.modelProbe?.error ? [...(props.modelNotes ?? []), t("errors.unknownError")] : props.modelNotes ?? []}
+              notes={props.modelNotes}
               options={resolvedModelOptions}
               selectedValue={props.selectedModelId ?? "default"}
               emptyText={

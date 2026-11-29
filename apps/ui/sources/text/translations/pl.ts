@@ -6349,6 +6349,8 @@ export const pl: TranslationStructure = {
     refreshModelsA11y: "Odśwież modele",
     loadingModelsA11y: "Wczytywanie modeli…",
     refreshingModelsA11y: "Odświeżanie modeli…",
+    cliSignInRequired: ({ cli }: { cli: string }) => `Zaloguj się w CLI ${cli}, a następnie odśwież listę.`,
+    loadModelsFailed: "Nie udało się wczytać modeli. Spróbuj odświeżyć listę.",
     searchPlaceholder: "Szukaj modeli…",
     customTitle: "Niestandardowe…",
     effectiveLabel: ({ label }: { label: string }) => `Aktywny: ${label}`,

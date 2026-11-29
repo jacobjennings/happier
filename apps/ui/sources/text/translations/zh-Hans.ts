@@ -6134,6 +6134,8 @@ export const zhHans: TranslationStructure = {
     refreshModelsA11y: "刷新模型",
     loadingModelsA11y: "正在加载模型…",
     refreshingModelsA11y: "正在刷新模型…",
+    cliSignInRequired: ({ cli }: { cli: string }) => `请登录 ${cli} CLI，然后刷新。`,
+    loadModelsFailed: "无法加载模型。请尝试刷新。",
     searchPlaceholder: "搜索模型…",
     customTitle: "自定义…",
     effectiveLabel: ({ label }: { label: string }) => `生效：${label}`,

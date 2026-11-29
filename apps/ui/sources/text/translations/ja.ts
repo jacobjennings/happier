@@ -6604,6 +6604,8 @@ localTailscale: {
     refreshModelsA11y: "モデルを更新",
     loadingModelsA11y: "モデルを読み込み中…",
     refreshingModelsA11y: "モデルを更新中…",
+    cliSignInRequired: ({ cli }: { cli: string }) => `${cli} CLI にログインしてから更新してください。`,
+    loadModelsFailed: "モデルを読み込めませんでした。更新してみてください。",
     searchPlaceholder: "モデルを検索…",
     customTitle: "カスタム…",
     effectiveLabel: ({ label }: { label: string }) => `適用中: ${label}`,

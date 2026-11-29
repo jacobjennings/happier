@@ -6883,6 +6883,8 @@ export const ru: TranslationStructure = {
     refreshModelsA11y: "Обновить модели",
     loadingModelsA11y: "Загрузка моделей…",
     refreshingModelsA11y: "Обновление моделей…",
+    cliSignInRequired: ({ cli }: { cli: string }) => `Войдите в CLI ${cli}, затем обновите список.`,
+    loadModelsFailed: "Не удалось загрузить модели. Попробуйте обновить список.",
     searchPlaceholder: "Поиск моделей…",
     customTitle: "Пользовательский…",
     effectiveLabel: ({ label }: { label: string }) => `Фактически: ${label}`,

@@ -5974,6 +5974,8 @@ deps: {
             refreshModelsA11y: 'Actualitza els models',
             loadingModelsA11y: 'Carregant models…',
             refreshingModelsA11y: 'Actualitzant models…',
+            cliSignInRequired: ({ cli }: { cli: string }) => `Inicia sessió a la CLI de ${cli} i torna a actualitzar.`,
+            loadModelsFailed: 'No s’han pogut carregar els models. Torna a actualitzar.',
           searchPlaceholder: 'Cerca models…',
           customTitle: 'Personalitzat…',
           effectiveLabel: ({ label }: { label: string }) => `Efectiu: ${label}`,

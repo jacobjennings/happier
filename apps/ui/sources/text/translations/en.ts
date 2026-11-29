@@ -5996,6 +5996,8 @@ export const en = {
         refreshModelsA11y: 'Refresh models',
         loadingModelsA11y: 'Loading models…',
         refreshingModelsA11y: 'Refreshing models…',
+        cliSignInRequired: ({ cli }: { cli: string }) => `Sign in to ${cli} CLI, then refresh.`,
+        loadModelsFailed: 'Couldn’t load models. Try refreshing.',
         searchPlaceholder: 'Search models…',
         customTitle: 'Custom…',
         effectiveLabel: ({ label }: { label: string }) => `Effective: ${label}`,

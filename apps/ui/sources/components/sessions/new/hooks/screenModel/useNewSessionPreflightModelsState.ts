@@ -8,6 +8,7 @@ import {
 
 import { getAgentCore, type AgentId } from '@/agents/catalog/catalog';
 import { resolveProviderAgentIdForBackendTarget } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
+import { useCLIDetection } from '@/hooks/auth/useCLIDetection';
 import { discoverMachineModels } from '@/sync/ops/modelDiscovery';
 import { getModelOptionsForAgentTypeOrPreflight, type PreflightModelList } from '@/sync/domains/models/modelOptions';
 import { buildDynamicModelProbeCacheKey } from '@/sync/domains/models/dynamicModelProbeCacheKey';
@@ -25,6 +26,7 @@ import {
 } from '@/components/sessions/new/modules/newSessionCapabilityProbeContext';
 import { NEW_SESSION_CAPABILITY_PROBE_TIMEOUT_MS } from '@/components/sessions/new/modules/newSessionCapabilityProbeTimeoutMs';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
+import { t } from '@/text';
 
 export function useNewSessionPreflightModelsState(params: Readonly<{
     enabled?: boolean;
@@ -43,6 +45,7 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
         phase: 'idle' | 'loading' | 'refreshing';
         refreshedAt: number | null;
         error: boolean;
+        errorMessage?: string;
         onRefresh?: () => void;
     }>;
 }> {
@@ -57,10 +60,6 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
     const preflightModelsRef = React.useRef<PreflightModelList | null>(null);
     const lastCacheKeyRef = React.useRef<string | null>(null);
     const staticFallbackRetryRef = React.useRef<Readonly<{ scopeKey: string | null; attempts: number }> | null>(null);
-
-    const onRefresh = React.useCallback(() => {
-        setRefreshNonce((n) => n + 1);
-    }, []);
 
     const backendTargetKind = params.backendTarget.kind;
     const backendTargetAgentId = isBuiltInAgentTarget(params.backendTarget) ? params.backendTarget.agentId : null;
@@ -215,6 +214,34 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
     }, [agentType, backendTarget, backendTargetKey, preflightModelsKey, params.enabled, params.capabilityServerId, params.cwd, params.selectedMachineId, profileId, refreshNonce, retryNonce, probeContextCapabilityParams, connectedServices]);
 
     const hasCurrentIdentity = lastCacheKeyRef.current === preflightModelsKey;
+    const hasProbeError = hasCurrentIdentity && probeError;
+    const diagnoseCli = hasProbeError && backendTargetAgentId !== null && params.enabled !== false;
+    // Machine login status describes native credentials. A profile or a connected
+    // account can supply different credentials for the model probe.
+    const canCheckMachineLogin = !profileId && !Object.values(connectedServices?.bindingsByServiceId ?? {})
+        .some((binding) => binding.source === 'connected');
+    const cliDetection = useCLIDetection(diagnoseCli ? params.selectedMachineId : null, {
+        serverId: params.capabilityServerId,
+        agentIds: [agentType],
+        includeLoginStatus: canCheckMachineLogin,
+    });
+    let errorMessage: string | undefined;
+    if (hasProbeError) {
+        const cli = t(getAgentCore(agentType).displayNameKey);
+        if (diagnoseCli && cliDetection.available[agentType] === false) {
+            errorMessage = t('newSession.profileAvailability.cliNotDetected', { cli });
+        } else if (diagnoseCli && canCheckMachineLogin && cliDetection.authStatus[agentType]?.state === 'logged_out') {
+            errorMessage = t('modelPickerOverlay.cliSignInRequired', { cli });
+        } else {
+            errorMessage = t('modelPickerOverlay.loadModelsFailed');
+        }
+    }
+    const refreshCliDetection = cliDetection.refresh;
+    const onRefresh = React.useCallback(() => {
+        if (diagnoseCli) refreshCliDetection({ bypassCache: true });
+        setRefreshNonce((n) => n + 1);
+    }, [diagnoseCli, refreshCliDetection]);
+
     const currentModels = hasCurrentIdentity ? preflightModels : null;
     const modelOptions = React.useMemo(
         () => getModelOptionsForAgentTypeOrPreflight({ agentType, preflight: currentModels }),
@@ -224,9 +251,10 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
     const probe = React.useMemo(() => ({
         phase: probePhase,
         refreshedAt: hasCurrentIdentity ? refreshedAt : null,
-        error: hasCurrentIdentity && probeError,
+        error: hasProbeError,
+        ...(errorMessage ? { errorMessage } : {}),
         ...(dynamicProbeEnabled && preflightModelsKey && params.enabled !== false ? { onRefresh } : {}),
-    }), [hasCurrentIdentity, probePhase, refreshedAt, probeError, dynamicProbeEnabled, preflightModelsKey, params.enabled, onRefresh]);
+    }), [hasCurrentIdentity, probePhase, refreshedAt, hasProbeError, errorMessage, dynamicProbeEnabled, preflightModelsKey, params.enabled, onRefresh]);
 
     return { preflightModels: currentModels, preflightModelsTargetKey: currentModels ? preflightModelsTargetKey : null, modelOptions, probe };
 }

@@ -2078,6 +2078,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
           refreshModelsA11y: '重新整理模型',
           loadingModelsA11y: '正在載入模型…',
           refreshingModelsA11y: '正在重新整理模型…',
+          cliSignInRequired: ({ cli }: { cli: string }) => `請登入 ${cli} CLI，然後重新整理。`,
+          loadModelsFailed: '無法載入模型。請嘗試重新整理。',
           searchPlaceholder: '搜尋模型…',
           customTitle: '自訂…',
           effectiveLabel: ({ label }: { label: string }) => `生效：${label}`,
@@ -4589,6 +4591,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
   newSession: {
     terminalHostUnavailableTitle: '終端宿主無法使用',
     terminalHostUnavailableBody: ({ host }: { host: string }) => `請在此裝置上安裝或更新 ${host} 並重新啟動其伺服器，或選擇其他終端宿主。草稿已保留。`,
+    profileAvailability: {
+      cliNotDetected: ({ cli }: { cli: string }) => `未偵測到 ${cli} CLI`,
+    },
     ...newSessionMcpTranslationExtension,
     ...acpCatalogTranslationExtension.newSession,
     // Used by new-session screen and launch flows
