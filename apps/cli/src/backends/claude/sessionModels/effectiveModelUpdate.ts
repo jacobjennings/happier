@@ -1,3 +1,5 @@
+import { getAgentStaticModels } from '@happier-dev/agents';
+
 import type { reconcileClaudeSessionModelsState } from './reconcileClaudeSessionModelsState';
 import type { Metadata } from '@/api/types';
 import { updateMetadataBestEffort } from '@/api/session/sessionWritesBestEffort';
@@ -111,7 +113,11 @@ function resolveModelLabel(params: Readonly<{
   modelId: string;
   displayName: string | null;
 }>): string {
-  return params.displayName ?? readString(findSessionModelEntry(params.metadata, params.modelId)?.name) ?? params.modelId;
+  const reportedName = params.displayName ?? readString(findSessionModelEntry(params.metadata, params.modelId)?.name);
+  if (reportedName && reportedName !== params.modelId) return reportedName;
+  // Catalog discovery runs in the background. A first reply can arrive before it publishes.
+  const curated = getAgentStaticModels('claude').find((model) => model.id === params.modelId);
+  return curated?.name ?? params.modelId;
 }
 
 export function applyClaudeEffectiveModelUpdate(params: Readonly<{
@@ -133,6 +139,7 @@ export function applyClaudeEffectiveModelUpdate(params: Readonly<{
   const contextWindowTokens = readPositiveTokens(params.contextWindowTokens);
   const reasoningEffort = readString(params.reasoningEffort);
   const metadataSnapshot = readMetadataSnapshot(params.client);
+  const modelLabel = resolveModelLabel({ metadata: metadataSnapshot, modelId, displayName });
   const previousModelId = readActiveClaudeModelId(metadataSnapshot) ?? state.lastSeenModelId;
   const metadataRequestKey = buildMetadataRequestKey({ modelId, displayName, contextWindowTokens, reasoningEffort });
 
@@ -150,7 +157,7 @@ export function applyClaudeEffectiveModelUpdate(params: Readonly<{
       metadata: metadataSnapshot,
       reconcileModels: params.reconcileModels,
       currentModel: {
-        ...(displayName ? { name: displayName } : {}),
+        name: modelLabel,
         ...(contextWindowTokens !== null ? { contextWindowTokens } : {}),
         ...(reasoningEffort ? { reasoningEffort } : {}),
       },
@@ -172,7 +179,7 @@ export function applyClaudeEffectiveModelUpdate(params: Readonly<{
           reconcileModels: params.reconcileModels,
           metadata,
           currentModel: {
-            ...(displayName ? { name: displayName } : {}),
+            name: modelLabel,
             ...(contextWindowTokens !== null ? { contextWindowTokens } : {}),
             ...(reasoningEffort ? { reasoningEffort } : {}),
           },
@@ -190,7 +197,7 @@ export function applyClaudeEffectiveModelUpdate(params: Readonly<{
       params.client.sendSessionEvent(
         {
           type: 'message',
-          message: `Model changed to ${resolveModelLabel({ metadata: metadataSnapshot, modelId, displayName })}`,
+          message: `Model changed to ${modelLabel}`,
         },
         buildModelChangedEventId({ fromModelId: previousModelId, toModelId: modelId }),
       );

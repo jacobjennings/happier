@@ -397,6 +397,8 @@ failure cooldown, and retries discovery after that cooldown without replacing it
 The session publisher combines the latest catalog contribution with the latest Agent SDK
 contribution; historical persisted unions do not establish current membership. Replacing a
 contribution removes its withdrawn rows and optional controls.
+In development source, Claude publishes the catalog even when the session starts without a launch
+model. Startup preserves effort overrides when the launch model is unknown.
 Effective-current-model observations supply the selected model's context facts through that same
 reconciler without granting historical catalog rows membership again.
 In development source, observed reasoning effort follows that same current-model contribution:

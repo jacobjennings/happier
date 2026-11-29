@@ -409,7 +409,7 @@ describe('createClaudeSessionTranscriptProjector model adoption', () => {
     });
   });
 
-  it('emits one visible session event for a transcript assistant model delta', async () => {
+  it('names a known model in the transcript before account catalog discovery', async () => {
     const fixture = createSessionFixture();
     const projector = createClaudeSessionTranscriptProjector({
       session: fixture.session,
@@ -426,7 +426,7 @@ describe('createClaudeSessionTranscriptProjector model adoption', () => {
     });
     expect(fixture.getSessionEventCalls()).toEqual([
       {
-        event: { type: 'message', message: 'Model changed to claude-opus-4-8' },
+        event: { type: 'message', message: 'Model changed to Opus 4.8' },
         id: 'claude:model-changed:claude-fable-5:claude-opus-4-8',
       },
     ]);

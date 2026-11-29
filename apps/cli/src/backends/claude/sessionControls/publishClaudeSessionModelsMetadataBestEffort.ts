@@ -62,7 +62,6 @@ export async function publishClaudeSessionModelsMetadataBestEffort(params: Reado
   ) => Promise<ClaudeInstalledRuntimeCapabilities>;
 }>): Promise<void> {
   const currentModelId = String(params.currentModelId ?? '').trim();
-  if (!currentModelId) return;
 
   const snapshot = await params.session.ensureMetadataSnapshot({ timeoutMs: 60_000 }).catch(() => null);
   if (!snapshot) return;
@@ -98,7 +97,11 @@ export async function publishClaudeSessionModelsMetadataBestEffort(params: Reado
 
   try {
     await params.session.updateMetadata((prev) => {
-      const base = withoutUnsupportedEffortDependentOverrides(prev, selectedModelOptionIds);
+      // Catalog discovery is independent of the launch model. Without one, leave effort
+      // overrides intact and let the reconciler retain any model already reported.
+      const base = currentModelId
+        ? withoutUnsupportedEffortDependentOverrides(prev, selectedModelOptionIds)
+        : prev;
       const reconciled = (params.reconcileModels ?? reconcileClaudeSessionModelsState)({
         metadata: base,
         incomingState: state,
