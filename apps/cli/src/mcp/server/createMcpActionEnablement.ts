@@ -7,7 +7,7 @@ import {
   type ActionsSettingsV1,
 } from '@happier-dev/protocol';
 
-import { readActionsSettingsFromEnv } from '@/settings/actionsSettings';
+import { isActionAllowedByProcessPolicy, readActionsSettingsFromEnv } from '@/settings/actionsSettings';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 const EMPTY_ACTIONS_SETTINGS: ActionsSettingsV1 = Object.freeze({
@@ -64,10 +64,11 @@ export function createMcpActionEnablement(params: Readonly<{
     getAccountSettings: params.getAccountSettings ?? null,
   });
   return (id) =>
-    isActionEnabledByActionsSettings(id, provider.getActionsSettings(), {
-      surface: params.surface,
-      placement: null,
-    });
+    isActionAllowedByProcessPolicy(id, params.surface)
+    && isActionEnabledByActionsSettings(id, provider.getActionsSettings(), {
+        surface: params.surface,
+        placement: null,
+      });
 }
 
 export function createMcpActionApprovalRequirement(params: Readonly<{

@@ -32,14 +32,22 @@ export function readActionsSettingsFromEnv(): ActionsSettingsV1 {
     ?? EMPTY_ACTIONS_SETTINGS;
 }
 
+export function isActionAllowedByProcessPolicy(actionId: ActionId, surface?: keyof ActionSurfaces | null): boolean {
+  // Launchers can disable agent-authored session messages independently of account settings.
+  return !(process.env.HAPPIER_DISABLE_AGENT_SESSION_MESSAGE_SEND === '1'
+    && actionId === 'session.message.send'
+    && (surface === 'session_agent' || surface === 'mcp'));
+}
+
 export function isActionEnabledByEnv(
   actionId: ActionId,
   ctx?: Readonly<{ surface?: keyof ActionSurfaces | null; placement?: ActionUiPlacement | null }>,
 ): boolean {
-  return isActionEnabledByActionsSettings(actionId, readActionsSettingsFromEnv(), {
-    surface: ctx?.surface ?? null,
-    placement: ctx?.placement ?? null,
-  });
+  return isActionAllowedByProcessPolicy(actionId, ctx?.surface)
+    && isActionEnabledByActionsSettings(actionId, readActionsSettingsFromEnv(), {
+      surface: ctx?.surface ?? null,
+      placement: ctx?.placement ?? null,
+    });
 }
 
 export function isActionApprovalRequiredByEnv(

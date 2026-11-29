@@ -778,6 +778,59 @@ describe('startHappyServer (MCP integration)', () => {
     }
   });
 
+  it('enforces the session launch message policy even when account settings expose the send tool', async () => {
+    const sessionId = 'sess_mcp_guarded_send';
+    const fakeClient: HappyMcpSessionClient = {
+      sessionId,
+      rpcHandlerManager: new RpcHandlerManager({
+        scopePrefix: sessionId,
+        encryptionKey: new Uint8Array([1, 2, 3, 4]),
+        encryptionVariant: 'legacy',
+      }),
+      sendClaudeSessionMessage: () => {},
+      updateMetadata: () => {},
+    };
+    const accountSettings = AccountSettingsSchema.parse({
+      actionsSettingsV1: {
+        v: 1,
+        actions: {
+          'session.message.send': { toolExposureModes: { session_agent: 'direct' } },
+        },
+      },
+    });
+    const previous = process.env.HAPPIER_DISABLE_AGENT_SESSION_MESSAGE_SEND;
+    const server = await startHappyServer(fakeClient, { getAccountSettings: () => accountSettings });
+    const client = new Client({ name: 'mcp-test-guarded-send', version: '1.0.0' }, { capabilities: {} });
+    try {
+      process.env.HAPPIER_DISABLE_AGENT_SESSION_MESSAGE_SEND = '0';
+      await client.connect(new StreamableHTTPClientTransport(new URL(server.url)));
+      expect((await client.listTools()).tools.map((tool) => tool.name)).toContain('session_message_send');
+      process.env.HAPPIER_DISABLE_AGENT_SESSION_MESSAGE_SEND = '1';
+      const input = { sessionId: 'other_session', message: 'hello' };
+      expect((await client.listTools()).tools.map((tool) => tool.name)).not.toContain('session_message_send');
+      const direct = await client.callTool({ name: 'session_message_send', arguments: input });
+      expect(direct.isError).toBe(true);
+      const generic = await client.callTool({
+        name: 'action_execute',
+        arguments: { actionId: 'session.message.send', input },
+      });
+      expect(parseMcpJsonText(generic)).toMatchObject({
+        errorCode: 'action_disabled',
+        details: { reason: 'disabled_by_policy' },
+      });
+      const discovery = await client.callTool({
+        name: 'action_spec_get',
+        arguments: { id: 'session.list' },
+      });
+      expect(parseMcpJsonText(discovery)).toMatchObject({ actionSpec: { id: 'session.list' } });
+    } finally {
+      if (previous === undefined) delete process.env.HAPPIER_DISABLE_AGENT_SESSION_MESSAGE_SEND;
+      else process.env.HAPPIER_DISABLE_AGENT_SESSION_MESSAGE_SEND = previous;
+      server.stop();
+      await client.close();
+    }
+  });
+
   it('lists and reads Happier MCP resources over HTTP transport', async () => {
     const rpcHandlerManager = new RpcHandlerManager({
       scopePrefix: 'sess_mcp_resources_1',
