@@ -19,10 +19,15 @@ credentials and logs under ignored `.project/`, never in a commit. Set
 `RELAY_URL` to the HTTPS URL phones use to reach the relay, or leave it empty.
 An empty value uses same-origin discovery on web. On Android, select the relay
 in Settings before signing in (the built-in default remains upstream).
+A harness job receives a synced copy of the workspace with no jj repository. Start
+the job script with `export FORK_SOURCE_SHA=<full source commit>` from the operator's
+workspace. Otherwise the recipe reads the commit from the jj workspace, and stops if
+neither is available.
 
 ```bash
 export RELAY_URL='' # Or https://your-relay.example.com
-export SOURCE_SHA=$(jj log -r @- --no-graph -T 'commit_id')
+export SOURCE_SHA=${FORK_SOURCE_SHA:-$(jj log -r @- --no-graph -T 'commit_id')}
+: "${SOURCE_SHA:?Set FORK_SOURCE_SHA to the full source commit, or run in a jj workspace}"
 export UI_VERSION=$(python3 -c "import json; print(json.load(open('apps/ui/package.json'))['version'])")
 export FORK_VERSION="${UI_VERSION}-jake.${SOURCE_SHA:0:12}"
 export NODE_IMAGE="node:$(cat .node-version)-bookworm"
@@ -37,6 +42,7 @@ CONFIG
 docker run --rm --user "$(id -u):$(id -g)" \
   -e HOME=/repo/.project/home \
   -e HAPPIER_INSTALL_SCOPE=ui,protocol,agents,cli-common,release-runtime,transfers,connection-supervisor,audio-stream-native,sherpa-native \
+  -e ONNXRUNTIME_NODE_INSTALL_CUDA=skip \
   -e HAPPIER_UI_VENDOR_WEB_ASSETS=0 \
   -v "$PWD:/repo" -w /repo "$NODE_IMAGE" bash -c '
     set -e
@@ -51,6 +57,10 @@ The local config disables upstream Expo OTA updates and removes upstream Firebas
 configuration, whose Android package does not match our fork. Upstream push
 notification credentials are not supplied. Keep the signing key and password
 backed up privately before removing this workspace.
+
+The install also sets `ONNXRUNTIME_NODE_INSTALL_CUDA=skip`, as the repository's CI install
+action does. Without it, `onnxruntime-node` downloads an optional CUDA binary from a GitHub
+release asset that now returns 404, and the web export does not load that binary.
 
 ## Web
 
@@ -236,7 +246,7 @@ anything to the npm registry:
 ```bash
 harness run compute --keep --timeout 14400 -- bash -lc '
   set -euo pipefail
-  export CI=1 REDISMS_DISABLE_POSTINSTALL=1
+  export CI=1 REDISMS_DISABLE_POSTINSTALL=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip
   export TMPDIR="$PWD/.project/cli-tmp"
   mkdir -p "$TMPDIR"
   export HAPPIER_INSTALL_SCOPE=cli,protocol,agents,cli-common,release-runtime,transfers,connection-supervisor
