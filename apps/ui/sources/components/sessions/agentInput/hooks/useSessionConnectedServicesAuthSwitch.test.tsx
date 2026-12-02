@@ -303,6 +303,30 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         await hook.unmount();
     });
 
+    it.each([
+        { saved: null, expectedLabel: 'connectedServices.defaultAuth.agentDetailTitle' },
+        { saved: { source: 'native' } as const, expectedLabel: 'connectedServices.authChip.nativeLabel' },
+    ])('previews an armed Antigravity continuation as host-resolved only when no default is saved (saved: $saved)', async ({ saved, expectedLabel }) => {
+        const hook = await renderHook(() => useSessionConnectedServicesAuthSwitch({
+            sessionId: 'session-1',
+            agentId: 'gemini',
+            agentCore: AGENTS_CORE.gemini,
+            machineId: 'machine-1',
+            sessionMetadata: null,
+            armedContinuationAgent: { agentId: 'agy', agentCore: AGENTS_CORE.agy },
+            settings: {
+                connectedServicesProfileLabelByKey: {},
+                connectedServicesDefaultProfileByServiceId: {},
+                ...(saved ? { connectedServicesAdditionalDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {
+                    agy: { v: 1, bindingsByServiceId: { antigravity: saved } },
+                } } } : {}),
+            },
+            switchingDisabledReason: null,
+        }));
+        expect(hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover?.label).toBe(expectedLabel);
+        await hook.unmount();
+    });
+
     it('recovers the active Codex connected profile from the runtime descriptor when session bindings are missing', async () => {
         const { useSessionConnectedServicesAuthSwitch } = await import('./useSessionConnectedServicesAuthSwitch');
 
