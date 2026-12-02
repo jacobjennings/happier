@@ -1,5 +1,9 @@
+import { isConnectedServiceProfileStatusSelectable } from '@happier-dev/agents';
 import {
+  CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES,
   ConnectedServiceBindingsV1Schema,
+  ConnectedServiceCredentialHealthStatusV1Schema,
+  isConnectedServiceCredentialHealthStatusReconnectRequired,
   type ConnectedServiceBindingSelectionV1,
   type ConnectedServiceBindingsV1,
 } from '@happier-dev/protocol';
@@ -68,6 +72,7 @@ type InventoryCandidate = Readonly<{
   serviceId: string;
   selection: 'group' | 'profile';
   id: string;
+  reconnectRequired: boolean;
 }>;
 
 function formatConnectedIntent(intent: Extract<ConnectedServicesLaunchAuthIntent, { kind: 'connected' }>): string {
@@ -99,9 +104,13 @@ function collectOptions(
   for (const raw of options) {
     const option = asRecord(raw);
     const id = readString(option?.[idKey]);
-    const status = readString(option?.status);
-    if (!id || (selection === 'profile' && status && status !== 'connected')) continue;
-    candidates.push({ serviceId, selection, id });
+    if (!id) continue;
+    const rawStatus = selection === 'profile' ? readString(option?.status) : null;
+    const parsedStatus = ConnectedServiceCredentialHealthStatusV1Schema.safeParse(rawStatus);
+    const status = parsedStatus.success ? parsedStatus.data : null;
+    const reconnectRequired = isConnectedServiceCredentialHealthStatusReconnectRequired(status);
+    if (rawStatus && !reconnectRequired && !(status && isConnectedServiceProfileStatusSelectable(status))) continue;
+    candidates.push({ serviceId, selection, id, reconnectRequired });
   }
 }
 
@@ -133,6 +142,7 @@ function readInventoryCandidates(inventory: unknown): InventoryCandidate[] {
     entry.serviceId === candidate.serviceId
     && entry.selection === candidate.selection
     && entry.id === candidate.id
+    && entry.reconnectRequired === candidate.reconnectRequired
   )) === index);
 }
 
@@ -158,13 +168,17 @@ export function resolveConnectedServicesLaunchAuth(params: Readonly<{
 
   const connectedIntent = params.intent;
   const supported = new Set(params.supportedServiceIds);
-  const matches = readInventoryCandidates(params.inventory).filter((candidate) => (
+  const requested = readInventoryCandidates(params.inventory).filter((candidate) => (
     supported.has(candidate.serviceId)
     && candidate.id === connectedIntent.id
     && (connectedIntent.serviceId === null || candidate.serviceId === connectedIntent.serviceId)
     && (connectedIntent.selection === null || candidate.selection === connectedIntent.selection)
   ));
+  const matches = requested.filter((candidate) => !candidate.reconnectRequired);
   if (matches.length === 0) {
+    if (requested.some((candidate) => candidate.reconnectRequired)) {
+      throw new Error(CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired);
+    }
     throw new Error(`connected_service_auth_not_found:${formatConnectedIntent(connectedIntent)}`);
   }
   if (matches.length > 1) {
