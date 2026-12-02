@@ -94,6 +94,30 @@ describe('connectedServicesLaunchAuth', () => {
     })).toThrow('connected_service_auth_not_found:cs:missing');
   });
 
+  it.each(['refreshing', 'refresh_failed_retryable'])(
+    'keeps a %s profile launchable so daemon credential preflight decides',
+    (status) => {
+      expect(resolveConnectedServicesLaunchAuth({
+        intent: parseConnectedServicesLaunchAuth('cs:default'),
+        supportedServiceIds: ['antigravity'],
+        inventory: { items: [{ serviceId: 'antigravity', profiles: [{ profileId: 'default', status }] }] },
+      })).toEqual({
+        v: 1,
+        bindingsByServiceId: {
+          antigravity: { source: 'connected', selection: 'profile', profileId: 'default' },
+        },
+      });
+    },
+  );
+
+  it('reports reconnect, not a missing profile, when the selected profile needs reauthentication', () => {
+    expect(() => resolveConnectedServicesLaunchAuth({
+      intent: parseConnectedServicesLaunchAuth('cs:default'),
+      supportedServiceIds: ['antigravity'],
+      inventory: { items: [{ serviceId: 'antigravity', profiles: [{ profileId: 'default', status: 'needs_reauth' }] }] },
+    })).toThrow('connected_service_credential_reconnect_required');
+  });
+
   it('consults the canonical inventory only for an explicit connected selector', async () => {
     const listInventory = vi.fn(async () => codexInventory);
 
