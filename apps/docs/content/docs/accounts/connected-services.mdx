@@ -153,8 +153,10 @@ imported `.happier-import-*` copy is not automatically merged or selected.
 
 Each ACP process needs its own restart to consume changed credentials. Account
 usage comes from Google's selected-account quota response; the context indicator
-uses ACP turn usage. These are different measurements. Sign-in, refresh, quota
-attribution and A→B→A resume still require authenticated validation, including
+uses ACP turn usage. A temporary quota check failure still lets you start a
+session with a usable account. Reconnect the account if Happier reports that it
+needs reauthentication. Sign-in, refresh, quota attribution and A→B→A resume
+still require authenticated validation, including
 native Windows and macOS isolation checks. The integration uses Antigravity's own
 OAuth client and Google's internal quota API, which Google can change or block.
 

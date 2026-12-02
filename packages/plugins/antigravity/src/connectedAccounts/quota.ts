@@ -12,10 +12,17 @@ function number(value: unknown): number | null {
   return Number.isFinite(n) && n >= 0 ? n : null;
 }
 function malformed(): never { throw new QuotaFetchError('antigravity_quota_malformed', { quotaFetchErrorCode: 'malformed' }); }
-async function request(context: Context, accessToken: string, endpoint: string, method: string, body: unknown): Promise<unknown> {
+async function request(
+  context: Context,
+  accessToken: string,
+  endpoint: 'https://cloudcode-pa.googleapis.com' | 'https://daily-cloudcode-pa.googleapis.com',
+  method: 'loadCodeAssist' | 'retrieveUserQuotaSummary' | 'retrieveUserQuota',
+  body: unknown,
+): Promise<unknown> {
+  const requestEndpoint = `${endpoint}/v1internal:${method}`;
   let response: Awaited<ReturnType<Context['services']['http']['request']>>;
   try {
-    response = await context.services.http.request({ url: `${endpoint}/v1internal:${method}`, method: 'POST',
+    response = await context.services.http.request({ url: requestEndpoint, method: 'POST',
       headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
       body: new TextEncoder().encode(JSON.stringify(body)), redirect: 'error' }, { signal: context.signal });
   } catch (error) {
@@ -23,10 +30,14 @@ async function request(context: Context, accessToken: string, endpoint: string, 
     throw new QuotaFetchError('antigravity_quota_network_failed', { quotaFetchErrorCode: 'network' });
   }
   if (response.status < 200 || response.status >= 300) {
+    const quotaFetchErrorCode = response.status === 401 ? 'auth_failure' : 'provider_backoff';
+    context.services.logger?.info('Google Antigravity quota request failed', {
+      requestEndpoint, status: response.status, code: quotaFetchErrorCode,
+    });
     const retryAfter = response.headers['retry-after'];
     const seconds = retryAfter ? Number(retryAfter) : Number.NaN;
     throw new QuotaFetchError(`antigravity_quota_${method}_failed`, { status: response.status,
-      quotaFetchErrorCode: response.status === 401 ? 'auth_failure' : 'provider_backoff',
+      quotaFetchErrorCode,
       retryAfterMs: Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : null });
   }
   try { return JSON.parse(new TextDecoder().decode(response.body)) as unknown; }

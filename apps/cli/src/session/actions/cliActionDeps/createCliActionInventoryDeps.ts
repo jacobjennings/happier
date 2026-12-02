@@ -1,5 +1,6 @@
 import type { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { AccountProfileResponseSchema } from '@happier-dev/protocol/account/profile';
+import { isConnectedServiceCredentialHealthStatusUsable } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { buildBackendTargetKeyV2, convertBackendTargetRefV2ToV1, parseBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { isLegacyConfiguredAcpFlavorCarrier } from '@happier-dev/protocol/backends/targets/compat/customAcp';
@@ -969,7 +970,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
       const includeUnavailable = (args as { includeUnavailable?: unknown }).includeUnavailable === true;
       const profileItems = Object.entries(normalizedProfileOptionsByServiceId).flatMap(([serviceId, options]) => (
         options
-          .filter((option) => includeUnavailable || option.status === 'connected')
+          .filter((option) => includeUnavailable || isConnectedServiceCredentialHealthStatusUsable(option.status))
           .map((option) => ({
             value: `${serviceId}:profile:${option.profileId}`,
             label: option.label ?? option.providerEmail ?? `${serviceId}:${option.profileId}`,

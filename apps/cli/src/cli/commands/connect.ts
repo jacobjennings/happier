@@ -1,5 +1,9 @@
 import { type ConnectTarget, localizedText, sameService, exactServiceCommandId, legacyServiceIdFor, projectConnectTargets, showConnectHelp } from './connect/help';
 import { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID } from '@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility';
+import {
+  isConnectedServiceCredentialHealthStatusReconnectRequired,
+  isConnectedServiceCredentialHealthStatusUsable,
+} from '@happier-dev/protocol/connect/connected-service-schemas';
 import { PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import type { PluginConnectedAccountAuthenticationModeV2, PluginConnectedAccountDescriptorContributionV2, PluginContributionIdentityV1, PluginJsonValueV2, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol';
@@ -774,11 +778,13 @@ async function handleConnectStatus(targets: readonly ConnectTarget[], signal?: A
     try {
       const described = await describeService(client, target);
       const title = localizedText(described.descriptor.title) || fallbackTitle;
-      const connected = described.accounts.filter(
-        (account) => account.status === 'connected',
+      const usable = described.accounts.filter(
+        (account) => isConnectedServiceCredentialHealthStatusUsable(account.status),
       );
-      if (connected.length === 0) {
-        const needsReconnect = described.accounts.length > 0;
+      if (usable.length === 0) {
+        const needsReconnect = described.accounts.some(
+          (account) => isConnectedServiceCredentialHealthStatusReconnectRequired(account.status),
+        );
         console.log(
           `  ${
             (needsReconnect ? warn : neutral)(
@@ -790,7 +796,7 @@ async function handleConnectStatus(targets: readonly ConnectTarget[], signal?: A
       }
       console.log(
         `  ${ok(`${title}: connected`)}${gray(
-          ` (${connected.map(accountPresentation).join(', ')})`,
+          ` (${usable.map(accountPresentation).join(', ')})`,
         )}`,
       );
     } catch (error) {

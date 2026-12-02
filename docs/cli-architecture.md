@@ -410,6 +410,13 @@ No Settings secret writer or separate CLI secret store is introduced. See
 
 ### Connected Agent homes (0.3 development)
 
+CLI spawn discovery and `happier connect status` use the shared credential-health
+policy. Refreshing and retryable accounts stay visible as usable. An explicit
+launch selector resolves the account identity, and daemon preflight returns the
+reconnect diagnostic when that credential requires reauthentication. Antigravity
+quota HTTP failures record the fixed request endpoint, status and error code in
+the daemon's plugin log. The quota failure is recorded in usage diagnostics.
+
 Codex native startup admission is owned by the plugin's `nativeStartupLock.ts`.
 For an explicit, resolvable SQLite root it pins launch `sqlite_home` to that
 canonical root. A fresh database or a different Codex version takes the existing
