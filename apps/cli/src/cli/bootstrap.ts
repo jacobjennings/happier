@@ -1,6 +1,7 @@
 import '../configureZodLocale';
 import { dispatchCli } from '@/cli/dispatch';
-import { readCliProcessArgs, parseCliArgs } from '@/cli/parseArgs';
+import { readCliProcessArgs, parseCliArgs, readStartupCommandArgs } from '@/cli/parseArgs';
+import { isFamilyHelpRequest } from '@/cli/processArgs';
 import { initToolTraceIfEnabled } from '@/agent/tools/trace/toolTrace';
 import axios from '@/api/client/credentialAxios';
 import { configuration } from '@/configuration';
@@ -21,6 +22,16 @@ import { joinCurrentWindowsSessionProcessCustody } from '@/subprocess/supervisio
 
 export async function runCliBootstrap(entrypointUrl: string): Promise<void> {
   try {
+    const normalizedArgv = readCliProcessArgs();
+    if (normalizedArgv[0]?.startsWith('--')) {
+      const commandArgs = readStartupCommandArgs(normalizedArgv);
+      if (commandArgs[0] === 'connect' && isFamilyHelpRequest(commandArgs)) {
+        // Dispatch still owns prefix validation. Help returns before command admission.
+        const { args, terminalRuntime } = parseCliArgs(normalizedArgv);
+        await dispatchCli({ args, terminalRuntime, rawArgv: process.argv });
+        return;
+      }
+    }
     const custody = await joinCurrentWindowsSessionProcessCustody();
     if (custody?.state === 'unavailable') logger.debug('[process-custody] session Job join unavailable');
     applyStackSessionPriority();
@@ -34,7 +45,6 @@ export async function runCliBootstrap(entrypointUrl: string): Promise<void> {
     installAxiosProxySupport({ axios, env: process.env });
     installTerminalAuthorityCeiling(axios);
     const cliRootDir = dirname(dirname(fileURLToPath(entrypointUrl)));
-    const normalizedArgv = readCliProcessArgs();
     const updatePackageName = resolveNpmPackageNameOverride({
       envValue: process.env.HAPPIER_CLI_UPDATE_PACKAGE_NAME,
       fallback: packageJson.name,

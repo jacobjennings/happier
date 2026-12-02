@@ -1,5 +1,4 @@
-import { type ConnectTarget, localizedText, sameService, exactServiceCommandId, legacyServiceIdFor, projectConnectTargets, showConnectHelp } from './connect/help';
-import { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID } from '@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility';
+import { type ConnectTarget, findConnectTarget, localizedText, projectConnectTargets, showConnectHelp } from './connect/help';
 import {
   isConnectedServiceCredentialHealthStatusReconnectRequired,
   isConnectedServiceCredentialHealthStatusUsable,
@@ -27,7 +26,6 @@ import { configuration } from '@/configuration';
 import { parseOauthRedirectPaste } from '@/cloud/parseOauthRedirectPaste';
 import { readStoredCredentials } from '@/persistence';
 import { resolveMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
-import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import { promptInput, promptSecretInput } from '@/terminal/prompts/promptInput';
 import { ensureMachineIdForCredentials } from '@/ui/auth';
 import { openBrowser } from '@/ui/openBrowser';
@@ -38,6 +36,7 @@ import {
   type ConnectedAccountDaemonClient,
 } from './connect/connectedAccountDaemonClient';
 import { parseConnectArgs, type ConnectParsedOptions } from './connect/parseConnectArgs';
+import { resolveConnectTokenModeId, sameService } from './connect/authenticationModes';
 import { resolveConnectNativeImportIntent } from './connect/resolveConnectNativeImportIntent';
 
 type AttemptResponse = Awaited<
@@ -104,17 +103,6 @@ async function loadConnectTargets(): Promise<readonly ConnectTarget[]> {
 }
 
 
-function findTarget(
-  targets: readonly ConnectTarget[],
-  commandId: string,
-): ConnectTarget | null {
-  const normalized = commandId.trim().toLowerCase();
-  const matches = targets.filter((target) =>
-    target.aliases.some((alias) => alias.toLowerCase() === normalized),
-  );
-  return matches.length === 1 ? matches[0]! : null;
-}
-
 async function createDaemonClient(signal?: AbortSignal): Promise<ConnectedAccountDaemonClient> {
   const credentials = await readStoredCredentials();
   if (!credentials) {
@@ -150,21 +138,7 @@ function modeSelectedByFlags(
     !modeId &&
     (options.token || options.apiKey || options.setupToken)
   ) {
-    const legacyServiceId = legacyServiceIdFor(target.service);
-    const compatibility = legacyServiceId
-      ? BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID[
-          legacyServiceId as keyof typeof BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID
-        ]
-      : null;
-    const tokenModeId =
-      compatibility &&
-      'token' in compatibility.authenticationModeByCredentialKind
-        ? compatibility.authenticationModeByCredentialKind.token
-        : undefined;
-    modeId =
-      tokenModeId ??
-      modes.find((mode) => mode.kind === 'manual')?.id ??
-      null;
+    modeId = resolveConnectTokenModeId(target.service, modes);
   }
   modeId ??= described.descriptor.authentication.defaultModeId;
   const selected = modes.find((mode) => mode.id === modeId);
@@ -829,10 +803,7 @@ export async function handleConnectCommand(args: string[], signal?: AbortSignal)
     await handleConnectStatus(targets, signal);
     return;
   }
-  const target = findTarget(targets, subcommand);
-  if (!target) {
-    throw new Error(`Unknown or ambiguous connected-account service: ${subcommand}`);
-  }
+  const target = findConnectTarget(targets, subcommand);
   await handleConnectTarget(target, options, signal);
 }
 

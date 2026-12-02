@@ -88,11 +88,11 @@ const handleServiceHelp = lazyCommandHandler(async () => async (context) => (awa
 const handleBrowserHelp = lazyCommandHandler(async () => async (context) => (await import('./commands/browserHelp')).printBrowserFamilyHelp(context.args));
 const handleSetupHelp = lazyCommandHandler(async () => async () => (await import('./commands/setupHelp')).printSetupHelp());
 const handleMcpHelp = lazyCommandHandler(async () => async (context) => (await import('./commands/mcp/help')).printMcpFamilyHelp(context.args));
-const handleConnectHelp = lazyCommandHandler(async () => async () => {
+const handleConnectHelp = lazyCommandHandler(async () => async (context) => {
   const [{ printConnectHelp }, { resolveCliHappyHomeDir }] = await Promise.all([
     import('./commands/connect/help'), import('../configuration/resolveCliHappyHomeDir'),
   ]);
-  return printConnectHelp(resolveCliHappyHomeDir(process.env));
+  return printConnectHelp(resolveCliHappyHomeDir(process.env), context.args.slice(1));
 });
 const handleAgentsHelp = lazyCommandHandler(async () => async () => {
   const [{ printAgentsHelp }, { resolveCliHappyHomeDir }] = await Promise.all([

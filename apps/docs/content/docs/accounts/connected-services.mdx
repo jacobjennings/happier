@@ -66,9 +66,14 @@ recovery steps rather than starting a different authentication flow.
 In the CLI:
 
 - `happier connect status`
-- `happier connect codex ...`
-- `happier connect claude ...`
+- `happier connect openai-codex ...` (0.3 development)
+- `happier connect claude-subscription ...` (0.3 development)
 - `happier connect gemini`
+
+In 0.3 development builds, run `happier connect --help` to find the services
+available in your CLI. Add `--help` or `-h` after a service name or `status` to
+see its options without starting sign-in or contacting a server. For example,
+`happier connect antigravity --help` lists the available native login sources.
 
 The 0.3 development storage contract keeps personal labels and dismissal choices
 with your signed-in Account, while account and pool-member expansion choices

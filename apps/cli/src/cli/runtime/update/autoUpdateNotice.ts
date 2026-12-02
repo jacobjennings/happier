@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
-import { parseRuntimeContextPrefixArgs } from '@/utils/env/runtimeContextArgv';
+import { readStartupCommandArgs } from '@/cli/parseArgs';
 
 import {
   acquireSingleFlightLock,
@@ -46,47 +46,6 @@ function resolveUpdateCommand(ring: PublicReleaseRingId): string {
   return `${resolveManagedCliToolNameForRing(ring)} self update`;
 }
 
-const LONG_FLAGS_WITH_VALUE = new Set([
-  '--config',
-  '--server',
-  '--server-url',
-  '--local-server-url',
-  '--webapp-url',
-]);
-
-function getCmdFromArgv(argv: string[]): string {
-  argv = parseRuntimeContextPrefixArgs(argv).args;
-  // Heuristic: treat leading "--flag value" pairs as global options so we can
-  // reliably identify the command for update-notice suppression (e.g. `self`).
-  let skipNext = false;
-  for (let i = 0; i < argv.length; i++) {
-    const token = argv[i];
-    if (skipNext) {
-      skipNext = false;
-      continue;
-    }
-    if (!token) continue;
-    if (token.startsWith('--')) {
-      // Handle "--flag=value" as a single token.
-      if (!token.includes('=') && LONG_FLAGS_WITH_VALUE.has(token)) skipNext = true;
-      continue;
-    }
-    if (token.startsWith('-')) {
-      // Handle "-f value" pairs as global options.
-      // We intentionally avoid trying to parse combined flags (e.g. "-abc").
-      if (/^-[A-Za-z]$/.test(token)) {
-        const next = argv[i + 1];
-        if (typeof next === 'string' && next.length > 0 && !next.startsWith('-')) {
-          skipNext = true;
-        }
-      }
-      continue;
-    }
-    return token;
-  }
-  return 'help';
-}
-
 function isVersionInvocation(argv: string[]): boolean {
   return argv.includes('--version') || argv.includes('-v');
 }
@@ -118,7 +77,7 @@ export function maybeAutoUpdateNotice(params: Readonly<{
   if (String(env.HAPPIER_CLI_UPDATE_CHECK_SPAWNED ?? '').trim() === '1') return;
   if (isVersionInvocation(params.argv)) return;
 
-  const cmd = getCmdFromArgv(params.argv);
+  const cmd = readStartupCommandArgs(params.argv)[0] ?? 'help';
   const now = params.nowMs ?? Date.now();
   const publicReleaseRing = params.publicReleaseRing ?? 'stable';
 

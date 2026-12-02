@@ -14,6 +14,13 @@ export type ConnectParsedOptions = Readonly<{
   source?: string | null;
 }>;
 
+const VALUE_FLAGS = ['--source', '--profile', '--account', '--mode', '--timeout'] as const;
+
+export function readConnectSubcommand(args: readonly string[], options?: Readonly<{ help: true }>): string | null {
+  const valuePositions = new Set(VALUE_FLAGS.map((flag) => args.indexOf(flag) + 1).filter((index) => index > 0));
+  return args.find((arg, index) => !valuePositions.has(index) && !arg.startsWith('--') && (!options?.help || arg !== '-h')) ?? null;
+}
+
 export function parseConnectArgs(args: ReadonlyArray<string>): Readonly<{
   includeExperimental: boolean;
   subcommand: string | null;
@@ -47,42 +54,9 @@ export function parseConnectArgs(args: ReadonlyArray<string>): Readonly<{
   const timeoutSeconds = timeoutRaw ? Number.parseInt(timeoutRaw, 10) : NaN;
   const timeoutSecondsValue = Number.isFinite(timeoutSeconds) ? Math.max(1, Math.trunc(timeoutSeconds)) : null;
 
-  const knownFlags = new Set([
-    '--all',
-    '--experimental',
-    '--paste',
-    '--device',
-    '--no-open',
-    '--setup-token',
-    '--setup_token',
-    '--oauth',
-    '--api-key',
-    '--api_key',
-    '--token',
-    '--import',
-    '--source',
-    '--profile',
-    '--account',
-    '--mode',
-    '--timeout',
-  ]);
-  const valuesConsumedByFlags = new Set<number>([
-    sourceFlagIdx !== -1 ? sourceFlagIdx + 1 : -1,
-    profileFlagIdx !== -1 ? profileFlagIdx + 1 : -1,
-    accountFlagIdx !== -1 ? accountFlagIdx + 1 : -1,
-    modeFlagIdx !== -1 ? modeFlagIdx + 1 : -1,
-    timeoutFlagIdx !== -1 ? timeoutFlagIdx + 1 : -1,
-  ]);
-
-  const positional = args
-    .filter((_a, idx) => !valuesConsumedByFlags.has(idx))
-    .filter((a) => !knownFlags.has(a))
-    .filter((a) => !a.startsWith('--'));
-
-  const subcommand = positional[0] ?? null;
   return {
     includeExperimental,
-    subcommand,
+    subcommand: readConnectSubcommand(args),
     options: {
       profileId: profileId || 'default',
       accountId: accountId || null,
