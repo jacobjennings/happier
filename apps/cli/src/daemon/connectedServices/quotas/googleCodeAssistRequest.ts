@@ -7,14 +7,15 @@ export async function requestGoogleCodeAssist(params: Readonly<{
   fetchRuntime: GoogleCodeAssistFetchRuntime;
   accessToken: string;
   userAgent?: string;
-  endpoint: string;
+  endpoint: 'https://cloudcode-pa.googleapis.com' | 'https://daily-cloudcode-pa.googleapis.com';
   method: 'loadCodeAssist' | 'retrieveUserQuota' | 'retrieveUserQuotaSummary';
   body: unknown;
   signal: AbortSignal;
 }>): Promise<unknown> {
+  const requestEndpoint = `${params.endpoint}/v1internal:${params.method}`;
   let response: Response;
   try {
-    response = await params.fetchRuntime(`${params.endpoint}/v1internal:${params.method}`, {
+    response = await params.fetchRuntime(requestEndpoint, {
       method: 'POST',
       headers: {
         authorization: `Bearer ${params.accessToken}`,
@@ -34,6 +35,7 @@ export async function requestGoogleCodeAssist(params: Readonly<{
     throw new ConnectedServiceQuotaFetchError(`google_code_assist_${params.method}_failed`, {
       status: response.status,
       quotaFetchErrorCode: response.status === 401 ? 'auth_failure' : 'provider_backoff',
+      requestEndpoint,
       retryAfterMs: Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : null,
     });
   }

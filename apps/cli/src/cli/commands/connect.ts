@@ -4,7 +4,13 @@ import { ApiClient } from '@/api/api';
 import type { CloudConnectTarget, CloudConnectTargetStatus } from '@/cloud/connectTypes';
 import { AGENTS } from '@/backends/catalog';
 import { promptInput } from '@/terminal/prompts/promptInput';
-import { buildConnectedServiceCredentialRecord, supportsConnectedServiceOperation, type ConnectedServiceId } from '@happier-dev/protocol';
+import {
+  buildConnectedServiceCredentialRecord,
+  isConnectedServiceCredentialHealthStatusReconnectRequired,
+  isConnectedServiceCredentialHealthStatusUsable,
+  supportsConnectedServiceOperation,
+  type ConnectedServiceId,
+} from '@happier-dev/protocol';
 
 import type { CommandContext } from '@/cli/commandRegistry';
 import { buildConnectedAccountOauthCredentialRecord } from '@/daemon/connectedServices/descriptors/buildConnectedAccountCredentialRecord';
@@ -258,9 +264,10 @@ async function handleConnectStatus(targets: ReadonlyArray<CloudConnectTarget>): 
           return profiles;
         }))).flat();
 
-        const connected = allProfiles.filter((p) => p.status === 'connected');
-        if (connected.length === 0) {
-          const needsReauth = allProfiles.length > 0;
+        const primary = allProfiles.find((profile) => profile.status === 'connected')
+          ?? allProfiles.find((profile) => isConnectedServiceCredentialHealthStatusUsable(profile.status));
+        if (!primary) {
+          const needsReauth = allProfiles.some((profile) => isConnectedServiceCredentialHealthStatusReconnectRequired(profile.status));
           const label = needsReauth ? 'needs re-auth' : 'not connected';
           const icon = needsReauth ? warn() : neutral();
           const color = needsReauth ? chalk.yellow(label) : chalk.gray(label);
@@ -268,7 +275,6 @@ async function handleConnectStatus(targets: ReadonlyArray<CloudConnectTarget>): 
           continue;
         }
 
-        const primary = connected[0]!;
         const userInfo = primary.providerEmail ? chalk.gray(` (${primary.providerEmail})`) : '';
         console.log(`  ${chalk.green('✓')}  ${target.vendorDisplayName}: ${chalk.green('connected')}${userInfo}`);
       } catch (error) {

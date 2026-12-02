@@ -2091,6 +2091,13 @@ time zero. The quota projection exposes the diagnostic as evidence, including th
 retry time when known. The failure writer uses the same verified credential
 identity and source-link authorization as the successful observation writer.
 
+CLI launch selection and `happier connect status` use the shared credential-health
+policy. Profiles with retryable health remain selectable and still pass through
+daemon credential preflight. A profile that needs reauthentication reports the
+reconnect diagnostic. Google Code Assist quota HTTP failures record the fixed
+request endpoint and status in the daemon file log. Authorization headers,
+request bodies, and provider response bodies stay out of that diagnostic.
+
 Force remains necessary for the fetcher's local cached-read cooldown. It never
 bypasses coordinator failure backoff or provider Retry-After. An explicit request
 inside that boundary records a deferred failure with the existing retry time,

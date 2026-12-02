@@ -4650,9 +4650,13 @@ export class ConnectedServiceQuotasCoordinator {
           }
           // Failure completes the attempt, never the provider observation. The same
           // PAU owner publishes old meters and empty first-read failures alike.
-          const code = error instanceof ConnectedServiceQuotaFetchError ? error.quotaFetchErrorCode : 'network';
-          const status = error instanceof ConnectedServiceQuotaFetchError ? error.status : null;
-          logger.infoFile('[ConnectedServices] Quota refresh unavailable', { serviceId, profileId, code, status });
+          const fetchError = error instanceof ConnectedServiceQuotaFetchError ? error : null;
+          const code = fetchError?.quotaFetchErrorCode ?? 'network';
+          const status = fetchError?.status ?? null;
+          logger.infoFile('[ConnectedServices] Quota refresh unavailable', {
+            serviceId, profileId, code, status,
+            ...(fetchError?.requestEndpoint ? { requestEndpoint: fetchError.requestEndpoint } : {}),
+          });
           if (quotaAttemptStarted && recordsRefreshOutcome && failureCredential && failureStorageMode !== null) {
             const identity = readCredentialAccountIdentity(failureCredential);
             const failureAt = Math.max(0, Math.trunc(this.now()));

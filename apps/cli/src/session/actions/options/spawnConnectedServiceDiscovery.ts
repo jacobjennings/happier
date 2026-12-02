@@ -2,6 +2,7 @@ import {
   AGENTS_CORE,
   buildConnectedServiceAccountGroupOptionsByServiceId,
   buildConnectedServiceProfileOptionsByServiceId,
+  isConnectedServiceProfileOptionSelectable,
   resolveAgentIdFromFlavor,
   resolveAgentSupportedConnectedServiceIds,
   resolveConnectedServiceDefaultProfileId,
@@ -91,7 +92,7 @@ export async function listSpawnConnectedServiceItems(params: Readonly<{
       continue;
     }
     const connectedProfileIds = profiles
-      .filter((profile) => profile.status === 'connected')
+      .filter(isConnectedServiceProfileOptionSelectable)
       .map((profile) => profile.profileId);
     const defaultProfileId = resolveConnectedServiceDefaultProfileId({
       serviceId,
