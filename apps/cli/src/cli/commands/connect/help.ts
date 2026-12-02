@@ -142,7 +142,7 @@ function showConnectTargetHelp(target: ConnectTarget): void {
     '  --account <id>           Reconnect an existing account',
     '  --profile <id>           Legacy spelling for selecting an account (except default)',
     `  --mode <id>              Choose an authentication mode (default ${defaultModeId})`,
-    ...modes.map((mode) => `                             ${mode.id}  ${localizedText(mode.title)}`),
+    ...modes.map((mode) => `                             ${[mode.id, localizedText(mode.title)].filter(Boolean).join('  ')}`),
     ...(oauth ? [
       '  --oauth                  Use authorization-code OAuth',
       '  --paste                  Select authorization-code OAuth',

@@ -19,10 +19,20 @@ it('prints connect help from local declarations without accessing credentials or
       globalThis.fetch = blocked;
       require('node:net').Socket.prototype.connect = blocked;
       require('node:net').Server.prototype.listen = blocked;
-      require('node:child_process').ChildProcess.prototype.spawn = blocked;
+      // The source launch fallback starts esbuild's local compiler service; any other child is I/O.
+      const children = require('node:child_process').ChildProcess.prototype;
+      const spawn = children.spawn;
+      children.spawn = function (options) {
+        const program = String(options.file).split(/[\\\\/]/).at(-1);
+        if ((program === 'esbuild' || program === 'esbuild.exe') && options.args.some((arg) => arg.startsWith('--service='))) {
+          return spawn.call(this, options);
+        }
+        return blocked();
+      };
       const fs = require('node:fs');
       for (const api of [fs, fs.promises]) {
-        for (const method of ['existsSync', 'readFile', 'readFileSync', 'open', 'openSync']) {
+        // Configuration only checks and tightens the key file's mode at startup; reading it is the credential access.
+        for (const method of ['readFile', 'readFileSync', 'open', 'openSync']) {
           const original = api[method];
           if (typeof original !== 'function') continue;
           api[method] = function (path, ...args) {
