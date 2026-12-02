@@ -63,7 +63,7 @@ export interface CreateAcpBackendOptions {
 
   /** Optional authentication selected only after a successful ACP initialize response. */
   authentication?: AcpAuthentication;
-  isAuthenticationSetupFailure?: AcpBackendOptions['isAuthenticationSetupFailure'];
+  resolveAuthenticationSetupFailure?: AcpBackendOptions['resolveAuthenticationSetupFailure'];
 
   /** Optional ACP initialize _meta payload for provider-specific extension negotiation. */
   initializeMeta?: Record<string, unknown>;
@@ -123,7 +123,7 @@ export function createAcpBackend(options: CreateAcpBackendOptions): AcpBackend {
     getPermissionMode: options.getPermissionMode,
     transportHandler: options.transportHandler ?? new DefaultTransport(options.agentName),
     authentication: options.authentication,
-    isAuthenticationSetupFailure: options.isAuthenticationSetupFailure,
+    resolveAuthenticationSetupFailure: options.resolveAuthenticationSetupFailure,
     initializeMeta: options.initializeMeta,
     initializeClientCapabilitiesMeta: options.initializeClientCapabilitiesMeta,
     extensionHandlers: options.extensionHandlers,

@@ -58,7 +58,7 @@ export class AcpAgentPeer {
     private readonly methods: AcpSdk['methods'],
     private readonly context: ClientContext,
     private readonly connectionSignal: AbortSignal,
-    private readonly isAuthenticationSetupFailure?: AcpClientConnectionOptions['isAuthenticationSetupFailure'],
+    private readonly resolveAuthenticationSetupFailure?: AcpClientConnectionOptions['resolveAuthenticationSetupFailure'],
   ) {}
 
   private assertActive(): void {
@@ -77,10 +77,11 @@ export class AcpAgentPeer {
         const dataRecord = data && typeof data === 'object' && !Array.isArray(data)
           ? data as Record<string, unknown>
           : null;
-        const authenticationSetupFailure = this.isAuthenticationSetupFailure?.({
+        const authenticationSetupFailure = this.resolveAuthenticationSetupFailure?.({
           code: 'code' in error ? error.code : undefined,
           data,
-        }) === true;
+          message: error.message,
+        });
         const details = dataRecord
           ? dataRecord.details
           : undefined;
@@ -116,7 +117,7 @@ export class AcpAgentPeer {
           ? `${error.message}: ${rawDetails}`
           : error.message;
         safeError.message = trimBugReportTextToMaxBytes(
-          redactBugReportSensitiveText(messageWithDetails),
+          redactBugReportSensitiveText(authenticationSetupFailure?.message ?? messageWithDetails),
           ACP_ERROR_DIAGNOSTIC_MAX_BYTES,
         ).trim() || 'ACP request failed';
         if (typeof safeError.stack === 'string') {

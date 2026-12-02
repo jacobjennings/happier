@@ -60,6 +60,12 @@ mode or configuration in its picker detail; the running Agent's standalone
 editors are hidden until you cancel the armed choice. The session's profile and
 permission intent still belong to the same session.
 
+In development builds with Connected Services enabled, Antigravity can use your
+sole available connected profile when you have no saved default authentication
+for it. That switch starts a fresh Antigravity conversation with the carried
+context. If Antigravity asks you to sign in, connect it in Happier or run
+`happier agy auth login` on the machine hosting the session.
+
 With [permission changes applied on the next prompt](/sessions/permissions#apply-permission-changes),
 the switch sends the permission intent selected for that message. Happier checks
 that the CLI can accept a changed intent before stopping the current Agent. If

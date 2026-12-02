@@ -40,9 +40,7 @@ import { requestInactiveSessionResume } from '@/session/services/requestInactive
 import { requestSessionStop } from '@/session/services/requestSessionStop';
 import { resolveSessionUserMessageRequestedAction } from '@/session/services/resolveSessionUserMessageRequestedAction';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
-import {
-  resolveSessionAgentSpawnConnectedServicesDefaults,
-} from '@/session/services/spawn/normalizeSessionAgentSpawnActionRequest';
+import { resolveSpawnConnectedServicesDefaultsForAccount } from '@/session/services/resolveSpawnConnectedServicesDefaultsForAccount';
 import { waitForSessionIdle } from '@/session/services/waitForSessionIdle';
 import {
   decryptStoredSessionPayload,
@@ -224,52 +222,6 @@ function buildDividerContent(params: Readonly<{
     // content, while a changed payload cannot reuse the same ciphertext.
     c: encryptSessionPayload({ ctx: params.ctx, payload, idempotencyKey: params.dividerLocalId }),
   };
-}
-
-/**
- * Moves the Session's connected-service auth binding onto the target Agent.
- *
- * The projector cleared the source's binding, its `updatedAt` and the
- * materialized credential home that carried it, because all three name a
- * `serviceId` the SOURCE Agent's catalog declares. What replaces them is
- * resolved by the SAME owner a new Session uses — the account's stored
- * per-Agent connected-services default — so the transition never becomes a
- * second place where a Session's binding is decided.
- *
- * A target with no configured default resolves to `null`, which is the honest
- * result: the Session continues on the target's native CLI auth, exactly as a
- * Session created for that Agent would.
- *
- * A fresh identity is minted whenever a binding is written, for the same reason
- * fork mints one: the materialized home is per-binding, and an existing-Session
- * spawn that carries connected bindings without an identity is refused outright
- * by the daemon (`missing_identity_and_resume_state`).
- *
- * This runs after the confirmed stop, so a failure here must never fail the
- * transition: settings that cannot be read or are malformed degrade to native
- * rather than stranding a Session whose source is already gone.
- */
-async function applyTargetConnectedServiceBinding(params: Readonly<{
-  credentials: Credentials;
-  targetAgentId: AgentId;
-  backendTarget: BackendTargetRefV1;
-  targetMetadata: Record<string, unknown>;
-}>): Promise<void> {
-  const resolved = await resolveSessionAgentSpawnConnectedServicesDefaults({
-    credentials: params.credentials,
-    backendTarget: params.backendTarget,
-  }).catch((error: unknown) => {
-    logger.debug('[AGENT TRANSITION] Target connected-service default unavailable', {
-      agentId: params.targetAgentId,
-      message: error instanceof Error ? error.message : String(error),
-    });
-    return null;
-  });
-  if (!resolved) return;
-  params.targetMetadata.connectedServices = resolved.connectedServices;
-  params.targetMetadata.connectedServicesUpdatedAt = resolved.connectedServicesUpdatedAt;
-  params.targetMetadata.connectedServiceMaterializationIdentityV1 =
-    createConnectedServiceMaterializationIdentity();
 }
 
 /**
@@ -635,6 +587,15 @@ export async function runSessionAgentTransition(params: Readonly<{
     catch { return effects.rejected('target_unavailable'); }
   }
 
+  const targetAuth = await resolveSpawnConnectedServicesDefaultsForAccount({
+    credentials: params.credentials,
+    backendTarget: targetBackendTarget,
+    forContinuation: true,
+  }).catch(() => {
+    logger.warnFile('[AGENT TRANSITION] Target connected-service default unavailable', { agentId: targetAgentId });
+    return null;
+  });
+
   // Sanitize the exact submitted input through the canonical owner before any
   // effect, so a rejected mention/attachment fails with the source untouched.
   //
@@ -779,13 +740,17 @@ export async function runSessionAgentTransition(params: Readonly<{
   // inversion is a stated risk spot — choosing a narrower context bound and only
   // then discovering that native return is unavailable omits history the fresh
   // target needs, and nothing in the result would say so.
-  const nativeReturn = targetBackendTarget.kind === 'configuredAcpBackend' ? null : await resolveAgentNativeReturnIdentity({
-    store: localAgentNativeResumeRecordStore,
-    sessionId: request.sessionId,
-    targetAgentId,
-    sourceMetadata: stoppedMetadata,
-    accountSettings: readAccountSettings(),
-  });
+  // Existing return records carry no account identity. An inferred profile may own a
+  // different credential home, so start fresh with the full brief in that case.
+  const nativeReturn = targetBackendTarget.kind === 'configuredAcpBackend' || targetAuth?.inferredProfile
+    ? null
+    : await resolveAgentNativeReturnIdentity({
+        store: localAgentNativeResumeRecordStore,
+        sessionId: request.sessionId,
+        targetAgentId,
+        sourceMetadata: stoppedMetadata,
+        accountSettings: readAccountSettings(),
+      });
 
   // Bounded context through the existing Replay owner. The transcript head is
   // read AFTER the confirmed stop, so a late source row remains canonical
@@ -823,6 +788,7 @@ export async function runSessionAgentTransition(params: Readonly<{
   }
 
   const nowMs = now();
+  const materializationIdentity = targetAuth ? createConnectedServiceMaterializationIdentity() : null;
   const dividerLocalId = buildSessionAgentTransitionDividerLocalId(localId);
   const divider = {
     localId: dividerLocalId,
@@ -897,12 +863,11 @@ export async function runSessionAgentTransition(params: Readonly<{
     } else {
       delete targetMetadata.replaySeedV1;
     }
-    await applyTargetConnectedServiceBinding({
-      credentials: params.credentials,
-      targetAgentId,
-      backendTarget: targetBackendTarget,
-      targetMetadata,
-    });
+    if (targetAuth && materializationIdentity) {
+      targetMetadata.connectedServices = targetAuth.connectedServices;
+      targetMetadata.connectedServicesUpdatedAt = targetAuth.connectedServicesUpdatedAt;
+      targetMetadata.connectedServiceMaterializationIdentityV1 = materializationIdentity;
+    }
     const outcome = await commitSessionAgentTransitionCutover({
       token: params.credentials.token,
       sessionId: request.sessionId,

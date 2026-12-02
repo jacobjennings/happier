@@ -12,6 +12,7 @@ import type { AgentCore, ConnectedServiceId, ConnectedServiceKind } from '../typ
 
 export type ConnectedServicesSessionAgentConnectedServices = Readonly<{
     supportedServiceIds?: ReadonlyArray<ConnectedServiceId>;
+    continuationDefaultProfileServiceId?: NonNullable<AgentCore['connectedServices']>['continuationDefaultProfileServiceId'];
     supportedKindsByServiceId?: NonNullable<AgentCore['connectedServices']>['supportedKindsByServiceId'];
     sessionAuthSwitch?: NonNullable<AgentCore['connectedServices']>['sessionAuthSwitch'];
 }>;

@@ -39,7 +39,7 @@ export async function createAcpClientConnection(
     ? app.connect(options.transport)
     : app.connect(options.transport);
   return {
-    peer: new AcpAgentPeer(methods, connection.agent, connection.signal, options.isAuthenticationSetupFailure),
+    peer: new AcpAgentPeer(methods, connection.agent, connection.signal, options.resolveAuthenticationSetupFailure),
     signal: connection.signal,
     closed: connection.closed,
     close: (error?: unknown) => connection.close(error),

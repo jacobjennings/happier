@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Fastify from 'fastify';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { buildInactiveSessionResumeSpawnOptions } from '@/daemon/sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
 import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
 
 import {
@@ -891,10 +892,59 @@ describe('runSessionAgentTransition', () => {
         expect(written.connectedServiceMaterializationIdentityV1).toBeUndefined();
       });
 
-      it('degrades to native rather than failing a transition whose source is already stopped', async () => {
-        // The settings read happens after the confirmed stop. Failing here would
-        // strand a Session whose source is gone; native is what a Session created
-        // for this Agent gets when no default is readable.
+      it.each([
+        { profiles: ['default'], expectedProfile: 'default', savedNative: false },
+        { profiles: [], expectedProfile: null, savedNative: false },
+        { profiles: ['work', 'personal'], expectedProfile: null, savedNative: false },
+        { profiles: ['default'], expectedProfile: null, savedNative: true },
+      ])('continues Gemini to Antigravity with $expectedProfile (profiles: $profiles, saved native: $savedNative)', async ({
+        profiles, expectedProfile, savedNative,
+      }) => {
+        primeHappyPath(sourceMetadata({ flavor: 'gemini', claudeSessionId: undefined, claudeTranscriptPath: undefined }));
+        if (savedNative) {
+          mocks.bootstrapAccountSettingsContext.mockResolvedValue({ settings: {
+            connectedServicesAdditionalDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {
+              agy: { v: 1, bindingsByServiceId: { antigravity: { source: 'native' } } },
+            } },
+          } });
+        }
+        const app = Fastify();
+        app.get('/v2/connect/antigravity/profiles', async () => ({
+          serviceId: 'antigravity',
+          profiles: profiles.map((profileId) => ({ profileId, status: 'connected', kind: 'oauth' })),
+        }));
+        const restoreHttp = installAxiosFastifyAdapter({ app, origin: resolveServerHttpBaseUrl() });
+        try {
+          const result = await runSessionAgentTransition({ credentials, request: request({
+            expectedCurrentAgentId: 'gemini',
+            selection: { v: 1, agentId: 'agy', modelId: 'gemini-4-carbon-high' },
+          }) });
+
+          expect(result).toEqual({ type: 'accepted', localId: LOCAL_ID });
+          const activation = mocks.requestInactiveSessionResume.mock.calls[0]?.[0];
+          const spawnOptions = buildInactiveSessionResumeSpawnOptions(activation);
+          expect(spawnOptions).toMatchObject({
+            backendTarget: { kind: 'builtInAgent', agentId: 'agy' },
+            modelId: 'gemini-4-carbon-high',
+          });
+          if (expectedProfile) {
+            expect(spawnOptions?.connectedServices).toEqual({
+              v: 1,
+              bindingsByServiceId: { antigravity: { source: 'connected', selection: 'profile', profileId: expectedProfile } },
+            });
+            expect(spawnOptions?.connectedServiceMaterializationIdentityV1).toMatchObject({ v: 1, id: expect.any(String) });
+            const cutover = mocks.commitSessionAgentTransitionCutover.mock.calls[0]?.[0];
+            expect(JSON.parse(cutover.currentView.metadataCiphertext).connectedServices).toEqual(spawnOptions?.connectedServices);
+          } else {
+            expect(spawnOptions?.connectedServices).toBeUndefined();
+          }
+        } finally {
+          restoreHttp();
+          await app.close();
+        }
+      });
+
+      it('uses native auth when the target default settings cannot be read', async () => {
         primeHappyPath(sourceMetadata({ ...SOURCE_BOUND }));
         mocks.bootstrapAccountSettingsContext.mockRejectedValue(new Error('settings unavailable'));
 

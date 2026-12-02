@@ -563,6 +563,7 @@ export const AGENTS_CORE = {
         cloudConnect: { vendorKey: 'antigravity', status: 'wired' },
         connectedServices: {
             supportedServiceIds: ['antigravity'],
+            continuationDefaultProfileServiceId: 'antigravity',
             sessionAuthSwitch: {
                 continuityMode: 'restart_shared_state_required',
                 supportedTransitions: ['same_connected_group'],

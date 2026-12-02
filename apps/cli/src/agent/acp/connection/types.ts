@@ -139,6 +139,10 @@ export type AcpClientConnectionOptions = Readonly<{
   handlers: AcpClientConnectionHandlers;
   extensions?: ReadonlyArray<AcpExtensionRegistration>;
   createExtensionContext?: AcpExtensionContextFactory;
-  /** Provider-owned fixed authentication setup category; arbitrary error data is never retained. */
-  isAuthenticationSetupFailure?: (failure: Readonly<{ code: unknown; data: unknown }>) => boolean;
+  /** Provider-owned category and optional safe diagnostic. Arbitrary error data is never retained. */
+  resolveAuthenticationSetupFailure?: (failure: Readonly<{
+    code: unknown;
+    data: unknown;
+    message: string;
+  }>) => Readonly<{ message?: string }> | null;
 }>;

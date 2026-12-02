@@ -17,7 +17,7 @@ export type CatalogDefinedAcpBackendOptions = AgentFactoryOptions & Readonly<{
   prepareProcessLaunch?: AcpBackendOptions['prepareProcessLaunch'];
   providerTurnSource?: AcpBackendOptions['providerTurnSource'];
   unsetEnv?: AcpBackendOptions['unsetEnv'];
-  isAuthenticationSetupFailure?: AcpBackendOptions['isAuthenticationSetupFailure'];
+  resolveAuthenticationSetupFailure?: AcpBackendOptions['resolveAuthenticationSetupFailure'];
   sessionModelAdapter?: AcpBackendOptions['sessionModelAdapter'];
   initialSessionModeId?: AcpBackendOptions['initialSessionModeId'];
   launch?: Readonly<{ command: string; args: readonly string[] }>;
@@ -48,7 +48,7 @@ export function createCatalogDefinedAcpBackend(
     unsetEnv: options.happierSessionId !== undefined
       ? [...(options.unsetEnv ?? []), HAPPIER_SESSION_ID_ENV_KEY]
       : options.unsetEnv,
-    isAuthenticationSetupFailure: options.isAuthenticationSetupFailure,
+    resolveAuthenticationSetupFailure: options.resolveAuthenticationSetupFailure,
     sessionModelAdapter: options.sessionModelAdapter,
     sessionModesEnabled: config.supportsModes !== 'no',
     initialSessionModeId: options.initialSessionModeId,

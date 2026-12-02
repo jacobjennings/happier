@@ -205,11 +205,16 @@ and project from **those** bytes, because the CAS versions committed below come
 from the same read. Resolve native-return eligibility first, then build the
 activation brief bounded by the post-stop transcript head. The projection is
 authoritative over `metadata.replaySeedV1`: either this operation's brief
-occupies the slot or the slot is deleted. `applyTargetConnectedServiceBinding`
-then resolves the target's connected-service binding through the same
-account-default owner a new Session uses, minting a fresh materialization
-identity; failure here degrades to native CLI auth rather than failing a
-transition whose source is already gone.
+occupies the slot or the slot is deleted. Before stopping the source, the
+coordinator resolves target authentication through
+`resolveSpawnConnectedServicesDefaultsForAccount`. Saved profile, pool and
+native choices take precedence. For Antigravity, an unset default allows the
+daemon to select a sole usable connected profile when Connected Services is
+enabled. Otherwise the target uses native authentication. The target view
+receives a fresh materialization identity when it carries a binding. An
+automatically selected profile gets a fresh vendor conversation and the full
+brief because existing native-return records cannot prove which account owns
+the previous conversation.
 
 **Cutover.** `commitSessionAgentTransitionCutover` commits the target current
 view (CAS on `metadataVersion`/`agentStateVersion`), then appends the divider

@@ -201,6 +201,8 @@ export type AgentCore = Readonly<{
      */
     connectedServices?: Readonly<{
       supportedServiceIds: ReadonlyArray<ConnectedServiceId>;
+      /** When no auth default is saved, use the sole usable profile for this service on continuation. */
+      continuationDefaultProfileServiceId?: ConnectedServiceId;
       quotaResetServiceIds?: ReadonlyArray<ConnectedServiceId>;
       providerStateSharing?: ConnectedServicesProviderStateSharingCapability;
       sessionAuthSwitch?: Readonly<{

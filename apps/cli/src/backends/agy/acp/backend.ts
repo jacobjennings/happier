@@ -5,11 +5,17 @@ import { findConnectedServiceChildSelection } from '@/daemon/connectedServices/c
 const ACCOUNT_ENDPOINT_OVERRIDES = ['AGY_ACP_CCPA_BASE_URL', 'AGY_ACP_CCPA_PROJECT'] as const;
 
 export function createAgyAcpBackend(options: CatalogDefinedAcpBackendOptions) {
-  // ACP 1.3.0 distinguishes failed token refresh/onboarding from generic missing authentication.
-  options = { ...options, isAuthenticationSetupFailure: ({ code, data }) =>
-    code === -32000 && data !== null && typeof data === 'object' && !Array.isArray(data)
-      && 'reason' in data && data.reason === 'onboarding_failed' };
-  if (!findConnectedServiceChildSelection({ ...process.env, ...options.env }, 'antigravity')) {
+  const connected = findConnectedServiceChildSelection({ ...process.env, ...options.env }, 'antigravity');
+  options = { ...options, resolveAuthenticationSetupFailure: ({ code, data, message }) => {
+    if (code !== -32000) return null;
+    if (data !== null && typeof data === 'object' && !Array.isArray(data)
+      && 'reason' in data && data.reason === 'onboarding_failed') return {};
+    if (!/^Authentication required\.?$/iu.test(message.trim())) return null;
+    return { message: connected
+      ? 'Authentication required. Reconnect the Antigravity account in Happier and retry.'
+      : 'Authentication required. Connect Antigravity in Happier or run happier agy auth login on the session machine.' };
+  } };
+  if (!connected) {
     return createCatalogDefinedAcpBackend('agy', options);
   }
   const env = Object.fromEntries(Object.entries(options.env ?? {}).filter(([key]) =>

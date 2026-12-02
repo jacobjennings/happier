@@ -882,6 +882,9 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
                 accountGroupsFeatureEnabled,
             });
             if (defaults.supportedConnectedServiceIds.length === 0) return null;
+            const fallbackServiceId = params.armedContinuationAgent.agentCore.connectedServices?.continuationDefaultProfileServiceId;
+            const resolvesOnHost = fallbackServiceId !== undefined
+                && defaults.connectedServicesBindingsByServiceId[fallbackServiceId] === undefined;
             const label = resolveConnectedServicesAuthLabel({
                 supportedServiceIds: defaults.supportedConnectedServiceIds,
                 bindingsByServiceId: defaults.connectedServicesBindingsByServiceId,
@@ -891,7 +894,9 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
                 defaultProfileIdByServiceId: params.settings.connectedServicesDefaultProfileByServiceId,
                 bindingPresentation: 'requested',
                 resolveServiceTitle: (serviceId) => resolveConnectedServiceShortName(serviceId as ConnectedServiceId, t),
-                nativeLabel: t('connectedServices.authChip.nativeLabel'),
+                nativeLabel: resolvesOnHost
+                    ? t('connectedServices.defaultAuth.agentDetailTitle')
+                    : t('connectedServices.authChip.nativeLabel'),
                 formatConnectedCountLabel: (count) => t('connectedServices.authChip.connectedCountLabel', { count }),
             });
             const warningKey = resolveConnectedServicesAuthWarningTranslationKey(label.warningCodes[0]);
@@ -899,7 +904,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
                 key: 'session-connected-services-auth',
                 testID: 'session-connected-services-auth-chip',
                 label: label.label,
-                authSource: label.connectedCount > 0 ? 'connected' : 'native',
+                authSource: resolvesOnHost ? undefined : label.connectedCount > 0 ? 'connected' : 'native',
                 connectedCount: label.connectedCount,
                 popoverContent: () => <ActionListSection actions={[{
                     id: 'armed-agent-auth-default',

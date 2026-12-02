@@ -783,7 +783,7 @@ export interface AcpBackendOptions {
   authentication?: AcpAuthentication;
 
   /** Provider-owned fixed category extracted before the shared peer strips error data. */
-  isAuthenticationSetupFailure?: import('./connection/types').AcpClientConnectionOptions['isAuthenticationSetupFailure'];
+  resolveAuthenticationSetupFailure?: import('./connection/types').AcpClientConnectionOptions['resolveAuthenticationSetupFailure'];
 
   /** Optional ACP initialize _meta payload for provider-specific extension negotiation. */
   initializeMeta?: Record<string, unknown>;
@@ -2030,7 +2030,7 @@ export class AcpBackend implements AgentBackend {
     this.connection = await createAcpClientConnection({
       name: 'happier-cli',
       transport: stream,
-      isAuthenticationSetupFailure: this.options.isAuthenticationSetupFailure,
+      resolveAuthenticationSetupFailure: this.options.resolveAuthenticationSetupFailure,
       handlers: clientHandlers,
       extensions: this.options.extensionHandlers,
       createExtensionContext: (method, sdkSignal, sessionId) => (

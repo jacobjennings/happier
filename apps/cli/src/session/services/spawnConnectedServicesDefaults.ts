@@ -14,7 +14,7 @@ export function agentSupportsSpawnConnectedServicesDefaults(agentId: AgentId): b
 
 export type SpawnConnectedServicesDefaultDisposition =
   | Readonly<{ kind: 'connected'; bindings: ConnectedServiceBindingsV1 }>
-  | Readonly<{ kind: 'native' }>
+  | Readonly<{ kind: 'native'; explicit?: true }>
   | Readonly<{
       kind: 'unavailable';
       reason: 'connected_services_default_settings_invalid';
@@ -88,7 +88,11 @@ export function resolveSpawnConnectedServicesDefaultDisposition(params: Readonly
     }
   }
 
-  if (!hasConnectedBinding) return { kind: 'native' };
+  if (!hasConnectedBinding) {
+    return targetServiceIds.some((serviceId) => configuredBindings[serviceId]?.source === 'native')
+      ? { kind: 'native', explicit: true }
+      : { kind: 'native' };
+  }
   return {
     kind: 'connected',
     bindings: ConnectedServiceBindingsV1Schema.parse({
