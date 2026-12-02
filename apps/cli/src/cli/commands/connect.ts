@@ -27,7 +27,7 @@ import { fail, info, neutral, ok, sectionTitle, warn } from '@happier-dev/cli-co
  * - connect gemini: Store Gemini OAuth (gemini)
  */
 export async function handleConnectCommand(args: string[]): Promise<void> {
-    const { includeExperimental, subcommand, options } = parseConnectArgs(args);
+    const { includeExperimental, helpRequested, subcommand, options } = parseConnectArgs(args);
 
     const allTargets = await loadConnectTargets({ includeExperimental: true });
     const visibleTargets = includeExperimental ? allTargets : allTargets.filter((t) => t.status === 'wired');
@@ -36,13 +36,23 @@ export async function handleConnectCommand(args: string[]): Promise<void> {
       [target.id, ...target.aliases ?? []].map((name) => [name.toLowerCase(), target] as const),
     ));
 
-    if (!subcommand || subcommand === 'help' || subcommand === '--help' || subcommand === '-h') {
+    if (!subcommand || subcommand === 'help') {
         showConnectHelp(visibleTargets, { includeExperimental });
         return;
     }
 
     const normalized = subcommand.toLowerCase();
     if (normalized === 'status') {
+      if (helpRequested) {
+        console.log(`Usage: happier connect status [options]
+
+Show connection status for connected services.
+
+Options:
+  --all, --experimental  Include experimental targets
+  -h, --help             Show this help`);
+        return;
+      }
       await handleConnectStatus(visibleTargets);
       return;
     }
@@ -59,6 +69,11 @@ export async function handleConnectCommand(args: string[]): Promise<void> {
       console.error(chalk.red(`Unknown connect target: ${subcommand}`));
       showConnectHelp(visibleTargets, { includeExperimental });
       process.exit(1);
+    }
+
+    if (helpRequested) {
+      showConnectTargetHelp(visibleTarget);
+      return;
     }
 
     await handleConnectVendor(visibleTarget, options);
@@ -85,6 +100,7 @@ ${chalk.bold('Usage:')}
 ${targetLines}
   happier connect status       Show connection status for all vendors
   happier connect help         Show this help message
+  happier connect <target> --help              Show target options
   happier connect --all ...    Include experimental providers
   happier connect <target> --profile <id>      Store under a specific profile (default: default)
   happier connect <target> --import --source <id>  Import a native login on this machine
@@ -118,6 +134,41 @@ ${chalk.bold('Notes:')}
 function formatTargetLine(target: CloudConnectTarget): string {
   const statusSuffix = target.status === 'wired' ? '' : chalk.gray(' (experimental)');
   return `  happier connect ${target.id.padEnd(12)} ${target.vendorDisplayName}${statusSuffix}`;
+}
+
+function showConnectTargetHelp(target: CloudConnectTarget): void {
+  const options = ['  --profile <id>         Store credentials under this profile (default: default)'];
+  switch (target.id) {
+    case 'claude':
+      options.push('  --setup-token          Store a Claude setup-token (default)',
+        '  --oauth                Sign in to a Claude subscription',
+        '  --api-key              Store an Anthropic API key');
+      break;
+    case 'codex':
+      options.push('  --oauth                Sign in to a Codex subscription (default)',
+        '  --api-key              Store an OpenAI API key',
+        '  --device               Sign in using a device code');
+      break;
+    case 'github':
+      options.push('  --token                Prompt for a GitHub access token');
+      break;
+  }
+  if (target.id === 'agy' || target.id === 'codex' || target.id === 'gemini') {
+    options.push(`  --paste                ${target.id === 'agy' ? 'Copy the sign-in URL to a browser manually' : 'Enter the redirect URL manually'}`);
+  }
+  if (target.id !== 'github') {
+    options.push('  --no-open              Skip opening a browser');
+    if (target.id !== 'agy') options.push('  --timeout <seconds>    Override the sign-in timeout');
+  }
+  if (target.importServiceId) {
+    options.push('  --import               Import a native login on this machine',
+      '  --source <id>          Select the native login source for --import');
+    if (target.importSources?.length) {
+      options.push(`                         Source IDs include ${target.importSources.map(({ id }) => id).join(', ')}`);
+    }
+  }
+  options.push('  -h, --help             Show this help');
+  console.log(`Usage: happier connect ${target.id} [options]\n\nConnect ${target.vendorDisplayName} to Happier.\n\nOptions:\n${options.join('\n')}`);
 }
 
 async function handleConnectVendor(target: CloudConnectTarget, options: ConnectParsedOptions): Promise<void> {

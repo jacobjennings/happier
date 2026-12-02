@@ -1,0 +1,10 @@
+{
+  "suites": [
+    {
+      "name": "packages/tests/suites/core-e2e/cli.connectHelp.e2e.test.ts",
+      "host": "compute",
+      "setup": "npm exec --yes --package=yarn@1.22.22 -- yarn install --frozen-lockfile --ignore-engines --non-interactive",
+      "command": "CI=1 ./apps/stack/bin/hstack-exec -- npm exec --yes --package=yarn@1.22.22 -- yarn workspace @happier-dev/tests test:core:fast suites/core-e2e/cli.connectHelp.e2e.test.ts"
+    }
+  ]
+}
