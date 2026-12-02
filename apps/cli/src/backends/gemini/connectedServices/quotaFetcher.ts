@@ -67,7 +67,7 @@ export function createGeminiQuotaFetcher(deps: Readonly<{ fetchRuntime?: GoogleC
     if (record.serviceId !== 'gemini' || record.kind !== 'oauth' || !record.oauth.accessToken) {
       throw new ConnectedServiceQuotaFetchError('missing_gemini_oauth_record', { quotaFetchErrorCode: 'missing_auth' });
     }
-    const request = { fetchRuntime: deps.fetchRuntime ?? fetch, accessToken: record.oauth.accessToken, endpoint: 'https://cloudcode-pa.googleapis.com', signal };
+    const request = { fetchRuntime: deps.fetchRuntime ?? fetch, accessToken: record.oauth.accessToken, endpoint: 'https://cloudcode-pa.googleapis.com' as const, signal };
     const load = await requestGoogleCodeAssist({ ...request, method: 'loadCodeAssist', body: { metadata: {} } });
     const project = readString(readRecord(load)?.cloudaicompanionProject);
     if (!project) throw new ConnectedServiceQuotaFetchError('gemini_code_assist_project_unavailable', { quotaFetchErrorCode: 'malformed' });

@@ -75,6 +75,8 @@ export class ConnectedServiceQuotaFetchError extends Error {
   readonly status: number | null;
   readonly retryAfterMs: number | null;
   readonly quotaFetchErrorCode: ConnectedServiceQuotaFetchErrorCode;
+  /** Fixed provider endpoint for diagnostics. Excludes query strings and credential data. */
+  readonly requestEndpoint: string | undefined;
   /** Provider-supplied machine code extracted from the error response body, when present. */
   readonly providerCode: string | null;
   /** Provider-owned classification that this auth failure cannot be fixed by retry/refresh. */
@@ -86,6 +88,7 @@ export class ConnectedServiceQuotaFetchError extends Error {
     status?: number | null;
     retryAfterMs?: number | null;
     quotaFetchErrorCode: ConnectedServiceQuotaFetchErrorCode;
+    requestEndpoint?: string;
     providerCode?: string | null;
     reconnectRequired?: boolean;
     recoveryCreditConsumeOutcomeUnknown?: boolean;
@@ -98,6 +101,7 @@ export class ConnectedServiceQuotaFetchError extends Error {
     this.retryAfterMs = typeof options.retryAfterMs === 'number' && Number.isFinite(options.retryAfterMs)
       ? Math.max(0, Math.trunc(options.retryAfterMs))
       : null;
+    this.requestEndpoint = options.requestEndpoint;
     this.quotaFetchErrorCode = options.quotaFetchErrorCode;
     this.providerCode = typeof options.providerCode === 'string' && options.providerCode.trim()
       ? options.providerCode.trim()

@@ -1,3 +1,10 @@
+import { argvBeforeOptionTerminator } from '../shared/argvFlags';
+
+export function hasConnectHelpFlag(args: readonly string[]): boolean {
+  const options = argvBeforeOptionTerminator(args);
+  return options.includes('--help') || options.includes('-h');
+}
+
 export type ConnectParsedOptions = Readonly<{
   profileId: string;
   paste: boolean;
@@ -14,10 +21,12 @@ export type ConnectParsedOptions = Readonly<{
 
 export function parseConnectArgs(args: ReadonlyArray<string>): Readonly<{
   includeExperimental: boolean;
+  helpRequested: boolean;
   subcommand: string | null;
   options: ConnectParsedOptions;
 }> {
   const includeExperimental = args.includes('--all') || args.includes('--experimental');
+  const helpRequested = hasConnectHelpFlag(args);
   const paste = args.includes('--paste');
   const device = args.includes('--device');
   const noOpen = args.includes('--no-open');
@@ -28,9 +37,11 @@ export function parseConnectArgs(args: ReadonlyArray<string>): Readonly<{
   const nativeImport = args.includes('--import');
   const sourceFlagIdx = args.findIndex((a) => a === '--source');
   const source = sourceFlagIdx !== -1 ? String(args[sourceFlagIdx + 1] ?? '').trim() : '';
-  if (sourceFlagIdx !== -1 && (!source || source.startsWith('--'))) throw new Error('--source requires a source id');
-  if (source && !nativeImport) throw new Error('--source requires --import');
-  if (nativeImport && (paste || device || noOpen || setupToken || oauth || apiKey || token || args.includes('--timeout'))) throw new Error('--import cannot be combined with interactive authentication options');
+  if (!helpRequested) {
+    if (sourceFlagIdx !== -1 && (!source || source.startsWith('--'))) throw new Error('--source requires a source id');
+    if (source && !nativeImport) throw new Error('--source requires --import');
+    if (nativeImport && (paste || device || noOpen || setupToken || oauth || apiKey || token || args.includes('--timeout'))) throw new Error('--import cannot be combined with interactive authentication options');
+  }
 
   const profileFlagIdx = args.findIndex((a) => a === '--profile');
   const profileId = profileFlagIdx !== -1 ? String(args[profileFlagIdx + 1] ?? '').trim() : '';
@@ -43,6 +54,7 @@ export function parseConnectArgs(args: ReadonlyArray<string>): Readonly<{
   const knownFlags = new Set([
     '--all',
     '--experimental',
+    '-h',
     '--paste',
     '--device',
     '--no-open',
@@ -71,6 +83,7 @@ export function parseConnectArgs(args: ReadonlyArray<string>): Readonly<{
   const subcommand = positional[0] ?? null;
   return {
     includeExperimental,
+    helpRequested,
     subcommand,
     options: {
       profileId: profileId || 'default',
