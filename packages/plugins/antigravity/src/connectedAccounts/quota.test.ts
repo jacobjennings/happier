@@ -3,13 +3,13 @@ import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-
 import { readAntigravityQuota } from './quota.js';
 
 type Context = Parameters<NonNullable<ConnectedAccountRuntime['quota']>>[0];
-function context(request: Context['services']['http']['request'], projectId?: string): Context {
+function context(request: Context['services']['http']['request'], projectId?: string, logger?: Context['services']['logger']): Context {
   const values = new Map([['accessToken', 'selected-access'], ...(projectId ? [['projectId', projectId] as [string, string]] : [])]);
   const account = { service: { pluginId: 'happier.agent.antigravity', localId: 'antigravity-account' }, accountId: 'selected-account' };
   // Credential and HTTP services are genuine host boundaries; internal quota parsing stays real.
   return { account, credentials: { async get(key: string) { return values.get(key) ?? null; } }, signal: new AbortController().signal,
     configuration: { target: { kind: 'account', account, modeId: 'oauth-personal' }, revision: 'config-1', values: {}, async getSecret() { return null; } },
-    services: { http: { request } },
+    services: { http: { request }, ...(logger ? { logger } : {}) },
   } as Context;
 }
 function response(status: number, body: unknown) {
@@ -76,5 +76,18 @@ describe('Antigravity qualified quota', () => {
       await expect(readAntigravityQuota(context(async request => request.url.endsWith(':loadCodeAssist')
         ? response(200, { currentTier: {}, cloudaicompanionProject: 'project' }) : response(status, {})))).rejects.toHaveProperty('quotaFetchErrorCode');
     }
+  });
+  it.each([[401, 'auth_failure'], [503, 'provider_backoff']])('logs only the fixed request endpoint, status and code for provider HTTP %s', async (status, code) => {
+    const records: Array<{ message: string; fields: unknown }> = [];
+    // The host logger is the genuine boundary; the request path and its failure classification stay real.
+    const logger = { debug() {}, warn() {}, error() {}, diagnostic() {},
+      info(message: string, fields?: unknown) { records.push({ message, fields }); } } as Context['services']['logger'];
+    await expect(readAntigravityQuota(context(async request => request.url.endsWith(':loadCodeAssist')
+      ? response(200, { currentTier: {}, cloudaicompanionProject: 'project' })
+      : response(status, { error: 'provider-private-body', signIn: 'https://accounts.google.com/provider-private-link' }), undefined, logger)))
+      .rejects.toMatchObject({ quotaFetchErrorCode: code, status });
+    expect(records).toEqual([{ message: 'Google Antigravity quota request failed', fields: {
+      requestEndpoint: 'https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary', status, code } }]);
+    expect(JSON.stringify(records)).not.toMatch(/selected-access|provider-private|accounts\.google\.com/);
   });
 });

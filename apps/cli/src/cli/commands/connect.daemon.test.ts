@@ -391,4 +391,32 @@ describe('handleConnectCommand daemon facade', () => {
       output.restore();
     }
   });
+
+  it.each([
+    ['refreshing', 'GitHub account: connected'],
+    ['refresh_failed_retryable', 'GitHub account: connected'],
+    ['needs_reauth', 'GitHub account: needs re-auth'],
+  ] as const)('reports a %s qualified account through the shared credential-health policy', async (status, expected) => {
+    controlMock
+      .mockResolvedValueOnce(describedGithub([{
+        ref: { service: GITHUB_SERVICE, accountId: 'account-1' },
+        status,
+        authenticationModeId: 'fine-grained-pat',
+        credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+        configurationReady: true,
+        configurationRevision: null,
+        scopes: [],
+        providerIdentity: { email: 'dev@example.com' },
+      }]))
+      .mockResolvedValueOnce(describedCodex());
+    const output = captureConsoleLogAndMuteStdout();
+    try {
+      const { handleConnectCommand } = await import('./connect');
+      await handleConnectCommand(['status']);
+
+      expect(output.logs.join('\n').replace(/\u001b\[[0-9;]*m/gu, '')).toContain(expected);
+    } finally {
+      output.restore();
+    }
+  });
 });
