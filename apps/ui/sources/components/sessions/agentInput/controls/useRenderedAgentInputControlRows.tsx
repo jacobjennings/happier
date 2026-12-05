@@ -9,7 +9,6 @@ import { resolveRenderedAgentInputControls } from './resolveRenderedAgentInputCo
 import { resolveRenderedExtraActionChipNodes } from './resolveRenderedExtraActionChipNodes';
 import type { AgentId } from '@/agents/catalog/catalog';
 import type { PermissionMode } from '@/sync/domains/permissions/permissionTypes';
-import type { ShakeInstance } from '@/components/ui/feedback/Shaker';
 import type { View } from 'react-native';
 
 type ChipStyle = (pressed: boolean) => any;
@@ -31,8 +30,6 @@ export function useRenderedAgentInputControlRows(params: Readonly<{
     chipStyleAutoHide: ChipStyle;
     textStyle: any;
     countTextStyle: any;
-    actionButtonStyle: any;
-    actionButtonPressedStyle: any;
     showPermissionChip: boolean;
     permissionChipAnchorRef: React.RefObject<View | null>;
     permissionChipLabel: string | null;
@@ -73,11 +70,6 @@ export function useRenderedAgentInputControlRows(params: Readonly<{
     blurInput: () => void;
     resumeSessionId?: string | null;
     resumeIsChecking?: boolean;
-    onAbort?: () => void;
-    showAbortButton?: boolean;
-    isAborting: boolean;
-    shakerRef: React.RefObject<ShakeInstance | null>;
-    onAbortPress: () => void;
     sessionId?: string;
     onFileViewerPress?: () => void;
     sourceControlCompact: boolean;
@@ -154,11 +146,6 @@ export function useRenderedAgentInputControlRows(params: Readonly<{
             blurInput: params.blurInput,
             resumeSessionId: params.resumeSessionId,
             resumeIsChecking: params.resumeIsChecking,
-            onAbort: params.onAbort,
-            showAbortButton: params.showAbortButton,
-            isAborting: params.isAborting,
-            shakerRef: params.shakerRef,
-            onAbortPress: params.onAbortPress,
             sessionId: params.sessionId,
             onFileViewerPress: params.onFileViewerPress,
             sourceControlCompact: params.sourceControlCompact,
@@ -169,8 +156,6 @@ export function useRenderedAgentInputControlRows(params: Readonly<{
             chipStyle: params.chipStyle,
             textStyle: params.textStyle,
             countTextStyle: params.countTextStyle,
-            actionButtonStyle: params.actionButtonStyle,
-            actionButtonPressedStyle: params.actionButtonPressedStyle,
         });
 
         const renderedControls = resolveRenderedAgentInputControls({
@@ -187,8 +172,6 @@ export function useRenderedAgentInputControlRows(params: Readonly<{
         };
     }, [
         params.actionBarIsCollapsed,
-        params.actionButtonPressedStyle,
-        params.actionButtonStyle,
         params.actionMenuAnchorRef,
         params.agentId,
         params.agentChipAnchorRef,
@@ -205,13 +188,10 @@ export function useRenderedAgentInputControlRows(params: Readonly<{
         params.hasAgentSelection,
         params.hasEnvVars,
         params.hasProfile,
-        params.isAborting,
         params.machineChipAnchorRef,
         params.layout,
         params.machineName,
         params.pathChipAnchorRef,
-        params.onAbort,
-        params.onAbortPress,
         params.onActionMenuPress,
         params.onAgentPress,
         params.onAgentIntent,
@@ -237,9 +217,7 @@ export function useRenderedAgentInputControlRows(params: Readonly<{
         params.sessionModeChipAnchorRef,
         params.sessionModeChipControl,
         params.sessionModeChipPresentation,
-        params.shakerRef,
         params.shouldRenderSessionModeChip,
-        params.showAbortButton,
         params.showAutoHideChipLabels,
         params.showChipLabels,
         params.showPermissionChip,

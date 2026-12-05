@@ -22,6 +22,10 @@ const stylesheet = StyleSheet.create((theme) => ({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  foreground: {
+    // On web, the positioned gradient paints over unpositioned SVG children.
+    position: 'relative',
+  },
 }));
 
 export const PrimaryCircleIconButton = React.memo(
@@ -98,11 +102,9 @@ export const PrimaryCircleIconButton = React.memo(
               style={StyleSheet.absoluteFillObject}
             />
           ) : null}
-          {props.loading ? (
-            <ActivitySpinner size="small" color={tintColor} />
-          ) : (
-            content
-          )}
+          <View style={styles.foreground}>
+            {props.loading ? <ActivitySpinner size="small" color={tintColor} /> : content}
+          </View>
         </Pressable>
       </View>
     );

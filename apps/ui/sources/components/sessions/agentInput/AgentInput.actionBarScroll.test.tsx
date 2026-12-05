@@ -313,7 +313,7 @@ describe('AgentInput (action bar scroll layout)', () => {
         act(() => tree!.unmount());
     });
 
-    it('keeps primary chips in the first scroll row and machine/path/resume in the second', async () => {
+    it('keeps Stop outside both scroll rows while a draft is ready to send', async () => {
         vi.resetModules();
         vi.clearAllMocks();
         await mockWebPlatform();
@@ -325,7 +325,7 @@ describe('AgentInput (action bar scroll layout)', () => {
 
         let tree: renderer.ReactTestRenderer;
         tree = (await renderScreen(<AgentInput
-                    value=""
+                    value="Keep this draft"
                     placeholder="Type"
                     onChangeText={() => {}}
                     onSend={() => {}}
@@ -364,13 +364,13 @@ describe('AgentInput (action bar scroll layout)', () => {
         expect(primaryRowIds).toEqual([
             'agent-input-agent-chip',
             'agent-input-permission-chip',
-            'agent-input-abort',
         ]);
         expect(secondaryRowIds).toEqual([
             'agent-input-machine-chip',
             'agent-input-path-chip',
             'agent-input-resume-chip',
         ]);
+        expect(getOrderedTestIdsWithin(tree!.root, ['agent-input-abort'])).toContain('agent-input-abort');
 
         act(() => tree!.unmount());
     });
@@ -426,7 +426,6 @@ describe('AgentInput (action bar scroll layout)', () => {
         expect(primaryRowIds).toEqual([
             'agent-input-agent-chip',
             'agent-input-permission-chip',
-            'agent-input-abort',
             'agent-input-delivery-chip',
         ]);
         expect(secondaryRowIds).toEqual([

@@ -112,6 +112,7 @@ import { createBackdropNativeStyle, createBackdropWebStyle } from '@/components/
 import type { PermissionModePickerStyles } from './components/permissionModePickerStyles';
 import { AgentInputAttentionRequests } from './components/AgentInputPermissionRequests';
 import { AgentInputSubmitButton } from './components/AgentInputSubmitButton';
+import { createAbortActionButton } from './definitions/createAbortActionButton';
 import {
     DEFAULT_OPTION_CHIP_CYCLE_MAX_OPTIONS,
     resolveChipOptionInteraction,
@@ -1094,13 +1095,12 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     actionButton: {
         flexDirection: 'row',
         alignItems: 'center',
+        flexShrink: 0,
         borderRadius: Platform.select({ default: 16, android: 20 }),
         paddingHorizontal: 8,
         paddingVertical: 6,
         justifyContent: 'center',
         height: 32,
-        // Keep vertical alignment consistent with `actionChip` on native.
-        ...(Platform.OS === 'web' ? {} : { marginRight: 6, marginBottom: NATIVE_ACTION_CHIP_GAP_Y }),
     },
     actionButtonPressed: {
         opacity: 0.7,
@@ -2574,6 +2574,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const hasResume = Boolean(props.onResumeClick || props.resumePopover);
     const hasFiles = Boolean(props.sessionId && props.onFileViewerPress);
     const canStopFromComposer = Boolean(props.onAbort && props.showAbortButton);
+    const isSubmitButtonDisabled = Boolean(props.disabled || props.isSendDisabled || props.isSending);
+    const stopUsesSubmitButton = canStopFromComposer
+        && !hasSendableContent && !props.armedContinuationTarget && !micPressHandler && !isSubmitButtonDisabled;
     const hasStop = canStopFromComposer;
     const hasAnyActions = getHasAnyAgentInputActions({
         showPermissionChip,
@@ -2812,8 +2815,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         chipStyleAutoHide,
         textStyle: styles.actionChipText,
         countTextStyle: styles.actionChipCountText,
-        actionButtonStyle: styles.actionButton,
-        actionButtonPressedStyle: styles.actionButtonPressed,
         showPermissionChip,
         permissionChipAnchorRef,
         permissionChipLabel,
@@ -2855,11 +2856,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         blurInput: blurComposerInput,
         resumeSessionId: props.resumeSessionId,
         resumeIsChecking: props.resumeIsChecking,
-        onAbort: props.onAbort,
-        showAbortButton: props.showAbortButton,
-        isAborting,
-        shakerRef,
-        onAbortPress: handleAbortPress,
         sessionId: props.sessionId,
         onFileViewerPress: props.onFileViewerPress,
         sourceControlCompact: actionBarShouldScroll || !showChipLabels,
@@ -3195,15 +3191,23 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                             {renderedActionControlNodes as any}
                         </View>
                     )}
+                    {canStopFromComposer && !stopUsesSubmitButton ? createAbortActionButton({
+                        shakerRef,
+                        isAborting,
+                        tint: theme.colors.composer.chipTint,
+                        buttonStyle: styles.actionButton,
+                        buttonPressedStyle: styles.actionButtonPressed,
+                        onPress: handleAbortPress,
+                    }) : null}
                     <AgentInputSubmitButton
                         testID={props.sessionId ? AGENT_INPUT_TEST_IDS.sessionSend : AGENT_INPUT_TEST_IDS.newSessionSend}
                         sessionId={props.sessionId}
                         submitAccessibilityLabel={props.submitAccessibilityLabel}
-                        disabled={Boolean(props.disabled || props.isSendDisabled || props.isSending)}
+                        disabled={isSubmitButtonDisabled}
                         isSending={props.isSending}
                         isStopping={isAborting}
                         hasSendableContent={hasSendableContent}
-                        canStop={canStopFromComposer}
+                        showStop={stopUsesSubmitButton}
                         micPressHandler={micPressHandler}
                         micActive={micActive}
                         armedContinuationTarget={props.armedContinuationTarget ?? null}

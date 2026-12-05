@@ -247,20 +247,27 @@ describe('AgentInput (abort button visibility)', () => {
         expect(screen.findByTestId('agent-input-abort')).toBeNull();
     });
 
-    it('renders the stop button when showAbortButton is true and onAbort exists', async () => {
+    it('stops the turn without sending or changing a draft', async () => {
         const { AgentInput } = await agentInputModulePromise;
+        const onAbort = vi.fn();
+        const onSend = vi.fn();
+        const onChangeText = vi.fn();
         const screen = await renderScreen(<AgentInput
-                    value=""
+                    value="Keep this draft"
                     placeholder="Type"
-                    onChangeText={() => {}}
-                    onSend={() => {}}
-                    onAbort={vi.fn()}
+                    onChangeText={onChangeText}
+                    onSend={onSend}
+                    onAbort={onAbort}
                     showAbortButton={true}
                     autocompleteKinds={[]}
                     autocompleteSuggestions={async () => []}
                 />);
 
-        expect(screen.findByTestId('agent-input-abort')).toBeTruthy();
+        await screen.pressByTestIdAsync('agent-input-abort');
+        expect(onAbort).toHaveBeenCalledOnce();
+        expect(onSend).not.toHaveBeenCalled();
+        expect(onChangeText).not.toHaveBeenCalled();
+        await screen.unmount();
     });
 
     it('does not abort from plain Escape', async () => {

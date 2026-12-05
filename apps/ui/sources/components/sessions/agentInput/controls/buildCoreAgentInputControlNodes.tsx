@@ -5,7 +5,6 @@ import type { AgentId } from '@/agents/catalog/catalog';
 import type { AgentInputControlId } from './agentInputControlTypes';
 import type { SessionModeChipPresentation } from './resolveSessionModeChipPresentation';
 import { createAgentSelectionActionChip } from '../definitions/createAgentSelectionActionChip';
-import { createAbortActionButton } from '../definitions/createAbortActionButton';
 import { createEnvVarsActionChip } from '../definitions/createEnvVarsActionChip';
 import { createMachineActionChip } from '../definitions/createMachineActionChip';
 import { createActionMenuTriggerChip } from '../definitions/createActionMenuTriggerChip';
@@ -15,7 +14,6 @@ import { createProfileActionChip } from '../definitions/createProfileActionChip'
 import { createResumeActionChip } from '../definitions/createResumeActionChip';
 import { createSessionModeActionChip } from '../definitions/createSessionModeActionChip';
 import { createSourceControlActionChip } from '../definitions/createSourceControlActionChip';
-import type { ShakeInstance } from '@/components/ui/feedback/Shaker';
 
 type ChipStyle = (pressed: boolean) => any;
 
@@ -66,11 +64,6 @@ export function buildCoreAgentInputControlNodes(params: Readonly<{
     blurInput: () => void;
     resumeSessionId: string | null | undefined;
     resumeIsChecking?: boolean;
-    onAbort?: () => void;
-    showAbortButton?: boolean;
-    isAborting: boolean;
-    shakerRef: React.RefObject<ShakeInstance | null>;
-    onAbortPress: () => void;
     sessionId?: string;
     onFileViewerPress?: () => void;
     sourceControlCompact: boolean;
@@ -81,8 +74,6 @@ export function buildCoreAgentInputControlNodes(params: Readonly<{
     chipStyle: ChipStyle;
     textStyle: any;
     countTextStyle: any;
-    actionButtonStyle: any;
-    actionButtonPressedStyle: any;
 }>): Partial<Record<AgentInputControlId, ReadonlyArray<React.ReactNode>>> {
     const permissionChip = params.showPermissionChip ? createPermissionActionChip({
         anchorRef: params.permissionChipAnchorRef,
@@ -183,15 +174,6 @@ export function buildCoreAgentInputControlNodes(params: Readonly<{
         textStyle: params.textStyle,
     });
 
-    const abortButton = params.onAbort && params.showAbortButton && !params.actionBarIsCollapsed ? createAbortActionButton({
-        shakerRef: params.shakerRef,
-        isAborting: params.isAborting,
-        tint: params.tint,
-        buttonStyle: params.actionButtonStyle,
-        buttonPressedStyle: params.actionButtonPressedStyle,
-        onPress: params.onAbortPress,
-    }) : null;
-
     const sourceControlChip = !params.actionBarIsCollapsed ? createSourceControlActionChip({
         sessionId: params.sessionId,
         onPress: params.onFileViewerPress,
@@ -206,7 +188,6 @@ export function buildCoreAgentInputControlNodes(params: Readonly<{
         mode: modeChip ? [modeChip] : [],
         profile: profileChip ? [profileChip] : [],
         env: envVarsChip ? [envVarsChip] : [],
-        stop: abortButton ? [abortButton] : [],
         files: sourceControlChip ? [sourceControlChip] : [],
         ...params.extraControlNodesById,
         machine: machineChip ? [machineChip] : [],
