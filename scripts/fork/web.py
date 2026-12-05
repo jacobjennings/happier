@@ -167,6 +167,9 @@ def build(sha):
                HAPPIER_UI_VENDOR_WEB_ASSETS='0', EXPO_APP_NAME='Happier (Jake)',
                # The web export never loads ONNX Runtime's CUDA provider, and its release asset now returns 404.
                ONNXRUNTIME_NODE_INSTALL_CUDA='skip',
+               # A host with a global libvips makes Sharp build from source and fail without node-gyp (wb1).
+               # The Docker recipe has no global libvips, so use Sharp's prebuilt binary on every host.
+               SHARP_IGNORE_GLOBAL_LIBVIPS='1',
                EXPO_PUBLIC_HAPPY_SERVER_URL='',
                EXPO_APP_LOCAL_CONFIG_PATH=str(work / 'local-config.cjs'))
     env['PATH'] = str(work / f'node-v{version}-linux-x64/bin') + ':' + env['PATH']
