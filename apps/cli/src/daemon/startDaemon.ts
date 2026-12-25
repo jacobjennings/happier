@@ -8102,6 +8102,13 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                           generation: 0,
                         }),
                         runSwitch: runProactiveSwitch,
+                        resolveCompletionOutcome: (result) => (
+                          result.status === 'switched'
+                          || result.status === 'superseded_after_apply'
+                          || result.status === 'observed_generation'
+                            ? 'proceeded'
+                            : 'skipped'
+                        ),
                         onDeferredSwitchFailure: (error) => {
                           logger.debug('[DAEMON RUN] Deferred connected-service proactive quota switch failed', error);
                         },

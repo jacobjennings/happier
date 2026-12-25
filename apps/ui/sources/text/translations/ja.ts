@@ -11274,6 +11274,8 @@ settingsSession: {
     connectedServiceSwitchDeferredIdle: "アカウント切り替えはセッションがアイドル状態になるまで延期されました",
     connectedServiceSwitchDeferralCompleted: "アカウント切り替え準備完了",
     connectedServiceSwitchDeferralInterruptedAfterTimeout: "タイムアウト後にアカウント切り替えのためターンを中断しました",
+    connectedServiceSwitchDeferralTimedOut: "アカウント切り替えのタイムアウトに達しました",
+    connectedServiceSwitchDeferralSkipped: "アカウント切り替えがスキップされました",
     connectedServiceSwitchDeferralCancelled: "アカウント切り替えがキャンセルされました",
     connectedServiceSwitchDeferralSuperseded: "アカウント切り替えが新しい切り替えに置き換えられました",
     providerStateSharingDegraded: "プロバイダー状態共有が部分的に適用されました",

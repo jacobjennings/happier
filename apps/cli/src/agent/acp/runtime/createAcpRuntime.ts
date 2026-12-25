@@ -1652,7 +1652,7 @@ export function createAcpRuntime(params: {
             params.session.keepAlive(false, 'remote');
             return;
           }
-          if (turn.turnAborted && turn.pendingTurnOutcome?.kind === 'aborted') {
+          if (turn.turnAborted) {
             params.onThinkingChange(false);
             params.session.keepAlive(false, 'remote');
             return;

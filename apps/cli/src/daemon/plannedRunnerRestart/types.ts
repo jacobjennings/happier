@@ -9,7 +9,10 @@ import type {
 } from '@happier-dev/protocol';
 
 import type { TrackedSession } from '@/daemon/types';
-import type { ConnectedServiceSwitchTarget } from '@/daemon/connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
+import type {
+  ConnectedServiceSwitchDeferralCompletionOutcome,
+  ConnectedServiceSwitchTarget,
+} from '@/daemon/connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
 
 export type PlannedRunnerRestartReason =
   | 'connected_service_switch'
@@ -71,6 +74,7 @@ export type PlannedRunnerRestartDeferralQueue = Readonly<{
     target: ConnectedServiceSwitchTarget;
     deferralTimeoutMs?: number | null;
     runSwitch: () => Promise<unknown>;
+    resolveCompletionOutcome?: (result: unknown) => ConnectedServiceSwitchDeferralCompletionOutcome;
   }>) => Promise<unknown>;
   getTurnLifecycleState?: (sessionId: string) => Readonly<{
     inFlight: boolean;

@@ -2078,8 +2078,13 @@ the daemon follows the configured continuation prompt policy. The pending input
 queue gives newer user input priority.
 
 The transcript marks an account switch that interrupts an active turn after
-the deferral timeout. Explicit switch cancellations retain their cancellation
-row. ACP runner retirement suppresses provider errors emitted by teardown.
+the deferral timeout when the event records `outcome: 'proceeded'`. If a
+deferred restart skips its signal after the wait ends (for example because the
+target became stale, unsafe, duplicate, or blocked), the transcript records the
+switch as skipped rather than claiming a turn interruption. Explicit switch
+cancellations retain their cancellation row. Older timeout records that omit
+`outcome` stay neutral instead of claiming a turn interruption or switch
+cancellation. ACP runner retirement suppresses provider errors emitted by teardown.
 For the restarted runner, the daemon logs whether continuation was enqueued,
 suppressed by newer user input, or disabled by the prompt policy.
 

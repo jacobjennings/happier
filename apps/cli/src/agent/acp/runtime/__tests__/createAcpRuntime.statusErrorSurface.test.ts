@@ -1050,4 +1050,55 @@ describe('createAcpRuntime (status error surfacing)', () => {
       issue: expect.objectContaining({ source: 'provider_session_error' }),
     }));
   });
+
+  it('ignores a duplicate status:error on an already-failed turn without emitting turn_aborted or a second turn_failed', async () => {
+    const backend = createFakeAcpRuntimeBackend({ sessionId: 'sess_dup_error' });
+    const sent: ACPMessageData[] = [];
+    const mutations: SessionTurnMutationV1[] = [];
+    let nextTurnId = 0;
+    const sessionTurnLifecycle = createSessionTurnLifecycle({
+      sessionId: 'happy-session-dup-error',
+      createId: () => `turn-${++nextTurnId}`,
+      now: () => 555,
+      enqueueSessionTurn: async (mutation) => {
+        mutations.push(mutation);
+      },
+    });
+    const session = {
+      ...createBasicSessionClientWithOverrides({
+        sendAgentMessage: (provider, body) => {
+          const observed = sessionTurnLifecycle.observeAcpLifecycleMarker({ provider, body });
+          void observed.pendingWrite;
+          sent.push(observed.body);
+        },
+      }),
+      sessionTurnLifecycle,
+    };
+
+    const runtime = createAcpRuntime({
+      provider: 'agy',
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+    });
+
+    await runtime.startOrLoad({});
+    runtime.beginTurn();
+    backend.emit({ type: 'status', status: 'running' } satisfies AgentMessage);
+
+    backend.emit({ type: 'status', status: 'error', detail: 'Connection closed' } satisfies AgentMessage);
+    backend.emit({ type: 'status', status: 'error', detail: 'Signal: SIGKILL' } satisfies AgentMessage);
+
+    await expect.poll(() => sent.filter((msg) => msg.type === 'turn_failed')).toHaveLength(1);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(sent.filter((msg) => msg.type === 'turn_failed')).toHaveLength(1);
+    expect(sent.filter((msg) => msg.type === 'turn_aborted')).toEqual([]);
+    expect(mutations.filter((mutation) => mutation.action === 'fail')).toHaveLength(1);
+    expect(mutations.filter((mutation) => mutation.action === 'cancel')).toEqual([]);
+  });
 });

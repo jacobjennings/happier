@@ -1300,6 +1300,24 @@ describe('commitConnectedServiceAccountSwitchSessionEvent', () => {
         },
       },
       {
+        expectedPrefix: 'connected-service-account-switch-deferral-completed:defer_until_turn_boundary:aborted_after_timeout:skipped',
+        event: {
+          type: 'connected_service_account_switch_deferral_completed',
+          policy: 'defer_until_turn_boundary',
+          reason: 'aborted_after_timeout',
+          outcome: 'skipped',
+        },
+      },
+      {
+        expectedPrefix: 'connected-service-account-switch-deferral-completed:defer_until_turn_boundary:completed_at_boundary:skipped',
+        event: {
+          type: 'connected_service_account_switch_deferral_completed',
+          policy: 'defer_until_turn_boundary',
+          reason: 'completed_at_boundary',
+          outcome: 'skipped',
+        },
+      },
+      {
         expectedPrefix: 'connected-service-account-switch-deferral-completed:defer_until_turn_boundary:aborted_after_timeout:cancelled',
         event: {
           type: 'connected_service_account_switch_deferral_completed',

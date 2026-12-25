@@ -300,6 +300,72 @@ describe('connectedServiceSwitchDeferralQueue', () => {
     expect(queue.getTurnLifecycleState('sess_1').forcedSwitchInterruptedLiveTurn).toBe(false);
   });
 
+  it('emits outcome=skipped and restores live turn state when resolveCompletionOutcome reports skipped after timeout', async () => {
+    const emitSessionEvent = vi.fn();
+    const runSwitch = vi.fn(async () => ({ signaled: false }));
+    const queue = createConnectedServiceSwitchDeferralQueue({
+      timeoutMs: 60_000,
+      disableDeferral: false,
+      emitSessionEvent,
+    });
+
+    queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', turnId: 'turn-1', event: 'task_started' });
+
+    const pending = queue.requestSwitch({
+      sessionId: 'sess_1',
+      policy: 'defer_until_turn_boundary',
+      source: 'automatic',
+      target: target(),
+      runSwitch,
+      resolveCompletionOutcome: (result) => (
+        (result as { signaled?: boolean } | null | undefined)?.signaled === false ? 'skipped' : 'proceeded'
+      ),
+    });
+
+    vi.advanceTimersByTime(60_000);
+    await expect(pending).resolves.toEqual({ signaled: false });
+
+    expect(runSwitch).toHaveBeenCalledTimes(1);
+    expect(emitSessionEvent).toHaveBeenCalledWith('sess_1', expect.objectContaining({
+      type: 'connected_service_account_switch_deferral_completed',
+      reason: 'aborted_after_timeout',
+      outcome: 'skipped',
+    }));
+    expect(queue.isTurnInFlight('sess_1')).toBe(true);
+    expect(queue.getTurnLifecycleState('sess_1').forcedSwitchInterruptedLiveTurn).toBe(false);
+    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', turnId: 'turn-1', event: 'assistant_message_end' })).toBe(true);
+    expect(queue.isTurnInFlight('sess_1')).toBe(false);
+  });
+
+  it('emits outcome=skipped at a clean turn boundary when resolveCompletionOutcome reports skipped', async () => {
+    const emitSessionEvent = vi.fn();
+    const runSwitch = vi.fn(async () => ({ signaled: false }));
+    const queue = createConnectedServiceSwitchDeferralQueue({
+      timeoutMs: 60_000,
+      disableDeferral: false,
+      emitSessionEvent,
+    });
+
+    queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', event: 'task_started' });
+    const pending = queue.requestSwitch({
+      sessionId: 'sess_1',
+      policy: 'defer_until_turn_boundary',
+      source: 'automatic',
+      target: target(),
+      runSwitch,
+      resolveCompletionOutcome: () => 'skipped',
+    });
+
+    queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', event: 'assistant_message_end' });
+    await expect(pending).resolves.toEqual({ signaled: false });
+
+    expect(emitSessionEvent).toHaveBeenCalledWith('sess_1', expect.objectContaining({
+      type: 'connected_service_account_switch_deferral_completed',
+      reason: 'completed_at_boundary',
+      outcome: 'skipped',
+    }));
+  });
+
   it('does not record a forced-boundary interruption when the deferral timeout fires while the session is idle', async () => {
     const runSwitch = vi.fn(async () => {});
     const queue = createConnectedServiceSwitchDeferralQueue({

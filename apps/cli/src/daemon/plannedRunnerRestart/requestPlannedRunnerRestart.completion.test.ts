@@ -298,4 +298,210 @@ describe('requestPlannedRunnerRestart completion lifecycle', () => {
     expect(harness.completionWaiters.join('sess-1', harness.tracked.pid)).toBeNull();
     expect(harness.observeRunnerRetirement).not.toHaveBeenCalled();
   });
+
+  it.each([
+    'stale_owner',
+    'unsafe_process',
+    'duplicate_restart',
+    'activity_in_progress',
+    'terminal_restart',
+    'shutting_down',
+  ] as const)(
+    'reports outcome=skipped without claiming a turn interruption when a timed-out deferred restart skips for %s',
+    async (skipReason) => {
+      vi.useFakeTimers();
+      const emitSessionEvent = vi.fn();
+      const queue = createConnectedServiceSwitchDeferralQueue({
+        timeoutMs: 1_000,
+        disableDeferral: false,
+        emitSessionEvent,
+      });
+      const tracked = trackedSession();
+      tracked.activeTurnId = 'turn-live-1';
+      const pidToTrackedSession = new Map<number, TrackedSession>([[tracked.pid, tracked]]);
+      const restartRequestedPids = new Set<number>();
+      const completionWaiters = createRestartCompletionWaiters({ timeoutMs: 60_000 });
+      const sendSignal = vi.fn();
+      const observeRunnerRetirement = vi.fn();
+
+      queue.recordTurnLifecycleEvent({ sessionId: 'sess-1', turnId: 'turn-live-1', event: 'task_started' });
+
+      const pending = requestPlannedRunnerRestart({
+        sessionId: 'sess-1',
+        tracked,
+        reason: 'connected_service_switch',
+        deferral: {
+          kind: 'connected_service_switch',
+          source: 'automatic',
+          policy: 'defer_until_turn_boundary',
+          target: { serviceId: 'antigravity', profileId: 'default', groupId: 'default', generation: 1 },
+          deferralTimeoutMs: 1_000,
+          turnDeferralQueue: queue,
+        },
+        completionWaiters,
+        restartRequestedPids,
+        pidToTrackedSession,
+        observeRunnerRetirement,
+        isProcessSafeToSignal: async () => skipReason !== 'unsafe_process',
+        canSignal: () => (skipReason === 'activity_in_progress' ? 'approval_pending' : true),
+        isShuttingDown: () => skipReason === 'shutting_down',
+        requestSignal: async ({ shouldSignal }) => {
+          if (skipReason === 'stale_owner') {
+            pidToTrackedSession.delete(tracked.pid);
+          }
+          if (!await shouldSignal()) return { status: 'skipped_stale_owner' as const };
+          if (skipReason === 'terminal_restart') return { status: 'skipped_terminal_restart' as const };
+          sendSignal();
+          return { status: 'requested' as const };
+        },
+        logDebug: () => {},
+      });
+
+      if (skipReason === 'duplicate_restart') {
+        restartRequestedPids.add(tracked.pid);
+      }
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      const result = await pending;
+
+      expect(result.signaled).toBe(false);
+      expect(result.notSignaledReason).toBe(skipReason);
+      expect(result.interruptedTurn).toBeUndefined();
+      expect(sendSignal).not.toHaveBeenCalled();
+      expect(observeRunnerRetirement).not.toHaveBeenCalled();
+      expect(queue.isTurnInFlight('sess-1')).toBe(true);
+      expect(queue.getTurnLifecycleState('sess-1').forcedSwitchInterruptedLiveTurn).toBe(false);
+      expect(emitSessionEvent).toHaveBeenCalledWith('sess-1', expect.objectContaining({
+        type: 'connected_service_account_switch_deferral_completed',
+        reason: 'aborted_after_timeout',
+        outcome: 'skipped',
+      }));
+      expect(emitSessionEvent).not.toHaveBeenCalledWith('sess-1', expect.objectContaining({
+        type: 'connected_service_account_switch_deferral_completed',
+        outcome: 'proceeded',
+      }));
+    },
+  );
+
+  it('still reports outcome=proceeded for a real forced timeout restart, a clean boundary restart, and a manual pre-turn switch', async () => {
+    vi.useFakeTimers();
+    const emitSessionEvent = vi.fn();
+    const queue = createConnectedServiceSwitchDeferralQueue({
+      timeoutMs: 1_000,
+      disableDeferral: false,
+      emitSessionEvent,
+    });
+    const tracked = trackedSession();
+    tracked.activeTurnId = 'turn-forced-1';
+    const pidToTrackedSession = new Map<number, TrackedSession>([[tracked.pid, tracked]]);
+    const restartRequestedPids = new Set<number>();
+    const completionWaiters = createRestartCompletionWaiters({ timeoutMs: 60_000 });
+
+    // 1. Real forced restart after wait timeout
+    queue.recordTurnLifecycleEvent({ sessionId: 'sess-1', turnId: 'turn-forced-1', event: 'task_started' });
+    const forced = requestPlannedRunnerRestart({
+      sessionId: 'sess-1',
+      tracked,
+      reason: 'connected_service_switch',
+      deferral: {
+        kind: 'connected_service_switch',
+        source: 'automatic',
+        policy: 'defer_until_turn_boundary',
+        target: { serviceId: 'antigravity', profileId: 'default', groupId: 'default', generation: 1 },
+        deferralTimeoutMs: 1_000,
+        turnDeferralQueue: queue,
+      },
+      completionWaiters,
+      restartRequestedPids,
+      pidToTrackedSession,
+      isProcessSafeToSignal: async () => true,
+      requestSignal: async ({ shouldSignal }) => (
+        await shouldSignal() ? { status: 'requested' as const } : { status: 'skipped_stale_owner' as const }
+      ),
+      logDebug: () => {},
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(forced).resolves.toEqual({
+      signaled: true,
+      interruptedTurn: { originId: 'turn-forced-1' },
+    });
+    expect(emitSessionEvent).toHaveBeenCalledWith('sess-1', expect.objectContaining({
+      type: 'connected_service_account_switch_deferral_completed',
+      reason: 'aborted_after_timeout',
+      outcome: 'proceeded',
+    }));
+
+    // 2. Clean boundary restart
+    emitSessionEvent.mockClear();
+    restartRequestedPids.clear();
+    completionWaiters.settle('sess-1', tracked.pid, { ok: true });
+    queue.recordTurnLifecycleEvent({ sessionId: 'sess-1', turnId: 'turn-clean-2', event: 'task_started' });
+    const clean = requestPlannedRunnerRestart({
+      sessionId: 'sess-1',
+      tracked,
+      reason: 'connected_service_switch',
+      deferral: {
+        kind: 'connected_service_switch',
+        source: 'automatic',
+        policy: 'defer_until_turn_boundary',
+        target: { serviceId: 'antigravity', profileId: 'default', groupId: 'default', generation: 2 },
+        deferralTimeoutMs: 1_000,
+        turnDeferralQueue: queue,
+      },
+      completionWaiters,
+      restartRequestedPids,
+      pidToTrackedSession,
+      isProcessSafeToSignal: async () => true,
+      requestSignal: async ({ shouldSignal }) => (
+        await shouldSignal() ? { status: 'requested' as const } : { status: 'skipped_stale_owner' as const }
+      ),
+      logDebug: () => {},
+    });
+    queue.recordTurnLifecycleEvent({ sessionId: 'sess-1', turnId: 'turn-clean-2', event: 'assistant_message_end' });
+    await expect(clean).resolves.toEqual({ signaled: true });
+    expect(emitSessionEvent).toHaveBeenCalledWith('sess-1', expect.objectContaining({
+      type: 'connected_service_account_switch_deferral_completed',
+      reason: 'completed_at_boundary',
+      outcome: 'proceeded',
+    }));
+
+    // 3. Manual pre-turn switch with coalesced same-target restart preserves proceeded + duplicate_restart
+    emitSessionEvent.mockClear();
+    restartRequestedPids.clear();
+    completionWaiters.settle('sess-1', tracked.pid, { ok: true });
+    queue.recordTurnLifecycleEvent({ sessionId: 'sess-1', turnId: 'turn-manual-3', event: 'task_started' });
+    await requestConnectedServiceSwitchBeforeTurnWithDeferral({
+      deferralQueue: queue,
+      sessionId: 'sess-1',
+      source: 'manual',
+      policy: 'defer_until_turn_boundary',
+      target: { serviceId: 'antigravity', profileId: 'default', groupId: 'default', generation: 3 },
+      runSwitch: async () => ({ status: 'applied_in_place' }),
+    });
+    const coalescedRestart = requestPlannedRunnerRestart({
+      sessionId: 'sess-1',
+      tracked,
+      reason: 'connected_service_switch',
+      deferral: {
+        kind: 'connected_service_switch',
+        source: 'automatic',
+        policy: 'defer_until_turn_boundary',
+        target: { serviceId: 'antigravity', profileId: 'default', groupId: 'default', generation: 3 },
+        turnDeferralQueue: queue,
+      },
+      completionWaiters,
+      restartRequestedPids,
+      pidToTrackedSession,
+      isProcessSafeToSignal: async () => true,
+      requestSignal: async () => ({ status: 'requested' as const }),
+      logDebug: () => {},
+    });
+    queue.recordTurnLifecycleEvent({ sessionId: 'sess-1', turnId: 'turn-manual-3', event: 'assistant_message_end' });
+    await expect(coalescedRestart).resolves.toEqual({ signaled: false, notSignaledReason: 'duplicate_restart' });
+    expect(emitSessionEvent).toHaveBeenCalledWith('sess-1', expect.objectContaining({
+      type: 'connected_service_account_switch_deferral_completed',
+      reason: 'completed_at_boundary',
+      outcome: 'proceeded',
+    }));
+  });
 });

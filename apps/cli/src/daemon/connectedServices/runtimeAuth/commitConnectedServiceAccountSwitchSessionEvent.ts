@@ -1,4 +1,5 @@
 import {
+  ConnectedServiceAccountSwitchDeferralCompletionOutcomeSchema,
   ConnectedServiceIdSchema,
   ConnectedServiceUxDiagnosticV1Schema,
   ConnectedServiceSwitchAttemptedContinuityModeV1Schema,
@@ -7,6 +8,7 @@ import {
   ConnectedServiceSwitchAttemptSessionAdoptionV1Schema,
   agentEventAttentionImpact,
   buildAgentEventLocalId,
+  type ConnectedServiceAccountSwitchDeferralCompletionOutcome,
   type ConnectedServiceId,
   type ConnectedServiceUxDiagnosticV1,
   type ConnectedServiceSwitchAttemptedContinuityModeV1,
@@ -57,7 +59,7 @@ type ConnectedServiceRuntimeSwitchDeferralCompletionSessionEvent = Readonly<{
   type: 'connected_service_account_switch_deferral_completed';
   policy: 'defer_until_turn_boundary' | 'defer_until_idle';
   reason: 'completed_at_boundary' | 'aborted_after_timeout' | 'switch_cancelled' | 'session_terminated' | 'daemon_shutdown';
-  outcome?: 'proceeded' | 'cancelled';
+  outcome?: ConnectedServiceAccountSwitchDeferralCompletionOutcome;
 }>;
 
 type ConnectedServiceRuntimeSwitchDeferralSupersededSessionEvent = Readonly<{
@@ -213,14 +215,12 @@ function parseRuntimeSwitchDeferralCompletionEvent(value: unknown): ConnectedSer
       ? record.reason
       : null;
   if (!policy || !reason) return null;
-  const outcome = record.outcome === 'proceeded' || record.outcome === 'cancelled'
-    ? record.outcome
-    : undefined;
+  const outcome = ConnectedServiceAccountSwitchDeferralCompletionOutcomeSchema.safeParse(record.outcome);
   return {
     type: 'connected_service_account_switch_deferral_completed',
     policy,
     reason,
-    ...(outcome ? { outcome } : {}),
+    ...(outcome.success ? { outcome: outcome.data } : {}),
   };
 }
 
