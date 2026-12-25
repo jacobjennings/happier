@@ -29,6 +29,7 @@ export async function applyTrackedSessionTurnLifecycle(input: Readonly<{
   sessionId: string;
   event: TurnLifecycleEvent | 'reconcile_reattached';
   turnId?: string;
+  admittedTerminalTurnId?: string;
   activeTurnIdWitness?: string | null;
   readReattachedTurnSnapshot?: (sessionId: string) => Promise<Pick<RawSessionRecord,
     'id' | 'latestTurnId' | 'latestTurnStatus'> | null>;
@@ -140,9 +141,10 @@ export async function applyTrackedSessionTurnLifecycle(input: Readonly<{
       activeTurnId: currentActiveTurnId,
     };
   }
+  // The live turn can be ahead of its persisted marker if the start write failed.
   if (
     isTerminal
-    && retainedActiveTurnId !== turnId
+    && (input.admittedTerminalTurnId ?? retainedActiveTurnId) !== turnId
   ) {
     return { status: 'ignored_turn_mismatch', activeTurnId: currentActiveTurnId };
   }
@@ -190,7 +192,13 @@ export async function applyTrackedSessionTurnLifecycle(input: Readonly<{
     return { status: 'ignored_marker_not_updated', activeTurnId: currentActiveTurnId };
   }
 
-  if (recoveredTerminalTurnId && (tracked.activeTurnId || tracked.reattachedInterruptedTurnId !== recoveredTerminalTurnId)) {
+  if (
+    isTerminal
+    && (
+      (tracked.activeTurnId ?? null) !== currentActiveTurnId
+      || (tracked.reattachedInterruptedTurnId ?? null) !== reattachedInterruptedTurnId
+    )
+  ) {
     return { status: 'ignored_turn_mismatch', activeTurnId: tracked.activeTurnId ?? null };
   }
 

@@ -487,8 +487,12 @@ registry's existing change notifications wake that wait. The daemon lifetime or
 Connected Account deferral owner cancels it before a late signal can escape.
 Only accepted exact foreground-turn custody updates the restart deferral queue;
 legacy transcript notifications without a turn identity retain their downstream
-recovery role but cannot mark the foreground busy or clear a live turn. Busy
-restart results identify the activity source in their existing diagnostics.
+recovery role but cannot mark the foreground busy or clear a live turn. Live
+exact turn identity in the deferral queue is preserved across failed local
+marker writes: an accepted turn start protects the newer turn against restarts
+and stale terminals even if its marker write fails, and a matching terminal
+event still settles pending restarts even if clearing the disk marker fails.
+Busy restart results identify the activity source in their existing diagnostics.
 An unavailable child-activity observation refuses replacement with a partial
 failure, rather than claiming that a turn is in progress.
 Ordinary runner refresh also reads native Agent work through the existing

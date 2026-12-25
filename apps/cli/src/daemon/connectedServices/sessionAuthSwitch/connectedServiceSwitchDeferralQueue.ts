@@ -1,3 +1,5 @@
+import type { ConnectedAccountServiceKey } from '@happier-dev/protocol';
+
 type ConnectedServiceSwitchDeferralPolicy =
     | 'defer_until_turn_boundary'
     | 'defer_until_idle';
@@ -23,6 +25,12 @@ export type ConnectedServiceTurnLifecycleEvent =
     | 'task_started'
     | 'assistant_message_end'
     | 'turn_cancelled';
+
+type TurnLifecycleIdentityInput = Readonly<{
+    sessionId: string;
+    turnId?: string;
+    trackedActiveTurnId?: string | null;
+}>;
 
 type ConnectedServiceSwitchRequest = Readonly<{
     sessionId: string;
@@ -70,6 +78,9 @@ type PendingSwitch = {
 
 type SessionTurnState = {
     inFlight: boolean;
+    activeTurnId: string | null;
+    lastClosedTurnId: string | null;
+    lastClosedTrackedTurnId: string | null;
     lastEvent: ConnectedServiceTurnLifecycleEvent | null;
     hasProviderActivityThisTurn: boolean;
     // True when a deferred switch's forced-boundary timeout closed a LIVE turn (the switch genuinely
@@ -78,7 +89,10 @@ type SessionTurnState = {
     forcedSwitchInterruptedLiveTurn: boolean;
 };
 
-export type ConnectedServiceSwitchTurnLifecycleState = Readonly<SessionTurnState>;
+export type ConnectedServiceSwitchTurnLifecycleState = Readonly<Pick<
+    SessionTurnState,
+    'inFlight' | 'lastEvent' | 'hasProviderActivityThisTurn' | 'forcedSwitchInterruptedLiveTurn'
+>>;
 
 export class ConnectedServiceSwitchDeferralConflictError extends Error {
     public readonly code:
@@ -96,6 +110,11 @@ export class ConnectedServiceSwitchDeferralConflictError extends Error {
         this.name = 'ConnectedServiceSwitchDeferralConflictError';
         this.code = input.code;
     }
+}
+
+function normalizeTurnId(value: string | null | undefined): string | null {
+    const normalized = typeof value === 'string' ? value.trim() : '';
+    return normalized || null;
 }
 
 function normalizeTarget(target: ConnectedServiceSwitchTarget): ConnectedServiceSwitchTarget {
@@ -156,12 +175,16 @@ function createDeferredPromise(): Readonly<{
 
 export type ConnectedServiceSwitchDeferralQueue = Readonly<{
     requestSwitch: (input: ConnectedServiceSwitchRequest) => Promise<unknown>;
-    recordTurnLifecycleEvent: (input: Readonly<{
-        sessionId: string;
+    inspectTerminalTurn: (input: TurnLifecycleIdentityInput) => Readonly<{
+        accepted: boolean;
+        activeTurnId: string | null;
+    }>;
+    recordTurnLifecycleEvent: (input: TurnLifecycleIdentityInput & Readonly<{
         event: ConnectedServiceTurnLifecycleEvent;
         activeTurnIdWitness?: string | null;
-    }>) => void;
+    }>) => boolean;
     isTurnInFlight: (sessionId: string) => boolean;
+    isTrackedTurnClosed: (sessionId: string, trackedTurnId: string) => boolean;
     getTurnLifecycleState: (sessionId: string) => ConnectedServiceSwitchTurnLifecycleState;
     cancelSession: (sessionId: string, reason: 'session_terminated' | 'session_restarting') => Promise<void>;
     cancelAll: (reason: 'daemon_shutdown') => Promise<void>;
@@ -184,6 +207,9 @@ export function createConnectedServiceSwitchDeferralQueue(
         if (existing) return existing;
         const created: SessionTurnState = {
             inFlight: false,
+            activeTurnId: null,
+            lastClosedTurnId: null,
+            lastClosedTrackedTurnId: null,
             lastEvent: null,
             hasProviderActivityThisTurn: false,
             forcedSwitchInterruptedLiveTurn: false,
@@ -330,7 +356,10 @@ export function createConnectedServiceSwitchDeferralQueue(
             // turn_cancelled; the switch still emits its `aborted_after_timeout` completion event.
             const state = turnStateBySessionId.get(pending.sessionId);
             if (state?.inFlight === true) {
+                state.lastClosedTurnId = state.activeTurnId ?? state.lastClosedTurnId;
+                state.lastClosedTrackedTurnId = null;
                 state.inFlight = false;
+                state.activeTurnId = null;
                 state.lastEvent = 'turn_cancelled';
                 // The forced boundary interrupted a LIVE turn: record the fact for the continuation
                 // replay plan, which runs after this close and can no longer observe inFlight
@@ -435,19 +464,54 @@ export function createConnectedServiceSwitchDeferralQueue(
         return await deferred.promise;
     };
 
-    const recordTurnLifecycleEvent = (input: Readonly<{
-        sessionId: string;
+    const inspectTerminalTurn = (input: TurnLifecycleIdentityInput): Readonly<{
+        accepted: boolean;
+        activeTurnId: string | null;
+    }> => {
+        const sessionId = String(input.sessionId ?? '').trim();
+        const turnId = normalizeTurnId(input.turnId);
+        const state = sessionId ? turnStateBySessionId.get(sessionId) : undefined;
+        // A retained tracked or reattached witness seeds custody before the queue sees a lifecycle
+        // event. Once the queue has observed live events, an outdated or unpersisted marker must
+        // never fill in or override live turn identity.
+        const activeTurnId = state?.lastEvent == null
+            ? normalizeTurnId(input.trackedActiveTurnId)
+            : state.activeTurnId;
+        const accepted = turnId === null
+            || (activeTurnId !== null
+                ? activeTurnId === turnId
+                : state?.lastClosedTurnId !== turnId);
+        return { accepted, activeTurnId };
+    };
+
+    const recordTurnLifecycleEvent = (input: TurnLifecycleIdentityInput & Readonly<{
         event: ConnectedServiceTurnLifecycleEvent;
         activeTurnIdWitness?: string | null;
-    }>): void => {
+    }>): boolean => {
         const sessionId = String(input.sessionId ?? '').trim();
-        if (!sessionId) return;
+        if (!sessionId) return false;
         const state = readTurnState(sessionId);
-        state.lastEvent = input.event;
+        const normalizedTurnId = normalizeTurnId(input.turnId);
+        const trackedActiveTurnId = normalizeTurnId(input.trackedActiveTurnId);
         if (input.event === 'prompt_or_steer' || input.event === 'task_started') {
-            state.inFlight = input.event === 'prompt_or_steer'
-                ? input.activeTurnIdWitness !== null
-                : true;
+            if (input.event === 'prompt_or_steer' && input.activeTurnIdWitness === null) {
+                state.lastClosedTurnId = state.activeTurnId ?? trackedActiveTurnId ?? state.lastClosedTurnId;
+                state.lastClosedTrackedTurnId = trackedActiveTurnId;
+                state.activeTurnId = null;
+                state.inFlight = false;
+                state.lastEvent = input.event;
+                state.forcedSwitchInterruptedLiveTurn = false;
+                state.hasProviderActivityThisTurn = false;
+                return true;
+            }
+            const witnessedTurnId = normalizeTurnId(input.activeTurnIdWitness);
+            const previousActiveTurnId = state.lastEvent === null
+                ? trackedActiveTurnId
+                : state.inFlight ? state.activeTurnId : null;
+            state.activeTurnId = normalizedTurnId ?? witnessedTurnId ?? previousActiveTurnId;
+            state.lastClosedTrackedTurnId = null;
+            state.inFlight = true;
+            state.lastEvent = input.event;
             // A new turn supersedes any recorded forced-boundary interruption of a previous turn.
             state.forcedSwitchInterruptedLiveTurn = false;
             if (input.event === 'prompt_or_steer') {
@@ -456,22 +520,40 @@ export function createConnectedServiceSwitchDeferralQueue(
             if (input.event === 'task_started') {
                 state.hasProviderActivityThisTurn = true;
             }
-            return;
+            return true;
         }
+
+        const terminal = inspectTerminalTurn(input);
+        if (!terminal.accepted) return false;
+        state.lastClosedTurnId = normalizedTurnId ?? terminal.activeTurnId ?? state.lastClosedTurnId;
+        state.lastClosedTrackedTurnId = trackedActiveTurnId;
+        state.lastEvent = input.event;
         state.inFlight = false;
+        state.activeTurnId = null;
         const pending = pendingBySessionId.get(sessionId);
-        if (!pending) return;
+        if (!pending) return true;
         if (input.event === 'assistant_message_end') {
             void executePendingSwitch(pending, 'completed_at_boundary');
-            return;
+            return true;
         }
         void executePendingSwitch(pending, 'completed_at_boundary');
+        return true;
     };
 
     const isTurnInFlight = (sessionId: string): boolean => {
         const normalizedSessionId = String(sessionId ?? '').trim();
         if (!normalizedSessionId) return false;
         return turnStateBySessionId.get(normalizedSessionId)?.inFlight === true;
+    };
+
+    const isTrackedTurnClosed = (sessionId: string, trackedTurnId: string): boolean => {
+        const normalizedSessionId = String(sessionId ?? '').trim();
+        const normalizedTurnId = normalizeTurnId(trackedTurnId);
+        if (!normalizedSessionId || !normalizedTurnId) return false;
+        const state = turnStateBySessionId.get(normalizedSessionId);
+        if (!state || state.inFlight) return false;
+        return state.lastClosedTurnId === normalizedTurnId
+            || state.lastClosedTrackedTurnId === normalizedTurnId;
     };
 
     const getTurnLifecycleState = (sessionId: string): ConnectedServiceSwitchTurnLifecycleState => {
@@ -506,7 +588,10 @@ export function createConnectedServiceSwitchDeferralQueue(
             // user's turn. Close the turn, keep the interruption witness until the next turn starts.
             const state = turnStateBySessionId.get(normalizedSessionId);
             if (state) {
+                state.lastClosedTurnId = state.activeTurnId ?? state.lastClosedTurnId;
+                state.lastClosedTrackedTurnId = null;
                 state.inFlight = false;
+                state.activeTurnId = null;
                 state.hasProviderActivityThisTurn = false;
             }
         } else {
@@ -532,11 +617,12 @@ export function createConnectedServiceSwitchDeferralQueue(
 
     return {
         requestSwitch,
+        inspectTerminalTurn,
         recordTurnLifecycleEvent,
         isTurnInFlight,
+        isTrackedTurnClosed,
         getTurnLifecycleState,
         cancelSession,
         cancelAll,
     };
 }
-import type { ConnectedAccountServiceKey } from '@happier-dev/protocol';

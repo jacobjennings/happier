@@ -432,7 +432,10 @@ import { createOnChildExited } from '../sessions/onChildExited';
 import type { SkillStore } from '@/prompts/skills/store/skillStore';
 import type { SkillUsageRecorder } from '@/prompts/skills/store/skillUsage';
 import { resolveRecoveredSpawnNonceAdmission } from '../spawn/recoveredSpawnNonceAdmission';
-import { applyTrackedSessionTurnLifecycle } from '../sessions/applyTrackedSessionTurnLifecycle';
+import {
+  applyTrackedSessionTurnLifecycle,
+  type TrackedSessionTurnLifecycleResult,
+} from '../sessions/applyTrackedSessionTurnLifecycle';
 import {
   isSessionRunnerActive as isSessionRunnerActiveInDaemon,
   probeSessionRunnerPresence,
@@ -5407,7 +5410,22 @@ daemonWorkSignal: AbortSignal;
     );
     const trackedActivity = resolveTrackedSessionRunnerActivity(tracked,
       params.getApiMachineForSessions()?.getActiveRpcHandlerExecutions() ?? []);
-    if (trackedActivity) return trackedActivity;
+    if (trackedActivity) {
+      const trackedTurnId =
+        typeof trackedActivity.diagnostics?.turnId === 'string'
+          ? trackedActivity.diagnostics.turnId
+          : null;
+      const isForegroundTurnActivity =
+        trackedActivity.diagnostics?.busySource === 'foreground_turn' ||
+        trackedActivity.diagnostics?.busySource === 'interrupted_foreground_turn';
+      if (
+        !isForegroundTurnActivity ||
+        !trackedTurnId ||
+        !connectedServiceTurnDeferralQueue.isTrackedTurnClosed(sessionId, trackedTurnId)
+      ) {
+        return trackedActivity;
+      }
+    }
     return connectedServiceTurnDeferralQueue.isTurnInFlight(sessionId)
       ? busy('foreground_turn_queue')
       : null;
@@ -14919,6 +14937,14 @@ daemonWorkSignal: AbortSignal;
             return CONNECTED_SERVICE_TURN_LIFECYCLE_SOURCE_CUTOVER_BLOCK;
           }
           if (input.activeTurnId === null) {
+            const idleTrackedActiveTurnId =
+              normalizeOptionalString(
+                pendingSourceCutover.tracked.activeTurnId,
+              ) ||
+              normalizeOptionalString(
+                pendingSourceCutover.tracked.reattachedInterruptedTurnId,
+              ) ||
+              null;
             const idleCustody = await applyTrackedSessionTurnLifecycle({
               trackedSessions: params.pidToTrackedSession.values(),
               sessionId: input.sessionId,
@@ -14930,6 +14956,9 @@ daemonWorkSignal: AbortSignal;
                 sessionId: input.sessionId,
                 event: input.event,
                 activeTurnIdWitness: null,
+                ...(idleTrackedActiveTurnId
+                  ? { trackedActiveTurnId: idleTrackedActiveTurnId }
+                  : {}),
               });
               await requestPendingRequestAuthSourceCutoverAtBoundary(
                 pendingSourceCutover,
@@ -14951,39 +14980,135 @@ daemonWorkSignal: AbortSignal;
             return CONNECTED_SERVICE_TURN_LIFECYCLE_SOURCE_CUTOVER_BLOCK;
           }
         }
+        const isTurnStart =
+          input.event === 'prompt_or_steer' || input.event === 'task_started';
+        const isTerminal =
+          input.event === 'assistant_message_end' ||
+          input.event === 'turn_cancelled';
+        const normalizedTurnId = normalizeOptionalString(input.turnId);
+        const promptActiveTurnWitness =
+          pendingSourceCutover &&
+          input.event === 'prompt_or_steer' &&
+          input.activeTurnId !== undefined
+            ? input.activeTurnId
+            : undefined;
+        const matchingSessions = Array.from(
+          params.pidToTrackedSession.values(),
+        ).filter((session) => session.happySessionId === input.sessionId);
+        const trackedSession =
+          matchingSessions.length === 1 ? matchingSessions[0]! : null;
+        const trackedActiveTurnId =
+          normalizeOptionalString(trackedSession?.activeTurnId) ||
+          normalizeOptionalString(trackedSession?.reattachedInterruptedTurnId) ||
+          null;
+        const effectiveExactTurnId =
+          normalizedTurnId ??
+          (typeof promptActiveTurnWitness === 'string'
+            ? normalizeOptionalString(promptActiveTurnWitness)
+            : null);
+
+        const liveTerminal =
+          isTerminal && normalizedTurnId && trackedSession
+            ? connectedServiceTurnDeferralQueue.inspectTerminalTurn({
+                sessionId: input.sessionId,
+                turnId: normalizedTurnId,
+                trackedActiveTurnId,
+              })
+            : null;
+        if (liveTerminal && !liveTerminal.accepted) {
+          // A stale or recovered disk marker must not accept a terminal event that
+          // live turn identity has already superseded or closed.
+          return connectedServiceTurnLifecycleContinue({
+            status: 'ignored_turn_mismatch',
+            activeTurnId:
+              liveTerminal.activeTurnId ?? trackedSession?.activeTurnId ?? null,
+          });
+        }
+
+        const admittedTaskStartMismatch =
+          input.event === 'task_started' &&
+          Boolean(trackedSession?.agentRuntimeDaemonServiceAdmittedTurnId) &&
+          trackedSession?.agentRuntimeDaemonServiceAdmittedTurnId !==
+            effectiveExactTurnId;
+        const shouldRecordLiveStart =
+          isTurnStart &&
+          Boolean(effectiveExactTurnId) &&
+          trackedSession !== null &&
+          !admittedTaskStartMismatch &&
+          !controlRuntimeResourcesDisposed;
+
         const pendingBegin = { sessionId: input.sessionId };
-        if (input.turnId && (input.event === 'prompt_or_steer' || input.event === 'task_started')) pendingTurnBegins.add(pendingBegin);
-        try {
-          const turnCustody = await applyTrackedSessionTurnLifecycle({
-            trackedSessions: params.pidToTrackedSession.values(),
+        if (shouldRecordLiveStart) {
+          pendingTurnBegins.add(pendingBegin);
+          // Record accepted exact turn starts before awaiting marker persistence so a
+          // failed or slow marker write cannot expose the live turn to background restarts
+          // or let a stale terminal event from an earlier turn clear it.
+          connectedServiceTurnDeferralQueue.recordTurnLifecycleEvent({
             sessionId: input.sessionId,
             event: input.event,
-            ...(input.turnId ? { turnId: input.turnId } : {}),
-            ...(pendingSourceCutover &&
-            input.event === 'prompt_or_steer' &&
-            input.activeTurnId !== undefined
-              ? {
-                  activeTurnIdWitness: input.activeTurnId,
-                }
+            turnId: effectiveExactTurnId!,
+            ...(promptActiveTurnWitness !== undefined
+              ? { activeTurnIdWitness: promptActiveTurnWitness }
               : {}),
+            ...(trackedActiveTurnId ? { trackedActiveTurnId } : {}),
           });
+        }
+
+        let turnCustody: TrackedSessionTurnLifecycleResult | null = null;
+        let deferralAccepted = true;
+        let markerWriteThrew = false;
+        try {
+          try {
+            turnCustody = await applyTrackedSessionTurnLifecycle({
+              trackedSessions: matchingSessions,
+              sessionId: input.sessionId,
+              event: input.event,
+              ...(input.turnId ? { turnId: input.turnId } : {}),
+              ...(liveTerminal?.activeTurnId
+                ? { admittedTerminalTurnId: liveTerminal.activeTurnId }
+                : {}),
+              ...(promptActiveTurnWitness !== undefined
+                ? { activeTurnIdWitness: promptActiveTurnWitness }
+                : {}),
+            });
+          } catch (error) {
+            markerWriteThrew = true;
+            throw error;
+          } finally {
+            const shouldSettleTerminalInDeferralQueue =
+              isTerminal &&
+              Boolean(normalizedTurnId) &&
+              trackedSession !== null &&
+              !controlRuntimeResourcesDisposed &&
+              (markerWriteThrew ||
+                turnCustody?.status === 'recorded' ||
+                turnCustody?.status === 'ignored_marker_not_updated');
+            if (shouldSettleTerminalInDeferralQueue) {
+              // Recheck against any start observed during persistence, and settle even on
+              // marker-write failure so a failed terminal marker cannot wedge deferral.
+              deferralAccepted =
+                connectedServiceTurnDeferralQueue.recordTurnLifecycleEvent({
+                  sessionId: input.sessionId,
+                  event: input.event,
+                  turnId: normalizedTurnId!,
+                  ...(trackedActiveTurnId ? { trackedActiveTurnId } : {}),
+                });
+            }
+          }
+          const settledTurnCustody = turnCustody;
           const acceptsDownstreamLifecycle =
-            turnCustody.status === 'recorded' ||
-            turnCustody.status === 'ignored_missing_exact_turn';
-          if (!acceptsDownstreamLifecycle || controlRuntimeResourcesDisposed) {
-            return connectedServiceTurnLifecycleContinue(turnCustody);
+            settledTurnCustody.status === 'recorded' ||
+            settledTurnCustody.status === 'ignored_missing_exact_turn';
+          if (
+            !deferralAccepted ||
+            !acceptsDownstreamLifecycle ||
+            controlRuntimeResourcesDisposed
+          ) {
+            return connectedServiceTurnLifecycleContinue(settledTurnCustody);
           }
           const runtimeTargetAtAcceptance =
             connectedServiceRuntimeRegistry.getBySessionId(input.sessionId) ??
             null;
-          // Legacy transcript observations still feed downstream recovery, but
-          // only accepted exact turn custody may change foreground activity.
-          if (turnCustody.status === 'recorded') {
-            connectedServiceTurnDeferralQueue.recordTurnLifecycleEvent({
-              sessionId: input.sessionId,
-              event: input.event,
-            });
-          }
           // Exact marker custody is the control response boundary. Provider proof and report-outbox
           // supersession are downstream settlement: keep their established order, but do not let
           // either strand the runner's accepted begin/terminal lifecycle acknowledgement.
@@ -15002,7 +15127,7 @@ daemonWorkSignal: AbortSignal;
                   input.terminalStatus,
                 )
               ) {
-                if (turnCustody.status === 'recorded') {
+                if (settledTurnCustody.status === 'recorded') {
                   connectedServiceRuntimeAuthSwitchAttempts.recordTurnLifecycle({
                     sessionId: input.sessionId, event: input.event, terminalStatus: input.terminalStatus,
                   });

@@ -19553,6 +19553,41 @@ describe('startDaemonSessionControlRuntime', () => {
         });
 
         expect(removeRuntimeAuthFailureReportOutboxItemsForSessionMock).not.toHaveBeenCalled();
+        const activeTurnId = overlap ? 'session-turn:exact-2' : 'session-turn:exact-1';
+        await expect(controlServerInput?.handleSessionRunnerRestart?.({
+            sessionId: 'sess-marker-failed', mode: 'force_current_cli', dryRun: true,
+            reason: 'daemon_restart_session_runners_command',
+        })).resolves.toMatchObject({
+            status: 'busy',
+            reasonCode: 'turn_in_progress',
+            diagnostics: { busySource: 'foreground_turn_queue' },
+        });
+        if (overlap) {
+            await expect(controlServerInput?.handleConnectedServiceTurnLifecycle?.({
+                sessionId: 'sess-marker-failed',
+                turnId: 'session-turn:exact-1',
+                event: 'assistant_message_end',
+                terminalStatus: 'completed',
+            })).resolves.toEqual({
+                status: 'continue',
+                turnCustody: {
+                    status: 'ignored_turn_mismatch',
+                    activeTurnId: 'session-turn:exact-2',
+                },
+            });
+        }
+        await expect(controlServerInput?.handleConnectedServiceTurnLifecycle?.({
+            sessionId: 'sess-marker-failed',
+            turnId: activeTurnId,
+            event: 'assistant_message_end',
+            terminalStatus: 'completed',
+        })).resolves.toEqual({
+            status: 'continue',
+            turnCustody: {
+                status: 'recorded',
+                activeTurnId: null,
+            },
+        });
         await expect(controlServerInput?.handleSessionRunnerRestart?.({
             sessionId: 'sess-marker-failed', mode: 'force_current_cli', dryRun: true,
             reason: 'daemon_restart_session_runners_command',
