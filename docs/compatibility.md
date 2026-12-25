@@ -196,6 +196,144 @@ updated producers, server lifecycle handling and UI consumers, while ordinary
 quota reads and successful provider observations retain their existing contract.
 No failure path advances provider observation time to emulate a successful read.
 
+### Connected-service skipped restart labels (0.2 development)
+
+`packages/protocol/src/sessionMessages/transcriptRawRecordV1.ts` owns the
+`connected-service-account-switch-deferral-completed` event schema, completion-kind
+classifier (`resolveConnectedServiceSwitchDeferralCompletionKind`), and event
+attention-impact classifier (`agentEventAttentionImpact`). The fork daemon at
+`45a0e1a4e3ee` and later 0.2 builds carrying that change emit `outcome: 'skipped'`
+when a deferred runner restart skips signaling or a deferred pre-turn switch
+returns a non-proceeding result. The completion can occur after the wait timeout
+(`reason: 'aborted_after_timeout'`) or at a turn boundary (`reason: 'completed_at_boundary'`).
+
+#### Reader and daemon revision boundaries
+
+The release tags and the active fork deployments below were checked read-only
+on 2026-12-25. A release tag identifies the published artifact for that channel.
+
+- **Pre-deferral historical release (unsupported for deferral events)**:
+  `ui-web-v0.2.0` at `dc5203145dea46a1280286eb74d90f20d8b9e817` predates
+  `connected-service-account-switch-deferral-completed`. It rejects every deferral
+  completion event (`invalid_union`) and renders `[Unparsed agent message]` (it
+  predates unsupported-content hiding).
+- **Oldest deferral-capable reader covered by this rollout**: stable
+  `ui-web-v0.2.11` / `ui-mobile-v0.2.11` / `ui-desktop-v0.2.11` at
+  `98ea8fb76733b1dd785d38c31360179cafa84824`. The preceding web preview
+  `ui-web-v0.2.11-preview.183` at `ad5cbcdf96baa8ea098879576fcd212364257bcb`
+  has the same behavior by source inspection.
+- **Published upstream preview and stable channels**:
+  - `ui-mobile-preview` (`ui-mobile-v0.2.25`): `f4c256eb12e1b6eecd6b3fbe6405c473326fde6b`
+  - `ui-web-preview` / `ui-desktop-preview` (`ui-web-v0.2.27` / `ui-desktop-v0.2.27`):
+    `59cc5917bcf338f9df7dacf8341f1859eb0fca6e`
+  - `cli-preview` / `server-preview` / `stack-preview` (`cli-v0.2.27-preview.1`,
+    `server-v0.2.28-preview.1`, `stack-v0.2.27-preview.1`):
+    `690e7b6040c3108d27ebfd71a800ac4ce4f23d5f`
+  - `ui-mobile-stable` / `server-stable` (`ui-mobile-v0.2.29`, `server-v0.2.29`)
+    and `cli-stable` (`cli-v0.2.28`):
+    `df39da7b459933c370fadf6be91bbacbb441002a`
+  - `ui-web-stable` / `ui-desktop-stable` (`ui-web-v0.2.30`, `ui-desktop-v0.2.30`)
+    and `stack-stable` (`stack-v0.2.29`): `21f2ad477caced79390343aed7a08d7e256d65d9`.
+    The deferral writer, parser, UI row, and relay attention code match the
+    `df39da7b` baseline. The `ui-web-v0.2.29` artifact at `df39da7b` was replayed.
+- **Active fork deployment provenance (read-only observation)**:
+  - Fork web deployment: `63c4d8cef97584347aaf3c077052ae4607ae2b69`
+    (`0.2.23-jake.63c4d8cef97584347aaf3c077052ae4607ae2b69`)
+  - Workstation daemon (`happier-daemon.default.service`):
+    `7155c8dd6518fe5b91225acc429635e05eca200f` (CLI `0.2.22`)
+  - Fork relay (`GET /v1/version`): `9de56ea12051236cad90a61317cbc25715204dac`
+    (server `0.2.22`). Its plain-mode parser accepts skipped rows and classifies
+    them as quiet maintenance events.
+- **Intermediate development readers with a closed two-value `outcome` enum**
+  (`z.enum(['proceeded', 'cancelled'])`; absent from the published channels and
+  fork deployments identified above):
+  - Window 1: `17fd75117caf496f641a0d45a93703dbdfab32d7` (merged to `main` at
+    `9f26d5b30d70491493ef3df4781ca0106e9e6b96`) through
+    `50eb3e07b53c8275b7bfbc0fd2cfb1c3705be3fe`. Rejects `outcome: 'skipped'` and also
+    mislabels historical omitted-`outcome` timeout rows as
+    `"Account switch interrupted turn after timeout"`.
+  - Window 2: `23a9fd12873dbc7edc2bb8fba5c9d806d052622b` (merged to `main` at
+    `4659bcdebdb5961dde5cb3efe5004cc0a803b518`) through
+    `480898d2bb23d13a5dac164b4d6ae8eb193551b2`. Keeps the closed two-value enum
+    (still rejects `outcome: 'skipped'`), while fixing historical omitted-`outcome`
+    timeout rows to neutral `"Account switch timeout reached"`.
+- **Explicit-`skipped` readers and daemons**:
+  `39bc3caa2127bfb662afdbe3722c83cc7ee6d069` / `af8dae08fd251a0e2e2f2196b91700f15d24a3fd`
+  / `c2a4db6d7527871986f5a2b34d7a668f28364752`, merged to `main` at
+  `45a0e1a4e3eec9c207f26f42acca084853a33a71`. Extends `outcome` to
+  `z.enum(['proceeded', 'cancelled', 'skipped'])`.
+
+#### Mixed-version UI, daemon, and relay behavior
+
+The legacy deferral-capable readers listed below preserve `outcome: 'skipped'`
+through `withAgentEventLifecycle(...).passthrough()`. Their `TranscriptEventRow.tsx`
+chooses the label from `reason` alone.
+
+| Reader build / range | `aborted_after_timeout` + `outcome: 'skipped'` (new daemon) | `completed_at_boundary` + `outcome: 'skipped'` (new daemon) | `aborted_after_timeout` without `outcome` (incumbent daemon) | Surrounding transcript access |
+| --- | --- | --- | --- | --- |
+| Pre-deferral `ui-web-v0.2.0` (`dc520314`) — unsupported | **Rejects** (`invalid_union`); renders `[Unparsed agent message]` | **Rejects** (`invalid_union`); renders `[Unparsed agent message]` | **Rejects** (`invalid_union`); renders `[Unparsed agent message]` | Preserved |
+| Oldest supported `v0.2.11` (`98ea8fb7`), previews (`f4c256eb`, `59cc5917`), fork web (`63c4d8ce`), and stable readers at `df39da7b` and `21f2ad47` | **Accepts (historical fallback)**: `"Account switch cancelled"` (`x-circle`) | **Accepts (historical fallback)**: `"Account switch ready"` (`check-circle`) | **Accepts (historical fallback)**: `"Account switch cancelled"` (`x-circle`) | Preserved |
+| Intermediate dev window 1 (`17fd7511` / `9f26d5b3` .. `50eb3e07`, closed 2-value enum) — unsupported pair | **Drops (hidden)** by default (`invalid_value` on `outcome`); plain-mode relay falls back to user attention | **Drops (hidden)** by default (`invalid_value` on `outcome`); plain-mode relay falls back to user attention | **Accepts (misleading)**: `"Account switch interrupted turn after timeout"` (`info`) | Preserved |
+| Intermediate dev window 2 (`23a9fd12` / `4659bcde` .. `480898d2`, closed 2-value enum) — unsupported pair | **Drops (hidden)** by default (`invalid_value` on `outcome`); plain-mode relay falls back to user attention | **Drops (hidden)** by default (`invalid_value` on `outcome`); plain-mode relay falls back to user attention | **Accepts (neutral)**: `"Account switch timeout reached"` (`info`) | Preserved |
+| Current fork reader carrying the `45a0e1a4` behavior (0.2 development) | **Accepts (explicit `skipped`)**: `"Account switch skipped"` (`info`) | **Accepts (explicit `skipped`)**: `"Account switch skipped"` (`info`) | **Accepts (neutral)**: `"Account switch timeout reached"` (`info`) | Preserved |
+
+On the intermediate closed-enum readers (`9f26d5b3`..`480898d2`), `outcome: 'skipped'`
+fails `TranscriptRawRecordV1Schema.safeParse` in both plain sessions
+(`sessionEncryption.ts` nulls `content`) and encrypted sessions (`normalizeRawMessage`
+rejects the decrypted object). Both paths produce an `unparsed-agent-message` record
+that `MessageView.tsx` and `unsupportedContentPresentation.ts` hide by default when
+developer diagnostics are off, so the skipped deferral row disappears from the
+transcript without blocking surrounding user or assistant messages (it never triggers
+`SessionMessagePageDecryptionError`, which applies only to failed encrypted-envelope
+decryption). On an intermediate plain-mode relay (`9f26d5b3`..`480898d2`),
+`resolvePlainStoredAgentEvent` in `apps/server/sources/app/session/messageAttentionImpact.ts`
+also fails `safeParse` and, absent an explicit write-time impact, falls back to
+user-attention impact (unread/activity bump). The checked stable and preview
+relays (`df39da7b`, `690e7b60`), the deployed relay (`9de56ea1`), and the
+explicit-`skipped` relay classify these plain deferral rows as quiet. In encrypted
+sessions the relay cannot inspect the event, so the UI classifies the decrypted row.
+
+#### Supported combinations and upgrade order
+
+- **Supported mixed-version combinations**:
+  1. An explicit-`skipped` UI with the incumbent daemon (`7155c8dd`), CLI preview
+     (`690e7b60`), or CLI stable (`df39da7b`). All three writers omit `outcome`.
+     The new UI keeps the transcript readable and renders historical timeouts as
+     `"Account switch timeout reached"` and boundary completions as `"Account switch ready"`.
+  2. An explicit-`skipped` daemon with any of the listed legacy deferral-capable
+     readers. The transcript stays readable. The old UI shows `"Account switch cancelled"`
+     for timeout skips and `"Account switch ready"` for boundary skips.
+  3. An explicit-`skipped` daemon with an explicit-`skipped` UI. Both completion
+     reasons render as `"Account switch skipped"`.
+- **Unsupported combination**: an explicit-`skipped` daemon with a closed-enum
+  UI reader or plain-mode relay (`17fd7511`/`9f26d5b3`..`480898d2`). The reader
+  hides the skipped row by default. A plain-mode relay can mark the row as unread activity.
+- **Supported upgrade order**:
+  1. Check the active web, mobile, desktop, relay, and daemon build identities
+     before rollout. Check the fork web and relay separately because they can run
+     different revisions.
+  2. Move any closed-enum UI reader or plain-mode relay directly to a compatible
+     build before enabling the new writer. Upgrade UI readers directly to the
+     explicit-`skipped` build wherever the new label is needed. The observed fork
+     relay and the listed released relays can remain in service for this event.
+  3. Upgrade the daemon/CLI directly to a fork build carrying the `45a0e1a4`
+     behavior. Coexisting supported legacy UI clients retain transcript access
+     and show the historical labels until they update.
+  4. After a skipped row has been stored, roll back UI only to a listed compatible
+     legacy reader or a build that supports the explicit label. Apply the same
+     parser check to a plain-mode relay rollback. A daemon downgrade leaves
+     already-stored rows in the transcript.
+
+The read-only protocol replay used nine deferral and control payloads at ten
+immutable source revisions. The Chromium replay served synthetic plain sessions
+over loopback. It covered three released web bundles (`ui-web-v0.2.11`,
+`ui-web-v0.2.27`, and `ui-web-v0.2.29`), an unpatched `hap-7cc` replay build, and
+three builds with patches recreating the reader behavior at `63c4d8ce`, `9f26d5b3`,
+and `4659bcde`. The protocol replay and original source establish the dispositions
+at those three revisions. The native-reader, encrypted-session, and relay
+dispositions come from the shared parser and source paths. Production was used
+only to read component identities.
+
 ### Browser request headers and CORS
 
 A new request header is both a wire-contract change and, for cross-origin web clients,

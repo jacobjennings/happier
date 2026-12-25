@@ -2091,6 +2091,9 @@ cancellations retain their cancellation row. Older timeout records that omit
 cancellation. ACP runner retirement suppresses provider errors emitted by teardown.
 For the restarted runner, the daemon logs whether continuation was enqueued,
 suppressed by newer user input, or disabled by the prompt policy.
+Mixed-version reader behavior, exact revision boundaries, and the supported
+upgrade order for `outcome: 'skipped'` rows are documented in
+[Connected-service skipped restart labels (0.2 development)](compatibility.md#connected-service-skipped-restart-labels-02-development).
 
 ### Connected-service quota refresh outcomes (development)
 

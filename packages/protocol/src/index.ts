@@ -3403,8 +3403,10 @@ export {
   SERVER_IDENTITY_ID_PATTERN,
   ServerIdentityCapabilitiesSchema,
   SESSION_CONDITIONAL_DELETE_PROTOCOL_VERSION,
+  SESSION_CONDITIONAL_DELETE_TRANSCRIPT_SNAPSHOT_PROTOCOL_VERSION,
   SessionCapabilitiesSchema,
   SessionConditionalDeleteCapabilitiesSchema,
+  SessionConditionalDeleteTranscriptSnapshotCapabilitiesSchema,
   SessionMessagesCapabilitiesSchema,
   coerceBugReportsCapabilitiesFromFeaturesPayload,
   normalizeMachineTransferServerRoutedMaxBytes,
@@ -3427,6 +3429,7 @@ export {
   type ServerIdentityCapabilities,
   type SessionCapabilities,
   type SessionConditionalDeleteCapabilities,
+  type SessionConditionalDeleteTranscriptSnapshotCapabilities,
   type SessionMessagesCapabilities,
 } from './features.js';
 export * from './pets/index.js';
