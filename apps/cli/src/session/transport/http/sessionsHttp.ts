@@ -28,6 +28,7 @@ import {
   type SessionSnapshotRefreshReasonInput,
 } from '@/api/session/sessionSnapshotRefreshReason';
 import { throwIfCliClientUpgradeRequired } from '@/api/clientCompatibility/cliClientCompatibility';
+import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 
 export type RawSessionRecord = V2SessionByIdResponse['session'];
 export type RawSessionListRow = V2SessionListResponse['sessions'][number];
@@ -526,4 +527,125 @@ export async function unarchiveSession(params: Readonly<{ token: string; session
     throw new Error('Unexpected unarchive response (archivedAt is not null)');
   }
   return { archivedAt: null };
+}
+
+export type ConditionalArchiveSessionResult =
+  | Readonly<{
+    ok: true;
+    archivedAt: number;
+    wasActive: boolean;
+    alreadyArchived: boolean;
+  }>
+  | Readonly<{
+    ok: false;
+    code: 'session_archive_precondition_failed';
+    currentSeq?: number;
+  }>
+  | Readonly<{
+    ok: false;
+    code: 'session_active' | 'session_not_found' | 'conditional_archive_unsupported';
+  }>;
+
+export async function conditionalArchiveSession(params: Readonly<{
+  token: string;
+  sessionId: string;
+  expectedSeq: number;
+  allowActive?: boolean;
+}>): Promise<ConditionalArchiveSessionResult> {
+  if (!Number.isSafeInteger(params.expectedSeq) || params.expectedSeq < 0) {
+    throw new Error(`Invalid expectedSeq: ${params.expectedSeq}`);
+  }
+  const serverUrl = resolveServerHttpBaseUrl();
+  const featuresSnapshot = await fetchServerFeaturesSnapshot({
+    serverUrl,
+    token: params.token,
+    timeoutMs: 10_000,
+  });
+  if (featuresSnapshot.status === 'unsupported') {
+    return { ok: false, code: 'conditional_archive_unsupported' };
+  }
+  if (featuresSnapshot.status === 'error') {
+    throw new Error(
+      `Failed to probe server features before conditional archive (${featuresSnapshot.reason}${
+        featuresSnapshot.httpStatus !== undefined ? `:${featuresSnapshot.httpStatus}` : ''
+      })`,
+    );
+  }
+  const conditionalArchiveCapability = featuresSnapshot.features.capabilities.session?.conditionalArchive;
+  if (!conditionalArchiveCapability || conditionalArchiveCapability.protocolVersion < 1) {
+    return { ok: false, code: 'conditional_archive_unsupported' };
+  }
+
+  const encodedSessionId = encodeSessionIdPathSegment(params.sessionId);
+  const response = await axios.post(
+    `${serverUrl}/v2/sessions/${encodedSessionId}/conditional-archive`,
+    {
+      expectedSeq: params.expectedSeq,
+      ...(params.allowActive !== undefined ? { allowActive: params.allowActive } : {}),
+    },
+    {
+      headers: {
+        Authorization: `Bearer ${params.token}`,
+        'Content-Type': 'application/json',
+      },
+      timeout: 10_000,
+      validateStatus: () => true,
+    },
+  );
+
+  if (isAuthenticationStatus(response.status)) {
+    throwAuthenticationStatusError(response.status);
+  }
+  if (response.status === 405 || response.status === 501) {
+    return { ok: false, code: 'conditional_archive_unsupported' };
+  }
+  if (response.status === 404) {
+    const errorField = response.data && typeof response.data === 'object' ? (response.data as { error?: unknown }).error : undefined;
+    if (errorField === 'Session not found') {
+      return { ok: false, code: 'session_not_found' };
+    }
+    return { ok: false, code: 'conditional_archive_unsupported' };
+  }
+  if (response.status === 409) {
+    const body = response.data && typeof response.data === 'object' ? (response.data as Record<string, unknown>) : {};
+    if (body.error === 'session-archive-precondition-failed') {
+      const currentSeq = typeof body.seq === 'number' && Number.isSafeInteger(body.seq) && body.seq >= 0
+        ? body.seq
+        : undefined;
+      return {
+        ok: false,
+        code: 'session_archive_precondition_failed',
+        ...(currentSeq !== undefined ? { currentSeq } : {}),
+      };
+    }
+    if (body.error === 'session-active') {
+      return { ok: false, code: 'session_active' };
+    }
+    throw new Error(`Unexpected 409 from /v2/sessions/${params.sessionId}/conditional-archive`);
+  }
+  if (response.status !== 200) {
+    throw new Error(`Unexpected status from /v2/sessions/${params.sessionId}/conditional-archive: ${response.status}`);
+  }
+
+  const body = response.data && typeof response.data === 'object' ? (response.data as Record<string, unknown>) : null;
+  const archivedAt = body?.archivedAt;
+  if (
+    !body
+    || body.success !== true
+    || body.conditional !== true
+    || typeof archivedAt !== 'number'
+    || !Number.isFinite(archivedAt)
+    || archivedAt < 0
+    || typeof body.wasActive !== 'boolean'
+    || typeof body.alreadyArchived !== 'boolean'
+  ) {
+    throw new Error(`Unexpected /v2/sessions/${params.sessionId}/conditional-archive response shape`);
+  }
+
+  return {
+    ok: true,
+    archivedAt,
+    wasActive: body.wasActive,
+    alreadyArchived: body.alreadyArchived,
+  };
 }

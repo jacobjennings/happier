@@ -11,6 +11,7 @@ import { cmdSessionSend, SESSION_SEND_USAGE } from './send';
 import { cmdSessionWait } from './wait';
 import { cmdSessionStop } from './stop';
 import { cmdSessionArchive } from './archive';
+import { cmdSessionConditionalArchive, SESSION_CONDITIONAL_ARCHIVE_USAGE } from './conditionalArchive';
 import { cmdSessionUnarchive } from './unarchive';
 import { cmdSessionSetTitle } from './setTitle';
 import { cmdSessionSetPermissionMode } from './setPermissionMode';
@@ -49,6 +50,7 @@ function inferSessionKind(argv: readonly string[]): string {
   if (sub === 'wait') return 'session_wait';
   if (sub === 'stop') return 'session_stop';
   if (sub === 'archive') return 'session_archive';
+  if (sub === 'conditional-archive') return 'session_conditional_archive';
   if (sub === 'unarchive') return 'session_unarchive';
   if (sub === 'history') return 'session_history';
   if (sub === 'actions') {
@@ -91,6 +93,7 @@ const SESSION_HELP_BY_COMMAND = {
   'set-permission-mode': 'happier session set-permission-mode <session-id-or-prefix-or-tag> <mode> [--json]',
   'set-model': 'happier session set-model <session-id-or-prefix-or-tag> <model-id> [--json]',
   archive: 'happier session archive <session-id-or-prefix-or-tag> [--json]',
+  'conditional-archive': SESSION_CONDITIONAL_ARCHIVE_USAGE,
   unarchive: 'happier session unarchive <session-id-or-prefix-or-tag> [--json]',
   'review start': 'happier session review start <session-id-or-prefix-or-tag> --engines <id1,id2> [--instructions <text>] [--json]',
   'plan start': 'happier session plan start <session-id-or-prefix-or-tag> --backends <id1,id2> --instructions <text> [--json]',
@@ -227,6 +230,9 @@ export async function handleSessionCommand(
         return;
       case 'archive':
         await cmdSessionArchive(argv, { readCredentialsFn });
+        return;
+      case 'conditional-archive':
+        await cmdSessionConditionalArchive(argv, { readCredentialsFn });
         return;
       case 'unarchive':
         await cmdSessionUnarchive(argv, { readCredentialsFn });

@@ -26,11 +26,15 @@ const SessionProtocolCapabilitySchema = lazySchema(() => z.object({
   protocolVersion: z.number().int().positive(),
 }).strict());
 
+export const SESSION_CONDITIONAL_ARCHIVE_PROTOCOL_VERSION = 1 as const;
+
 export const SessionRuntimeActivityCapabilitiesSchema = SessionProtocolCapabilitySchema;
 export const SessionPendingInputCapabilitiesSchema = SessionProtocolCapabilitySchema;
+export const SessionConditionalArchiveCapabilitiesSchema = SessionProtocolCapabilitySchema;
 
 export type SessionRuntimeActivityCapabilities = z.infer<typeof SessionRuntimeActivityCapabilitiesSchema>;
 export type SessionPendingInputCapabilities = z.infer<typeof SessionPendingInputCapabilitiesSchema>;
+export type SessionConditionalArchiveCapabilities = z.infer<typeof SessionConditionalArchiveCapabilitiesSchema>;
 
 export const DEFAULT_SESSION_CAPABILITIES = Object.freeze({
   messages: DEFAULT_SESSION_MESSAGES_CAPABILITIES,
@@ -41,6 +45,7 @@ export const SessionCapabilitiesSchema = lazySchema(() => z
     messages: SessionMessagesCapabilitiesSchema,
     runtimeActivity: SessionRuntimeActivityCapabilitiesSchema.optional(),
     pendingInput: SessionPendingInputCapabilitiesSchema.optional(),
+    conditionalArchive: SessionConditionalArchiveCapabilitiesSchema.optional(),
   })
   .optional()
   .default(DEFAULT_SESSION_CAPABILITIES));

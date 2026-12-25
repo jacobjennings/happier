@@ -72,9 +72,12 @@ export {
 export {
   DEFAULT_SESSION_CAPABILITIES,
   DEFAULT_SESSION_MESSAGES_CAPABILITIES,
+  SESSION_CONDITIONAL_ARCHIVE_PROTOCOL_VERSION,
   SessionCapabilitiesSchema,
+  SessionConditionalArchiveCapabilitiesSchema,
   SessionMessagesCapabilitiesSchema,
   type SessionCapabilities,
+  type SessionConditionalArchiveCapabilities,
   type SessionMessagesCapabilities,
 } from './features/payload/capabilities/sessionCapabilities.js';
 export {

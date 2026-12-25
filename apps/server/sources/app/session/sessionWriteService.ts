@@ -74,6 +74,12 @@ type SessionMessageWriteRow = {
     transcriptObservationProvenance?: SessionTranscriptObservationProvenanceV1 | null;
 };
 
+class SessionPublisherFenceLostError extends Error {
+    constructor() {
+        super("session-publisher-fence-lost");
+    }
+}
+
 const SESSION_MESSAGE_WRITE_SELECT = {
     id: true,
     seq: true,
@@ -1220,7 +1226,9 @@ export async function createSessionMessage(
 
             const next = await tx.session.update({
                 where: { id: sessionId },
-                select: { seq: true },
+                select: params.trustedPublisherFence
+                    ? { seq: true, active: true, archivedAt: true, lastActiveAt: true }
+                    : { seq: true },
                 data: {
                     seq: { increment: 1 },
                     ...resolveSessionUnreadSinceWrite({
@@ -1235,6 +1243,22 @@ export async function createSessionMessage(
                     }),
                 },
             });
+            if (params.trustedPublisherFence) {
+                const fence = params.trustedPublisherFence;
+                const locked = next as {
+                    seq: number;
+                    active?: boolean;
+                    archivedAt?: Date | null;
+                    lastActiveAt?: Date | null;
+                };
+                const archivedNow = locked.archivedAt !== undefined && locked.archivedAt !== null;
+                const inactiveNow = locked.active === false;
+                const fenceMismatch = locked.lastActiveAt instanceof Date
+                    && locked.lastActiveAt.getTime() !== fence.committedFence.getTime();
+                if (archivedNow || inactiveNow || fenceMismatch) {
+                    throw new SessionPublisherFenceLostError();
+                }
+            }
 
             const messageCreatedAt = new Date();
             const created = await tx.sessionMessage.create({
@@ -1314,6 +1338,9 @@ export async function createSessionMessage(
             };
         });
     } catch (e) {
+        if (e instanceof SessionPublisherFenceLostError) {
+            return { ok: false, error: "forbidden" };
+        }
         if (localId && isPrismaErrorCode(e, "P2002")) {
             const target = (e as any)?.meta?.target;
             const isLocalIdConstraint =

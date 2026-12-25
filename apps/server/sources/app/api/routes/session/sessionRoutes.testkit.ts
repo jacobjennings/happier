@@ -74,6 +74,7 @@ const sessionDbMocks = createDbMocks({
 const txDbMocks = createDbMocks({
     account: ["findUnique"],
     session: ["create", "findFirst", "findMany", "findUnique", "findUniqueOrThrow", "update", "updateMany"],
+    sessionMessage: ["findFirst"],
     sessionTurn: ["findFirst", "update"],
     sessionTurnMutationReceipt: ["create"],
     sessionPendingMessage: ["count"],
@@ -117,6 +118,7 @@ export const txSessionFindUniqueOrThrow = txDbMocks.db.session.findUniqueOrThrow
 export const txSessionCreate = txDbMocks.db.session.create;
 export const txSessionUpdate = txDbMocks.db.session.update;
 export const txSessionUpdateMany = txDbMocks.db.session.updateMany;
+export const txSessionMessageFindFirst = txDbMocks.db.sessionMessage.findFirst;
 export const txSessionTurnFindFirst = txDbMocks.db.sessionTurn.findFirst;
 export const txSessionTurnUpdate = txDbMocks.db.sessionTurn.update;
 export const txSessionTurnMutationReceiptCreate = txDbMocks.db.sessionTurnMutationReceipt.create;
@@ -256,6 +258,7 @@ export function resetSessionRouteMocks(): void {
     txSessionUpdateMany.mockImplementation(async () => {
         throw new Error("txSessionUpdateMany not configured for test");
     });
+    txSessionMessageFindFirst.mockResolvedValue(null);
     txSessionTurnFindFirst.mockResolvedValue(null);
     txSessionTurnUpdate.mockImplementation(async () => {
         throw new Error("txSessionTurnUpdate not configured for test");

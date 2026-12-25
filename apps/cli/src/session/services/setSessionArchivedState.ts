@@ -1,5 +1,8 @@
+import { isSessionStopConfirmed } from '@happier-dev/protocol';
+
 import type { Credentials } from '@/persistence';
 import { resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
+import { conditionalArchiveSession } from '@/session/transport/http/sessionsHttp';
 
 import { archiveSessionOnceInactive } from './archiveSessionOnceInactive';
 import { requestSessionStop } from './requestSessionStop';
@@ -73,5 +76,101 @@ export async function setSessionArchivedState(params: Readonly<{
     ok: true,
     sessionId: resolved.sessionId,
     archivedAt: result.archivedAt,
+  };
+}
+
+export type SetSessionConditionalArchivedStateResult =
+  | Readonly<{
+    ok: true;
+    sessionId: string;
+    archivedAt: number;
+    expectedSeq: number;
+    wasActive: boolean;
+    alreadyArchived: boolean;
+  }>
+  | Readonly<{
+    ok: false;
+    code:
+      | 'session_not_found'
+      | 'session_id_ambiguous'
+      | 'session_lookup_timeout'
+      | 'unsupported'
+      | 'conditional_archive_unsupported'
+      | 'session_archive_precondition_failed'
+      | 'session_active'
+      | 'session_stop_unconfirmed';
+    candidates?: string[];
+    currentSeq?: number;
+    sessionId?: string;
+    archivedAt?: number;
+  }>;
+
+export async function setSessionConditionalArchivedState(params: Readonly<{
+  credentials: Credentials;
+  idOrPrefix: string;
+  expectedSeq: number;
+}>): Promise<SetSessionConditionalArchivedStateResult> {
+  const resolved = await resolveSessionIdOrPrefix({
+    credentials: params.credentials,
+    idOrPrefix: params.idOrPrefix,
+  });
+  if (!resolved.ok) {
+    return {
+      ok: false,
+      code: resolved.code,
+      ...(resolved.candidates ? { candidates: resolved.candidates } : {}),
+    };
+  }
+
+  // Fence and retire on the server BEFORE stopping any live runner process.
+  // If a worker event landed after the caller's last read, the server rejects
+  // with session_archive_precondition_failed and the live worker is never touched.
+  const archiveResult = await conditionalArchiveSession({
+    token: params.credentials.token,
+    sessionId: resolved.sessionId,
+    expectedSeq: params.expectedSeq,
+    allowActive: true,
+  });
+  if (!archiveResult.ok) {
+    return {
+      ok: false,
+      code: archiveResult.code,
+      ...(archiveResult.code === 'session_archive_precondition_failed' && archiveResult.currentSeq !== undefined
+        ? { currentSeq: archiveResult.currentSeq }
+        : {}),
+    };
+  }
+
+  if (archiveResult.wasActive || archiveResult.alreadyArchived) {
+    const stopResult = await requestSessionStop({
+      credentials: params.credentials,
+      idOrPrefix: resolved.sessionId,
+    });
+    if (!stopResult.ok) {
+      return {
+        ok: false,
+        code: stopResult.code,
+        ...(stopResult.candidates ? { candidates: stopResult.candidates } : {}),
+      };
+    }
+    const stopConfirmed = isSessionStopConfirmed(stopResult)
+      || stopResult.stopOutcome?.status === 'stopped_cleanup_incomplete';
+    if (!stopConfirmed) {
+      return {
+        ok: false,
+        code: 'session_stop_unconfirmed',
+        sessionId: resolved.sessionId,
+        archivedAt: archiveResult.archivedAt,
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    sessionId: resolved.sessionId,
+    archivedAt: archiveResult.archivedAt,
+    expectedSeq: params.expectedSeq,
+    wasActive: archiveResult.wasActive,
+    alreadyArchived: archiveResult.alreadyArchived,
   };
 }
