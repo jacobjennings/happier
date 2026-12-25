@@ -5734,6 +5734,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     },
                     activeTurnId:
                         'turn-request-auth-source-cutover',
+                    turnId: 'turn-delayed-steer-observation',
                 }),
             ).resolves.toEqual({
                 status: 'continue',
@@ -19475,6 +19476,7 @@ describe('startDaemonSessionControlRuntime', () => {
             happySessionId: 'sess-marker-failed',
             pid: 77,
             sessionRunnerPid: 78,
+            ...(overlap ? { activeTurnId: 'session-turn:exact-1' } : {}),
             processCommand: 'node /tmp/versions/0.2.10/package-dist/index.mjs claude --happy-starting-mode remote --started-by daemon',
             processCommandHash: 'a'.repeat(64),
             processStartTimeMs: 100,
@@ -19548,7 +19550,7 @@ describe('startDaemonSessionControlRuntime', () => {
             status: 'continue',
             turnCustody: {
                 status: 'ignored_marker_not_updated',
-                activeTurnId: null,
+                activeTurnId: overlap ? 'session-turn:exact-1' : null,
             },
         });
 
@@ -19576,12 +19578,29 @@ describe('startDaemonSessionControlRuntime', () => {
                 },
             });
         }
-        await expect(controlServerInput?.handleConnectedServiceTurnLifecycle?.({
+        const terminal = {
             sessionId: 'sess-marker-failed',
             turnId: activeTurnId,
-            event: 'assistant_message_end',
-            terminalStatus: 'completed',
-        })).resolves.toEqual({
+            event: 'assistant_message_end' as const,
+            terminalStatus: 'completed' as const,
+        };
+        updateSessionMarkerActiveTurnMock.mockResolvedValueOnce(false);
+        await expect(controlServerInput?.handleConnectedServiceTurnLifecycle?.(terminal)).resolves.toMatchObject({
+            turnCustody: { status: 'ignored_marker_not_updated' },
+        });
+        if (overlap) {
+            await expect(controlServerInput?.handleConnectedServiceTurnLifecycle?.({
+                ...terminal,
+                turnId: 'session-turn:exact-1',
+            })).resolves.toMatchObject({
+                turnCustody: { status: 'ignored_turn_mismatch', activeTurnId: null },
+            });
+        }
+        await expect(controlServerInput?.handleSessionRunnerRestart?.({
+            sessionId: 'sess-marker-failed', mode: 'force_current_cli', dryRun: true,
+            reason: 'daemon_restart_session_runners_command',
+        })).resolves.toMatchObject({ status: 'dry_run_restartable' });
+        await expect(controlServerInput?.handleConnectedServiceTurnLifecycle?.(terminal)).resolves.toEqual({
             status: 'continue',
             turnCustody: {
                 status: 'recorded',

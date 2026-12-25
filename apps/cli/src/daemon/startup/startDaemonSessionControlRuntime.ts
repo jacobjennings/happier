@@ -14979,6 +14979,14 @@ daemonWorkSignal: AbortSignal;
           if (!isLiveSteer || retainedActiveTurnId !== input.activeTurnId) {
             return CONNECTED_SERVICE_TURN_LIFECYCLE_SOURCE_CUTOVER_BLOCK;
           }
+          const liveTurn = connectedServiceTurnDeferralQueue.inspectTerminalTurn({
+            sessionId: input.sessionId,
+            turnId: input.activeTurnId,
+            trackedActiveTurnId: retainedActiveTurnId,
+          });
+          if (liveTurn.activeTurnId !== input.activeTurnId) {
+            return CONNECTED_SERVICE_TURN_LIFECYCLE_SOURCE_CUTOVER_BLOCK;
+          }
         }
         const isTurnStart =
           input.event === 'prompt_or_steer' || input.event === 'task_started';
@@ -15002,10 +15010,9 @@ daemonWorkSignal: AbortSignal;
           normalizeOptionalString(trackedSession?.reattachedInterruptedTurnId) ||
           null;
         const effectiveExactTurnId =
-          normalizedTurnId ??
-          (typeof promptActiveTurnWitness === 'string'
+          typeof promptActiveTurnWitness === 'string'
             ? normalizeOptionalString(promptActiveTurnWitness)
-            : null);
+            : normalizedTurnId;
 
         const liveTerminal =
           isTerminal && normalizedTurnId && trackedSession
@@ -15015,13 +15022,12 @@ daemonWorkSignal: AbortSignal;
                 trackedActiveTurnId,
               })
             : null;
-        if (liveTerminal && !liveTerminal.accepted) {
+        if (liveTerminal?.status === 'mismatch') {
           // A stale or recovered disk marker must not accept a terminal event that
           // live turn identity has already superseded or closed.
           return connectedServiceTurnLifecycleContinue({
             status: 'ignored_turn_mismatch',
-            activeTurnId:
-              liveTerminal.activeTurnId ?? trackedSession?.activeTurnId ?? null,
+            activeTurnId: liveTerminal.activeTurnId,
           });
         }
 
@@ -15064,8 +15070,8 @@ daemonWorkSignal: AbortSignal;
               sessionId: input.sessionId,
               event: input.event,
               ...(input.turnId ? { turnId: input.turnId } : {}),
-              ...(liveTerminal?.activeTurnId
-                ? { admittedTerminalTurnId: liveTerminal.activeTurnId }
+              ...(liveTerminal?.status === 'marker_retry' || liveTerminal?.activeTurnId
+                ? { admittedTerminalTurnId: normalizedTurnId! }
                 : {}),
               ...(promptActiveTurnWitness !== undefined
                 ? { activeTurnIdWitness: promptActiveTurnWitness }
@@ -15091,7 +15097,8 @@ daemonWorkSignal: AbortSignal;
                   sessionId: input.sessionId,
                   event: input.event,
                   turnId: normalizedTurnId!,
-                  ...(trackedActiveTurnId ? { trackedActiveTurnId } : {}),
+                  trackedActiveTurnId,
+                  markerWriteFailed: markerWriteThrew || turnCustody?.status === 'ignored_marker_not_updated',
                 });
             }
           }

@@ -195,7 +195,7 @@ export async function applyTrackedSessionTurnLifecycle(input: Readonly<{
   if (
     isTerminal
     && (
-      (tracked.activeTurnId ?? null) !== currentActiveTurnId
+      ((tracked.activeTurnId ?? null) !== currentActiveTurnId && tracked.activeTurnId !== turnId)
       || (tracked.reattachedInterruptedTurnId ?? null) !== reattachedInterruptedTurnId
     )
   ) {
