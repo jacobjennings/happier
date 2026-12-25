@@ -72,12 +72,23 @@ export function resolveSourceValidationPlanFromEnvironment(env) {
   });
 }
 
+/** @param {Record<string, string | undefined>} env */
+export function readPreReleaseChangedPaths(env) {
+  const filePath = String(env.CHANGED_PATHS_FILE ?? '').trim();
+  const raw = filePath ? fs.readFileSync(filePath, 'utf8') : (env.CHANGED_PATHS_JSON || '[]');
+  const parsed = JSON.parse(raw);
+  if (!Array.isArray(parsed) || parsed.some((path) => typeof path !== 'string')) {
+    throw new Error(`${filePath ? 'CHANGED_PATHS_FILE' : 'CHANGED_PATHS_JSON'} must contain a JSON array of paths`);
+  }
+  return parsed;
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   try {
     const result = resolveSourceValidationPlanFromEnvironment(process.env);
     const output = process.argv.includes('--pre-release-checks') ? resolvePreReleaseCheckPlan({
       eventName: process.env.EVENT_NAME ?? '',
-      changedPaths: JSON.parse(process.env.CHANGED_PATHS_JSON || '[]'),
+      changedPaths: readPreReleaseChangedPaths(process.env),
     }) : {
       run_mysql: String(result.runMysql),
       run_platform: String(result.runPlatform),

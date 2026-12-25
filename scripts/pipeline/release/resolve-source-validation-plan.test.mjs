@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 
-import { resolveSourceValidationPlan } from './resolve-source-validation-plan.mjs';
+import { readPreReleaseChangedPaths, resolveSourceValidationPlan } from './resolve-source-validation-plan.mjs';
 
 const base = {
   deployTargets: [],
@@ -88,4 +91,24 @@ test('pre-release planner selects release-only checks for their owning paths and
     run_self_host_schtasks: false, run_packaged_cli: false, run_mobile_native: false,
   });
   assert.equal(select(['apps/cli/src/cli.ts']).run_mobile_native, false);
+});
+
+test('pre-release planner reads large changed-path lists from CHANGED_PATHS_FILE with JSON fallback', () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'pre-release-paths-file-'));
+  try {
+    const filePath = join(scratch, 'changed-paths.json');
+    const manyPaths = Array.from({ length: 4000 }, (_, index) => `docs/generated/entry-${index}.md`);
+    manyPaths.push('apps/cli/src/index.ts');
+    writeFileSync(filePath, JSON.stringify(manyPaths), 'utf8');
+    const fromFile = readPreReleaseChangedPaths({ CHANGED_PATHS_FILE: filePath });
+    assert.equal(fromFile.length, 4001);
+    assert.deepEqual(sourcePlanner.resolvePreReleaseCheckPlan({ changedPaths: fromFile, eventName: 'push' }), {
+      run_self_host_schtasks: false,
+      run_packaged_cli: true,
+      run_mobile_native: false,
+    });
+    assert.deepEqual(readPreReleaseChangedPaths({ CHANGED_PATHS_JSON: JSON.stringify(['apps/ui/sources/app.tsx']) }), ['apps/ui/sources/app.tsx']);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });

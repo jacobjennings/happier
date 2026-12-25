@@ -7,7 +7,10 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 import {
+  classifySourceCiPaths,
   findUnmatchedSourcePaths,
+  matchesSourceCiGlob,
+  resolveChangedSourcePaths,
   resolveWorkspaceSourceImpacts,
   resolveNotesOnlySourceCi,
   isReleaseMetadataOnlyChange,
@@ -217,4 +220,117 @@ test('workspace dependency closure fails closed for a new unmapped package direc
     sharedPackages: false,
     unknownWorkspacePaths: ['packages/new-runtime/src/index.ts'],
   });
+});
+
+test('source-CI glob matcher preserves dot-file matching and exact lane boundaries', () => {
+  for (const [pattern, path, expected] of [
+    ['**', '.github/workflows/tests.yml', true],
+    ['**/*.md', 'README.md', true],
+    ['**/*.md', '.agents/skills/happier-testing/SKILL.md', true],
+    ['**/*.md', 'docs/ci.mdx', false],
+    ['**/schema.prisma', 'schema.prisma', true],
+    ['**/schema.prisma', 'apps/server/prisma/schema.prisma', true],
+    ['apps/ui/**', 'apps/ui/.eslintrc.js', true],
+    ['apps/ui/**', 'apps/ui-other/index.ts', false],
+    ['.github/**', '.github/workflows/tests.yml', true],
+    ['tsconfig*.json', 'tsconfig.base.json', true],
+    ['tsconfig*.json', 'apps/cli/tsconfig.json', false],
+    ['scripts/**/*.ts', 'scripts/check.ts', true],
+    ['scripts/**/*.ts', 'scripts/a/b/check.ts', true],
+    ['scripts/testing/featureTestGating*', 'scripts/testing/featureTestGating.mjs', true],
+  ]) {
+    assert.equal(matchesSourceCiGlob(path, pattern), expected, `${pattern} vs ${path}`);
+  }
+});
+
+test('non-default branch pushes compare before..sha and transfer large changed-path sets by file', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'happier-push-range-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => {
+    const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  git('init', '-b', 'dev');
+  git('config', 'user.name', 'CI fixture');
+  git('config', 'user.email', 'ci@example.test');
+  mkdirSync(join(root, 'apps/cli/src'), { recursive: true });
+  mkdirSync(join(root, 'apps/ui/sources'), { recursive: true });
+  mkdirSync(join(root, 'apps/server/sources'), { recursive: true });
+  mkdirSync(join(root, 'apps/stack/src'), { recursive: true });
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ workspaces: ['apps/ui', 'apps/server', 'apps/cli', 'apps/stack'] }));
+  writeFileSync(join(root, 'apps/ui/package.json'), JSON.stringify({ name: '@happier-dev/app' }));
+  writeFileSync(join(root, 'apps/server/package.json'), JSON.stringify({ name: '@happier-dev/server' }));
+  writeFileSync(join(root, 'apps/cli/package.json'), JSON.stringify({ name: '@happier-dev/cli' }));
+  writeFileSync(join(root, 'apps/stack/package.json'), JSON.stringify({ name: '@happier-dev/stack' }));
+  git('add', '.');
+  git('commit', '-m', 'dev base');
+
+  git('checkout', '-b', 'main');
+  mkdirSync(join(root, 'docs/bulk'), { recursive: true });
+  for (let index = 0; index < 30; index += 1) {
+    writeFileSync(join(root, `docs/bulk/doc-${index}.md`), `# doc ${index}\n`);
+  }
+  writeFileSync(join(root, 'apps/ui/sources/feature.ts'), 'export const a = 1;\n');
+  git('add', '.');
+  git('commit', '-m', 'earlier main divergence from dev');
+  const beforeSha = git('rev-parse', 'HEAD');
+
+  writeFileSync(join(root, 'apps/cli/src/recover.ts'), 'export const recovered = true;\n');
+  git('add', 'apps/cli/src/recover.ts');
+  git('commit', '-m', 'cli fix on main');
+  const headSha = git('rev-parse', 'HEAD');
+
+  const resolved = resolveChangedSourcePaths({
+    repoRoot: root,
+    eventName: 'push',
+    baseSha: beforeSha,
+    sourceSha: headSha,
+    sourceBranch: 'main',
+    defaultBranch: 'dev',
+  });
+  assert.deepEqual(resolved.paths, ['apps/cli/src/recover.ts']);
+  assert.equal(resolved.comparison, `${beforeSha}..${headSha}`);
+
+  const scriptPath = fileURLToPath(new URL('./classify-source-ci-paths.mjs', import.meta.url));
+  const changedPathsFile = join(root, 'changed-paths.json');
+  const changesOut = join(root, 'changes-output');
+  const unmatchedOut = join(root, 'unmatched-output');
+  const resolveCli = spawnSync(
+    process.execPath,
+    [scriptPath, '--resolve-changes', '--changed-paths-out', changedPathsFile, '--github-output', changesOut],
+    {
+      cwd: root,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        EVENT_NAME: 'push',
+        CI_BASE_SHA: beforeSha,
+        CI_SOURCE_SHA: headSha,
+        CI_SOURCE_BRANCH: 'main',
+        CI_DEFAULT_BRANCH: 'dev',
+      },
+    },
+  );
+  assert.equal(resolveCli.status, 0, resolveCli.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(changedPathsFile, 'utf8')), ['apps/cli/src/recover.ts']);
+  const changesOutputs = Object.fromEntries(readFileSync(changesOut, 'utf8').trim().split('\n').map((line) => line.split('=')));
+  assert.equal(changesOutputs.cli, 'true');
+  assert.equal(changesOutputs.ui, 'false');
+  assert.equal(changesOutputs.changed_paths_file, changedPathsFile);
+
+  const largePaths = Array.from({ length: 4000 }, (_, index) => `docs/bulk/doc-${index}.md`);
+  largePaths.push('apps/cli/src/recover.ts');
+  writeFileSync(changedPathsFile, JSON.stringify(largePaths), 'utf8');
+  const unmatchedCli = spawnSync(
+    process.execPath,
+    [scriptPath, '--changed-paths-file', changedPathsFile, '--github-output', unmatchedOut],
+    { cwd: root, encoding: 'utf8', env: { ...process.env } },
+  );
+  assert.equal(unmatchedCli.status, 0, unmatchedCli.stderr);
+  const unmatchedOutputs = Object.fromEntries(readFileSync(unmatchedOut, 'utf8').trim().split('\n').map((line) => line.split('=')));
+  assert.equal(unmatchedOutputs.all, 'false');
+  assert.equal(unmatchedOutputs.cli, 'true');
+  assert.equal(unmatchedOutputs.ui, 'false');
+  assert.equal(classifySourceCiPaths(largePaths).filterBooleans.cli, true);
 });
