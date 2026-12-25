@@ -2,6 +2,7 @@ import type { TrackedSession } from '@/daemon/types';
 import {
   ConnectedServiceSwitchDeferralConflictError,
   type ConnectedServiceSwitchDeferralCompletionOutcome,
+  type ConnectedServiceSwitchExecutionContext,
 } from '@/daemon/connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
 import { isPidSafeHappySessionProcess } from '@/daemon/pidSafety';
 import { isTrackedSessionRunnerCurrent, resolveTrackedSessionRunnerSignalTarget } from '@/daemon/sessionRunnerProcessIdentity';
@@ -27,7 +28,7 @@ import type {
 async function runWithDeferral(input: Readonly<{
   sessionId: string;
   deferral: PlannedRunnerRestartDeferral;
-  runSwitch: () => Promise<unknown>;
+  runSwitch: (context?: ConnectedServiceSwitchExecutionContext) => Promise<unknown>;
   resolveCompletionOutcome?: (result: unknown) => ConnectedServiceSwitchDeferralCompletionOutcome;
 }>): Promise<unknown> {
   if (input.deferral.kind === 'none') {
@@ -133,7 +134,7 @@ export async function requestPlannedRunnerRestart(input: Readonly<{
   try {
     selectedExecution = await runWithDeferral({
       sessionId: input.sessionId,
-      runSwitch: async () => {
+      runSwitch: async (deferralContext) => {
         completionPromise = input.completionWaiters.join(input.sessionId, input.tracked.pid, intent);
         if (completionPromise) {
           signaled = true;
@@ -207,10 +208,13 @@ export async function requestPlannedRunnerRestart(input: Readonly<{
               return false;
             }
             // Capture the interrupted origin at signal admission, before retirement can clear it.
+            // Commit any provisional forced boundary here so a subsequent turn_cancelled caused by
+            // the signal cannot downgrade this genuine live-turn interruption to a clean boundary.
             if (input.deferral.kind === 'connected_service_switch') {
               const turnState = input.deferral.turnDeferralQueue.getTurnLifecycleState?.(input.sessionId);
               if (turnState?.forcedSwitchInterruptedLiveTurn || turnState?.inFlight) {
                 interruptedTurn = { originId: input.tracked.activeTurnId ?? null };
+                deferralContext?.commitForcedBoundary();
               }
             }
             return true;
@@ -242,6 +246,7 @@ export async function requestPlannedRunnerRestart(input: Readonly<{
           || signalResult.status === 'skipped_duplicate_restart'
           || signalResult.status === 'skipped_terminal_restart'
         ) {
+          interruptedTurn = undefined;
           clearUnsignaledRequest();
           if (notSignaledReason === 'unsafe_process') {
             input.logWarn?.('[DAEMON RUN] Refusing planned session runner restart because PID identity no longer matches tracked runner', {

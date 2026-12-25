@@ -677,4 +677,160 @@ describe('connectedServiceSwitchDeferralQueue', () => {
       reason: 'daemon_shutdown',
     }));
   });
+
+  it('downgrades a provisional forced timeout to completed_at_boundary and clears the interruption marker when assistant_message_end arrives before commit', async () => {
+    const emitSessionEvent = vi.fn();
+    let releaseSkipped!: (value: { signaled: boolean }) => void;
+    const skippedPromise = new Promise<{ signaled: boolean }>((resolve) => {
+      releaseSkipped = resolve;
+    });
+    const queue = createConnectedServiceSwitchDeferralQueue({
+      timeoutMs: 1_000,
+      disableDeferral: false,
+      emitSessionEvent,
+    });
+
+    // Subcase A: turn finishes after wait timeout, then switch skips -> turn stays closed with no interruption marker
+    queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', turnId: 'turn-1', event: 'task_started' });
+    const skippedPending = queue.requestSwitch({
+      sessionId: 'sess_1',
+      policy: 'defer_until_turn_boundary',
+      source: 'automatic',
+      target: target({ generation: 1 }),
+      runSwitch: async () => await skippedPromise,
+      resolveCompletionOutcome: (result) => (
+        (result as { signaled?: boolean } | null | undefined)?.signaled === false ? 'skipped' : 'proceeded'
+      ),
+    });
+
+    vi.advanceTimersByTime(1_000);
+    expect(queue.getTurnLifecycleState('sess_1').forcedSwitchInterruptedLiveTurn).toBe(true);
+
+    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', turnId: 'turn-1', event: 'assistant_message_end' })).toBe(true);
+    expect(queue.isTurnInFlight('sess_1')).toBe(false);
+    expect(queue.getTurnLifecycleState('sess_1')).toMatchObject({
+      inFlight: false,
+      lastEvent: 'assistant_message_end',
+      forcedSwitchInterruptedLiveTurn: false,
+    });
+
+    releaseSkipped({ signaled: false });
+    await expect(skippedPending).resolves.toEqual({ signaled: false });
+    expect(queue.isTurnInFlight('sess_1')).toBe(false);
+    expect(queue.getTurnLifecycleState('sess_1')).toMatchObject({
+      inFlight: false,
+      lastEvent: 'assistant_message_end',
+      forcedSwitchInterruptedLiveTurn: false,
+    });
+    expect(emitSessionEvent).toHaveBeenCalledWith('sess_1', expect.objectContaining({
+      type: 'connected_service_account_switch_deferral_completed',
+      reason: 'completed_at_boundary',
+      outcome: 'skipped',
+    }));
+
+    // Subcase B: turn finishes after wait timeout, then switch proceeds -> completed_at_boundary + proceeded, no interruption marker
+    emitSessionEvent.mockClear();
+    let releaseProceeded!: (value: { signaled: boolean }) => void;
+    const proceededPromise = new Promise<{ signaled: boolean }>((resolve) => {
+      releaseProceeded = resolve;
+    });
+    queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', turnId: 'turn-2', event: 'task_started' });
+    const proceededPending = queue.requestSwitch({
+      sessionId: 'sess_1',
+      policy: 'defer_until_turn_boundary',
+      source: 'automatic',
+      target: target({ generation: 2 }),
+      runSwitch: async () => await proceededPromise,
+      resolveCompletionOutcome: (result) => (
+        (result as { signaled?: boolean } | null | undefined)?.signaled === false ? 'skipped' : 'proceeded'
+      ),
+    });
+
+    vi.advanceTimersByTime(1_000);
+    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', turnId: 'turn-2', event: 'assistant_message_end' })).toBe(true);
+    expect(queue.getTurnLifecycleState('sess_1').forcedSwitchInterruptedLiveTurn).toBe(false);
+
+    releaseProceeded({ signaled: true });
+    await expect(proceededPending).resolves.toEqual({ signaled: true });
+    expect(queue.getTurnLifecycleState('sess_1').forcedSwitchInterruptedLiveTurn).toBe(false);
+    expect(emitSessionEvent).toHaveBeenCalledWith('sess_1', expect.objectContaining({
+      type: 'connected_service_account_switch_deferral_completed',
+      reason: 'completed_at_boundary',
+      outcome: 'proceeded',
+    }));
+    expect(emitSessionEvent).not.toHaveBeenCalledWith('sess_1', expect.objectContaining({
+      type: 'connected_service_account_switch_deferral_completed',
+      reason: 'aborted_after_timeout',
+    }));
+  });
+
+  it('preserves aborted_after_timeout when commitForcedBoundary is called before a dying runner emits turn_cancelled, and clears ownership if the switch still skips', async () => {
+    const emitSessionEvent = vi.fn();
+    const queue = createConnectedServiceSwitchDeferralQueue({
+      timeoutMs: 1_000,
+      disableDeferral: false,
+      emitSessionEvent,
+    });
+
+    // Committed forced interruption stays aborted_after_timeout even if turn_cancelled arrives before runSwitch settles.
+    let releaseCommitted!: (value: { signaled: boolean }) => void;
+    const committedPromise = new Promise<{ signaled: boolean }>((resolve) => {
+      releaseCommitted = resolve;
+    });
+    queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', turnId: 'turn-3', event: 'task_started' });
+    const committedPending = queue.requestSwitch({
+      sessionId: 'sess_1',
+      policy: 'defer_until_turn_boundary',
+      source: 'automatic',
+      target: target({ generation: 3 }),
+      runSwitch: async (context) => {
+        context?.commitForcedBoundary();
+        return await committedPromise;
+      },
+      resolveCompletionOutcome: (result) => (
+        (result as { signaled?: boolean } | null | undefined)?.signaled === false ? 'skipped' : 'proceeded'
+      ),
+    });
+
+    vi.advanceTimersByTime(1_000);
+    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', turnId: 'turn-3', event: 'turn_cancelled' })).toBe(true);
+    expect(queue.getTurnLifecycleState('sess_1').forcedSwitchInterruptedLiveTurn).toBe(true);
+
+    releaseCommitted({ signaled: true });
+    await expect(committedPending).resolves.toEqual({ signaled: true });
+    expect(queue.getTurnLifecycleState('sess_1').forcedSwitchInterruptedLiveTurn).toBe(true);
+    expect(emitSessionEvent).toHaveBeenCalledWith('sess_1', expect.objectContaining({
+      type: 'connected_service_account_switch_deferral_completed',
+      reason: 'aborted_after_timeout',
+      outcome: 'proceeded',
+    }));
+
+    // If a switch commits at admission but still skips after a terminal event moved version, it must not leak forcedSwitchInterruptedLiveTurn.
+    emitSessionEvent.mockClear();
+    let releaseSkippedAfterCommit!: (value: { signaled: boolean }) => void;
+    const skippedAfterCommitPromise = new Promise<{ signaled: boolean }>((resolve) => {
+      releaseSkippedAfterCommit = resolve;
+    });
+    queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', turnId: 'turn-4', event: 'task_started' });
+    const skippedAfterCommitPending = queue.requestSwitch({
+      sessionId: 'sess_1',
+      policy: 'defer_until_turn_boundary',
+      source: 'automatic',
+      target: target({ generation: 4 }),
+      runSwitch: async (context) => {
+        context?.commitForcedBoundary();
+        return await skippedAfterCommitPromise;
+      },
+      resolveCompletionOutcome: (result) => (
+        (result as { signaled?: boolean } | null | undefined)?.signaled === false ? 'skipped' : 'proceeded'
+      ),
+    });
+
+    vi.advanceTimersByTime(1_000);
+    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', turnId: 'turn-4', event: 'assistant_message_end' })).toBe(true);
+    releaseSkippedAfterCommit({ signaled: false });
+    await expect(skippedAfterCommitPending).resolves.toEqual({ signaled: false });
+    expect(queue.isTurnInFlight('sess_1')).toBe(false);
+    expect(queue.getTurnLifecycleState('sess_1').forcedSwitchInterruptedLiveTurn).toBe(false);
+  });
 });

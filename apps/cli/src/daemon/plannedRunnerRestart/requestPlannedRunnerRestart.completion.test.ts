@@ -9,6 +9,9 @@ import { requestConnectedServiceSessionRestartSignal } from '@/daemon/connectedS
 import { createConnectedServiceSwitchDeferralQueue } from '@/daemon/connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
 import { requestConnectedServiceSwitchBeforeTurnWithDeferral } from '@/daemon/connectedServices/sessionAuthSwitch/connectedServiceSwitchBeforeTurnDeferral';
 import { waitForExistingSessionExitIfStopRequested } from '@/daemon/sessions/waitForExistingSessionExitIfStopRequested';
+import type { Credentials } from '@/persistence';
+import { createConnectedServiceContinuationMessageDispatcher } from '@/daemon/connectedServices/continuation/createConnectedServiceContinuationMessageDispatcher';
+import { continueAfterForcedAuthUpdateRestart } from '@/daemon/connectedServices/refresh/continueAfterForcedAuthUpdateRestart';
 
 function trackedSession(): TrackedSession {
   return {
@@ -501,6 +504,214 @@ describe('requestPlannedRunnerRestart completion lifecycle', () => {
     expect(emitSessionEvent).toHaveBeenCalledWith('sess-1', expect.objectContaining({
       type: 'connected_service_account_switch_deferral_completed',
       reason: 'completed_at_boundary',
+      outcome: 'proceeded',
+    }));
+  });
+
+  it('reports actual turn-boundary completion when a turn finishes after the deferral timer but before signal admission, while preserving genuine live-turn interruption and coalescing', async () => {
+    vi.useFakeTimers();
+    const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+    const dummyCredentials: Credentials = {
+      token: 'happy-token',
+      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
+    };
+
+    const runScenario = async (mode: 'natural_end_then_skip' | 'natural_end_then_signal' | 'genuine_live_signal') => {
+      kill.mockClear();
+      const emitSessionEvent = vi.fn();
+      const sendMessage = vi.fn(async (input: Readonly<{ localId?: string }>) => ({
+        ok: true as const,
+        sessionId: 'sess-1',
+        localId: input.localId ?? 'local-1',
+        waited: false,
+      }));
+      const dispatcher = createConnectedServiceContinuationMessageDispatcher({
+        credentials: dummyCredentials,
+        sendMessage,
+      });
+      const queue = createConnectedServiceSwitchDeferralQueue({
+        timeoutMs: 1_000,
+        disableDeferral: false,
+        emitSessionEvent,
+      });
+      const tracked = trackedSession();
+      const turnId = `turn-${mode}`;
+      tracked.activeTurnId = turnId;
+      const pidToTrackedSession = new Map<number, TrackedSession>([[tracked.pid, tracked]]);
+      const restartRequestedPids = new Set<number>();
+      const completionWaiters = createRestartCompletionWaiters({ timeoutMs: 60_000 });
+      const observeRunnerRetirement = vi.fn();
+
+      queue.recordTurnLifecycleEvent({ sessionId: 'sess-1', turnId, event: 'task_started' });
+
+      const requestOne = async (trigger: 'reconnect_propagation' | 'refresh_triggered_restart') => {
+        const restart = await requestPlannedRunnerRestart({
+          sessionId: 'sess-1',
+          tracked,
+          reason: 'connected_service_switch',
+          deferral: {
+            kind: 'connected_service_switch',
+            source: 'automatic',
+            policy: 'defer_until_turn_boundary',
+            target: { serviceId: 'antigravity', profileId: 'default', groupId: 'default', generation: 1 },
+            deferralTimeoutMs: 1_000,
+            turnDeferralQueue: queue,
+          },
+          completionWaiters,
+          awaitCompletion: true,
+          restartRequestedPids,
+          pidToTrackedSession,
+          observeRunnerRetirement,
+          isProcessSafeToSignal: async () => true,
+          canSignal: () => (mode === 'natural_end_then_skip' ? 'approval_pending' : true),
+          requestSignal: ({ runnerPid, shouldSignal, onSignalFailure, onProcessAlreadyMissing }) =>
+            requestConnectedServiceSessionRestartSignal({
+              pid: runnerPid,
+              delayMs: 500,
+              shouldSignal,
+              onSignalFailure,
+              onProcessAlreadyMissing,
+            }),
+          logDebug: () => {},
+        });
+        if (restart.signaled && restart.interruptedTurn) {
+          await continueAfterForcedAuthUpdateRestart({
+            sessionId: 'sess-1',
+            previousPid: tracked.pid,
+            trigger,
+            interruptedLiveTurn: true,
+            interruptedOriginId: restart.interruptedTurn.originId,
+            completion: restart.completion,
+            resolveResumePromptMode: async () => 'standard',
+            readCustomResumePrompt: () => null,
+            enqueueContinuation: (params) => dispatcher.enqueueInterruptedOriginContinuation(params),
+          });
+        }
+        return restart;
+      };
+
+      const primary = requestOne('reconnect_propagation');
+      const coalesced = requestOne('refresh_triggered_restart');
+
+      // Deferral wait expires at 1_000ms; signal admission is delayed until 1_500ms.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(kill).not.toHaveBeenCalled();
+
+      if (mode !== 'genuine_live_signal') {
+        // Real turn finishes during the 500ms signal-delay window before signal admission.
+        delete tracked.activeTurnId;
+        expect(queue.recordTurnLifecycleEvent({
+          sessionId: 'sess-1',
+          turnId,
+          event: 'assistant_message_end',
+        })).toBe(true);
+      }
+
+      // Advance past the 500ms signal delay so shouldSignal() executes.
+      await vi.advanceTimersByTimeAsync(500);
+
+      if (mode === 'genuine_live_signal') {
+        // Runner receives SIGTERM and reports turn_cancelled before exit/respawn settles.
+        expect(kill).toHaveBeenCalledTimes(1);
+        expect(queue.recordTurnLifecycleEvent({
+          sessionId: 'sess-1',
+          turnId,
+          event: 'turn_cancelled',
+        })).toBe(true);
+      }
+
+      const stateBeforeRespawn = queue.getTurnLifecycleState('sess-1');
+      if (mode !== 'natural_end_then_skip') {
+        queue.cancelSession('sess-1', 'session_restarting');
+        completionWaiters.settle('sess-1', tracked.pid, { ok: true, next: { pid: tracked.pid + 1 } });
+      }
+
+      const [primaryResult, coalescedResult] = await Promise.all([primary, coalesced]);
+      return {
+        primaryResult,
+        coalescedResult,
+        stateBeforeRespawn,
+        stateAfter: queue.getTurnLifecycleState('sess-1'),
+        emitSessionEvent,
+        killCalls: kill.mock.calls.length,
+        sendMessageCalls: sendMessage.mock.calls.length,
+        observeRunnerRetirementCalls: observeRunnerRetirement.mock.calls.length,
+      };
+    };
+
+    // 1. Natural turn completion before signal admission + subsequent skipped signal
+    const skipped = await runScenario('natural_end_then_skip');
+    expect(skipped.primaryResult).toEqual({
+      signaled: false,
+      notSignaledReason: 'activity_in_progress',
+      activityDisabledReason: 'approval_pending',
+    });
+    expect(skipped.coalescedResult).toEqual(skipped.primaryResult);
+    expect(skipped.stateAfter).toMatchObject({
+      inFlight: false,
+      lastEvent: 'assistant_message_end',
+      forcedSwitchInterruptedLiveTurn: false,
+    });
+    expect(skipped.killCalls).toBe(0);
+    expect(skipped.observeRunnerRetirementCalls).toBe(0);
+    expect(skipped.sendMessageCalls).toBe(0);
+    expect(skipped.emitSessionEvent).toHaveBeenCalledWith('sess-1', expect.objectContaining({
+      type: 'connected_service_account_switch_deferral_completed',
+      reason: 'completed_at_boundary',
+      outcome: 'skipped',
+    }));
+    expect(skipped.emitSessionEvent).not.toHaveBeenCalledWith('sess-1', expect.objectContaining({
+      type: 'connected_service_account_switch_deferral_completed',
+      reason: 'aborted_after_timeout',
+    }));
+
+    // 2. Natural turn completion before signal admission + subsequent successful restart
+    const completed = await runScenario('natural_end_then_signal');
+    expect(completed.primaryResult).toEqual({
+      signaled: true,
+      completion: { ok: true, next: { pid: 4243 } },
+    });
+    expect(completed.coalescedResult).toEqual({
+      signaled: true,
+      completion: { ok: true, next: { pid: 4243 } },
+    });
+    expect(completed.stateBeforeRespawn).toMatchObject({
+      inFlight: false,
+      lastEvent: 'assistant_message_end',
+      forcedSwitchInterruptedLiveTurn: false,
+    });
+    expect(completed.killCalls).toBe(1);
+    expect(completed.sendMessageCalls).toBe(0);
+    expect(completed.emitSessionEvent).toHaveBeenCalledWith('sess-1', expect.objectContaining({
+      type: 'connected_service_account_switch_deferral_completed',
+      reason: 'completed_at_boundary',
+      outcome: 'proceeded',
+    }));
+    expect(completed.emitSessionEvent).not.toHaveBeenCalledWith('sess-1', expect.objectContaining({
+      type: 'connected_service_account_switch_deferral_completed',
+      reason: 'aborted_after_timeout',
+    }));
+
+    // 3. Genuine live-turn signal after deferral timer still records one interruption and one continuation
+    const forced = await runScenario('genuine_live_signal');
+    expect(forced.primaryResult).toEqual({
+      signaled: true,
+      interruptedTurn: { originId: 'turn-genuine_live_signal' },
+      completion: { ok: true, next: { pid: 4243 } },
+    });
+    expect(forced.coalescedResult).toEqual({
+      signaled: true,
+      completion: { ok: true, next: { pid: 4243 } },
+    });
+    expect(forced.stateBeforeRespawn).toMatchObject({
+      inFlight: false,
+      forcedSwitchInterruptedLiveTurn: true,
+    });
+    expect(forced.killCalls).toBe(1);
+    expect(forced.sendMessageCalls).toBe(1);
+    expect(forced.emitSessionEvent).toHaveBeenCalledWith('sess-1', expect.objectContaining({
+      type: 'connected_service_account_switch_deferral_completed',
+      reason: 'aborted_after_timeout',
       outcome: 'proceeded',
     }));
   });
