@@ -2062,9 +2062,14 @@ switches keep their own deferral timeout. A runner can restart immediately when
 its session is idle.
 
 When the daemon knows the active turn ID, a completion or cancellation for a
-different turn leaves the restart deferred. A failed local marker write does
-not change that live turn identity. Runners that omit the turn ID still report
-their boundaries through the same lifecycle handler.
+different turn leaves the restart deferred. An outbox write failure can leave
+a runner unable to send an exact `turnId`. In that case it sends the emitting
+turn's runner-local ID in `activeTurnId`. The daemon requires a matching ID to
+release the deferred restart for that turn. Marker custody still requires an
+exact `turnId`. The released stable and preview daemon schemas already accept
+`activeTurnId`, and older runners can still release their deferred restarts
+with an ID-less boundary. On Pending admission, `activeTurnId` samples the
+runner's current turn for the request.
 
 Setting `HAPPIER_CONNECTED_SERVICES_REFRESH_TURN_DEFERRAL_TIMEOUT_MS` in the
 daemon environment enables a bounded wait for background restarts. If that

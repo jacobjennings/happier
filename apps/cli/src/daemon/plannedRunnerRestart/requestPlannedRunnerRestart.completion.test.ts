@@ -536,13 +536,15 @@ describe('requestPlannedRunnerRestart completion lifecycle', () => {
       });
       const tracked = trackedSession();
       const turnId = `turn-${mode}`;
+      const turnIdentity = mode === 'natural_end_then_skip' ? { fallbackTurnId: turnId } : { turnId };
       tracked.activeTurnId = turnId;
       const pidToTrackedSession = new Map<number, TrackedSession>([[tracked.pid, tracked]]);
       const restartRequestedPids = new Set<number>();
       const completionWaiters = createRestartCompletionWaiters({ timeoutMs: 60_000 });
       const observeRunnerRetirement = vi.fn();
+      let acceptedSignalCancellation = false;
 
-      queue.recordTurnLifecycleEvent({ sessionId: 'sess-1', turnId, event: 'task_started' });
+      queue.recordTurnLifecycleEvent({ sessionId: 'sess-1', ...turnIdentity, event: 'task_started' });
 
       const requestOne = async (trigger: 'reconnect_propagation' | 'refresh_triggered_restart') => {
         const restart = await requestPlannedRunnerRestart({
@@ -602,23 +604,24 @@ describe('requestPlannedRunnerRestart completion lifecycle', () => {
         delete tracked.activeTurnId;
         expect(queue.recordTurnLifecycleEvent({
           sessionId: 'sess-1',
-          turnId,
+          ...turnIdentity,
           event: 'assistant_message_end',
         })).toBe(true);
+      } else {
+        // Deliver the runner's terminal event before the signal result settles in the queue.
+        kill.mockImplementationOnce(() => {
+          acceptedSignalCancellation = queue.recordTurnLifecycleEvent({
+            sessionId: 'sess-1',
+            ...turnIdentity,
+            event: 'turn_cancelled',
+          });
+          return true;
+        });
       }
 
       // Advance past the 500ms signal delay so shouldSignal() executes.
       await vi.advanceTimersByTimeAsync(500);
-
-      if (mode === 'genuine_live_signal') {
-        // Runner receives SIGTERM and reports turn_cancelled before exit/respawn settles.
-        expect(kill).toHaveBeenCalledTimes(1);
-        expect(queue.recordTurnLifecycleEvent({
-          sessionId: 'sess-1',
-          turnId,
-          event: 'turn_cancelled',
-        })).toBe(true);
-      }
+      if (mode === 'genuine_live_signal') expect(acceptedSignalCancellation).toBe(true);
 
       const stateBeforeRespawn = queue.getTurnLifecycleState('sess-1');
       if (mode !== 'natural_end_then_skip') {
@@ -705,6 +708,7 @@ describe('requestPlannedRunnerRestart completion lifecycle', () => {
     });
     expect(forced.stateBeforeRespawn).toMatchObject({
       inFlight: false,
+      lastEvent: 'turn_cancelled',
       forcedSwitchInterruptedLiveTurn: true,
     });
     expect(forced.killCalls).toBe(1);
