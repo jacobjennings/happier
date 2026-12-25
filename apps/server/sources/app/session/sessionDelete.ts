@@ -14,6 +14,7 @@ export type SessionDeleteArchivedPrecondition = Readonly<{
     expectedMetadataVersion: number;
     expectedAgentStateVersion: number;
     expectedPendingVersion: number;
+    expectedMessageUpdatedAt: number;
 }>;
 
 export function buildArchivedInactiveNoPendingDeleteGuard(
@@ -39,9 +40,10 @@ export function buildArchivedInactiveNoPendingDeleteGuard(
         },
         messages: {
             none: {
-                seq: {
-                    gt: precondition.expectedSeq,
-                },
+                OR: [
+                    { seq: { gt: precondition.expectedSeq } },
+                    { updatedAt: { gt: new Date(precondition.expectedMessageUpdatedAt) } },
+                ],
             },
         },
     };
@@ -82,6 +84,10 @@ export async function sessionDeleteConditional(
         ownerAccountId: ctx.uid,
         reason: 'retention_policy',
         sessionWhereGuard: buildArchivedInactiveNoPendingDeleteGuard(precondition),
+        sessionMessageDeleteGuard: {
+            seq: { lte: precondition.expectedSeq },
+            updatedAt: { lte: new Date(precondition.expectedMessageUpdatedAt) },
+        },
         isObservedActive: () => activityCache.isSessionObservedActive(sessionId),
     });
 }

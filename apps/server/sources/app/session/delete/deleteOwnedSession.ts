@@ -11,13 +11,18 @@ import { tombstoneSessionDraftForLifecycleInTx } from '@/app/account/sessionDraf
 
 export type DeleteOwnedSessionResult = 'deleted' | 'not_found' | 'precondition_failed';
 
-export async function deleteOwnedSessionWithResult(params: {
+type DeleteOwnedSessionParams = {
     sessionId: string;
     ownerAccountId?: string | null;
     reason: 'user_request' | 'retention_policy';
     sessionWhereGuard?: Record<string, unknown>;
+    sessionMessageDeleteGuard?: Record<string, unknown>;
     isObservedActive?: () => boolean;
-}): Promise<DeleteOwnedSessionResult> {
+};
+
+export async function deleteOwnedSessionWithResult(
+    params: DeleteOwnedSessionParams,
+): Promise<DeleteOwnedSessionResult> {
     try {
         return await inTx(async (tx) => {
             const session = await loadSessionDeleteRecipients(tx as any, {
@@ -86,7 +91,11 @@ export async function deleteOwnedSessionWithResult(params: {
                 actorAccountId: session.accountId,
                 reason: params.reason,
                 sessionDeleteWhere: Object.keys(sessionDeleteWhere).length > 0 ? sessionDeleteWhere : undefined,
+                sessionMessageDeleteGuard: params.sessionMessageDeleteGuard,
             });
+            if (params.isObservedActive?.()) {
+                throw new SessionDeleteConditionLostError();
+            }
 
             afterTx(tx as any, async () => {
                 // The session and its access keys are gone: cached relay publish authorizations are stale.
@@ -122,12 +131,6 @@ export async function deleteOwnedSessionWithResult(params: {
     }
 }
 
-export async function deleteOwnedSession(params: {
-    sessionId: string;
-    ownerAccountId?: string | null;
-    reason: 'user_request' | 'retention_policy';
-    sessionWhereGuard?: Record<string, unknown>;
-    isObservedActive?: () => boolean;
-}): Promise<boolean> {
+export async function deleteOwnedSession(params: DeleteOwnedSessionParams): Promise<boolean> {
     return (await deleteOwnedSessionWithResult(params)) === 'deleted';
 }

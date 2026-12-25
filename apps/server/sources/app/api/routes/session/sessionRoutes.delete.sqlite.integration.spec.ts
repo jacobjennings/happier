@@ -33,9 +33,8 @@ type V2SessionSnapshot = {
     pendingOwnerCount: number;
 };
 
-function buildConditionalDeleteQuery(snapshot: V2SessionSnapshot): string {
+function buildConditionalDeleteQuery(snapshot: V2SessionSnapshot, messageUpdatedAt: number): string {
     const params = new URLSearchParams({
-        conditional: "1",
         expectedArchivedAt: String(snapshot.archivedAt),
         expectedActiveAt: String(snapshot.activeAt),
         expectedUpdatedAt: String(snapshot.updatedAt),
@@ -43,6 +42,7 @@ function buildConditionalDeleteQuery(snapshot: V2SessionSnapshot): string {
         expectedMetadataVersion: String(snapshot.metadataVersion),
         expectedAgentStateVersion: String(snapshot.agentStateVersion),
         expectedPendingVersion: String(snapshot.pendingVersion),
+        expectedMessageUpdatedAt: String(messageUpdatedAt),
     });
     return params.toString();
 }
@@ -93,7 +93,7 @@ describe("conditional session deletion over authenticated HTTP and SQLite", () =
                 lastActiveAt: archivedAt,
             },
         });
-        await db.sessionMessage.create({
+        const message = await db.sessionMessage.create({
             data: {
                 id: randomUUID(),
                 sessionId: session.id,
@@ -106,7 +106,11 @@ describe("conditional session deletion over authenticated HTTP and SQLite", () =
         });
         expect(detail.status).toBe(200);
         const body = (await detail.json()) as { session: V2SessionSnapshot };
-        return { account, token, sessionId: session.id, snapshot: body.session };
+        return {
+            token,
+            sessionId: session.id,
+            deleteQuery: buildConditionalDeleteQuery(body.session, message.updatedAt.getTime()),
+        };
     }
 
     it("advertises conditional session deletion capability on /v1/features", async () => {
@@ -119,10 +123,10 @@ describe("conditional session deletion over authenticated HTTP and SQLite", () =
     });
 
     it("deletes an unchanged archived inactive session with no pending state atomically", async () => {
-        const { token, sessionId, snapshot } = await createArchivedSessionFixture();
+        const { token, sessionId, deleteQuery } = await createArchivedSessionFixture();
 
         const response = await fetch(
-            `${origin}/v1/sessions/${sessionId}?${buildConditionalDeleteQuery(snapshot)}`,
+            `${origin}/v1/sessions/${sessionId}/conditional-delete?${deleteQuery}`,
             {
                 method: "DELETE",
                 headers: { authorization: `Bearer ${token}` },
@@ -167,7 +171,7 @@ describe("conditional session deletion over authenticated HTTP and SQLite", () =
     });
 
     it("rejects conditional deletion with 409 when a follow-up message races deletion", async () => {
-        const { token, sessionId, snapshot } = await createArchivedSessionFixture();
+        const { token, sessionId, deleteQuery } = await createArchivedSessionFixture();
 
         const followup = await fetch(`${origin}/v2/sessions/${sessionId}/messages`, {
             method: "POST",
@@ -183,7 +187,7 @@ describe("conditional session deletion over authenticated HTTP and SQLite", () =
         expect(followup.status).toBe(200);
 
         const deleted = await fetch(
-            `${origin}/v1/sessions/${sessionId}?${buildConditionalDeleteQuery(snapshot)}`,
+            `${origin}/v1/sessions/${sessionId}/conditional-delete?${deleteQuery}`,
             {
                 method: "DELETE",
                 headers: { authorization: `Bearer ${token}` },
@@ -203,7 +207,7 @@ describe("conditional session deletion over authenticated HTTP and SQLite", () =
     });
 
     it("rejects conditional deletion with 409 when unarchive races deletion", async () => {
-        const { token, sessionId, snapshot } = await createArchivedSessionFixture();
+        const { token, sessionId, deleteQuery } = await createArchivedSessionFixture();
 
         const unarchive = await fetch(`${origin}/v2/sessions/${sessionId}/unarchive`, {
             method: "POST",
@@ -212,7 +216,7 @@ describe("conditional session deletion over authenticated HTTP and SQLite", () =
         expect(unarchive.status).toBe(200);
 
         const deleted = await fetch(
-            `${origin}/v1/sessions/${sessionId}?${buildConditionalDeleteQuery(snapshot)}`,
+            `${origin}/v1/sessions/${sessionId}/conditional-delete?${deleteQuery}`,
             {
                 method: "DELETE",
                 headers: { authorization: `Bearer ${token}` },
@@ -230,7 +234,7 @@ describe("conditional session deletion over authenticated HTTP and SQLite", () =
     });
 
     it("rejects conditional deletion with 409 when a pending enqueue races deletion", async () => {
-        const { token, sessionId, snapshot } = await createArchivedSessionFixture();
+        const { token, sessionId, deleteQuery } = await createArchivedSessionFixture();
 
         const enqueue = await fetch(`${origin}/v2/sessions/${sessionId}/pending`, {
             method: "POST",
@@ -246,7 +250,7 @@ describe("conditional session deletion over authenticated HTTP and SQLite", () =
         expect(enqueue.status).toBe(200);
 
         const deleted = await fetch(
-            `${origin}/v1/sessions/${sessionId}?${buildConditionalDeleteQuery(snapshot)}`,
+            `${origin}/v1/sessions/${sessionId}/conditional-delete?${deleteQuery}`,
             {
                 method: "DELETE",
                 headers: { authorization: `Bearer ${token}` },
@@ -266,7 +270,7 @@ describe("conditional session deletion over authenticated HTTP and SQLite", () =
     });
 
     it("rejects conditional deletion with 409 when metadata version or activity state changes", async () => {
-        const { token, sessionId, snapshot } = await createArchivedSessionFixture();
+        const { token, sessionId, deleteQuery } = await createArchivedSessionFixture();
 
         const patched = await fetch(`${origin}/v2/sessions/${sessionId}`, {
             method: "PATCH",
@@ -275,13 +279,13 @@ describe("conditional session deletion over authenticated HTTP and SQLite", () =
                 "content-type": "application/json",
             },
             body: JSON.stringify({
-                metadata: { ciphertext: "updated-metadata", expectedVersion: snapshot.metadataVersion },
+                metadata: { ciphertext: "updated-metadata", expectedVersion: 1 },
             }),
         });
         expect(patched.status).toBe(200);
 
         const deletedAfterPatch = await fetch(
-            `${origin}/v1/sessions/${sessionId}?${buildConditionalDeleteQuery(snapshot)}`,
+            `${origin}/v1/sessions/${sessionId}/conditional-delete?${deleteQuery}`,
             {
                 method: "DELETE",
                 headers: { authorization: `Bearer ${token}` },
@@ -296,7 +300,7 @@ describe("conditional session deletion over authenticated HTTP and SQLite", () =
             data: { active: true, lastActiveAt: new Date() },
         });
         const deletedAfterActive = await fetch(
-            `${origin}/v1/sessions/${second.sessionId}?${buildConditionalDeleteQuery(second.snapshot)}`,
+            `${origin}/v1/sessions/${second.sessionId}/conditional-delete?${second.deleteQuery}`,
             {
                 method: "DELETE",
                 headers: { authorization: `Bearer ${second.token}` },
@@ -306,13 +310,36 @@ describe("conditional session deletion over authenticated HTTP and SQLite", () =
         expect(await db.session.findUnique({ where: { id: second.sessionId } })).not.toBeNull();
     });
 
+    it("keeps an in-place transcript update even when the session snapshot is unchanged", async () => {
+        const { token, sessionId, deleteQuery } = await createArchivedSessionFixture();
+        const [message] = await db.sessionMessage.findMany({ where: { sessionId } });
+        await db.sessionMessage.update({
+            where: { id: message.id },
+            data: {
+                content: { t: "encrypted", c: "updated-ciphertext" },
+                updatedAt: new Date(message.updatedAt.getTime() + 1),
+                rowRevision: { increment: 1 },
+            },
+        });
+
+        const response = await fetch(`${origin}/v1/sessions/${sessionId}/conditional-delete?${deleteQuery}`, {
+            method: "DELETE",
+            headers: { authorization: `Bearer ${token}` },
+        });
+        expect(response.status).toBe(409);
+        expect(await db.session.findUnique({ where: { id: sessionId } })).not.toBeNull();
+        expect(await db.sessionMessage.findUnique({ where: { id: message.id } })).toMatchObject({
+            content: { t: "encrypted", c: "updated-ciphertext" },
+        });
+    });
+
     it("fails closed with 400 on incomplete conditional parameters and 404 for non-owners", async () => {
-        const { token, sessionId, snapshot } = await createArchivedSessionFixture();
+        const { token, sessionId, deleteQuery } = await createArchivedSessionFixture();
         const otherAccount = await db.account.create({ data: { publicKey: randomUUID() } });
         const otherToken = await auth.createToken(otherAccount.id);
 
         const partial = await fetch(
-            `${origin}/v1/sessions/${sessionId}?conditional=1&expectedSeq=${snapshot.seq}`,
+            `${origin}/v1/sessions/${sessionId}/conditional-delete?expectedSeq=1`,
             {
                 method: "DELETE",
                 headers: { authorization: `Bearer ${token}` },
@@ -321,7 +348,7 @@ describe("conditional session deletion over authenticated HTTP and SQLite", () =
         expect(partial.status).toBe(400);
 
         const nonOwner = await fetch(
-            `${origin}/v1/sessions/${sessionId}?${buildConditionalDeleteQuery(snapshot)}`,
+            `${origin}/v1/sessions/${sessionId}/conditional-delete?${deleteQuery}`,
             {
                 method: "DELETE",
                 headers: { authorization: `Bearer ${otherToken}` },
