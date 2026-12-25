@@ -91,15 +91,16 @@ Auth flows:
     `updatedAt` observed across the transcript, or `0` for an empty transcript.
     Send each value as a decimal integer and express timestamps in Unix
     milliseconds.
-  - Callers that require sub-millisecond in-place edit protection (including
-    recently archived sessions) negotiate
-    `capabilities.session.conditionalDeleteTranscriptSnapshot.protocolVersion: 1`,
-    fetch `GET /v1/sessions/:sessionId/conditional-delete/snapshot`, and pass
-    `expectedTranscriptSnapshot` (`v1:<64 hex>`). Existing Harness v1 callers
-    that enforce a seven-day quiet window may continue sending the eight v1
-    fields. On an older or rolled-back v1 relay, snapshot negotiation is absent,
-    the snapshot endpoint returns `404`, and passing
-    `expectedTranscriptSnapshot` to a v1 relay fails closed with `400`.
+  - Callers that need to distinguish in-place edits at the same stored
+    millisecond, including callers deleting recently archived sessions, proceed
+    only when `capabilities.session.conditionalDeleteTranscriptSnapshot.protocolVersion`
+    is `1`. Fetch `GET /v1/sessions/:sessionId/conditional-delete/snapshot` and
+    send its precondition values together with `expectedTranscriptSnapshot`
+    (`v1:<64 hex>`). Skip deletion if the capability is missing or unsupported.
+    An older or rolled-back v1 relay omits the capability, returns `404` for the
+    snapshot endpoint, and rejects the snapshot query field with `400`.
+    Existing Harness v1 callers that enforce a seven-day quiet window may
+    continue sending the eight v1 fields.
   - The transaction requires an archived, inactive session with no queued or
     unresolved pending input. It rejects messages above the expected sequence
     or message timestamp bound, and when `expectedTranscriptSnapshot` is supplied
