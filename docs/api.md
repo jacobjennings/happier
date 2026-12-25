@@ -61,6 +61,24 @@ Auth flows:
   an active, unarchived Session returns it unchanged.
 - `GET /v1/sessions/:sessionId/messages`
 - `DELETE /v1/sessions/:sessionId`
+- `DELETE /v1/sessions/:sessionId/conditional-delete` (0.2 fork development)
+  - Requires a bearer token for the session owner. Relays advertise support as
+    `capabilities.session.conditionalDelete.protocolVersion: 1` in `GET /v1/features`.
+  - The required query fields `expectedArchivedAt`, `expectedActiveAt`,
+    `expectedUpdatedAt`, `expectedSeq`, `expectedMetadataVersion`,
+    `expectedAgentStateVersion`, and `expectedPendingVersion` match the session
+    detail response. `expectedMessageUpdatedAt` is the highest stored `updatedAt`
+    observed across the transcript, or `0` for an empty transcript. Send each
+    value as a decimal integer and express timestamps in Unix milliseconds.
+  - The transaction requires an archived, inactive session with no queued or
+    unresolved pending input. It rejects messages above the expected sequence
+    or message timestamp bound.
+  - Success returns HTTP `200` with `{ success: true, conditional: true }`.
+    Invalid query fields return `400`. A missing or unowned session returns
+    `404`. A failed precondition returns `409` with code
+    `session-delete-precondition-failed` and preserves the session.
+    Clients must use the conditional path for retention requests, including
+    after a relay rollback.
 
 Development CLI display-only notices (`session send --kind notice`, also spelled
 `--no-deliver`) reuse the existing committed-message endpoint and informational
