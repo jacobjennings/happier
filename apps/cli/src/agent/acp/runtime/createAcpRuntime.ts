@@ -2592,8 +2592,6 @@ export function createAcpRuntime(params: {
         kind: 'fresh_session';
         sessionId: string;
         prompt: string;
-        recoverySeedText: string;
-        sourceCutoffSeqInclusive: number;
         persistedRecoverySeed: boolean;
       }>
     | Readonly<{ kind: 'failed'; error: unknown }>
@@ -2749,8 +2747,6 @@ export function createAcpRuntime(params: {
         kind: 'fresh_session',
         sessionId: opened.identity.vendorSessionId,
         prompt: recoveredPrompt,
-        recoverySeedText: recoveryContext.recoverySeedText,
-        sourceCutoffSeqInclusive: recoveryContext.sourceCutoffSeqInclusive,
         persistedRecoverySeed,
       };
     } catch (error) {

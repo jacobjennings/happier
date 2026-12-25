@@ -11,6 +11,7 @@ import {
   createAcpTestTransportHandler,
   writeAcpTestAgentScript,
 } from '@/agent/acp/testkit/subprocessHarness';
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/ProviderEnforcedPermissionHandler';
 import { createRuntimeOverrideSynchronizers } from '@/agent/runtime/createRuntimeOverrideSynchronizers';
 import { formatProviderPromptErrorMessage } from '@/agent/runtime/formatProviderPromptErrorMessage';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
@@ -20,6 +21,7 @@ import {
 } from '@/agent/runtime/permission/permissionModeQueuedPrompt';
 import { ProviderPromptSubmissionRejectedBeforeEffectError } from '@/agent/runtime/providerPromptSubmission';
 import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
+import type { ReplaySeedV1 } from '@/agent/runtime/replaySeed/replaySeedV1';
 import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
 import type { SessionTurnMutationV1 } from '@/api/session/mutations/sessionMutationTypes';
 import type { SessionProviderInputOutcome } from '@/api/session/sessionClient';
@@ -44,15 +46,7 @@ type SyntheticAgyScenario =
 
 type RestartRecoveryMetadata = Metadata & {
   agySessionId?: string;
-  replaySeedV1?: {
-    v: 1;
-    seedText: string;
-    sourceSessionId: string;
-    sourceCutoffSeqInclusive: number;
-    createdAtMs: number;
-    appliedToLocalId?: string;
-    appliedAtMs?: number;
-  };
+  replaySeedV1?: ReplaySeedV1;
 };
 
 type FixtureState = {
@@ -75,6 +69,10 @@ function createModeQueue() {
       batcher: (messages) => combinePermissionModeQueuedPrompts(messages),
     },
   );
+}
+
+function enqueuePrompt(queue: ReturnType<typeof createModeQueue>, text: string, localId: string): void {
+  queue.push({ text, localId }, { permissionMode: 'default' }, { userMessageLocalId: localId });
 }
 
 /**
@@ -833,7 +831,7 @@ describe('createAcpRuntime missing native session recovery (synthetic Antigravit
       });
 
       const queue1 = createModeQueue();
-      queue1.push({ text: 'finish hap-ti5', localId: 'local-before-restart' }, { permissionMode: 'default' });
+      enqueuePrompt(queue1, 'finish hap-ti5', 'local-before-restart');
 
       try {
         await runPermissionModePromptLoop({
@@ -844,7 +842,7 @@ describe('createAcpRuntime missing native session recovery (synthetic Antigravit
           session: session1,
           providerInputOutcomeObserver: (outcome) => { process1Outcomes.push(outcome); },
           messageQueue: queue1,
-          permissionHandler: { setPermissionMode: vi.fn(), reset: vi.fn() } as any,
+          permissionHandler: new ProviderEnforcedPermissionHandler(session1, { logPrefix: '[agy fixture]' }),
           runtime: runtime1,
           createOverrideSynchronizer: (isStarted) => createRuntimeOverrideSynchronizers({
             session: session1,
@@ -922,7 +920,7 @@ describe('createAcpRuntime missing native session recovery (synthetic Antigravit
       });
 
       const queue2 = createModeQueue();
-      queue2.push({ text: 'continue after cli restart', localId: 'local-after-restart-1' }, { permissionMode: 'default' });
+      enqueuePrompt(queue2, 'continue after cli restart', 'local-after-restart-1');
 
       try {
         await runPermissionModePromptLoop({
@@ -933,7 +931,7 @@ describe('createAcpRuntime missing native session recovery (synthetic Antigravit
           session: session2,
           providerInputOutcomeObserver: (outcome) => { process2Outcomes.push(outcome); },
           messageQueue: queue2,
-          permissionHandler: { setPermissionMode: vi.fn(), reset: vi.fn() } as any,
+          permissionHandler: new ProviderEnforcedPermissionHandler(session2, { logPrefix: '[agy fixture]' }),
           runtime: runtime2,
           createOverrideSynchronizer: (isStarted) => createRuntimeOverrideSynchronizers({
             session: session2,
@@ -948,7 +946,7 @@ describe('createAcpRuntime missing native session recovery (synthetic Antigravit
           sendReady: () => {
             process2ReadyCount += 1;
             if (process2ReadyCount === 1) {
-              queue2.push({ text: 'follow-up after seed retired', localId: 'local-after-restart-2' }, { permissionMode: 'default' });
+              enqueuePrompt(queue2, 'follow-up after seed retired', 'local-after-restart-2');
               return;
             }
             process2ShouldExit = true;
@@ -1137,7 +1135,7 @@ describe('createAcpRuntime missing native session recovery (synthetic Antigravit
         }),
       });
       const acceptedQueue1 = createModeQueue();
-      acceptedQueue1.push({ text: 'finish accepted task', localId: 'local-accepted-1' }, { permissionMode: 'default' });
+      enqueuePrompt(acceptedQueue1, 'finish accepted task', 'local-accepted-1');
       try {
         await runPermissionModePromptLoop({
           providerName: 'Antigravity',
@@ -1147,7 +1145,7 @@ describe('createAcpRuntime missing native session recovery (synthetic Antigravit
           session: acceptedSession1,
           providerInputOutcomeObserver: (outcome) => { acceptedOutcomes1.push(outcome); },
           messageQueue: acceptedQueue1,
-          permissionHandler: { setPermissionMode: vi.fn(), reset: vi.fn() } as any,
+          permissionHandler: new ProviderEnforcedPermissionHandler(acceptedSession1, { logPrefix: '[agy fixture]' }),
           runtime: acceptedRuntime1,
           createOverrideSynchronizer: (isStarted) => createRuntimeOverrideSynchronizers({
             session: acceptedSession1,
@@ -1207,7 +1205,7 @@ describe('createAcpRuntime missing native session recovery (synthetic Antigravit
         }),
       });
       const acceptedQueue2 = createModeQueue();
-      acceptedQueue2.push({ text: 'next user message', localId: 'local-after-accepted-2' }, { permissionMode: 'default' });
+      enqueuePrompt(acceptedQueue2, 'next user message', 'local-after-accepted-2');
       try {
         await runPermissionModePromptLoop({
           providerName: 'Antigravity',
@@ -1216,7 +1214,7 @@ describe('createAcpRuntime missing native session recovery (synthetic Antigravit
           explicitPermissionMode: undefined,
           session: acceptedSession2,
           messageQueue: acceptedQueue2,
-          permissionHandler: { setPermissionMode: vi.fn(), reset: vi.fn() } as any,
+          permissionHandler: new ProviderEnforcedPermissionHandler(acceptedSession2, { logPrefix: '[agy fixture]' }),
           runtime: acceptedRuntime2,
           createOverrideSynchronizer: (isStarted) => createRuntimeOverrideSynchronizers({
             session: acceptedSession2,
@@ -1303,7 +1301,7 @@ describe('createAcpRuntime missing native session recovery (synthetic Antigravit
         }),
       });
       const unknownQueue1 = createModeQueue();
-      unknownQueue1.push({ text: 'do not auto-replay if uncertain', localId: 'local-unknown-1' }, { permissionMode: 'default' });
+      enqueuePrompt(unknownQueue1, 'do not auto-replay if uncertain', 'local-unknown-1');
       try {
         await runPermissionModePromptLoop({
           providerName: 'Antigravity',
@@ -1313,7 +1311,7 @@ describe('createAcpRuntime missing native session recovery (synthetic Antigravit
           session: unknownSession1,
           providerInputOutcomeObserver: (outcome) => { unknownOutcomes1.push(outcome); },
           messageQueue: unknownQueue1,
-          permissionHandler: { setPermissionMode: vi.fn(), reset: vi.fn() } as any,
+          permissionHandler: new ProviderEnforcedPermissionHandler(unknownSession1, { logPrefix: '[agy fixture]' }),
           runtime: unknownRuntime1,
           createOverrideSynchronizer: (isStarted) => createRuntimeOverrideSynchronizers({
             session: unknownSession1,
