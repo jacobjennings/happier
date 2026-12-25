@@ -107,8 +107,9 @@ type SessionTurnState = {
 type ProvisionalForcedBoundary = {
   readonly state: SessionTurnState;
   readonly version: number;
+  turnId: string | null;
   readonly previousLastClosedTurnId: string | null;
-  readonly previousLastEvent: ConnectedServiceTurnLifecycleEvent | null;
+  previousLastEvent: ConnectedServiceTurnLifecycleEvent | null;
   readonly previousForcedSwitchInterruptedLiveTurn: boolean;
   readonly previousForcedInterruptionOwner: ProvisionalForcedBoundary | null;
   completedAtBoundary: boolean;
@@ -207,6 +208,7 @@ export type ConnectedServiceSwitchDeferralQueue = Readonly<{
   inspectTerminalTurn: (input: TurnIdentityInput) => { accepted: boolean; activeTurnId: string | null };
   recordTurnLifecycleEvent: (input: TurnIdentityInput & { event: ConnectedServiceTurnLifecycleEvent }) => boolean;
   isTurnInFlight: (sessionId: string) => boolean;
+  getActiveTurnId: (sessionId: string) => string | null;
   getTurnLifecycleState: (sessionId: string) => Readonly<{
     inFlight: boolean;
     lastEvent: ConnectedServiceTurnLifecycleEvent | null;
@@ -254,6 +256,7 @@ export function createConnectedServiceSwitchDeferralQueue(
     const boundary: ProvisionalForcedBoundary = {
       state,
       version: state.version,
+      turnId: state.activeTurnId,
       previousLastClosedTurnId: state.lastClosedTurnId,
       previousLastEvent: state.lastEvent,
       previousForcedSwitchInterruptedLiveTurn: state.forcedSwitchInterruptedLiveTurn,
@@ -603,11 +606,34 @@ export function createConnectedServiceSwitchDeferralQueue(
     const fallbackTurnId = normalizeTurnId(input.fallbackTurnId);
     const incomingTurnId = normalizedTurnId ?? fallbackTurnId;
     if (input.event === 'prompt_or_steer' || input.event === 'task_started') {
+      const provisional = state.provisionalForcedBoundary;
+      const hasActiveProvisional = provisional !== null && !provisional.committed;
       const previousActiveTurnId = state.lastEvent === null
         ? normalizeTurnId(input.trackedActiveTurnId)
-        : state.inFlight ? state.activeTurnId : null;
+        : (state.inFlight || hasActiveProvisional) ? state.activeTurnId : null;
       const activeTurnId = incomingTurnId ?? previousActiveTurnId;
+      const continuesProvisionalTurn = hasActiveProvisional && (
+        provisional.turnId !== null
+          ? (incomingTurnId === null || incomingTurnId === provisional.turnId)
+          : (input.event === 'task_started' || incomingTurnId === null || provisional.previousLastEvent === 'prompt_or_steer')
+      );
       const continuesCorrelatedTurn = state.activeTurnRequiresCorrelation && activeTurnId === state.activeTurnId;
+      if (continuesProvisionalTurn) {
+        // Same-turn follow-up starts (e.g. provider task_started reusing the prompt_or_steer turn
+        // ID via beginTurnSync, or pending admission without a new turn ID) belong to the
+        // provisionally timed-out turn. Retain the provisional forced boundary so a matching
+        // terminal before signal admission still downgrades to completed_at_boundary without
+        // blocking forced admission or losing live-turn restoration if the switch skips.
+        provisional.turnId = activeTurnId;
+        provisional.previousLastEvent = input.event;
+        state.activeTurnId = activeTurnId;
+        state.lastClosedTurnId = activeTurnId;
+        state.activeTurnRequiresCorrelation = fallbackTurnId !== null || continuesCorrelatedTurn;
+        if (input.event === 'task_started') {
+          state.hasProviderActivityThisTurn = true;
+        }
+        return true;
+      }
       state.version += 1;
       state.activeTurnId = activeTurnId;
       state.activeTurnRequiresCorrelation = fallbackTurnId !== null || continuesCorrelatedTurn;
@@ -658,6 +684,12 @@ export function createConnectedServiceSwitchDeferralQueue(
     const normalizedSessionId = String(sessionId ?? '').trim();
     if (!normalizedSessionId) return false;
     return turnStateBySessionId.get(normalizedSessionId)?.inFlight === true;
+  };
+
+  const getActiveTurnId = (sessionId: string): string | null => {
+    const normalizedSessionId = String(sessionId ?? '').trim();
+    if (!normalizedSessionId) return null;
+    return turnStateBySessionId.get(normalizedSessionId)?.activeTurnId ?? null;
   };
 
   const getTurnLifecycleState = (sessionId: string): Readonly<{
@@ -718,6 +750,7 @@ export function createConnectedServiceSwitchDeferralQueue(
     inspectTerminalTurn,
     recordTurnLifecycleEvent,
     isTurnInFlight,
+    getActiveTurnId,
     getTurnLifecycleState,
     cancelSession,
     cancelAll,

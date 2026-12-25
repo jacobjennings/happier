@@ -81,6 +81,7 @@ export type PlannedRunnerRestartDeferralQueue = Readonly<{
     inFlight: boolean;
     forcedSwitchInterruptedLiveTurn: boolean;
   }>;
+  getActiveTurnId?: (sessionId: string) => string | null;
 }>;
 
 export type PlannedRunnerRestartDeferral =
