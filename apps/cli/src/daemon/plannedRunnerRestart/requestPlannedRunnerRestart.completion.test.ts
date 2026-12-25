@@ -728,9 +728,12 @@ describe('requestPlannedRunnerRestart completion lifecycle', () => {
       encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
     };
 
-    const runScenario = async (mode: 'missing_before_signal' | 'delivered_live_signal') => {
+    const runScenario = async (
+      mode: 'missing_before_signal' | 'delivered_live_signal',
+      { disableDeferral = false }: { disableDeferral?: boolean } = {},
+    ) => {
       kill.mockReset();
-      const emitSessionEvent = vi.fn();
+      const emitSessionEvent = vi.fn<(sessionId: string, event: unknown) => void>();
       const diagnosticStatuses: string[] = [];
       const sendMessage = vi.fn(async (input: Readonly<{ localId?: string }>) => ({
         ok: true as const,
@@ -744,7 +747,7 @@ describe('requestPlannedRunnerRestart completion lifecycle', () => {
       });
       const queue = createConnectedServiceSwitchDeferralQueue({
         timeoutMs: 1_000,
-        disableDeferral: false,
+        disableDeferral,
         emitSessionEvent,
       });
       const tracked = trackedSession();
@@ -836,10 +839,10 @@ describe('requestPlannedRunnerRestart completion lifecycle', () => {
       };
 
       const primary = requestOne('reconnect_propagation');
-      const coalesced = requestOne('refresh_triggered_restart');
+      const coalesced = disableDeferral ? null : requestOne('refresh_triggered_restart');
 
-      // Wait timer expires at 1_000ms; signal attempt fires at 1_250ms.
-      await vi.advanceTimersByTimeAsync(1_250);
+      // Immediate switches wait only for the signal delay. Deferred switches wait for both timers.
+      await vi.advanceTimersByTimeAsync(disableDeferral ? 250 : 1_250);
       if (mode === 'delivered_live_signal') expect(acceptedSignalCancellation).toBe(true);
 
       const reservationPreservedBeforeRespawn = restartRequestedPids.has(tracked.pid);
@@ -849,12 +852,16 @@ describe('requestPlannedRunnerRestart completion lifecycle', () => {
       completionWaiters.settle('sess-1', tracked.pid, { ok: true, next: { pid: tracked.pid + 1 } });
 
       const [primaryResult, coalescedResult] = await Promise.all([primary, coalesced]);
+      const completionEvents = emitSessionEvent.mock.calls.map(([, event]) => event).filter((event) => (
+        typeof event === 'object' && event !== null && 'type' in event
+        && event.type === 'connected_service_account_switch_deferral_completed'
+      ));
       return {
         primaryResult,
         coalescedResult,
         reservationPreservedBeforeRespawn,
         stateBeforeRespawn,
-        emitSessionEvent,
+        completionEvents,
         diagnosticStatuses,
         killCalls: [...kill.mock.calls],
         observeProcessMissingCalls: observeProcessMissing.mock.calls.length,
@@ -888,15 +895,21 @@ describe('requestPlannedRunnerRestart completion lifecycle', () => {
       completion: { ok: true, next: { pid: 4243 } },
     });
     expect(missing.sendMessageCalls).toBe(0);
-    expect(missing.emitSessionEvent).toHaveBeenCalledWith('sess-1', expect.objectContaining({
-      type: 'connected_service_account_switch_deferral_completed',
+    expect(missing.completionEvents).toEqual([expect.objectContaining({
       reason: 'completed_at_boundary',
       outcome: 'proceeded',
-    }));
-    expect(missing.emitSessionEvent).not.toHaveBeenCalledWith('sess-1', expect.objectContaining({
-      type: 'connected_service_account_switch_deferral_completed',
-      reason: 'aborted_after_timeout',
-    }));
+    })]);
+
+    const immediate = await runScenario('missing_before_signal', { disableDeferral: true });
+    expect(immediate.killCalls).toEqual(missing.killCalls);
+    expect(immediate.reservationPreservedBeforeRespawn).toBe(true);
+    expect(immediate.stateBeforeRespawn).toMatchObject({
+      inFlight: false,
+      forcedSwitchInterruptedLiveTurn: false,
+    });
+    expect(immediate.primaryResult).toEqual(missing.primaryResult);
+    expect(immediate.sendMessageCalls).toBe(0);
+    expect(immediate.completionEvents).toEqual([]);
 
     // 2. Delivered live-turn signal still reports one forced interruption and one continuation
     const delivered = await runScenario('delivered_live_signal');
@@ -921,10 +934,9 @@ describe('requestPlannedRunnerRestart completion lifecycle', () => {
       completion: { ok: true, next: { pid: 4243 } },
     });
     expect(delivered.sendMessageCalls).toBe(1);
-    expect(delivered.emitSessionEvent).toHaveBeenCalledWith('sess-1', expect.objectContaining({
-      type: 'connected_service_account_switch_deferral_completed',
+    expect(delivered.completionEvents).toEqual([expect.objectContaining({
       reason: 'aborted_after_timeout',
       outcome: 'proceeded',
-    }));
+    })]);
   });
 });
