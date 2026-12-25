@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { isConnectedServiceRuntimeAuthRecoveryCancellation, readSessionAgentTransitionDividerV1 } from '@happier-dev/protocol';
+import { isConnectedServiceRuntimeAuthRecoveryCancellation, readSessionAgentTransitionDividerV1, resolveConnectedServiceSwitchDeferralCompletionKind } from '@happier-dev/protocol';
 import { ActivitySpinner, iconMatchedSpinnerSize } from '@/components/ui/feedback/ActivitySpinner';
 import { AgentTransitionDividerRow } from '@/components/sessions/transcript/agentTransition/AgentTransitionDividerRow';
 
@@ -423,10 +423,13 @@ export const TranscriptEventRow = React.memo(function TranscriptEventRow(props: 
             : t('message.connectedServiceSwitchDeferred');
     } else if (props.event.type === 'connected-service-account-switch-deferral-completed') {
         testID = 'transcript-event-connected-service-account-switch-deferral-completed';
-        const cancellationReasons = new Set(['aborted_after_timeout', 'switch_cancelled', 'session_terminated', 'daemon_shutdown']);
-        if (cancellationReasons.has(props.event.reason)) {
+        const completionKind = resolveConnectedServiceSwitchDeferralCompletionKind(props.event);
+        if (completionKind === 'cancelled') {
             iconName = 'x-circle';
             text = t('message.connectedServiceSwitchDeferralCancelled');
+        } else if (completionKind === 'interrupted_after_timeout') {
+            iconName = 'info';
+            text = t('message.connectedServiceSwitchDeferralInterruptedAfterTimeout');
         } else {
             iconName = 'check-circle';
             text = t('message.connectedServiceSwitchDeferralCompleted');

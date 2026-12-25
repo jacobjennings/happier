@@ -871,20 +871,70 @@ describe('TranscriptEventRow', () => {
         expect(serialized).not.toContain(t('message.unknownEvent'));
     });
 
-    it('renders connected-service account switch deferral-completed events explicitly (not as unknown event)', async () => {
-        const screen = await renderScreen(
+    it('renders connected-service account switch deferral-completed events accurately across boundary, forced timeout interruption, and genuine cancellation', async () => {
+        const boundaryScreen = await renderScreen(
             <TranscriptEventRow
                 event={{
                     type: 'connected-service-account-switch-deferral-completed',
                     policy: 'defer_until_turn_boundary',
                     reason: 'completed_at_boundary',
+                    outcome: 'proceeded',
                 }}
             />,
         );
+        const boundarySerialized = JSON.stringify(boundaryScreen.tree.toJSON());
+        expect(boundaryScreen.findByProps({ testID: 'transcript-event-connected-service-account-switch-deferral-completed' })).toBeTruthy();
+        expect(boundarySerialized).toContain(t('message.connectedServiceSwitchDeferralCompleted'));
+        expect(boundarySerialized).not.toContain(t('message.connectedServiceSwitchDeferralCancelled'));
 
-        const serialized = JSON.stringify(screen.tree.toJSON());
-        expect(screen.findByProps({ testID: 'transcript-event-connected-service-account-switch-deferral-completed' })).toBeTruthy();
-        expect(serialized).not.toContain(t('message.unknownEvent'));
+        for (const forcedEvent of [
+            {
+                type: 'connected-service-account-switch-deferral-completed' as const,
+                policy: 'defer_until_turn_boundary' as const,
+                reason: 'aborted_after_timeout' as const,
+                outcome: 'proceeded' as const,
+            },
+            {
+                type: 'connected-service-account-switch-deferral-completed' as const,
+                policy: 'defer_until_turn_boundary' as const,
+                reason: 'aborted_after_timeout' as const,
+            },
+        ]) {
+            const forcedScreen = await renderScreen(<TranscriptEventRow event={forcedEvent} />);
+            const forcedSerialized = JSON.stringify(forcedScreen.tree.toJSON());
+            expect(forcedSerialized).toContain(t('message.connectedServiceSwitchDeferralInterruptedAfterTimeout'));
+            expect(forcedSerialized).not.toContain(t('message.connectedServiceSwitchDeferralCancelled'));
+        }
+
+        for (const cancelledEvent of [
+            {
+                type: 'connected-service-account-switch-deferral-completed' as const,
+                policy: 'defer_until_turn_boundary' as const,
+                reason: 'aborted_after_timeout' as const,
+                outcome: 'cancelled' as const,
+            },
+            {
+                type: 'connected-service-account-switch-deferral-completed' as const,
+                policy: 'defer_until_turn_boundary' as const,
+                reason: 'switch_cancelled' as const,
+                outcome: 'cancelled' as const,
+            },
+            {
+                type: 'connected-service-account-switch-deferral-completed' as const,
+                policy: 'defer_until_turn_boundary' as const,
+                reason: 'session_terminated' as const,
+            },
+            {
+                type: 'connected-service-account-switch-deferral-completed' as const,
+                policy: 'defer_until_turn_boundary' as const,
+                reason: 'daemon_shutdown' as const,
+            },
+        ]) {
+            const cancelledScreen = await renderScreen(<TranscriptEventRow event={cancelledEvent} />);
+            const cancelledSerialized = JSON.stringify(cancelledScreen.tree.toJSON());
+            expect(cancelledSerialized).toContain(t('message.connectedServiceSwitchDeferralCancelled'));
+            expect(cancelledSerialized).not.toContain(t('message.connectedServiceSwitchDeferralInterruptedAfterTimeout'));
+        }
     });
 
     it('renders connected-service account switch deferral-superseded events explicitly (not as unknown event)', async () => {

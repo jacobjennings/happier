@@ -238,6 +238,7 @@ describe('connectedServiceSwitchDeferralQueue', () => {
     expect(emitSessionEvent).toHaveBeenCalledWith('sess_1', expect.objectContaining({
       type: 'connected_service_account_switch_deferral_completed',
       reason: 'aborted_after_timeout',
+      outcome: 'cancelled',
     }));
 
     // The pending entry is settled and cleared: a fresh idle-session request runs immediately
@@ -258,10 +259,12 @@ describe('connectedServiceSwitchDeferralQueue', () => {
     // switch is forced, but the turn must be closed cleanly first so downstream (and the managed-
     // server release in-flight-turn guard) sees a quiesced turn rather than an indefinitely stuck
     // in-flight flag that would either wedge the forced switch or leak the old server.
+    const emitSessionEvent = vi.fn();
     const runSwitch = vi.fn(async () => {});
     const queue = createConnectedServiceSwitchDeferralQueue({
       timeoutMs: 60_000,
       disableDeferral: false,
+      emitSessionEvent,
     });
 
     queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', event: 'prompt_or_steer' });
@@ -279,6 +282,11 @@ describe('connectedServiceSwitchDeferralQueue', () => {
     await pending;
 
     expect(runSwitch).toHaveBeenCalledTimes(1);
+    expect(emitSessionEvent).toHaveBeenCalledWith('sess_1', expect.objectContaining({
+      type: 'connected_service_account_switch_deferral_completed',
+      reason: 'aborted_after_timeout',
+      outcome: 'proceeded',
+    }));
     // The forced switch closed the turn at a (forced) boundary instead of leaving it mid-stream.
     expect(queue.isTurnInFlight('sess_1')).toBe(false);
     expect(queue.getTurnLifecycleState('sess_1').lastEvent).toBe('turn_cancelled');

@@ -19,6 +19,10 @@ export type ConnectedServiceContinuationInterruption =
   | 'forced_turn_cancelled'
   | 'provider_failed_turn';
 
+export type ConnectedServiceContinuationEnqueueResult =
+  | Readonly<{ status: 'not_interrupted' | 'disabled' | 'suppressed_newer_user_input' }>
+  | Readonly<{ status: 'enqueued'; localId: string }>;
+
 type ConnectedServiceContinuationMessageDispatcherDeps = Readonly<{
   credentials: Credentials;
   sendMessage?: typeof sendSessionMessage;
@@ -132,10 +136,7 @@ export function createConnectedServiceContinuationMessageDispatcher(
       afterUsageLimitReset?: boolean;
       runtimeAuthRecovery?: RuntimeAuthRecoveryContinuationAdmission;
       isCurrent?: Parameters<typeof sendSessionMessage>[0]['canAdmit'];
-    }>): Promise<
-      | Readonly<{ status: 'not_interrupted' | 'disabled' | 'suppressed_newer_user_input' }>
-      | Readonly<{ status: 'enqueued'; localId: string }>
-    > {
+    }>): Promise<ConnectedServiceContinuationEnqueueResult> {
       if (input.interruption === 'none' || input.interruption === 'clean_boundary') {
         return { status: 'not_interrupted' };
       }

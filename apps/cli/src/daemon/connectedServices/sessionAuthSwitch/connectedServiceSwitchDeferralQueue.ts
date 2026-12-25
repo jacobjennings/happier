@@ -251,6 +251,7 @@ export function createConnectedServiceSwitchDeferralQueue(
         type: 'connected_service_account_switch_deferral_completed',
         policy: pending.policy,
         reason: 'aborted_after_timeout',
+        outcome: 'cancelled',
       });
       settlePending(pending, 'reject', new ConnectedServiceSwitchDeferralConflictError({
         code: 'switch_execution_timeout',
@@ -264,6 +265,7 @@ export function createConnectedServiceSwitchDeferralQueue(
         type: 'connected_service_account_switch_deferral_completed',
         policy: pending.policy,
         reason,
+        outcome: 'proceeded',
       });
       settlePending(pending, 'resolve', result);
     } catch (error) {
@@ -283,6 +285,7 @@ export function createConnectedServiceSwitchDeferralQueue(
       type: 'connected_service_account_switch_deferral_completed',
       policy: pending.policy,
       reason,
+      outcome: 'cancelled',
     });
     const error = new ConnectedServiceSwitchDeferralConflictError({
       code: reason,
@@ -297,6 +300,7 @@ export function createConnectedServiceSwitchDeferralQueue(
       type: 'connected_service_account_switch_deferral_completed',
       policy: pending.policy,
       reason: 'switch_cancelled',
+      outcome: 'cancelled',
     });
     const error = new ConnectedServiceSwitchDeferralConflictError({
       code: 'switch_cancelled',

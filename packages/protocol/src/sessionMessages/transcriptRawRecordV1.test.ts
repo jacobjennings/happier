@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   agentEventAttentionImpact,
   isConnectedServiceRuntimeAuthRecoveryCancellation,
+  resolveConnectedServiceSwitchDeferralCompletionKind,
   agentEventLocalIdAttentionImpact,
   TranscriptRawAgentEventV1Schema,
   TranscriptRawRecordV1Schema,
@@ -469,10 +470,20 @@ describe('TranscriptRawRecordV1Schema', () => {
           type: 'connected-service-account-switch-deferral-completed',
           policy: 'defer_until_turn_boundary',
           reason: 'completed_at_boundary',
+          outcome: 'proceeded',
         },
       },
     });
     expect(completed.success).toBe(true);
+
+    expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'completed_at_boundary' })).toBe('completed');
+    expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'completed_at_boundary', outcome: 'proceeded' })).toBe('completed');
+    expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'aborted_after_timeout' })).toBe('interrupted_after_timeout');
+    expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'aborted_after_timeout', outcome: 'proceeded' })).toBe('interrupted_after_timeout');
+    expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'aborted_after_timeout', outcome: 'cancelled' })).toBe('cancelled');
+    expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'switch_cancelled' })).toBe('cancelled');
+    expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'session_terminated' })).toBe('cancelled');
+    expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'daemon_shutdown' })).toBe('cancelled');
   });
 
   it('parses runtime config outcome observability events', () => {

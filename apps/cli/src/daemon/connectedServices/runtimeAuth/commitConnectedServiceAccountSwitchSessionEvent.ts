@@ -57,6 +57,7 @@ type ConnectedServiceRuntimeSwitchDeferralCompletionSessionEvent = Readonly<{
   type: 'connected_service_account_switch_deferral_completed';
   policy: 'defer_until_turn_boundary' | 'defer_until_idle';
   reason: 'completed_at_boundary' | 'aborted_after_timeout' | 'switch_cancelled' | 'session_terminated' | 'daemon_shutdown';
+  outcome?: 'proceeded' | 'cancelled';
 }>;
 
 type ConnectedServiceRuntimeSwitchDeferralSupersededSessionEvent = Readonly<{
@@ -212,10 +213,14 @@ function parseRuntimeSwitchDeferralCompletionEvent(value: unknown): ConnectedSer
       ? record.reason
       : null;
   if (!policy || !reason) return null;
+  const outcome = record.outcome === 'proceeded' || record.outcome === 'cancelled'
+    ? record.outcome
+    : undefined;
   return {
     type: 'connected_service_account_switch_deferral_completed',
     policy,
     reason,
+    ...(outcome ? { outcome } : {}),
   };
 }
 
@@ -412,6 +417,7 @@ function buildSwitchDeferralCompletionEventId(
   return buildAgentEventLocalId('connected-service-account-switch-deferral-completed', [
     deferralCompletion.policy,
     deferralCompletion.reason,
+    ...(deferralCompletion.outcome ? [deferralCompletion.outcome] : []),
   ]);
 }
 
@@ -583,6 +589,7 @@ export async function commitConnectedServiceAccountSwitchSessionEvent(params: Re
         type: 'connected-service-account-switch-deferral-completed',
         policy: deferralCompletion.policy,
         reason: deferralCompletion.reason,
+        ...(deferralCompletion.outcome ? { outcome: deferralCompletion.outcome } : {}),
       },
     });
     return;

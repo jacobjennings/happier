@@ -2072,6 +2072,12 @@ timeout interrupts a turn and the runner successfully resumes the same session,
 the daemon follows the configured continuation prompt policy. The pending input
 queue gives newer user input priority.
 
+The transcript marks an account switch that interrupts an active turn after
+the deferral timeout. Explicit switch cancellations retain their cancellation
+row. ACP runner retirement suppresses provider errors emitted by teardown.
+For the restarted runner, the daemon logs whether continuation was enqueued,
+suppressed by newer user input, or disabled by the prompt policy.
+
 ### Connected-service quota refresh outcomes (development)
 
 Quota automation starts only after account settings are ready and Provider Account

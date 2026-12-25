@@ -220,7 +220,7 @@ describe('continueAfterForcedAuthUpdateRestart (refresh & reconnect deferral + f
   });
 
   it('skips continuation when a forced restart interrupted a live turn but respawn failed, or when no live turn was interrupted', async () => {
-    const enqueueContinuation = vi.fn(async () => undefined);
+    const enqueueContinuation = vi.fn(async () => ({ status: 'enqueued' as const, localId: 'connected-service-continuation:test' }));
 
     await expect(continueAfterForcedAuthUpdateRestart({
       sessionId: 'sess-1',
@@ -247,5 +247,81 @@ describe('continueAfterForcedAuthUpdateRestart (refresh & reconnect deferral + f
     })).resolves.toEqual({ status: 'skipped_respawn_failed' });
 
     expect(enqueueContinuation).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes enqueued, suppressed_newer_user_input, and disabled continuation outcomes in both return values and logs', async () => {
+    const runCase = async (params: Readonly<{
+      resumePromptMode: 'standard' | 'off';
+      suppressed?: boolean;
+    }>) => {
+      const logDebug = vi.fn();
+      const sendMessage = vi.fn(async (input: Readonly<{ localId?: string }>) => ({
+        ok: true as const,
+        sessionId: 'sess-outcomes',
+        localId: input.localId ?? 'local-outcome',
+        waited: false,
+        ...(params.suppressed ? { suppressed: true as const } : {}),
+      }));
+      const dispatcher = createConnectedServiceContinuationMessageDispatcher({
+        credentials: dummyCredentials,
+        sendMessage,
+      });
+      const result = await continueAfterForcedAuthUpdateRestart({
+        sessionId: 'sess-outcomes',
+        previousPid: 4242,
+        trigger: 'refresh_triggered_restart',
+        interruptedLiveTurn: true,
+        interruptedOriginId: 'session-turn:origin-1',
+        completion: { ok: true, next: { pid: 4243 } },
+        resolveResumePromptMode: async () => params.resumePromptMode,
+        readCustomResumePrompt: () => null,
+        enqueueContinuation: (continuationInput) => dispatcher.enqueueInterruptedOriginContinuation(continuationInput),
+        logDebug,
+      });
+      return { result, logDebug, sendMessage };
+    };
+
+    const enqueued = await runCase({ resumePromptMode: 'standard' });
+    expect(enqueued.result).toMatchObject({
+      status: 'enqueued',
+      attemptId: 'forced-restart:refresh_triggered_restart:4242',
+      interruptedOriginId: 'session-turn:origin-1',
+      localId: expect.stringMatching(/^connected-service-continuation:/),
+    });
+    expect(enqueued.logDebug).toHaveBeenCalledWith(
+      '[DAEMON RUN] Enqueued continuation after forced auth-update restart interrupted live turn',
+      expect.objectContaining({ outcome: 'enqueued', localId: enqueued.result.localId }),
+    );
+
+    const suppressed = await runCase({ resumePromptMode: 'standard', suppressed: true });
+    expect(suppressed.result).toEqual({
+      status: 'suppressed_newer_user_input',
+      attemptId: 'forced-restart:refresh_triggered_restart:4242',
+      interruptedOriginId: 'session-turn:origin-1',
+    });
+    expect(suppressed.logDebug).toHaveBeenCalledWith(
+      '[DAEMON RUN] Suppressed continuation after forced auth-update restart due to newer user input',
+      expect.objectContaining({ outcome: 'suppressed_newer_user_input' }),
+    );
+    expect(suppressed.logDebug).not.toHaveBeenCalledWith(
+      '[DAEMON RUN] Enqueued continuation after forced auth-update restart interrupted live turn',
+      expect.anything(),
+    );
+
+    const disabled = await runCase({ resumePromptMode: 'off' });
+    expect(disabled.result).toEqual({
+      status: 'skipped_disabled',
+      attemptId: 'forced-restart:refresh_triggered_restart:4242',
+      interruptedOriginId: 'session-turn:origin-1',
+    });
+    expect(disabled.sendMessage).not.toHaveBeenCalled();
+    expect(disabled.logDebug).toHaveBeenCalledWith(
+      '[DAEMON RUN] Skipped continuation after forced auth-update restart because continuation is disabled',
+      expect.objectContaining({ outcome: 'disabled', resumePromptMode: 'off' }),
+    );
+    expect(disabled.logDebug).not.toHaveBeenCalledWith(
+      '[DAEMON RUN] Enqueued continuation after forced auth-update restart interrupted live turn',
+      expect.anything(),
+    );
   });
 });
