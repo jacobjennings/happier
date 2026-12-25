@@ -8,7 +8,9 @@ import {
     txSessionFindUnique,
     txSessionUpdate,
     txSessionUpdateMany,
+    txSessionMessageFindFirst,
     markAccountChanged,
+    markSessionInactive,
     buildUpdateSessionUpdate,
     emitUpdate,
 } from "./sessionRoutes.testkit";
@@ -138,5 +140,162 @@ describe("sessionRoutes v2 archive", () => {
         expect(res).toEqual({ success: true, archivedAt: null });
         expect(markAccountChanged).not.toHaveBeenCalled();
         expect(emitUpdate).not.toHaveBeenCalled();
+    });
+
+    it("conditionally archives an active session when expectedSeq matches and allowActive is true", async () => {
+        checkSessionAccess.mockResolvedValue({ level: "admin" });
+        getSessionParticipantUserIds.mockResolvedValue(["owner", "u2"]);
+        txSessionFindUnique
+            .mockResolvedValueOnce({
+                id: "s1",
+                accountId: "owner",
+                seq: 1,
+                active: true,
+                archivedAt: null,
+                runtimeActivityState: "active",
+                runtimeActivityActiveCount: 1,
+                runtimeActivityRevision: BigInt(2),
+            })
+            .mockResolvedValueOnce({
+                archivedAt: null,
+                runtimeActivityState: "active",
+                runtimeActivityActiveCount: 1,
+                runtimeActivityObservedAt: null,
+                runtimeActivityRevision: BigInt(2),
+            });
+        txSessionUpdateMany
+            .mockResolvedValueOnce({ count: 1 })
+            .mockResolvedValueOnce({ count: 1 });
+
+        const route = await createSessionRouteTestBuilder("POST", "/v2/sessions/:sessionId/conditional-archive");
+        const { response: res } = await route.invoke({
+            params: { sessionId: "s1" },
+            body: { expectedSeq: 1, allowActive: true },
+        });
+
+        expect(res).toEqual({
+            success: true,
+            conditional: true,
+            archivedAt: expect.any(Number),
+            wasActive: true,
+            alreadyArchived: false,
+        });
+        expect(txSessionUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
+            where: { id: "s1", seq: 1, archivedAt: null, active: true },
+            data: expect.objectContaining({
+                archivedAt: expect.any(Date),
+                active: false,
+                publisherGeneration: { increment: 1 },
+            }),
+        }));
+        expect(markSessionInactive).toHaveBeenCalledWith("s1", "owner", expect.any(Number));
+        expect(markAccountChanged).toHaveBeenCalledTimes(2);
+        expect(emitUpdate).toHaveBeenCalledTimes(2);
+    });
+
+    it("rejects conditional archive with 409 when session seq advanced past expectedSeq", async () => {
+        checkSessionAccess.mockResolvedValue({ level: "admin" });
+        txSessionFindUnique.mockResolvedValue({
+            id: "s1",
+            accountId: "owner",
+            seq: 2,
+            active: true,
+            archivedAt: null,
+        });
+
+        const route = await createSessionRouteTestBuilder("POST", "/v2/sessions/:sessionId/conditional-archive");
+        const { reply, response: res } = await route.invoke({
+            params: { sessionId: "s1" },
+            body: { expectedSeq: 1, allowActive: true },
+        });
+
+        expect(reply.code).toHaveBeenCalledWith(409);
+        expect(res).toEqual({ error: "session-archive-precondition-failed", seq: 2 });
+        expect(txSessionUpdateMany).not.toHaveBeenCalled();
+        expect(markSessionInactive).not.toHaveBeenCalled();
+    });
+
+    it("rejects conditional archive with 409 when a message with seq > expectedSeq exists", async () => {
+        checkSessionAccess.mockResolvedValue({ level: "admin" });
+        txSessionFindUnique.mockResolvedValue({
+            id: "s1",
+            accountId: "owner",
+            seq: 1,
+            active: false,
+            archivedAt: null,
+        });
+        txSessionMessageFindFirst.mockResolvedValueOnce({ seq: 2 });
+
+        const route = await createSessionRouteTestBuilder("POST", "/v2/sessions/:sessionId/conditional-archive");
+        const { reply, response: res } = await route.invoke({
+            params: { sessionId: "s1" },
+            body: { expectedSeq: 1, allowActive: true },
+        });
+
+        expect(reply.code).toHaveBeenCalledWith(409);
+        expect(res).toEqual({ error: "session-archive-precondition-failed", seq: 2 });
+        expect(txSessionUpdateMany).not.toHaveBeenCalled();
+    });
+
+    it("rejects conditional archive with 409 session-active when active and allowActive is false", async () => {
+        checkSessionAccess.mockResolvedValue({ level: "admin" });
+        txSessionFindUnique.mockResolvedValue({
+            id: "s1",
+            accountId: "owner",
+            seq: 1,
+            active: true,
+            archivedAt: null,
+        });
+
+        const route = await createSessionRouteTestBuilder("POST", "/v2/sessions/:sessionId/conditional-archive");
+        const { reply, response: res } = await route.invoke({
+            params: { sessionId: "s1" },
+            body: { expectedSeq: 1 },
+        });
+
+        expect(reply.code).toHaveBeenCalledWith(409);
+        expect(res).toEqual({ error: "session-active" });
+        expect(txSessionUpdateMany).not.toHaveBeenCalled();
+    });
+
+    it("treats conditional archive retry on an already-archived matching session as idempotent", async () => {
+        const archivedAt = new Date(5555);
+        checkSessionAccess.mockResolvedValue({ level: "admin" });
+        txSessionFindUnique.mockResolvedValue({
+            id: "s1",
+            accountId: "owner",
+            seq: 1,
+            active: false,
+            archivedAt,
+        });
+
+        const route = await createSessionRouteTestBuilder("POST", "/v2/sessions/:sessionId/conditional-archive");
+        const { response: res } = await route.invoke({
+            params: { sessionId: "s1" },
+            body: { expectedSeq: 1, allowActive: true },
+        });
+
+        expect(res).toEqual({
+            success: true,
+            conditional: true,
+            archivedAt: archivedAt.getTime(),
+            wasActive: false,
+            alreadyArchived: true,
+        });
+        expect(txSessionUpdateMany).not.toHaveBeenCalled();
+        expect(markAccountChanged).not.toHaveBeenCalled();
+    });
+
+    it("returns 403 on conditional archive when actor is not admin", async () => {
+        checkSessionAccess.mockResolvedValue({ level: "edit" });
+
+        const route = await createSessionRouteTestBuilder("POST", "/v2/sessions/:sessionId/conditional-archive");
+        const { reply, response: res } = await route.invoke({
+            params: { sessionId: "s1" },
+            body: { expectedSeq: 1, allowActive: true },
+        });
+
+        expect(reply.code).toHaveBeenCalledWith(403);
+        expect(res).toEqual({ error: "Forbidden" });
     });
 });
