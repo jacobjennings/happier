@@ -850,4 +850,139 @@ describe('createSessionTurnLifecycle', () => {
 
         expect(mutations.map((mutation) => mutation.action)).toEqual(['begin', 'complete']);
     });
+
+    it('emits runner-local fallback terminal correlation when begin mutation persistence rejects', async () => {
+        const onAcceptedTurnLifecycle = vi.fn();
+        const onTurnLifecycleFallback = vi.fn();
+        const lifecycle = createSessionTurnLifecycle({
+            session: {
+                sessionId: 'session-1',
+                enqueueSessionTurnMutation: async (mutation) => {
+                    if (mutation.action === 'begin') throw new Error('outbox EISDIR');
+                },
+            },
+            onAcceptedTurnLifecycle,
+            onTurnLifecycleFallback,
+        });
+
+        lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({
+            kind: 'turn-start',
+            sessionId: 'session-1',
+            emittedAtMs: 100,
+            turnId: 'turn-begin-failed',
+        }));
+        lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({
+            kind: 'turn-progress',
+            sessionId: 'session-1',
+            emittedAtMs: 150,
+            turnId: 'turn-begin-failed',
+        }));
+        lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({
+            kind: 'turn-complete',
+            sessionId: 'session-1',
+            emittedAtMs: 200,
+            turnId: 'turn-begin-failed',
+        }));
+        await lifecycle.drainAcceptedLifecycle();
+
+        expect(onAcceptedTurnLifecycle).toHaveBeenCalledTimes(1);
+        expect(onAcceptedTurnLifecycle).toHaveBeenCalledWith({
+            event: 'task_started',
+            turnId: 'turn-begin-failed',
+        });
+        expect(onTurnLifecycleFallback).toHaveBeenCalledTimes(1);
+        expect(onTurnLifecycleFallback).toHaveBeenCalledWith({
+            event: 'assistant_message_end',
+            activeTurnId: 'turn-begin-failed',
+            terminalStatus: 'completed',
+        });
+    });
+
+    it('emits runner-local fallback terminal correlation when terminal mutation persistence rejects', async () => {
+        const onAcceptedTurnLifecycle = vi.fn();
+        const onTurnLifecycleFallback = vi.fn();
+        const lifecycle = createSessionTurnLifecycle({
+            session: {
+                sessionId: 'session-1',
+                enqueueSessionTurnMutation: async (mutation) => {
+                    if (mutation.action === 'cancel') throw new Error('outbox EISDIR');
+                },
+            },
+            onAcceptedTurnLifecycle,
+            onTurnLifecycleFallback,
+        });
+
+        lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({
+            kind: 'turn-start',
+            sessionId: 'session-1',
+            emittedAtMs: 100,
+            turnId: 'turn-cancel-failed',
+        }));
+        lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({
+            kind: 'turn-cancelled',
+            sessionId: 'session-1',
+            emittedAtMs: 200,
+            turnId: 'turn-cancel-failed',
+            cause: 'user_cancelled',
+        }));
+        await lifecycle.drainAcceptedLifecycle();
+
+        expect(onAcceptedTurnLifecycle).toHaveBeenCalledTimes(1);
+        expect(onAcceptedTurnLifecycle).toHaveBeenCalledWith({
+            event: 'task_started',
+            turnId: 'turn-cancel-failed',
+        });
+        expect(onTurnLifecycleFallback).toHaveBeenCalledTimes(1);
+        expect(onTurnLifecycleFallback).toHaveBeenCalledWith({
+            event: 'turn_cancelled',
+            activeTurnId: 'turn-cancel-failed',
+        });
+    });
+
+    it('does not emit fallback notifications when idle failTurn rejects before work starts or after retirement', async () => {
+        const onAcceptedTurnLifecycle = vi.fn();
+        const onTurnLifecycleFallback = vi.fn();
+        const lifecycle = createSessionTurnLifecycle({
+            session: {
+                sessionId: 'session-1',
+                enqueueSessionTurnMutation: async () => {
+                    throw new Error('outbox EISDIR');
+                },
+            },
+            onAcceptedTurnLifecycle,
+            onTurnLifecycleFallback,
+        });
+
+        await expect(lifecycle.failTurn({
+            allocateWhenIdle: false,
+            issue: {
+                v: 1,
+                scope: 'primary_session',
+                status: 'failed',
+                code: 'provider_error',
+                source: 'agent_session_error',
+                occurredAt: 100,
+            },
+        })).resolves.toBe(false);
+        expect(onAcceptedTurnLifecycle).not.toHaveBeenCalled();
+        expect(onTurnLifecycleFallback).not.toHaveBeenCalled();
+
+        lifecycle.retireAcceptedLifecyclePublication();
+        lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({
+            kind: 'turn-start',
+            sessionId: 'session-1',
+            emittedAtMs: 100,
+            turnId: 'turn-retired',
+        }));
+        lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({
+            kind: 'turn-complete',
+            sessionId: 'session-1',
+            emittedAtMs: 200,
+            turnId: 'turn-retired',
+        }));
+        await lifecycle.drainAcceptedLifecycle();
+
+        expect(onAcceptedTurnLifecycle).not.toHaveBeenCalled();
+        expect(onTurnLifecycleFallback).not.toHaveBeenCalled();
+    });
 });

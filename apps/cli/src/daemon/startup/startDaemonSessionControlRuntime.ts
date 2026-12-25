@@ -15073,6 +15073,12 @@ daemonWorkSignal: AbortSignal;
           input.event === 'assistant_message_end' ||
           input.event === 'turn_cancelled';
         const normalizedTurnId = normalizeOptionalString(input.turnId);
+        const fallbackTurnId =
+          !normalizedTurnId &&
+          input.requestedAction === undefined &&
+          typeof input.activeTurnId === 'string'
+            ? normalizeOptionalString(input.activeTurnId)
+            : null;
         const promptActiveTurnWitness =
           pendingSourceCutover &&
           input.event === 'prompt_or_steer' &&
@@ -15089,10 +15095,11 @@ daemonWorkSignal: AbortSignal;
           normalizeOptionalString(trackedSession?.reattachedInterruptedTurnId) ||
           null;
         const liveTerminal =
-          isTerminal && normalizedTurnId && trackedSession
+          isTerminal && (normalizedTurnId || fallbackTurnId) && trackedSession
             ? connectedServiceTurnDeferralQueue.inspectTerminalTurn({
                 sessionId: input.sessionId,
-                turnId: normalizedTurnId,
+                ...(normalizedTurnId ? { turnId: normalizedTurnId } : {}),
+                ...(fallbackTurnId ? { fallbackTurnId } : {}),
                 trackedActiveTurnId,
               })
             : null;
@@ -15104,11 +15111,11 @@ daemonWorkSignal: AbortSignal;
             activeTurnId: liveTerminal.activeTurnId,
           });
         }
-        // The runner awaits admission before starting native work. Keep exact
-        // notifications from changing the staged marker. ID-less notifications
+        // The runner awaits admission before starting native work. Keep exact and
+        // fallback notifications from changing the staged marker. ID-less notifications
         // still reach downstream recovery with no marker custody.
         const stagedAdmittedTurnId =
-          normalizedTurnId || promptActiveTurnWitness
+          normalizedTurnId || fallbackTurnId || promptActiveTurnWitness
             ? connectedServiceTurnDeferralQueue.getStagedDaemonServiceAdmissionTurnId(input.sessionId)
             : null;
         if (stagedAdmittedTurnId) {
@@ -15123,14 +15130,31 @@ daemonWorkSignal: AbortSignal;
         let deferralAccepted = true;
         let markerWriteThrew = false;
         try {
+          if (
+            !isTerminal &&
+            fallbackTurnId &&
+            trackedSession &&
+            !controlRuntimeResourcesDisposed
+          ) {
+            // Mixed-version fallback start (runner omitted exact turnId, supplied activeTurnId):
+            // track live correlation in the deferral queue without claiming exact disk marker custody.
+            deferralAccepted =
+              connectedServiceTurnDeferralQueue.recordTurnLifecycleEvent({
+                sessionId: input.sessionId,
+                event: input.event,
+                fallbackTurnId,
+                trackedActiveTurnId,
+              });
+          }
           try {
             turnCustody = await applyTrackedSessionTurnLifecycle({
               trackedSessions: matchingSessions,
               sessionId: input.sessionId,
               event: input.event,
               ...(input.turnId ? { turnId: input.turnId } : {}),
-              ...(liveTerminal?.status === 'marker_retry' || liveTerminal?.activeTurnId
-                ? { admittedTerminalTurnId: normalizedTurnId! }
+              ...(normalizedTurnId &&
+              (liveTerminal?.status === 'marker_retry' || liveTerminal?.activeTurnId)
+                ? { admittedTerminalTurnId: normalizedTurnId }
                 : {}),
               ...(promptActiveTurnWitness !== undefined
                 ? { activeTurnIdWitness: promptActiveTurnWitness }
@@ -15151,7 +15175,7 @@ daemonWorkSignal: AbortSignal;
             markerWriteThrew = true;
             throw error;
           } finally {
-            const shouldSettleTerminalInDeferralQueue =
+            const shouldSettleExactTerminalInDeferralQueue =
               isTerminal &&
               Boolean(normalizedTurnId) &&
               trackedSession !== null &&
@@ -15159,27 +15183,42 @@ daemonWorkSignal: AbortSignal;
               (markerWriteThrew ||
                 turnCustody?.status === 'recorded' ||
                 turnCustody?.status === 'ignored_marker_not_updated');
-            if (shouldSettleTerminalInDeferralQueue) {
-              // Recheck against any start observed during persistence, and settle even on
-              // marker-write failure so a failed terminal marker cannot wedge deferral.
+            const shouldSettleFallbackTerminalInDeferralQueue =
+              isTerminal &&
+              !normalizedTurnId &&
+              Boolean(fallbackTurnId) &&
+              trackedSession !== null &&
+              !controlRuntimeResourcesDisposed &&
+              turnCustody?.status === 'ignored_missing_exact_turn';
+            if (
+              shouldSettleExactTerminalInDeferralQueue ||
+              shouldSettleFallbackTerminalInDeferralQueue
+            ) {
+              // Recheck against any start observed during persistence, and settle on
+              // marker-write failure or correlated runner-local fallback so neither can wedge deferral.
               deferralAccepted =
                 connectedServiceTurnDeferralQueue.recordTurnLifecycleEvent({
                   sessionId: input.sessionId,
                   event: input.event,
-                  turnId: normalizedTurnId!,
+                  ...(normalizedTurnId ? { turnId: normalizedTurnId } : {}),
+                  ...(fallbackTurnId ? { fallbackTurnId } : {}),
                   trackedActiveTurnId,
-                  markerWriteFailed: markerWriteThrew || turnCustody?.status === 'ignored_marker_not_updated',
+                  markerWriteFailed:
+                    shouldSettleFallbackTerminalInDeferralQueue ||
+                    markerWriteThrew ||
+                    turnCustody?.status === 'ignored_marker_not_updated',
                 });
             }
           }
           const settledTurnCustody =
-            !deferralAccepted && isTerminal && normalizedTurnId
+            !deferralAccepted && isTerminal && (normalizedTurnId || fallbackTurnId)
               ? {
                   status: 'ignored_turn_mismatch' as const,
                   activeTurnId:
                     connectedServiceTurnDeferralQueue.inspectTerminalTurn({
                       sessionId: input.sessionId,
-                      turnId: normalizedTurnId,
+                      ...(normalizedTurnId ? { turnId: normalizedTurnId } : {}),
+                      ...(fallbackTurnId ? { fallbackTurnId } : {}),
                       trackedActiveTurnId:
                         normalizeOptionalString(trackedSession?.activeTurnId) ||
                         normalizeOptionalString(

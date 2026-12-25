@@ -32,6 +32,17 @@ type SessionTurnLifecycleParams = Readonly<{
         turnId: string;
         terminalStatus?: 'completed' | 'failed';
     }>) => void | Promise<void>;
+    /**
+     * Runner-local boundary correlation fallback when exact server-backed turn mutation
+     * publication fails after native work started. Emits `activeTurnId` without `turnId`
+     * so deferred restarts can settle at the real turn boundary while retaining exact
+     * daemon marker custody for conservative observed-exit recovery.
+     */
+    onTurnLifecycleFallback?: (input: Readonly<{
+        event: 'task_started' | 'assistant_message_end' | 'turn_cancelled';
+        activeTurnId: string;
+        terminalStatus?: 'completed' | 'failed';
+    }>) => void | Promise<void>;
 }>;
 
 export type SessionTurnLifecycle = Readonly<{
@@ -106,6 +117,26 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                 sessionId: params.session.sessionId, turnId: mutation.turnId, pid: process.pid,
                 action: mutation.action, outcome: 'failed', reason });
         } catch { /* Diagnostics cannot change lifecycle custody. */ }
+    }
+
+    async function publishTurnLifecycleFallback(
+        lifecycle: Readonly<{
+            event: 'task_started' | 'assistant_message_end' | 'turn_cancelled';
+            turnId: string;
+            terminalStatus?: 'completed' | 'failed';
+        }>,
+    ): Promise<void> {
+        if (acceptedLifecyclePublicationRetired || !params.onTurnLifecycleFallback) return;
+        try {
+            await params.onTurnLifecycleFallback({
+                event: lifecycle.event,
+                activeTurnId: lifecycle.turnId,
+                ...(lifecycle.terminalStatus ? { terminalStatus: lifecycle.terminalStatus } : {}),
+            });
+        } catch {
+            // Runner-local fallback boundary correlation is best-effort and must never
+            // break serialized lifecycle observation or erase retained exact marker custody.
+        }
     }
 
     async function publishAcceptedBeginMarker(
@@ -209,6 +240,10 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             }
 
             if (mutationTurnId && turnsWithMarkerButNoAcceptedBegin.has(mutationTurnId)) {
+                if (acceptedLifecycle) {
+                    turnsWithMarkerButNoAcceptedBegin.delete(mutationTurnId);
+                    await publishTurnLifecycleFallback(acceptedLifecycle);
+                }
                 return;
             }
             let admission: void | Readonly<{ terminalStatusOverride: 'failed' }>;
@@ -216,6 +251,9 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                 admission = await enqueueResolvedMutation();
             } catch {
                 recordPublicationFailure(mutation, 'mutation_failed');
+                if (acceptedLifecycle) {
+                    await publishTurnLifecycleFallback(acceptedLifecycle);
+                }
                 return;
             }
             if (!acceptedLifecycle) return;

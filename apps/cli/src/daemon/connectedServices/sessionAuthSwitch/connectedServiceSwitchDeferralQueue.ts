@@ -55,6 +55,7 @@ export type ConnectedServiceTurnLifecycleEvent =
 type TurnLifecycleIdentityInput = Readonly<{
     sessionId: string;
     turnId?: string;
+    fallbackTurnId?: string | null;
     trackedActiveTurnId?: string | null;
 }>;
 
@@ -139,6 +140,7 @@ type SessionTurnState = {
     version: number;
     inFlight: boolean;
     activeTurnId: string | null;
+    activeTurnRequiresCorrelation: boolean;
     lastClosedTurnId: string | null;
     retainedTurnIdAfterMarkerFailure?: string | null;
     lastEvent: ConnectedServiceTurnLifecycleEvent | null;
@@ -312,6 +314,7 @@ export function createConnectedServiceSwitchDeferralQueue(
             version: 0,
             inFlight: false,
             activeTurnId: null,
+            activeTurnRequiresCorrelation: false,
             lastClosedTurnId: null,
             lastEvent: null,
             hasProviderActivityThisTurn: false,
@@ -735,6 +738,8 @@ export function createConnectedServiceSwitchDeferralQueue(
     ): TerminalTurnInspection => {
         const sessionId = String(input.sessionId ?? '').trim();
         const turnId = normalizeTurnId(input.turnId);
+        const fallbackTurnId = normalizeTurnId(input.fallbackTurnId);
+        const correlationTurnId = turnId ?? fallbackTurnId;
         const state = sessionId ? turnStateBySessionId.get(sessionId) : undefined;
         // A retained tracked or reattached witness seeds custody before the queue sees a lifecycle
         // event. Once the queue has observed live events, an outdated or unpersisted marker must
@@ -746,15 +751,28 @@ export function createConnectedServiceSwitchDeferralQueue(
         if (state?.stagedAdmission && !inspectCommittedOnly) {
             return { status: 'mismatch', activeTurnId: state.stagedAdmission.turnId };
         }
-        if (turnId === null || activeTurnId === turnId) {
+        if (correlationTurnId === null) {
+            if (state?.activeTurnRequiresCorrelation || activeTurnId !== null) {
+                return { status: 'mismatch', activeTurnId };
+            }
+            return { status: 'boundary', activeTurnId };
+        }
+        if (activeTurnId === correlationTurnId) {
             return { status: 'boundary', activeTurnId };
         }
         if (activeTurnId !== null) return { status: 'mismatch', activeTurnId };
+        if (turnId === null) {
+            // Runner-local fallback terminals only correlate against an active live turn;
+            // an unmatched or duplicate fallback terminal cannot close idle state or repair markers.
+            return { status: 'mismatch', activeTurnId };
+        }
         if (state?.lastClosedTurnId === turnId) {
-            // A failed marker write already released deferral. Only that turn can
-            // repair the old marker while the queue remains idle.
+            // A failed marker write or fallback terminal already released deferral. Only an exact
+            // terminal for that turn can repair the old marker while the queue remains idle.
             return {
-                status: state.retainedTurnIdAfterMarkerFailure === trackedTurnId ? 'marker_retry' : 'mismatch',
+                status: trackedTurnId !== null && state.retainedTurnIdAfterMarkerFailure === trackedTurnId
+                    ? 'marker_retry'
+                    : 'mismatch',
                 activeTurnId,
             };
         }
@@ -857,6 +875,8 @@ export function createConnectedServiceSwitchDeferralQueue(
         if (!sessionId) return false;
         const state = readTurnState(sessionId);
         const normalizedTurnId = normalizeTurnId(input.turnId);
+        const normalizedFallbackTurnId = normalizeTurnId(input.fallbackTurnId);
+        const correlationTurnId = normalizedTurnId ?? normalizedFallbackTurnId;
         const trackedActiveTurnId = normalizeTurnId(input.trackedActiveTurnId);
         if (input.event === 'prompt_or_steer' || input.event === 'task_started') {
             if (state.stagedAdmission) return false;
@@ -875,6 +895,7 @@ export function createConnectedServiceSwitchDeferralQueue(
                 state.lastClosedTurnId = state.activeTurnId ?? trackedActiveTurnId ?? state.lastClosedTurnId;
                 delete state.retainedTurnIdAfterMarkerFailure;
                 state.activeTurnId = null;
+                state.activeTurnRequiresCorrelation = false;
                 state.inFlight = false;
                 state.lastEvent = input.event;
                 state.forcedSwitchInterruptedLiveTurn = false;
@@ -891,10 +912,11 @@ export function createConnectedServiceSwitchDeferralQueue(
             const previousActiveTurnId = state.lastEvent === null
                 ? trackedActiveTurnId
                 : state.inFlight ? state.activeTurnId : null;
-            const nextActiveTurnId = normalizedTurnId ?? witnessedTurnId ?? previousActiveTurnId;
+            const nextActiveTurnId = correlationTurnId ?? witnessedTurnId ?? previousActiveTurnId;
             const sameLiveTurn = state.inFlight && nextActiveTurnId !== null && state.activeTurnId === nextActiveTurnId;
             state.version += 1;
             state.activeTurnId = nextActiveTurnId;
+            state.activeTurnRequiresCorrelation = nextActiveTurnId !== null;
             delete state.retainedTurnIdAfterMarkerFailure;
             state.inFlight = true;
             state.lastEvent = input.event;
@@ -922,7 +944,7 @@ export function createConnectedServiceSwitchDeferralQueue(
         // An exact terminal admitted before staging can finish persisting while
         // the next admission is provisional. Close the previous turn without
         // releasing the switch while that admission still holds deferral.
-        if (state.stagedAdmission && (normalizedTurnId === null || terminal.activeTurnId !== normalizedTurnId)) {
+        if (state.stagedAdmission && (correlationTurnId === null || terminal.activeTurnId !== correlationTurnId)) {
             return false;
         }
         if (terminal.status === 'marker_retry') {
@@ -931,8 +953,8 @@ export function createConnectedServiceSwitchDeferralQueue(
         }
         state.version += 1;
         state.awaitingTaskStartedTurnId = null;
-        state.lastClosedTurnId = normalizedTurnId ?? terminal.activeTurnId ?? state.lastClosedTurnId;
-        if (input.markerWriteFailed) {
+        state.lastClosedTurnId = correlationTurnId ?? terminal.activeTurnId ?? state.lastClosedTurnId;
+        if ((input.markerWriteFailed || (!normalizedTurnId && normalizedFallbackTurnId !== null)) && trackedActiveTurnId) {
             state.retainedTurnIdAfterMarkerFailure = trackedActiveTurnId;
         } else {
             delete state.retainedTurnIdAfterMarkerFailure;
@@ -940,6 +962,7 @@ export function createConnectedServiceSwitchDeferralQueue(
         state.lastEvent = input.event;
         state.inFlight = false;
         state.activeTurnId = null;
+        state.activeTurnRequiresCorrelation = false;
         const provisional = state.provisionalForcedBoundary;
         if (provisional && !provisional.committed) {
             // The turn reached its real terminal boundary before signal admission/commit, so this
@@ -1012,6 +1035,7 @@ export function createConnectedServiceSwitchDeferralQueue(
                 state.awaitingTaskStartedTurnId = null;
                 state.inFlight = false;
                 state.activeTurnId = null;
+                state.activeTurnRequiresCorrelation = false;
                 state.hasProviderActivityThisTurn = false;
             }
         } else {

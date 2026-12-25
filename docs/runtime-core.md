@@ -485,9 +485,15 @@ child work from the Session's live Execution Run manager. A retained idle Run
 does not prevent replacement; an active child turn defers the signal. The execution
 registry's existing change notifications wake that wait. The daemon lifetime or
 Connected Account deferral owner cancels it before a late signal can escape.
-Only accepted exact foreground-turn custody updates the restart deferral queue;
-legacy transcript notifications without a turn identity retain their downstream
-recovery role but cannot mark the foreground busy or clear a live turn. Live
+Accepted exact foreground-turn custody and runner-local fallback correlation
+(`activeTurnId` when `turnId` is omitted and `requestedAction` is absent) update
+the restart deferral queue without claiming or erasing exact disk marker custody;
+when runner-side durable turn publication fails after native work has started, the
+runner emits a fallback terminal notice that releases a matching live turn once
+while retaining exact disk marker custody and keeping delayed older or duplicate
+notices rejected. Legacy transcript notifications without a turn identity retain
+their downstream recovery role without marking the foreground busy or clearing a
+live correlated turn. Live
 exact turn identity in the deferral queue is preserved across failed local
 marker writes: an accepted turn start protects the newer turn against restarts
 and stale terminals even if its marker write fails, and a matching terminal
