@@ -4,7 +4,10 @@ import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { readSessionAgentTransitionDividerV1 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
-import { isConnectedServiceRuntimeAuthRecoveryCancellation } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import {
+    isConnectedServiceRuntimeAuthRecoveryCancellation,
+    resolveConnectedServiceSwitchDeferralCompletionKind,
+} from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { SESSION_FOLLOW_WAKE_EVENT_MESSAGE } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import type { FollowDeliveryProjectionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowDeliveryProjectionV1';
 
@@ -631,12 +634,18 @@ export const TranscriptEventRow = React.memo(function TranscriptEventRow(props: 
             ? t('message.connectedServiceSwitchDeferredIdle')
             : t('message.connectedServiceSwitchDeferred');
     } else if (props.event.type === 'connected-service-account-switch-deferral-completed') {
-        // O1: deferral-completed — reason distinguishes success vs cancellation
+        // O1: deferral-completed — reason + outcome distinguish boundary completion, timeout interruption, neutral historical timeout, and cancellation
         testID = 'transcript-event-connected-service-account-switch-deferral-completed';
-        const cancellationReasons = new Set(['aborted_after_timeout', 'switch_cancelled', 'session_terminated', 'daemon_shutdown']);
-        if (cancellationReasons.has(props.event.reason)) {
+        const completionKind = resolveConnectedServiceSwitchDeferralCompletionKind(props.event);
+        if (completionKind === 'cancelled') {
             iconName = 'x-circle';
             text = t('message.connectedServiceSwitchDeferralCancelled');
+        } else if (completionKind === 'interrupted_after_timeout') {
+            iconName = 'info';
+            text = t('message.connectedServiceSwitchDeferralInterruptedAfterTimeout');
+        } else if (completionKind === 'timed_out') {
+            iconName = 'info';
+            text = t('message.connectedServiceSwitchDeferralTimedOut');
         } else {
             iconName = 'check-circle';
             text = t('message.connectedServiceSwitchDeferralCompleted');

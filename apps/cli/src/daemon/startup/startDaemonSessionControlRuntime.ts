@@ -14988,8 +14988,6 @@ daemonWorkSignal: AbortSignal;
             return CONNECTED_SERVICE_TURN_LIFECYCLE_SOURCE_CUTOVER_BLOCK;
           }
         }
-        const isTurnStart =
-          input.event === 'prompt_or_steer' || input.event === 'task_started';
         const isTerminal =
           input.event === 'assistant_message_end' ||
           input.event === 'turn_cancelled';
@@ -15009,11 +15007,6 @@ daemonWorkSignal: AbortSignal;
           normalizeOptionalString(trackedSession?.activeTurnId) ||
           normalizeOptionalString(trackedSession?.reattachedInterruptedTurnId) ||
           null;
-        const effectiveExactTurnId =
-          typeof promptActiveTurnWitness === 'string'
-            ? normalizeOptionalString(promptActiveTurnWitness)
-            : normalizedTurnId;
-
         const liveTerminal =
           isTerminal && normalizedTurnId && trackedSession
             ? connectedServiceTurnDeferralQueue.inspectTerminalTurn({
@@ -15031,35 +15024,7 @@ daemonWorkSignal: AbortSignal;
           });
         }
 
-        const admittedTaskStartMismatch =
-          input.event === 'task_started' &&
-          Boolean(trackedSession?.agentRuntimeDaemonServiceAdmittedTurnId) &&
-          trackedSession?.agentRuntimeDaemonServiceAdmittedTurnId !==
-            effectiveExactTurnId;
-        const shouldRecordLiveStart =
-          isTurnStart &&
-          Boolean(effectiveExactTurnId) &&
-          trackedSession !== null &&
-          !admittedTaskStartMismatch &&
-          !controlRuntimeResourcesDisposed;
-
         const pendingBegin = { sessionId: input.sessionId };
-        if (shouldRecordLiveStart) {
-          pendingTurnBegins.add(pendingBegin);
-          // Record accepted exact turn starts before awaiting marker persistence so a
-          // failed or slow marker write cannot expose the live turn to background restarts
-          // or let a stale terminal event from an earlier turn clear it.
-          connectedServiceTurnDeferralQueue.recordTurnLifecycleEvent({
-            sessionId: input.sessionId,
-            event: input.event,
-            turnId: effectiveExactTurnId!,
-            ...(promptActiveTurnWitness !== undefined
-              ? { activeTurnIdWitness: promptActiveTurnWitness }
-              : {}),
-            ...(trackedActiveTurnId ? { trackedActiveTurnId } : {}),
-          });
-        }
-
         let turnCustody: TrackedSessionTurnLifecycleResult | null = null;
         let deferralAccepted = true;
         let markerWriteThrew = false;
@@ -15076,6 +15041,17 @@ daemonWorkSignal: AbortSignal;
               ...(promptActiveTurnWitness !== undefined
                 ? { activeTurnIdWitness: promptActiveTurnWitness }
                 : {}),
+              onStartAdmitted: (turnId) => {
+                if (controlRuntimeResourcesDisposed) return;
+                pendingTurnBegins.add(pendingBegin);
+                // Use the exact identity admitted by the marker owner before disk I/O.
+                connectedServiceTurnDeferralQueue.recordTurnLifecycleEvent({
+                  sessionId: input.sessionId,
+                  event: input.event,
+                  turnId,
+                  trackedActiveTurnId,
+                });
+              },
             });
           } catch (error) {
             markerWriteThrew = true;

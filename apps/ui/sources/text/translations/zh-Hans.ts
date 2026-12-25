@@ -14878,6 +14878,8 @@ settingsSession: {
     connectedServiceSwitchDeferred: '账户切换已推迟至轮次边界',
     connectedServiceSwitchDeferredIdle: '账户切换已推迟至会话空闲',
     connectedServiceSwitchDeferralCompleted: '账户切换已就绪',
+    connectedServiceSwitchDeferralInterruptedAfterTimeout: '等待超时后已中断当前轮次以继续切换账户',
+    connectedServiceSwitchDeferralTimedOut: '账户切换已达到超时时间',
     connectedServiceSwitchDeferralCancelled: '账户切换已取消',
     connectedServiceSwitchDeferralSuperseded: '账户切换已被更新的切换替代',
     agentStateSharingDegraded: '提供商状态共享已部分应用',

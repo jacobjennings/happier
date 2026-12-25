@@ -4,6 +4,7 @@ import { z as miniZod } from 'zod/mini';
 import {
   agentEventAttentionImpact,
   isConnectedServiceRuntimeAuthRecoveryCancellation,
+  resolveConnectedServiceSwitchDeferralCompletionKind,
   agentEventLocalIdAttentionImpact,
   buildAgentEventLocalId,
   TranscriptRawAgentEventV1Schema,
@@ -42,6 +43,89 @@ describe('TranscriptRawRecordV1Schema', () => {
     expect(isConnectedServiceRuntimeAuthRecoveryCancellation('runtime_auth_recovery_cancelled')).toBe(true);
     expect(isConnectedServiceRuntimeAuthRecoveryCancellation('switch_reason_disabled')).toBe(false);
     expect(isConnectedServiceRuntimeAuthRecoveryCancellation('degraded_recovery_attempts_exhausted')).toBe(false);
+  });
+
+  it('preserves connected-service switch deferral completion outcome through stored-read projection and classifies timeout outcomes truthfully', () => {
+    const proceededRecord = {
+      role: 'agent',
+      content: {
+        type: 'event',
+        id: 'event-switch-deferral-proceeded',
+        data: {
+          type: 'connected-service-account-switch-deferral-completed',
+          policy: 'defer_until_turn_boundary',
+          reason: 'aborted_after_timeout',
+          outcome: 'proceeded',
+        },
+      },
+    };
+    const parsedProceeded = TranscriptRawRecordV1Schema.safeParse(proceededRecord);
+    expect(parsedProceeded.success).toBe(true);
+    if (!parsedProceeded.success) throw new Error('expected proceeded deferral completion to parse');
+    expect(parsedProceeded.data).toEqual(proceededRecord);
+
+    const cancelledRecord = {
+      role: 'agent',
+      content: {
+        type: 'event',
+        id: 'event-switch-deferral-cancelled',
+        data: {
+          type: 'connected-service-account-switch-deferral-completed',
+          policy: 'defer_until_turn_boundary',
+          reason: 'aborted_after_timeout',
+          outcome: 'cancelled',
+        },
+      },
+    };
+    const parsedCancelled = TranscriptRawRecordV1Schema.safeParse(cancelledRecord);
+    expect(parsedCancelled.success).toBe(true);
+    if (!parsedCancelled.success) throw new Error('expected cancelled deferral completion to parse');
+    expect(parsedCancelled.data).toEqual(cancelledRecord);
+
+    const historicalTimeoutRecord = {
+      role: 'agent',
+      content: {
+        type: 'event',
+        id: 'event-switch-deferral-historical-timeout',
+        data: {
+          type: 'connected-service-account-switch-deferral-completed',
+          policy: 'defer_until_turn_boundary',
+          reason: 'aborted_after_timeout',
+        },
+      },
+    };
+    const parsedHistorical = TranscriptRawRecordV1Schema.safeParse(historicalTimeoutRecord);
+    expect(parsedHistorical.success).toBe(true);
+    if (!parsedHistorical.success) throw new Error('expected historical timeout deferral completion to parse');
+    expect(parsedHistorical.data).toEqual(historicalTimeoutRecord);
+
+    const futureOutcomeRecord = {
+      role: 'agent',
+      content: {
+        type: 'event',
+        id: 'event-switch-deferral-future-outcome',
+        data: {
+          type: 'connected-service-account-switch-deferral-completed',
+          policy: 'defer_until_idle',
+          reason: 'aborted_after_timeout',
+          outcome: 'future_outcome_v2',
+        },
+      },
+    };
+    const parsedFuture = TranscriptRawRecordV1Schema.safeParse(futureOutcomeRecord);
+    expect(parsedFuture.success).toBe(true);
+    if (!parsedFuture.success) throw new Error('expected future deferral outcome string to remain readable');
+    expect(parsedFuture.data).toEqual(futureOutcomeRecord);
+
+    expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'completed_at_boundary' })).toBe('completed');
+    expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'completed_at_boundary', outcome: 'proceeded' })).toBe('completed');
+    expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'aborted_after_timeout', outcome: 'proceeded' })).toBe('interrupted_after_timeout');
+    expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'aborted_after_timeout', outcome: 'cancelled' })).toBe('cancelled');
+    expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'aborted_after_timeout' })).toBe('timed_out');
+    expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'aborted_after_timeout', outcome: 'future_outcome_v2' })).toBe('timed_out');
+    expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'switch_cancelled' })).toBe('cancelled');
+    expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'session_terminated' })).toBe('cancelled');
+    expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'daemon_shutdown' })).toBe('cancelled');
   });
   it('accepts strict host WorkerUpdate and worker-report events without user input', () => {
     expect(TranscriptRawAgentEventV1Schema.safeParse({ type: 'worker-update', update: {

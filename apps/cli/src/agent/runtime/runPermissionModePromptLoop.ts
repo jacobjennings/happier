@@ -1909,13 +1909,15 @@ export async function runPermissionModePromptLoop(opts: {
         shouldSendReady = false;
         suppressFlushTurnFailure = true;
         throw new StrictInitialResumeError('Strict initial resume failed', error);
-      }
-      if (error instanceof StrictInitialResumeError) {
+      } else if (error instanceof StrictInitialResumeError) {
         shouldSendReady = false;
         suppressFlushTurnFailure = true;
         throw error;
-      }
-      if (!isAbortLikeError(error) && !isRuntimeTurnFailureAlreadySurfaced(error)) {
+      } else if (opts.shouldExit()) {
+        // Disposal can reject pending work with a non-abort error after the runner has started exiting.
+        shouldSendReady = false;
+        suppressFlushTurnFailure = true;
+      } else if (!isAbortLikeError(error) && !isRuntimeTurnFailureAlreadySurfaced(error)) {
         await opts.onPromptFailure?.(error);
         handledPreTurnFailure = !beganTurn;
       }
@@ -1941,18 +1943,21 @@ export async function runPermissionModePromptLoop(opts: {
               }
               if (await reportStrictInitialResumeFailure(completionError)) {
                 shouldSendReady = false;
-                suppressFlushTurnFailure = true;
                 throw new StrictInitialResumeError('Strict initial resume failed', completionError);
               }
-              // A generic completion failure is loop-local. It cannot prove a
-              // requested native identity mismatched, so it must not erase the
-              // native-return record or turn into a strict identity failure.
-              strictInitialResumePending = false;
-              if (!isRuntimeTurnFailureAlreadySurfaced(completionError)) {
-                await publishPromptLoopAgentMessage(opts, {
-                  type: 'message',
-                  message: opts.formatPromptErrorMessage(completionError),
-                });
+              if (opts.shouldExit()) {
+                shouldSendReady = false;
+              } else {
+                // A generic completion failure is loop-local. It cannot prove a
+                // requested native identity mismatched, so it must not erase the
+                // native-return record or turn into a strict identity failure.
+                strictInitialResumePending = false;
+                if (!isRuntimeTurnFailureAlreadySurfaced(completionError)) {
+                  await publishPromptLoopAgentMessage(opts, {
+                    type: 'message',
+                    message: opts.formatPromptErrorMessage(completionError),
+                  });
+                }
               }
             }
           }

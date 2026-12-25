@@ -31,6 +31,7 @@ export async function applyTrackedSessionTurnLifecycle(input: Readonly<{
   turnId?: string;
   admittedTerminalTurnId?: string;
   activeTurnIdWitness?: string | null;
+  onStartAdmitted?: (turnId: string) => void;
   readReattachedTurnSnapshot?: (sessionId: string) => Promise<Pick<RawSessionRecord,
     'id' | 'latestTurnId' | 'latestTurnStatus'> | null>;
   updateSessionMarkerActiveTurn?: typeof updateSessionMarkerActiveTurn;
@@ -95,6 +96,7 @@ export async function applyTrackedSessionTurnLifecycle(input: Readonly<{
         activeTurnId: currentActiveTurnId,
       };
     }
+    if (activeTurnIdWitness) input.onStartAdmitted?.(activeTurnIdWitness);
     const markerUpdated = await (
       input.updateSessionMarkerActiveTurn
       ?? updateSessionMarkerActiveTurn
@@ -176,6 +178,7 @@ export async function applyTrackedSessionTurnLifecycle(input: Readonly<{
               .agentRuntimeDaemonServiceAdmittedUserMessageSeqs,
         }
       : undefined;
+  if (nextActiveTurnId) input.onStartAdmitted?.(nextActiveTurnId);
   const markerUpdated = await (input.updateSessionMarkerActiveTurn ?? updateSessionMarkerActiveTurn)({
     pid: tracked.sessionRunnerPid ?? tracked.pid,
     sessionId: input.sessionId,

@@ -15347,6 +15347,8 @@ settingsSession: {
     connectedServiceSwitchDeferred: 'Troca de conta adiada até o limite do turno',
     connectedServiceSwitchDeferredIdle: 'Troca de conta adiada até a sessão ficar inativa',
     connectedServiceSwitchDeferralCompleted: 'Troca de conta pronta',
+    connectedServiceSwitchDeferralInterruptedAfterTimeout: 'A troca de conta interrompeu o turno após o tempo limite',
+    connectedServiceSwitchDeferralTimedOut: 'Tempo limite da troca de conta atingido',
     connectedServiceSwitchDeferralCancelled: 'Troca de conta cancelada',
     connectedServiceSwitchDeferralSuperseded: 'Troca de conta substituída por uma mais recente',
     agentStateSharingDegraded: 'Compartilhamento de estado do provedor aplicado parcialmente',

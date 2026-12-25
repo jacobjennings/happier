@@ -15608,6 +15608,8 @@ settingsSession: {
     connectedServiceSwitchDeferred: 'Cambio account rinviato fino al limite del turno',
     connectedServiceSwitchDeferredIdle: 'Cambio account rinviato fino a quando la sessione è inattiva',
     connectedServiceSwitchDeferralCompleted: 'Cambio account pronto',
+    connectedServiceSwitchDeferralInterruptedAfterTimeout: 'Il cambio account ha interrotto il turno dopo il timeout',
+    connectedServiceSwitchDeferralTimedOut: 'Limite di tempo del cambio account raggiunto',
     connectedServiceSwitchDeferralCancelled: 'Cambio account annullato',
     connectedServiceSwitchDeferralSuperseded: 'Cambio account sostituito da uno più recente',
     agentStateSharingDegraded: 'Condivisione stato provider applicata parzialmente',
