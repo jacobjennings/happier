@@ -4451,16 +4451,18 @@ describe('startDaemon spawn resume wiring (integration)', () => {
           status: 'continue',
           turnCustody: { status: 'recorded', activeTurnId: 'turn-A' },
         });
+        markerSpy.mockResolvedValueOnce(false);
         await expect(turnLifecycleHandler({
           sessionId: 'sess-current-on-update',
           event: 'task_started',
           turnId: 'turn-B',
         })).resolves.toEqual({
           status: 'continue',
-          turnCustody: { status: 'recorded', activeTurnId: 'turn-B' },
+          turnCustody: { status: 'ignored_marker_not_updated', activeTurnId: 'turn-A' },
         });
 
         providerActivityRecorderCapture.record.mockClear();
+        markerSpy.mockClear();
 
         await expect(turnLifecycleHandler({
           sessionId: 'sess-current-on-update',
@@ -4482,6 +4484,7 @@ describe('startDaemon spawn resume wiring (integration)', () => {
 
         expect((await statusHandler({ sessionId: 'sess-current-on-update' })).plannedRestart.disabledReason).toBe('turn_in_progress');
         expect(providerActivityRecorderCapture.record).not.toHaveBeenCalled();
+        expect(markerSpy).not.toHaveBeenCalled();
 
         await expect(turnLifecycleHandler({
           sessionId: 'sess-current-on-update',

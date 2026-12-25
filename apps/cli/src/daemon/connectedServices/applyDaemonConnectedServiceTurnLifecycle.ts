@@ -25,56 +25,53 @@ export type ApplyDaemonConnectedServiceTurnLifecycleResult = Readonly<{
  */
 export async function applyDaemonConnectedServiceTurnLifecycle(input: Readonly<{
   trackedSessions: Iterable<TrackedSession>;
-  turnDeferralQueue: Pick<ConnectedServiceSwitchDeferralQueue, 'recordTurnLifecycleEvent'>;
+  turnDeferralQueue: Pick<ConnectedServiceSwitchDeferralQueue, 'inspectTerminalTurn' | 'recordTurnLifecycleEvent'>;
   sessionId: string;
   event: ConnectedServiceTurnLifecycleEvent;
   turnId?: string;
   updateSessionMarkerActiveTurn?: typeof updateSessionMarkerActiveTurn;
 }>): Promise<ApplyDaemonConnectedServiceTurnLifecycleResult> {
   const isTurnStart = input.event === 'prompt_or_steer' || input.event === 'task_started';
+  const matchingSessions = Array.from(input.trackedSessions).filter((session) => session.happySessionId === input.sessionId);
+  const trackedActiveTurnId = matchingSessions.length === 1 ? matchingSessions[0]?.activeTurnId : undefined;
+  const lifecycleEvent = {
+    sessionId: input.sessionId,
+    event: input.event,
+    ...(input.turnId ? { turnId: input.turnId } : {}),
+    ...(trackedActiveTurnId ? { trackedActiveTurnId } : {}),
+  };
+  const terminal = isTurnStart ? null : input.turnDeferralQueue.inspectTerminalTurn(lifecycleEvent);
+  if (terminal && !terminal.accepted) {
+    // An outdated marker must not accept a terminal event the live turn has rejected.
+    return {
+      trackedTurnResult: { status: 'ignored_turn_mismatch', activeTurnId: terminal.activeTurnId },
+      deferralAccepted: false,
+    };
+  }
   if (isTurnStart) {
-    input.turnDeferralQueue.recordTurnLifecycleEvent({
-      sessionId: input.sessionId,
-      event: input.event,
-      ...(input.turnId ? { turnId: input.turnId } : {}),
-    });
+    input.turnDeferralQueue.recordTurnLifecycleEvent(lifecycleEvent);
   }
 
   let trackedTurnResult: TrackedSessionTurnLifecycleResult;
+  let deferralAccepted = true;
   try {
     trackedTurnResult = await applyTrackedSessionTurnLifecycle({
-      trackedSessions: input.trackedSessions,
+      trackedSessions: matchingSessions,
       sessionId: input.sessionId,
       event: input.event,
       ...(input.turnId ? { turnId: input.turnId } : {}),
+      ...(terminal?.activeTurnId ? { admittedTerminalTurnId: terminal.activeTurnId } : {}),
       ...(input.updateSessionMarkerActiveTurn
         ? { updateSessionMarkerActiveTurn: input.updateSessionMarkerActiveTurn }
         : {}),
     });
-  } catch (error) {
+  } finally {
     if (!isTurnStart) {
-      input.turnDeferralQueue.recordTurnLifecycleEvent({
-        sessionId: input.sessionId,
-        event: input.event,
-        ...(input.turnId ? { turnId: input.turnId } : {}),
-      });
+      // Recheck against any start observed during persistence, even if the marker write threw.
+      deferralAccepted = input.turnDeferralQueue.recordTurnLifecycleEvent(lifecycleEvent);
     }
-    throw error;
   }
 
-  if (isTurnStart) {
-    return {
-      trackedTurnResult,
-      deferralAccepted: true,
-    };
-  }
-
-  const deferralAccepted = input.turnDeferralQueue.recordTurnLifecycleEvent({
-    sessionId: input.sessionId,
-    event: input.event,
-    ...(input.turnId ? { turnId: input.turnId } : {}),
-    ...(trackedTurnResult.activeTurnId ? { trackedActiveTurnId: trackedTurnResult.activeTurnId } : {}),
-  });
   return {
     trackedTurnResult,
     deferralAccepted,
