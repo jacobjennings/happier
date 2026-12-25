@@ -332,7 +332,8 @@ export function createConnectedServiceSwitchDeferralQueue(
     ): void => {
         if (!boundary) return;
         releaseProvisionalForcedBoundary(boundary, sessionId);
-        if (turnStateBySessionId.get(sessionId) !== boundary.state) return;
+        if (turnStateBySessionId.get(sessionId) !== boundary.state
+            || boundary.state.forcedInterruptionOwner !== boundary) return;
         if (boundary.state.version === boundary.version) {
             boundary.state.inFlight = true;
             boundary.state.lastEvent = boundary.previousLastEvent;
@@ -343,10 +344,8 @@ export function createConnectedServiceSwitchDeferralQueue(
         // A real lifecycle event advanced version while this forced switch was executing, so keep
         // the real turn state intact (never resurrect inFlight), but clear this switch's own
         // interruption marker because the switch did not proceed.
-        if (boundary.state.forcedInterruptionOwner === boundary) {
-            boundary.state.forcedSwitchInterruptedLiveTurn = false;
-            boundary.state.forcedInterruptionOwner = null;
-        }
+        boundary.state.forcedSwitchInterruptedLiveTurn = false;
+        boundary.state.forcedInterruptionOwner = null;
     };
 
     const clearPendingTimer = (pending: PendingSwitch): void => {
@@ -379,6 +378,16 @@ export function createConnectedServiceSwitchDeferralQueue(
         }
     };
 
+    const abortPendingExecution = (pending: PendingSwitch): boolean => {
+        if (pending.settled) return false;
+        if (pending.effectApplied) {
+            settlePending(pending, 'resolve');
+            return false;
+        }
+        pending.executionCancellation.abort();
+        return true;
+    };
+
     const admitPendingEvent = (pending: PendingSwitch, event: unknown): void => {
         const admission = emit(pending.sessionId, event);
         if (!admission) return;
@@ -406,9 +415,8 @@ export function createConnectedServiceSwitchDeferralQueue(
         // generation-guarded against a stale completion racing a newer request. The completion event
         // reuses the existing wire reason 'aborted_after_timeout' — no new wire enum member.
         const executionDeadline = setTimeout(() => {
-            if (pending.settled) return;
+            if (!abortPendingExecution(pending)) return;
             executionTimedOut = true;
-            pending.executionCancellation.abort();
             restoreForcedBoundaryIfUnchanged(forcedBoundaryRestore, pending.sessionId);
             void (async () => {
                 try {
@@ -461,8 +469,9 @@ export function createConnectedServiceSwitchDeferralQueue(
             await pending.admissionTail;
             settlePending(pending, 'resolve');
         } catch (error) {
-            restoreForcedBoundaryIfUnchanged(forcedBoundaryRestore, pending.sessionId);
-            if (pending.settled) return;
+            if (!pending.effectApplied) {
+                restoreForcedBoundaryIfUnchanged(forcedBoundaryRestore, pending.sessionId);
+            }
             settlePending(pending, 'reject', error);
         } finally {
             clearTimeout(executionDeadline);
@@ -473,8 +482,7 @@ export function createConnectedServiceSwitchDeferralQueue(
         pending: PendingSwitch,
         reason: Extract<ConnectedServiceSwitchDeferralCompletionReason, 'session_terminated' | 'daemon_shutdown'>,
     ): Promise<void> => {
-        if (pending.settled) return;
-        pending.executionCancellation.abort();
+        if (!abortPendingExecution(pending)) return;
         admitPendingEvent(pending, {
             type: 'connected_service_account_switch_deferral_completed',
             policy: pending.policy,
@@ -490,8 +498,7 @@ export function createConnectedServiceSwitchDeferralQueue(
     };
 
     const rejectSupersededPending = async (pending: PendingSwitch): Promise<void> => {
-        if (pending.settled) return;
-        pending.executionCancellation.abort();
+        if (!abortPendingExecution(pending)) return;
         admitPendingEvent(pending, {
             type: 'connected_service_account_switch_deferral_completed',
             policy: pending.policy,
@@ -533,6 +540,12 @@ export function createConnectedServiceSwitchDeferralQueue(
         const sessionId = String(input.sessionId ?? '').trim();
         if (!sessionId) return;
         const target = normalizeTarget(input.target);
+        const pending = pendingBySessionId.get(sessionId);
+        if (pending && isSameConnectedServiceSwitchTarget(pending.target, target)) {
+            const deferred = createDeferredPromise();
+            pending.requests.push(deferred.request);
+            return await deferred.promise;
+        }
         if (shouldRunImmediately(input)) {
             const forcedBoundaryRestore = params.disableDeferral
                 ? closeTurnForForcedSwitch(sessionId)
@@ -556,7 +569,6 @@ export function createConnectedServiceSwitchDeferralQueue(
         }
 
         const deferred = createDeferredPromise();
-        const pending = pendingBySessionId.get(sessionId);
         if (!pending) {
             const created: PendingSwitch = {
                 sessionId,
@@ -583,11 +595,6 @@ export function createConnectedServiceSwitchDeferralQueue(
                 awaitingBoundary: input.policy === 'defer_until_turn_boundary',
                 timeoutMs,
             });
-            return await deferred.promise;
-        }
-
-        if (isSameConnectedServiceSwitchTarget(pending.target, target)) {
-            pending.requests.push(deferred.request);
             return await deferred.promise;
         }
 

@@ -1029,11 +1029,11 @@ describe('requestPlannedRunnerRestart connected-service boundary reporting on 0.
         };
 
         const first = requestPlannedRunnerRestart(params);
-        const coalesced = requestPlannedRunnerRestart(params);
 
-        // Deferral timer fires; signal admission is still awaiting the safety probe.
+        // A same-target request joins the selected switch even after the timer has opened admission.
         await vi.advanceTimersByTimeAsync(1_000);
         expect(kill).not.toHaveBeenCalled();
+        const coalesced = requestPlannedRunnerRestart(params);
 
         // Real terminal closes the turn before signal admission commits the forced boundary.
         expect(turnDeferralQueue.recordTurnLifecycleEvent({
@@ -1100,12 +1100,20 @@ describe('requestPlannedRunnerRestart connected-service boundary reporting on 0.
     }
   });
 
-  it('retains aborted_after_timeout interruption and continuation when signal admission interrupts a live turn despite post-admission turn_cancelled and session_restarting', async () => {
+  it.each([
+    'persisted',
+    'admission_failed',
+    'admission_timed_out',
+  ] as const)('retains the live interruption and continuation after post-signal retirement (%s)', async (completionAdmission) => {
     vi.useFakeTimers();
     const stagedEvents: Array<{ eventId: string; data: Record<string, unknown> }> = [];
     const mutationCustody = {
       stageTranscriptEvent: vi.fn(async (input: { eventId: string; data: Record<string, unknown> }) => {
         stagedEvents.push({ eventId: input.eventId, data: input.data });
+        if (input.data.type === 'connected-service-account-switch-deferral-completed') {
+          if (completionAdmission === 'admission_failed') throw new Error('transcript unavailable');
+          if (completionAdmission === 'admission_timed_out') await new Promise<void>(() => {});
+        }
         return { persisted: true as const, delivered: false };
       }),
     };
@@ -1175,7 +1183,7 @@ describe('requestPlannedRunnerRestart connected-service boundary reporting on 0.
       const first = requestPlannedRunnerRestart(params);
       const coalesced = requestPlannedRunnerRestart(params);
 
-      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(completionAdmission === 'admission_timed_out' ? 2_000 : 1_000);
       await expect(first).resolves.toEqual({ signaled: true });
       await expect(coalesced).resolves.toEqual({ signaled: true });
       expect(kill).toHaveBeenCalledTimes(1);
@@ -1185,9 +1193,11 @@ describe('requestPlannedRunnerRestart connected-service boundary reporting on 0.
         forcedSwitchInterruptedLiveTurn: true,
       });
 
-      const completion = stagedEvents.find(
+      const completions = stagedEvents.filter(
         (entry) => entry.data.type === 'connected-service-account-switch-deferral-completed',
       );
+      expect(completions).toHaveLength(1);
+      const [completion] = completions;
       expect(completion).toEqual({
         eventId: 'connected-service-account-switch-deferral-completed:defer_until_turn_boundary:aborted_after_timeout:proceeded',
         data: {
