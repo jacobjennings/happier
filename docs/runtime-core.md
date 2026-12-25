@@ -509,11 +509,16 @@ recording a forced live-turn interruption, whether the restart proceeds or is
 skipped. If the forced switch is skipped, fails, or times out before any real
 lifecycle event arrives, the queue restores the live-turn snapshot. The
 deferral completion event carries an explicit `outcome` (`proceeded`,
-`skipped`, or `cancelled`). Once signal admission commits a forced boundary for
-a live turn, post-admission `turn_cancelled` and `session_restarting` events
-preserve the interruption witness for recovery continuation. The selected
-result and its interruption witness survive a failure or deadline while
-recording the completion event.
+`skipped`, or `cancelled`). If the runner disappears between identity validation and the OS signal
+(`process_already_missing`), the daemon preserves the respawn reservation,
+retirement observation, and respawn recovery while settling the deferral
+boundary as `completed_at_boundary` with `proceeded` outcome and clearing its
+interruption marker without resurrecting `inFlight` or replaying a
+continuation. Once signal admission commits a forced boundary for a live turn
+and the signal is delivered, post-admission `turn_cancelled` and
+`session_restarting` events preserve the interruption witness for recovery
+continuation. The selected result and its interruption witness survive a
+failure or deadline while recording the completion event.
 Busy restart results identify the activity source in their existing diagnostics.
 An unavailable child-activity observation refuses replacement with a partial
 failure, rather than claiming that a turn is in progress.
