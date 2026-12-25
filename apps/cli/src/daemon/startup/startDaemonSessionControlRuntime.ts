@@ -15104,10 +15104,13 @@ daemonWorkSignal: AbortSignal;
             activeTurnId: liveTerminal.activeTurnId,
           });
         }
-        // The runner awaits admission before starting native work. Lifecycle
-        // notifications cannot claim or clear the marker during that publication.
+        // The runner awaits admission before starting native work. Keep exact
+        // notifications from changing the staged marker. ID-less notifications
+        // still reach downstream recovery with no marker custody.
         const stagedAdmittedTurnId =
-          connectedServiceTurnDeferralQueue.getStagedDaemonServiceAdmissionTurnId(input.sessionId);
+          normalizedTurnId || promptActiveTurnWitness
+            ? connectedServiceTurnDeferralQueue.getStagedDaemonServiceAdmissionTurnId(input.sessionId)
+            : null;
         if (stagedAdmittedTurnId) {
           return connectedServiceTurnLifecycleContinue({
             status: 'ignored_turn_mismatch',
