@@ -1038,6 +1038,42 @@ describe('sessionRegistry', () => {
     expect((await readSessionMarkerForPid(4321))?.activeTurnId).toBeUndefined();
   });
 
+  it('supports null and multi-candidate expectedActiveTurnId guards against racing admissions', async () => {
+    const { writeSessionMarker, readSessionMarkerForPid, updateSessionMarkerActiveTurn } = await import('./sessionRegistry');
+    await writeSessionMarker({ pid: 4322, happySessionId: 'session-expected-guard', startedBy: 'daemon' });
+    await expect(updateSessionMarkerActiveTurn({
+      pid: 4322,
+      sessionId: 'session-expected-guard',
+      activeTurnId: null,
+      expectedActiveTurnId: null,
+    })).resolves.toBe(true);
+    await expect(updateSessionMarkerActiveTurn({
+      pid: 4322,
+      sessionId: 'session-expected-guard',
+      activeTurnId: 'admitted-turn',
+    })).resolves.toBe(true);
+    await expect(updateSessionMarkerActiveTurn({
+      pid: 4322,
+      sessionId: 'session-expected-guard',
+      activeTurnId: null,
+      expectedActiveTurnId: null,
+    })).resolves.toBe(false);
+    await expect(updateSessionMarkerActiveTurn({
+      pid: 4322,
+      sessionId: 'session-expected-guard',
+      activeTurnId: null,
+      expectedActiveTurnId: [null, 'stale-turn'],
+    })).resolves.toBe(false);
+    expect((await readSessionMarkerForPid(4322))?.activeTurnId).toBe('admitted-turn');
+    await expect(updateSessionMarkerActiveTurn({
+      pid: 4322,
+      sessionId: 'session-expected-guard',
+      activeTurnId: null,
+      expectedActiveTurnId: [null, 'admitted-turn'],
+    })).resolves.toBe(true);
+    expect((await readSessionMarkerForPid(4322))?.activeTurnId).toBeUndefined();
+  });
+
   it('persists and clears only the exact active turn and causal input custody for the matching session marker', async () => {
     const {
       listSessionMarkers,

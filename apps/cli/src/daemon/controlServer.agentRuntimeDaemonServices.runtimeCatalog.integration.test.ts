@@ -1573,4 +1573,123 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
       await app.close();
     }
   });
+
+  it('routes committed Runner Agent turn admissions through commitAgentRuntimeDaemonServiceAdmission and clears staged custody if authority is revoked', async () => {
+    const sessionId = 'session-commit-routing';
+    const retainedAgent = createRetainedAgent();
+    const runner = {
+      pid: 707,
+      processStartTimeMs: 42_000,
+      processCommandHash: 'c'.repeat(64),
+      snapshotIdentity: 'snapshot:commit-routing',
+    };
+    const authorityPath = await createAgentRuntimeDaemonServiceAuthorityPath({
+      happyHomeDir: configuration.happyHomeDir,
+      publicReleaseRing: configuration.publicReleaseRing,
+    });
+    const authority = await publishAgentRuntimeDaemonServiceAuthority({
+      happyHomeDir: configuration.happyHomeDir,
+      publicReleaseRing: configuration.publicReleaseRing,
+      path: authorityPath,
+      sessionId,
+      runner,
+      retainedAgent,
+      httpPort: 46_009,
+      capability: capabilityA,
+      readPluginHardRevocationRevision: async () => 0,
+    });
+    const tracked: TrackedSession = {
+      startedBy: 'daemon',
+      happySessionId: sessionId,
+      pid: runner.pid,
+      sessionRunnerPid: runner.pid,
+      processStartTimeMs: runner.processStartTimeMs,
+      processCommandHash: runner.processCommandHash,
+      agentRuntimeDaemonServiceAuthorityFilePath: authorityPath,
+      agentRuntimeDaemonServiceCapabilityHash: authority.capabilityDigest,
+      runnerAgentSourceCustodyV1: retainedAgent.sourceCustody,
+      runnerAgentInvocationContext: { cwd: '/workspace', environment: {}, providerBindingActive: false },
+    };
+    const witness = {
+      turnId: 'turn-commit-1',
+      inputId: 'input-commit-1',
+      userMessageSeq: 4,
+      userMessageSeqs: [4],
+    };
+    const callOrder: string[] = [];
+    let hardRevocationRevision = 0;
+    let revokeOnRecord = false;
+    const recordAdmission = vi.fn<RecordAdmission>(async () => {
+      callOrder.push('record');
+      if (revokeOnRecord) {
+        hardRevocationRevision = 1;
+      }
+      return true;
+    });
+    const commitAdmission = vi.fn((session: TrackedSession, admission: RecordedAdmission) => {
+      callOrder.push('commit');
+      session.activeTurnId = admission.turnId;
+      session.agentRuntimeDaemonServiceAdmittedTurnId = admission.turnId;
+    });
+    const clearAdmission = vi.fn(async () => {
+      callOrder.push('clear');
+      return true;
+    });
+    const app = createDaemonControlApp({
+      getChildren: () => [tracked],
+      machineId: 'machine-1',
+      stopSession: async () => ({ status: 'not_found' as const }),
+      spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
+      requestShutdown: () => {},
+      onHappySessionWebhook: () => {},
+      controlToken: 'control-token',
+      readPluginHardRevocationRevision: async () => hardRevocationRevision,
+      agentRuntimeDaemonServices: {
+        dispatch: async (request, subject) => {
+          if (request.operation.kind !== 'turn.admission.authorize') {
+            throw new Error('Unexpected operation');
+          }
+          return await authorizeRunnerAgentTurnAdmission({
+            retainedAgent: subject.retainedAgent,
+            witness: request.operation.witness,
+          });
+        },
+      },
+      recordAgentRuntimeDaemonServiceAdmission: recordAdmission,
+      commitAgentRuntimeDaemonServiceAdmission: commitAdmission,
+      clearAgentRuntimeDaemonServiceAdmission: clearAdmission,
+    });
+    try {
+      const okResponse = await app.inject({
+        method: 'POST',
+        url: AGENT_RUNTIME_DAEMON_SERVICES_PATH,
+        headers: { 'x-happier-daemon-token': capabilityA },
+        payload: {
+          v: 1,
+          context: { token: capabilityA, sessionId },
+          operation: { kind: 'turn.admission.authorize', requestId: 'req-ok', witness },
+        },
+      });
+      expect(okResponse.statusCode).toBe(200);
+      expect(callOrder).toEqual(['record', 'commit']);
+      expect(tracked.activeTurnId).toBe('turn-commit-1');
+
+      callOrder.length = 0;
+      revokeOnRecord = true;
+      const revokedResponse = await app.inject({
+        method: 'POST',
+        url: AGENT_RUNTIME_DAEMON_SERVICES_PATH,
+        headers: { 'x-happier-daemon-token': capabilityA },
+        payload: {
+          v: 1,
+          context: { token: capabilityA, sessionId },
+          operation: { kind: 'turn.admission.authorize', requestId: 'req-revoked', witness },
+        },
+      });
+      expect(revokedResponse.statusCode).toBe(503);
+      expect(callOrder).toEqual(['record', 'clear']);
+    } finally {
+      await app.close();
+    }
+  });
 });

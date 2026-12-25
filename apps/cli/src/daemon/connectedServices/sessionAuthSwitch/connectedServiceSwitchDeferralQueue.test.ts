@@ -646,4 +646,130 @@ describe('connectedServiceSwitchDeferralQueue', () => {
         await queue.cancelSession('sess_1', 'session_terminated');
         expect(queue.getTurnLifecycleState('sess_1').forcedSwitchInterruptedLiveTurn).toBe(false);
     });
+
+    it('unifies staged and committed daemon-service turn admissions with deferral and blocks stale terminals and idle witnesses', async () => {
+        const runSwitch = vi.fn(async () => ({ restarted: true }));
+        const queue = createConnectedServiceSwitchDeferralQueue({
+            timeoutMs: 60_000,
+            disableDeferral: false,
+        });
+
+        // Turn A is observed live, then Turn B is admitted through daemon services before task_started(turn-B).
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_unified',
+            event: 'task_started',
+            turnId: 'turn-A',
+        })).toBe(true);
+        const token = queue.stageDaemonServiceTurnAdmission({
+            sessionId: 'sess_unified',
+            turnId: 'turn-B',
+            trackedActiveTurnId: 'turn-A',
+        });
+        expect(token).not.toBeNull();
+        expect(queue.getStagedDaemonServiceAdmissionTurnId('sess_unified')).toBe('turn-B');
+        expect(queue.commitDaemonServiceTurnAdmission({
+            sessionId: 'sess_unified',
+            token: token!,
+        })).toBe(true);
+        expect(queue.getStagedDaemonServiceAdmissionTurnId('sess_unified')).toBeNull();
+        expect(queue.isTurnInFlight('sess_unified')).toBe(true);
+
+        const deferredSwitch = queue.requestSwitch({
+            sessionId: 'sess_unified',
+            policy: 'defer_until_turn_boundary',
+            source: 'manual',
+            target: target(),
+            runSwitch,
+        });
+        expect(runSwitch).not.toHaveBeenCalled();
+
+        // A stale terminal for turn-A cannot retire turn-B or settle the deferred restart.
+        expect(queue.inspectTerminalTurn({
+            sessionId: 'sess_unified',
+            turnId: 'turn-A',
+            trackedActiveTurnId: 'turn-B',
+        })).toEqual({ status: 'mismatch', activeTurnId: 'turn-B' });
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_unified',
+            event: 'assistant_message_end',
+            turnId: 'turn-A',
+            trackedActiveTurnId: 'turn-B',
+        })).toBe(false);
+        expect(runSwitch).not.toHaveBeenCalled();
+
+        // A requester source-cutover idle witness cannot retire turn-B before task_started(turn-B).
+        expect(queue.captureIdleWitnessSnapshot({
+            sessionId: 'sess_unified',
+            trackedActiveTurnId: 'turn-B',
+        }).allowed).toBe(false);
+
+        // Current terminal for turn-B settles the deferred restart even if task_started(turn-B) never landed.
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_unified',
+            event: 'assistant_message_end',
+            turnId: 'turn-B',
+            trackedActiveTurnId: 'turn-B',
+        })).toBe(true);
+        await expect(deferredSwitch).resolves.toEqual({ restarted: true });
+        expect(runSwitch).toHaveBeenCalledTimes(1);
+    });
+
+    it('rolls back aborted staged daemon-service admissions and rejects stale idle witnesses racing with task_started', async () => {
+        const runSwitch = vi.fn(async () => ({ restarted: true }));
+        const queue = createConnectedServiceSwitchDeferralQueue({
+            timeoutMs: 60_000,
+            disableDeferral: false,
+        });
+
+        const token = queue.stageDaemonServiceTurnAdmission({
+            sessionId: 'sess_abort',
+            turnId: 'turn-aborted',
+            trackedActiveTurnId: null,
+        });
+        const deferredSwitch = queue.requestSwitch({
+            sessionId: 'sess_abort',
+            policy: 'defer_until_turn_boundary',
+            source: 'manual',
+            target: target(),
+            runSwitch,
+        });
+        expect(runSwitch).not.toHaveBeenCalled();
+        expect(queue.abortDaemonServiceTurnAdmission({
+            sessionId: 'sess_abort',
+            token: token!,
+        })).toBe(true);
+        await expect(deferredSwitch).resolves.toEqual({ restarted: true });
+        expect(queue.isTurnInFlight('sess_abort')).toBe(false);
+
+        // Idle witness snapshot captured before a racing task_started cannot clear the newer turn.
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_race',
+            event: 'task_started',
+            turnId: 'turn-old',
+        })).toBe(true);
+        const snapshot = queue.captureIdleWitnessSnapshot({
+            sessionId: 'sess_race',
+            trackedActiveTurnId: 'turn-old',
+        });
+        expect(snapshot.allowed).toBe(true);
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_race',
+            event: 'task_started',
+            turnId: 'turn-new',
+        })).toBe(true);
+        expect(queue.isIdleWitnessEpochCurrent('sess_race', snapshot.epoch)).toBe(false);
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_race',
+            event: 'prompt_or_steer',
+            activeTurnIdWitness: null,
+            expectedEpoch: snapshot.epoch,
+            trackedActiveTurnId: 'turn-old',
+        })).toBe(false);
+        expect(queue.isTurnInFlight('sess_race')).toBe(true);
+        expect(queue.inspectTerminalTurn({
+            sessionId: 'sess_race',
+            turnId: 'turn-new',
+            trackedActiveTurnId: 'turn-new',
+        })).toEqual({ status: 'boundary', activeTurnId: 'turn-new' });
+    });
 });

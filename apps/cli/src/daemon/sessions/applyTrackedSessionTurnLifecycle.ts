@@ -9,6 +9,52 @@ import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 
 type TurnLifecycleEvent = 'prompt_or_steer' | 'task_started' | 'assistant_message_end' | 'turn_cancelled';
 
+export type TrackedRunnerAgentDaemonServiceAdmission = Readonly<{
+  turnId: string;
+  inputId: string;
+  userMessageSeq: number | null;
+  userMessageSeqs: readonly number[];
+}>;
+
+export function applyTrackedRunnerAgentDaemonServiceAdmission(
+  tracked: TrackedSession,
+  admission: TrackedRunnerAgentDaemonServiceAdmission,
+): void {
+  tracked.activeTurnId = admission.turnId;
+  tracked.agentRuntimeDaemonServiceAdmittedTurnId = admission.turnId;
+  tracked.agentRuntimeDaemonServiceAdmittedInputId = admission.inputId;
+  tracked.agentRuntimeDaemonServiceAdmittedUserMessageSeq =
+    admission.userMessageSeq;
+  tracked.agentRuntimeDaemonServiceAdmittedUserMessageSeqs = [
+    ...admission.userMessageSeqs,
+  ];
+  delete tracked.reattachedInterruptedTurnId;
+}
+
+function readRetainedDaemonServiceAdmission(
+  tracked: TrackedSession,
+  turnId: string | null,
+) {
+  if (
+    !turnId
+    || tracked.agentRuntimeDaemonServiceAdmittedTurnId !== turnId
+    || !tracked.agentRuntimeDaemonServiceAdmittedInputId
+    || (
+      typeof tracked.agentRuntimeDaemonServiceAdmittedUserMessageSeq !== 'number'
+      && tracked.agentRuntimeDaemonServiceAdmittedUserMessageSeq !== null
+    )
+    || !tracked.agentRuntimeDaemonServiceAdmittedUserMessageSeqs
+  ) {
+    return undefined;
+  }
+  return {
+    turnId,
+    inputId: tracked.agentRuntimeDaemonServiceAdmittedInputId,
+    userMessageSeq: tracked.agentRuntimeDaemonServiceAdmittedUserMessageSeq,
+    userMessageSeqs: tracked.agentRuntimeDaemonServiceAdmittedUserMessageSeqs,
+  };
+}
+
 export const TrackedSessionTurnLifecycleResultSchema = z.strictObject({
   status: z.enum([
     'recorded',
@@ -31,6 +77,7 @@ export async function applyTrackedSessionTurnLifecycle(input: Readonly<{
   turnId?: string;
   admittedTerminalTurnId?: string;
   activeTurnIdWitness?: string | null;
+  isIdleWitnessCurrent?: () => boolean;
   onStartAdmitted?: (turnId: string) => void;
   readReattachedTurnSnapshot?: (sessionId: string) => Promise<Pick<RawSessionRecord,
     'id' | 'latestTurnId' | 'latestTurnStatus'> | null>;
@@ -96,7 +143,17 @@ export async function applyTrackedSessionTurnLifecycle(input: Readonly<{
         activeTurnId: currentActiveTurnId,
       };
     }
+    if (activeTurnIdWitness === null && input.isIdleWitnessCurrent?.() === false) {
+      return {
+        status: 'ignored_turn_mismatch',
+        activeTurnId: tracked.activeTurnId ?? null,
+      };
+    }
     if (activeTurnIdWitness) input.onStartAdmitted?.(activeTurnIdWitness);
+    const retainedWitnessAdmission = readRetainedDaemonServiceAdmission(
+      tracked,
+      activeTurnIdWitness,
+    );
     const markerUpdated = await (
       input.updateSessionMarkerActiveTurn
       ?? updateSessionMarkerActiveTurn
@@ -104,7 +161,29 @@ export async function applyTrackedSessionTurnLifecycle(input: Readonly<{
       pid: tracked.sessionRunnerPid ?? tracked.pid,
       sessionId: input.sessionId,
       activeTurnId: activeTurnIdWitness,
+      ...(activeTurnIdWitness === null
+        ? { expectedActiveTurnId: retainedActiveTurnId }
+        : {}),
+      ...(retainedWitnessAdmission
+        ? {
+            agentRuntimeDaemonServiceActiveAdmission:
+              retainedWitnessAdmission,
+          }
+        : {}),
     });
+    if (
+      activeTurnIdWitness === null
+      && (
+        (tracked.activeTurnId ?? null) !== currentActiveTurnId
+        || (tracked.reattachedInterruptedTurnId ?? null) !== reattachedInterruptedTurnId
+        || input.isIdleWitnessCurrent?.() === false
+      )
+    ) {
+      return {
+        status: 'ignored_turn_mismatch',
+        activeTurnId: tracked.activeTurnId ?? null,
+      };
+    }
     if (!markerUpdated) {
       return {
         status: 'ignored_marker_not_updated',
@@ -152,38 +231,28 @@ export async function applyTrackedSessionTurnLifecycle(input: Readonly<{
   }
 
   const nextActiveTurnId = isTerminal ? null : turnId;
-  const retainedAdmission =
-    nextActiveTurnId
-    && tracked.agentRuntimeDaemonServiceAdmittedTurnId
-      === nextActiveTurnId
-    && tracked.agentRuntimeDaemonServiceAdmittedInputId
-    && (
-      typeof tracked
-        .agentRuntimeDaemonServiceAdmittedUserMessageSeq
-        === 'number'
-      || tracked
-        .agentRuntimeDaemonServiceAdmittedUserMessageSeq
-        === null
-    )
-    && tracked.agentRuntimeDaemonServiceAdmittedUserMessageSeqs
-      ? {
-          turnId: nextActiveTurnId,
-          inputId:
-            tracked.agentRuntimeDaemonServiceAdmittedInputId,
-          userMessageSeq:
-            tracked
-              .agentRuntimeDaemonServiceAdmittedUserMessageSeq,
-          userMessageSeqs:
-            tracked
-              .agentRuntimeDaemonServiceAdmittedUserMessageSeqs,
-        }
-      : undefined;
+  const retainedAdmission = readRetainedDaemonServiceAdmission(
+    tracked,
+    nextActiveTurnId,
+  );
+  const terminalExpectedActiveTurnId = isTerminal
+    ? (
+        recoveredTerminalTurnId
+        ?? (
+          retainedActiveTurnId === turnId
+            ? turnId
+            : ([retainedActiveTurnId, turnId] as const)
+        )
+      )
+    : undefined;
   if (nextActiveTurnId) input.onStartAdmitted?.(nextActiveTurnId);
   const markerUpdated = await (input.updateSessionMarkerActiveTurn ?? updateSessionMarkerActiveTurn)({
     pid: tracked.sessionRunnerPid ?? tracked.pid,
     sessionId: input.sessionId,
     activeTurnId: nextActiveTurnId,
-    ...(recoveredTerminalTurnId ? { expectedActiveTurnId: recoveredTerminalTurnId } : {}),
+    ...(terminalExpectedActiveTurnId !== undefined
+      ? { expectedActiveTurnId: terminalExpectedActiveTurnId }
+      : {}),
     ...(retainedAdmission
       ? {
           agentRuntimeDaemonServiceActiveAdmission:
@@ -191,9 +260,6 @@ export async function applyTrackedSessionTurnLifecycle(input: Readonly<{
         }
       : {}),
   });
-  if (!markerUpdated) {
-    return { status: 'ignored_marker_not_updated', activeTurnId: currentActiveTurnId };
-  }
 
   if (
     isTerminal
@@ -203,6 +269,16 @@ export async function applyTrackedSessionTurnLifecycle(input: Readonly<{
     )
   ) {
     return { status: 'ignored_turn_mismatch', activeTurnId: tracked.activeTurnId ?? null };
+  }
+  if (
+    input.event === 'task_started'
+    && tracked.agentRuntimeDaemonServiceAdmittedTurnId
+    && tracked.agentRuntimeDaemonServiceAdmittedTurnId !== turnId
+  ) {
+    return { status: 'ignored_turn_mismatch', activeTurnId: tracked.activeTurnId ?? null };
+  }
+  if (!markerUpdated) {
+    return { status: 'ignored_marker_not_updated', activeTurnId: currentActiveTurnId };
   }
 
   if (nextActiveTurnId) {

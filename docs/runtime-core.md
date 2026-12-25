@@ -493,8 +493,12 @@ marker writes: an accepted turn start protects the newer turn against restarts
 and stale terminals even if its marker write fails, and a matching terminal
 event still settles pending restarts even if clearing the disk marker fails.
 While the runner is still idle, a retry for that same terminal can repair the
-marker without releasing deferral again. Requester source cutover still waits
-for recorded marker custody.
+marker without releasing deferral again. Runner Agent daemon-service turn
+admissions stage and commit through that same live turn owner and deferral
+queue, so stale terminal events and stale requester source-cutover idle
+witnesses cannot retire a newly admitted or racing turn before `task_started`,
+while a matching terminal still settles pending restarts. Requester source
+cutover still waits for recorded marker custody.
 Busy restart results identify the activity source in their existing diagnostics.
 An unavailable child-activity observation refuses replacement with a partial
 failure, rather than claiming that a turn is in progress.
