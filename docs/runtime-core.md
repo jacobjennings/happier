@@ -495,7 +495,9 @@ starts cannot send a fallback terminal. Legacy notices without a turn identity
 still reach downstream recovery. The deferral queue preserves live exact turn
 identity across failed local marker writes. An accepted start protects the new
 turn from restarts and stale terminals even if its marker write fails. A matching
-terminal still settles pending restarts if clearing the marker fails.
+terminal settles the deferral boundary before awaiting local marker persistence,
+so pending restarts observe the clean boundary while disk I/O is held or failed,
+while duplicate and stale terminals remain rejected.
 While the runner is still idle, a retry for that same terminal can repair the
 marker without releasing deferral again. Runner Agent daemon-service turn
 admissions stage and commit through that same live turn owner and deferral
@@ -506,7 +508,10 @@ daemon rolls back its exact marker write and preserves any retained admission
 for the previous turn. A matching terminal for a committed turn still settles
 pending restarts. Requester source cutover waits for recorded marker custody.
 When a connected-service deferral timeout fires, the queue provisionally closes
-the active turn while retaining its exact turn identity until signal admission.
+the active turn while retaining its exact turn identity (and the last closed
+turn ID across legacy ID-less boundaries) until signal admission; a same-turn
+provider `task_started` or follow-up start after the timer preserves that
+provisional boundary.
 If a matching real terminal event arrives before signal admission commits the
 forced boundary, the switch completes as `completed_at_boundary` without
 recording a forced live-turn interruption, whether the restart proceeds or is
@@ -520,8 +525,9 @@ boundary as `completed_at_boundary` with `proceeded` outcome and clearing its
 interruption marker without resurrecting `inFlight` or replaying a
 continuation. Once signal admission commits a forced boundary for a live turn
 and the signal is delivered, post-admission `turn_cancelled` and
-`session_restarting` events preserve the interruption witness for recovery
-continuation. The selected result and its interruption witness survive a
+`session_restarting` events preserve the interruption witness and current live
+turn origin for recovery continuation (falling back to the interrupted runner
+PID for legacy ID-less turns rather than borrowing an older persisted marker). The selected result and its interruption witness survive a
 failure or deadline while recording the completion event.
 Busy restart results identify the activity source in their existing diagnostics.
 An unavailable child-activity observation refuses replacement with a partial

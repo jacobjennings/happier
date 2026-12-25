@@ -1097,4 +1097,220 @@ describe('connectedServiceSwitchDeferralQueue', () => {
         expect(queue.isTrackedTurnClosed('sess_fallback', 'turn_current')).toBe(false);
         expect(runSwitch).toHaveBeenCalledTimes(1);
     });
+
+    it('keeps a provisional forced boundary across a same-turn task_started so a matching terminal before admission downgrades cleanly and a skip restores task_started', async () => {
+        for (const mode of ['terminal_before_admission', 'idless_then_task_started_terminal', 'skipped_without_terminal'] as const) {
+            const emitSessionEvent = vi.fn();
+            const queue = createConnectedServiceSwitchDeferralQueue({
+                timeoutMs: 60_000,
+                disableDeferral: false,
+                emitSessionEvent,
+            });
+            let releaseRunSwitch!: () => void;
+
+            if (mode === 'idless_then_task_started_terminal') {
+                queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', event: 'prompt_or_steer' });
+            } else {
+                queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', event: 'prompt_or_steer', turnId: 'turn_1' });
+            }
+
+            const switched = queue.requestSwitch({
+                sessionId: 'sess_1',
+                policy: 'defer_until_turn_boundary',
+                source: 'manual',
+                target: target(),
+                runSwitch: () => new Promise<{ signaled: boolean }>((resolve) => {
+                    releaseRunSwitch = () => resolve({ signaled: mode !== 'skipped_without_terminal' });
+                }),
+                resolveCompletionOutcome: (result) => (
+                    (result as { signaled?: boolean } | undefined)?.signaled === false ? 'skipped' : 'proceeded'
+                ),
+            });
+
+            vi.advanceTimersByTime(60_000);
+            expect(queue.getTurnLifecycleState('sess_1').forcedSwitchInterruptedLiveTurn).toBe(true);
+            expect(queue.isTrackedTurnClosed('sess_1', 'turn_1')).toBe(false);
+
+            // Same-turn provider start after the deferral timer must keep the provisional forced boundary.
+            expect(queue.recordTurnLifecycleEvent({
+                sessionId: 'sess_1',
+                event: 'task_started',
+                turnId: 'turn_1',
+            })).toBe(true);
+            expect(queue.isTurnInFlight('sess_1')).toBe(false);
+            expect(queue.getActiveTurnId('sess_1')).toBe('turn_1');
+            expect(queue.getForcedInterruptedTurnOriginId('sess_1')).toBe('turn_1');
+            expect(queue.getTurnLifecycleState('sess_1')).toMatchObject({
+                inFlight: false,
+                hasProviderActivityThisTurn: true,
+                forcedSwitchInterruptedLiveTurn: true,
+            });
+
+            if (mode !== 'skipped_without_terminal') {
+                expect(queue.recordTurnLifecycleEvent({
+                    sessionId: 'sess_1',
+                    event: 'assistant_message_end',
+                    turnId: 'turn_1',
+                    trackedActiveTurnId: 'turn_1',
+                    markerPersistencePending: true,
+                })).toBe(true);
+                expect(queue.getTurnLifecycleState('sess_1').forcedSwitchInterruptedLiveTurn).toBe(false);
+                expect(queue.getForcedInterruptedTurnOriginId('sess_1')).toBeNull();
+                expect(queue.isTrackedTurnClosed('sess_1', 'turn_1')).toBe(true);
+                queue.recordTerminalMarkerOutcome({
+                    sessionId: 'sess_1',
+                    turnId: 'turn_1',
+                    trackedActiveTurnId: 'turn_1',
+                    markerWriteFailed: false,
+                });
+                expect(queue.isTrackedTurnClosed('sess_1', 'turn_1')).toBe(false);
+            }
+
+            releaseRunSwitch();
+            await switched;
+
+            if (mode === 'skipped_without_terminal') {
+                expect(queue.getTurnLifecycleState('sess_1')).toMatchObject({
+                    inFlight: true,
+                    lastEvent: 'task_started',
+                    hasProviderActivityThisTurn: true,
+                    forcedSwitchInterruptedLiveTurn: false,
+                });
+                expect(queue.getActiveTurnId('sess_1')).toBe('turn_1');
+                expect(queue.getForcedInterruptedTurnOriginId('sess_1')).toBeNull();
+            } else {
+                expect(queue.getTurnLifecycleState('sess_1')).toMatchObject({
+                    inFlight: false,
+                    lastEvent: 'assistant_message_end',
+                    forcedSwitchInterruptedLiveTurn: false,
+                });
+                expect(emitSessionEvent).toHaveBeenCalledWith('sess_1', {
+                    type: 'connected_service_account_switch_deferral_completed',
+                    policy: 'defer_until_turn_boundary',
+                    reason: 'completed_at_boundary',
+                    outcome: 'proceeded',
+                });
+            }
+        }
+    });
+
+    it('tracks forced interrupted origin from live custody, protects legacy ID-less boundaries from stale terminals, and exposes held/failed terminal closure', async () => {
+        const queue = createConnectedServiceSwitchDeferralQueue({
+            timeoutMs: 60_000,
+            disableDeferral: false,
+        });
+
+        // Close an older identified turn with held marker persistence, then mark the write failed.
+        queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', event: 'task_started', turnId: 'turn_old' });
+        queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_1',
+            event: 'assistant_message_end',
+            turnId: 'turn_old',
+            trackedActiveTurnId: 'turn_old',
+            markerPersistencePending: true,
+        });
+        expect(queue.isTrackedTurnClosed('sess_1', 'turn_old')).toBe(true);
+        queue.recordTerminalMarkerOutcome({
+            sessionId: 'sess_1',
+            turnId: 'turn_old',
+            trackedActiveTurnId: 'turn_old',
+            markerWriteFailed: true,
+        });
+        expect(queue.inspectTerminalTurn({
+            sessionId: 'sess_1',
+            turnId: 'turn_old',
+            trackedActiveTurnId: 'turn_old',
+        })).toEqual({ status: 'marker_retry', activeTurnId: null });
+        expect(queue.isTrackedTurnClosed('sess_1', 'turn_old')).toBe(true);
+
+        // Start a legacy ID-less turn and let a forced switch time out.
+        queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', event: 'prompt_or_steer' });
+        expect(queue.isTrackedTurnClosed('sess_1', 'turn_old')).toBe(false);
+        let commitBoundary!: () => void;
+        let releaseSwitch!: () => void;
+        const pending = queue.requestSwitch({
+            sessionId: 'sess_1',
+            policy: 'defer_until_turn_boundary',
+            source: 'manual',
+            target: target(),
+            runSwitch: (_signal, context) => {
+                commitBoundary = () => context?.commitForcedBoundary();
+                return new Promise<void>((resolve) => {
+                    releaseSwitch = resolve;
+                });
+            },
+        });
+
+        vi.advanceTimersByTime(60_000);
+        // Stale terminal from turn_old must NOT clear or downgrade the newer ID-less provisional boundary.
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_1',
+            event: 'assistant_message_end',
+            turnId: 'turn_old',
+        })).toBe(false);
+        expect(queue.getTurnLifecycleState('sess_1').forcedSwitchInterruptedLiveTurn).toBe(true);
+        expect(queue.getForcedInterruptedTurnOriginId('sess_1')).toBeNull();
+
+        commitBoundary();
+        await queue.cancelSession('sess_1', 'session_restarting');
+        releaseSwitch();
+        await pending;
+
+        expect(queue.getTurnLifecycleState('sess_1').forcedSwitchInterruptedLiveTurn).toBe(true);
+        expect(queue.getForcedInterruptedTurnOriginId('sess_1')).toBeNull();
+
+        // Missing-runner completion clears both forcedSwitchInterruptedLiveTurn and forcedInterruptedTurnOriginId.
+        queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', event: 'prompt_or_steer', turnId: 'turn_missing' });
+        let releaseMissing!: () => void;
+        const pendingMissing = queue.requestSwitch({
+            sessionId: 'sess_1',
+            policy: 'defer_until_turn_boundary',
+            source: 'manual',
+            target: target({ generation: 2 }),
+            runSwitch: () => new Promise<void>((resolve) => {
+                releaseMissing = resolve;
+            }),
+            resolveCompletionOutcome: () => ({ outcome: 'proceeded', interruptedLiveTurn: false }),
+        });
+        vi.advanceTimersByTime(60_000);
+        expect(queue.getForcedInterruptedTurnOriginId('sess_1')).toBe('turn_missing');
+        releaseMissing();
+        await pendingMissing;
+        expect(queue.getTurnLifecycleState('sess_1').forcedSwitchInterruptedLiveTurn).toBe(false);
+        expect(queue.getForcedInterruptedTurnOriginId('sess_1')).toBeNull();
+
+        // Next identified turn clears prior interruption and records its own forced origin at commit.
+        queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', event: 'prompt_or_steer', turnId: 'turn_new' });
+        expect(queue.getTurnLifecycleState('sess_1').forcedSwitchInterruptedLiveTurn).toBe(false);
+        expect(queue.getForcedInterruptedTurnOriginId('sess_1')).toBeNull();
+        let commitNew!: () => void;
+        let releaseNew!: () => void;
+        const pendingNew = queue.requestSwitch({
+            sessionId: 'sess_1',
+            policy: 'defer_until_turn_boundary',
+            source: 'manual',
+            target: target({ generation: 3 }),
+            runSwitch: (_signal, context) => {
+                commitNew = () => context?.commitForcedBoundary();
+                return new Promise<void>((resolve) => {
+                    releaseNew = resolve;
+                });
+            },
+        });
+        vi.advanceTimersByTime(60_000);
+        commitNew();
+        queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', event: 'turn_cancelled', turnId: 'turn_new' });
+        await queue.cancelSession('sess_1', 'session_restarting');
+        // Older stale terminal after restart/retirement must still be rejected and leave committed custody intact.
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_1',
+            event: 'assistant_message_end',
+            turnId: 'turn_old',
+        })).toBe(false);
+        releaseNew();
+        await pendingNew;
+
+        expect(queue.getTurnLifecycleState('sess_1').forcedSwitchInterruptedLiveTurn).toBe(true);
+        expect(queue.getForcedInterruptedTurnOriginId('sess_1')).toBe('turn_new');
+    });
 });

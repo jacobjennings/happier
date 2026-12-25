@@ -4,6 +4,7 @@ import { createConnectedServiceSwitchDeferralQueue } from '../connectedServices/
 import {
   isSupersededRuntimeAuthFailure,
   resolveConnectedServiceContinuationInterruptionForSwitch,
+  resolveConnectedServiceContinuationOriginForSwitch,
   settleSupersedingRuntimeAuthGenerationForSource,
 } from './startDaemonSessionControlRuntime';
 
@@ -141,6 +142,60 @@ describe('runtime-v2 connected-service continuation composition', () => {
       code: 'connected_service_runtime_auth_superseding_generation_target_unavailable',
       retryable: true,
     });
+  });
+
+  it('resolves continuation origin from current forced-boundary custody and falls back to runner PID for ID-less forced turns', async () => {
+    const turnDeferralQueue = createConnectedServiceSwitchDeferralQueue({ timeoutMs: 60_000, disableDeferral: true });
+
+    // Clean boundary and none never produce a continuation origin.
+    expect(resolveConnectedServiceContinuationOriginForSwitch({
+      sessionId: 'session-1',
+      interruption: 'clean_boundary',
+      explicitOriginId: 'stale-marker',
+      fallbackPid: 4242,
+      turnDeferralQueue,
+    })).toBeNull();
+    expect(resolveConnectedServiceContinuationOriginForSwitch({
+      sessionId: 'session-1',
+      interruption: 'none',
+      explicitOriginId: 'stale-marker',
+      fallbackPid: 4242,
+      turnDeferralQueue,
+    })).toBeNull();
+
+    // Identified forced turn uses current queue custody rather than stale explicit/marker origin.
+    turnDeferralQueue.recordTurnLifecycleEvent({ sessionId: 'session-1', event: 'task_started', turnId: 'turn-live' });
+    await turnDeferralQueue.requestSwitch({
+      sessionId: 'session-1',
+      policy: 'defer_until_turn_boundary',
+      source: 'manual',
+      target: { serviceId: 'openai-codex', profileId: 'next', groupId: 'g1', generation: 2 },
+      runSwitch: async (_signal, ctx) => { ctx?.commitForcedBoundary(); },
+    });
+    expect(resolveConnectedServiceContinuationOriginForSwitch({
+      sessionId: 'session-1',
+      interruption: 'forced_turn_cancelled',
+      explicitOriginId: 'stale-marker',
+      fallbackPid: 4242,
+      turnDeferralQueue,
+    })).toBe('turn-live');
+
+    // Legacy ID-less forced turn uses deterministic PID fallback instead of borrowing stale marker.
+    turnDeferralQueue.recordTurnLifecycleEvent({ sessionId: 'session-2', event: 'prompt_or_steer' });
+    await turnDeferralQueue.requestSwitch({
+      sessionId: 'session-2',
+      policy: 'defer_until_turn_boundary',
+      source: 'manual',
+      target: { serviceId: 'openai-codex', profileId: 'next', groupId: 'g1', generation: 2 },
+      runSwitch: async (_signal, ctx) => { ctx?.commitForcedBoundary(); },
+    });
+    expect(resolveConnectedServiceContinuationOriginForSwitch({
+      sessionId: 'session-2',
+      interruption: 'forced_turn_cancelled',
+      explicitOriginId: 'stale-marker',
+      fallbackPid: 7777,
+      turnDeferralQueue,
+    })).toBe('forced-restart-pid:7777');
   });
 
 });

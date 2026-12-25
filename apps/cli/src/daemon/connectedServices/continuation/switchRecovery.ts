@@ -56,6 +56,14 @@ export function createConnectedServiceContinuationHandler(
     >[0]['credentials'];
     isCurrent?: () => Promise<boolean>;
     interruptedOriginId?: string | null;
+    resolveInterruptedOriginId?: (
+      input: Readonly<{
+        sessionId: string;
+        action: 'hot_applied' | 'restart_requested';
+        switchReason?: ConnectedServiceSessionAuthSwitchReason;
+        interruption: ConnectedServiceContinuationInterruption;
+      }>,
+    ) => string | null;
     resumePromptMode: SessionContinuationResumePromptModeV1;
     customResumePrompt?: string | null;
     recoveryKind?: ConnectedServiceRuntimeFailureClassification['kind'] | null;
@@ -90,17 +98,27 @@ export function createConnectedServiceContinuationHandler(
       switchReason?: ConnectedServiceSessionAuthSwitchReason;
     }>,
   ) => {
-    const interruptedOriginId = params.interruptedOriginId?.trim() ?? '';
+    const interruption = params.resolveInterruption({
+      sessionId: input.sessionId,
+      action: input.action,
+      switchReason: input.switchReason,
+    });
+    const interruptedOriginId = (
+      params.resolveInterruptedOriginId
+        ? params.resolveInterruptedOriginId({
+            sessionId: input.sessionId,
+            action: input.action,
+            switchReason: input.switchReason,
+            interruption,
+          })
+        : params.interruptedOriginId
+    )?.trim() ?? '';
     if (!interruptedOriginId) return;
     await continuationMessageDispatcher.enqueueInterruptedOriginContinuation({
       sessionId: input.sessionId,
       attemptId: input.attemptId,
       interruptedOriginId,
-      interruption: params.resolveInterruption({
-        sessionId: input.sessionId,
-        action: input.action,
-        switchReason: input.switchReason,
-      }),
+      interruption,
       resumePromptMode: params.resumePromptMode,
       customResumePrompt: params.customResumePrompt,
       recoveryKind: params.recoveryKind,
@@ -177,4 +195,46 @@ export function resolveConnectedServiceContinuationInterruptionForSwitch(
     .forcedSwitchInterruptedLiveTurn
     ? 'forced_turn_cancelled'
     : 'clean_boundary';
+}
+
+export function resolveConnectedServiceContinuationOriginForSwitch(
+  input: Readonly<{
+    sessionId: string;
+    interruption: ConnectedServiceContinuationInterruption;
+    explicitOriginId?: string | null;
+    fallbackPid?: number | null;
+    turnDeferralQueue: ReturnType<
+      typeof createConnectedServiceSwitchDeferralQueue
+    >;
+  }>,
+): string | null {
+  if (
+    input.interruption === 'none' ||
+    input.interruption === 'clean_boundary'
+  ) {
+    return null;
+  }
+  if (input.interruption === 'forced_turn_cancelled') {
+    const queueOriginId =
+      input.turnDeferralQueue
+        .getForcedInterruptedTurnOriginId(input.sessionId)
+        ?.trim() ?? '';
+    if (queueOriginId) return queueOriginId;
+    // An ID-less live turn interrupted at signal admission must stay unknown rather than
+    // borrowing an older persisted marker; fall back to the interrupted runner PID so one
+    // deterministic continuation is still enqueued.
+    if (
+      typeof input.fallbackPid === 'number' &&
+      Number.isInteger(input.fallbackPid) &&
+      input.fallbackPid > 0
+    ) {
+      return `forced-restart-pid:${input.fallbackPid}`;
+    }
+    return null;
+  }
+  const explicitOriginId = input.explicitOriginId?.trim() ?? '';
+  if (explicitOriginId) return explicitOriginId;
+  const activeTurnId =
+    input.turnDeferralQueue.getActiveTurnId(input.sessionId)?.trim() ?? '';
+  return activeTurnId || null;
 }
