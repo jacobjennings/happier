@@ -216,7 +216,7 @@ export async function requestPlannedRunnerRestart(input: Readonly<{
             if (input.deferral.kind === 'connected_service_switch') {
               const turnState = input.deferral.turnDeferralQueue.getTurnLifecycleState?.(input.sessionId);
               if (turnState?.forcedSwitchInterruptedLiveTurn || turnState?.inFlight) {
-                interruptedTurn = { originId: input.tracked.activeTurnId ?? null };
+                interruptedTurn = { originId: input.deferral.turnDeferralQueue.getActiveTurnId(input.sessionId) };
                 deferralContext?.commitForcedBoundary();
               }
             }

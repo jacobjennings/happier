@@ -48,6 +48,7 @@ type PromptRuntime = {
   flushTurn: () => void | ProviderTurnCompletionResult | Promise<void | ProviderTurnCompletionResult>;
   reset: () => Promise<void>;
   getSessionId: () => string | null;
+  hasPendingNativeSessionRecovery?: () => boolean;
   shouldResumeAfterPermissionModeChange?: () => boolean;
 };
 
@@ -160,11 +161,11 @@ export async function runPermissionModePromptLoop(opts: {
   let wasStarted = false;
   let currentModeHash: string | null = null;
   let pending: QueuedPermissionModeMessage | null = null;
-  let storedSessionIdForResume: { value: string; origin: 'initial' | 'restart' | 'recovery' } | null = null;
+  let storedSessionIdForResume: { value: string; origin: 'initial' | 'restart' } | null = null;
   let didReplaySeedBootstrap = false;
   let turnInFlight = false;
   let pendingFreshSessionSystemPrompt = false;
-  let pendingMissingNativeSessionRecoverySeed: string | null = null;
+  let resetRuntimeAfterStartupFailure = false;
   let snapshotFreshForNextPromptBoundary = false;
 
   const normalizedResumeId = readNonBlankOpaqueIdentifier(opts.initialResumeId) ?? '';
@@ -172,7 +173,9 @@ export async function runPermissionModePromptLoop(opts: {
     storedSessionIdForResume = { value: normalizedResumeId, origin: 'initial' };
   }
 
-  const overrideSync = opts.createOverrideSynchronizer(() => wasStarted);
+  const overrideSync = opts.createOverrideSynchronizer(
+    () => wasStarted && opts.runtime.hasPendingNativeSessionRecovery?.() !== true,
+  );
   const shouldDeferPostStartPendingDrain = () => typeof opts.runtime.drainPendingAfterStartOrLoad === 'function';
   const buildStartOrLoadOptions = (
     base: { resumeId?: string; importHistory?: boolean } = {},
@@ -300,20 +303,6 @@ export async function runPermissionModePromptLoop(opts: {
           && resume?.origin === 'initial'
           && isAgentNativeResumeIdentityMismatchError(error);
         const missingNativeSessionDetails = readAcpNativeSessionNotFoundDetails(error);
-        const isInTurnRecoveryRetry = resume?.origin === 'recovery';
-        const failInTurnRecoveryRetry = async (failureError: unknown): Promise<{ startedFreshSessionForTurn: boolean }> => {
-          storedSessionIdForResume = resume;
-          try {
-            await opts.runtime.reset();
-          } catch {
-            // ignore cleanup failure
-          }
-          if (opts.shouldExit()) return { startedFreshSessionForTurn };
-          throw new ProviderPromptSubmissionRejectedBeforeEffectError(
-            'provider_rejected_before_acceptance',
-            failureError,
-          );
-        };
         let recoveredMissingNativeSession = false;
         if (
           !strictNativeIdentityMismatch
@@ -322,56 +311,54 @@ export async function runPermissionModePromptLoop(opts: {
           && matchesExpectedNativeSessionId(missingNativeSessionDetails, resumeId)
           && typeof opts.recoverMissingNativeSession === 'function'
         ) {
-          try {
-            const recovery = await opts.recoverMissingNativeSession({
-              missingNativeSessionId: resumeId,
-              error,
-              ...(typeof upToSeqInclusive === 'number' ? { upToSeqInclusive } : {}),
-              currentPromptLocalId,
-              includeFreshSessionSystemPrompt: false,
+          const recovery = await opts.recoverMissingNativeSession({
+            missingNativeSessionId: resumeId,
+            error,
+            ...(typeof upToSeqInclusive === 'number' ? { upToSeqInclusive } : {}),
+            currentPromptLocalId,
+            includeFreshSessionSystemPrompt: false,
+          });
+          if (opts.shouldExit()) return { startedFreshSessionForTurn };
+          if (recovery.status === 'ready') {
+            // Persist the same-session recovery seed durably before resetting and opening
+            // a fresh native session so identity publication can never advance ahead of
+            // durable reporting context on a transient seed write failure.
+            const persisted = await persistMissingNativeSessionRecoverySeedToMetadata({
+              session: opts.session,
+              recoverySeedText: recovery.recoverySeedText,
+              sourceCutoffSeqInclusive: recovery.sourceCutoffSeqInclusive,
             });
+            if (!persisted) {
+              storedSessionIdForResume = resume;
+              if (opts.shouldExit()) {
+                try {
+                  await opts.runtime.reset();
+                } catch {
+                  // ignore cleanup failure
+                }
+                return { startedFreshSessionForTurn };
+              }
+              resetRuntimeAfterStartupFailure = true;
+              throw new ProviderPromptSubmissionRejectedBeforeEffectError(
+                'provider_rejected_before_acceptance',
+                new Error('Failed to persist missing-native-session recovery seed before publishing fresh native session identity'),
+              );
+            }
+            await opts.runtime.reset();
             if (opts.shouldExit()) return { startedFreshSessionForTurn };
-            if (recovery.status === 'ready') {
-              const persisted = await persistMissingNativeSessionRecoverySeedToMetadata({
-                session: opts.session,
-                recoverySeedText: recovery.recoverySeedText,
-                sourceCutoffSeqInclusive: recovery.sourceCutoffSeqInclusive,
-              });
-              if (opts.shouldExit()) return { startedFreshSessionForTurn };
-              if (isInTurnRecoveryRetry && recovery.recoverySeedText.trim().length > 0 && !persisted) {
-                return await failInTurnRecoveryRetry(
-                  new Error('Failed to persist missing-native-session recovery seed before publishing fresh native session identity'),
-                );
-              }
-              if (!persisted && recovery.recoverySeedText.trim().length > 0) {
-                pendingMissingNativeSessionRecoverySeed = recovery.recoverySeedText.trim();
-              }
-              await opts.runtime.reset();
-              if (opts.shouldExit()) return { startedFreshSessionForTurn };
-              await opts.runtime.startOrLoad(buildStartOrLoadOptions());
-              if (currentPromptLocalId !== undefined) opts.runtime.beginTurn();
-              startedFreshSessionForTurn = true;
-              recoveredMissingNativeSession = true;
-              opts.messageBuffer.addMessage('Restored missing provider native session with a fresh native session.', 'status');
-              opts.session.sendSessionEvent?.({
-                type: 'message',
-                message: 'Restored missing provider native session with a fresh native session on the same route.',
-              });
-            }
-          } catch (recoveryError) {
-            if (isInTurnRecoveryRetry) {
-              if (recoveryError instanceof ProviderPromptSubmissionRejectedBeforeEffectError) {
-                throw recoveryError;
-              }
-              return await failInTurnRecoveryRetry(recoveryError);
-            }
-            throw recoveryError;
+            await opts.runtime.startOrLoad(buildStartOrLoadOptions());
+            if (opts.shouldExit()) return { startedFreshSessionForTurn };
+            if (currentPromptLocalId !== undefined) opts.runtime.beginTurn();
+            startedFreshSessionForTurn = true;
+            recoveredMissingNativeSession = true;
+            opts.messageBuffer.addMessage('Restored missing provider native session with a fresh native session.', 'status');
+            opts.session.sendSessionEvent?.({
+              type: 'message',
+              message: 'Restored missing provider native session with a fresh native session on the same route.',
+            });
           }
         }
         if (!recoveredMissingNativeSession) {
-          if (isInTurnRecoveryRetry) {
-            return await failInTurnRecoveryRetry(error);
-          }
           const shouldFailClosed =
             opts.failClosedOnResumeFailure === true ||
             strictNativeIdentityMismatch;
@@ -447,6 +434,7 @@ export async function runPermissionModePromptLoop(opts: {
       if (opts.shouldExit()) return;
       pendingFreshSessionSystemPrompt = eagerStart.startedFreshSessionForTurn;
     } catch (error) {
+      resetRuntimeAfterStartupFailure = false;
       if (opts.shouldExit()) return;
       if (error instanceof StrictInitialResumeError || error instanceof ResumeFailClosedError) throw error;
       // No input has been accepted yet. Keep the socket/input consumer alive so
@@ -505,7 +493,13 @@ export async function runPermissionModePromptLoop(opts: {
 
     opts.permissionHandler.setPermissionMode(message.mode.permissionMode);
 
-    if (wasStarted && currentModeHash && message.hash !== currentModeHash) {
+    // The replacement backend will start with the current permission settings.
+    if (
+      wasStarted
+      && currentModeHash
+      && message.hash !== currentModeHash
+      && opts.runtime.hasPendingNativeSessionRecovery?.() !== true
+    ) {
       const resumeId = opts.runtime.getSessionId();
       currentModeHash = message.hash;
       const shouldResumeAfterPermissionModeChange =
@@ -546,7 +540,6 @@ export async function runPermissionModePromptLoop(opts: {
       await opts.runtime.reset();
       confirmQueuedUserMessageDeliveredToProvider(message, undefined, { kind: 'command' });
       wasStarted = false;
-      storedSessionIdForResume = null;
       pendingFreshSessionSystemPrompt = false;
       await opts.onAfterReset?.();
       opts.permissionHandler.reset();
@@ -560,7 +553,6 @@ export async function runPermissionModePromptLoop(opts: {
     let shouldSendReady = true;
     let suppressFlushTurnFailure = false;
     let didBeginRuntimeTurn = false;
-    let sessionIdBeforeDispatch: string | null = null;
     let readyTurnContext: ReadyNotificationTurnContext | undefined;
     let didAttemptProviderSend = false;
     let didConfirmProviderAccepted = false;
@@ -572,13 +564,9 @@ export async function runPermissionModePromptLoop(opts: {
     // entire carry-over context onto the next message.
     let pendingReplaySeedSettlement: (() => Promise<unknown>) | null = null;
     let replaySeedSettlement: Promise<unknown> | null = null;
-    let appliedInMemoryRecoverySeed = false;
     const confirmProviderAccepted = (): void => {
       if (didConfirmProviderAccepted) return;
       didConfirmProviderAccepted = true;
-      if (appliedInMemoryRecoverySeed) {
-        pendingMissingNativeSessionRecoverySeed = null;
-      }
       const settle = pendingReplaySeedSettlement;
       pendingReplaySeedSettlement = null;
       // The seed owner reports its own failures and never rejects; the promise is
@@ -629,9 +617,6 @@ export async function runPermissionModePromptLoop(opts: {
         shouldApplyFreshSessionSystemPrompt =
           runtimeStart.startedFreshSessionForTurn || shouldApplyFreshSessionSystemPrompt;
       }
-      sessionIdBeforeDispatch = wasStarted
-        ? readNonBlankOpaqueIdentifier(opts.runtime.getSessionId())
-        : null;
 
       const special = parseSpecialCommand(message.message.text);
       if (special.type === 'compact' && typeof opts.runtime.compactContext === 'function') {
@@ -661,11 +646,13 @@ export async function runPermissionModePromptLoop(opts: {
         ? shouldApplyFreshSessionSystemPrompt
         : false;
 
+      const pendingNativeSessionRecovery = opts.runtime.hasPendingNativeSessionRecovery?.() === true;
       const nowMs = Date.now();
       const seedResolution = await resolveProviderPromptForDispatch({
         session: opts.session,
         userText: message.message.text,
-        allowSeed: special.type === null && !providerNativeCommand,
+        // In-turn recovery owns the context prefix and retires its seed upon acceptance.
+        allowSeed: special.type === null && !providerNativeCommand && !pendingNativeSessionRecovery,
         localId,
         nowMs,
         refreshMetadataBeforeRead: false,
@@ -689,7 +676,7 @@ export async function runPermissionModePromptLoop(opts: {
       }
       snapshotFreshForNextPromptBoundary = false;
       didReplaySeedBootstrap = true;
-      shouldApplyFreshSessionSystemPrompt = shouldApplyFreshSessionSystemPrompt && !providerNativeCommand;
+      shouldApplyFreshSessionSystemPrompt = shouldApplyFreshSessionSystemPrompt && !providerNativeCommand && !pendingNativeSessionRecovery;
       const explicitBaseOverride = shouldApplyFreshSessionSystemPrompt
         ? resolveAppendSystemPromptBaseOverride(message.mode)
         : undefined;
@@ -705,23 +692,10 @@ export async function runPermissionModePromptLoop(opts: {
       const effectiveAppendSystemPrompt = typeof freshSessionSystemPrompt === 'string'
         ? freshSessionSystemPrompt.trim()
         : '';
-      const inMemoryRecoverySeed =
-        !seedResolution.seedApplied
-        && special.type === null
-        && !providerNativeCommand
-        && pendingMissingNativeSessionRecoverySeed
-          ? pendingMissingNativeSessionRecoverySeed
-          : '';
-      if (inMemoryRecoverySeed) {
-        appliedInMemoryRecoverySeed = true;
-      }
-      const seededProviderPrompt = inMemoryRecoverySeed
-        ? `${inMemoryRecoverySeed}\n\n${seedResolution.providerPrompt}`
-        : seedResolution.providerPrompt;
       const providerPrompt =
         shouldApplyFreshSessionSystemPrompt && effectiveAppendSystemPrompt.trim().length > 0
-          ? `${effectiveAppendSystemPrompt.trim()}\n\n${seededProviderPrompt}`
-          : seededProviderPrompt;
+          ? `${effectiveAppendSystemPrompt.trim()}\n\n${seedResolution.providerPrompt}`
+          : seedResolution.providerPrompt;
 
       const dispatchProviderPrompt = async () => {
         const modelState = readNewestSessionModelsMetadataStateV1(opts.session.getMetadataSnapshot());
@@ -789,6 +763,14 @@ export async function runPermissionModePromptLoop(opts: {
           opts.session.sendAgentMessage(opts.agentMessageType, { type: 'message', message: opts.formatPromptErrorMessage(error) });
         }
       }
+      if (resetRuntimeAfterStartupFailure) {
+        resetRuntimeAfterStartupFailure = false;
+        try {
+          await opts.runtime.reset();
+        } catch {
+          // ignore cleanup failure
+        }
+      }
     } finally {
       turnInFlight = false;
       // The provider confirmed delivery but the turn then failed, was cancelled, or
@@ -810,28 +792,6 @@ export async function runPermissionModePromptLoop(opts: {
             };
           }
         }
-      }
-      // If an active runtime lost its live native session during the turn (for example,
-      // fail-closed in-turn recovery publication failure), return the loop to unstarted
-      // with the lost native session id armed so the next explicit prompt re-enters
-      // startup recovery instead of bypassing startup into an unstarted runtime.
-      if (
-        wasStarted
-        && !opts.shouldExit()
-        && opts.session.hasRuntimeTerminationStarted?.() !== true
-        && sessionIdBeforeDispatch !== null
-        && !readNonBlankOpaqueIdentifier(opts.runtime.getSessionId())
-      ) {
-        wasStarted = false;
-        pendingFreshSessionSystemPrompt = false;
-        const shouldResumeLostSession =
-          typeof opts.runtime.shouldResumeAfterPermissionModeChange === 'function'
-            ? opts.runtime.shouldResumeAfterPermissionModeChange()
-            : true;
-        if (shouldResumeLostSession) {
-          storedSessionIdForResume = { value: sessionIdBeforeDispatch, origin: 'recovery' };
-        }
-        await opts.onAfterReset?.();
       }
       // Metadata updates can arrive while we're mid-turn.
       overrideSync.syncFromMetadata();

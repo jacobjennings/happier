@@ -7179,11 +7179,11 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           });
         }
         const lifecycleObservedAtMs = Date.now();
-        // A starting turn must be visible to restart gates before the awaited marker write; turn
-        // ends are recorded once the marker is settled, before any slower recovery cleanup, so a
-        // pending or failed cleanup cannot leave the session looking busy. Stale terminal events
-        // that do not match the active turn leave the deferral queue and downstream recovery state
-        // intact.
+        // Both turn starts and accepted terminal events update the in-memory deferral queue before
+        // the awaited marker write so restart signal admission observes the current turn boundary
+        // even while marker persistence is held, and before any slower recovery cleanup. Stale
+        // terminal events that do not match the active turn leave the deferral queue, marker, and
+        // downstream recovery state intact.
         const { trackedTurnResult, deferralAccepted } = await applyDaemonConnectedServiceTurnLifecycle({
           trackedSessions: getCurrentChildren(),
           turnDeferralQueue: connectedServiceTurnDeferralQueue,

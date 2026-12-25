@@ -277,6 +277,7 @@ function stringifySessionConfigOptionValue(value: string | number | boolean | nu
 
 export type AcpRuntime = Readonly<{
   getSessionId: () => string | null;
+  hasPendingNativeSessionRecovery: () => boolean;
   /**
    * Whether this runtime supports "steering" additional user input into an already running turn.
    */
@@ -663,7 +664,7 @@ export function createAcpRuntime(params: {
   let missingNativeSessionRecoveryInProgress = false;
   let pendingMissingNativeSessionRecovery: Readonly<{
     missingNativeSessionId: string;
-    triggerError: unknown;
+    storedSessionError: unknown;
   }> | null = null;
   let recoveryControlsPending = false;
   let activeHostPromptDispatchCount = 0;
@@ -2511,17 +2512,12 @@ export function createAcpRuntime(params: {
     await b.setSessionConfigOption(sessionId, resolvedConfigId, resolvedValue);
   };
 
-  const applyStartupConfigOptionOverrides = async (required = false): Promise<void> => {
+  const applyStartupConfigOptionOverrides = async (): Promise<void> => {
     const overrides = resolveSessionConfigOptionOverridesFromMetadataSnapshot({
       metadata: params.session.getMetadataSnapshot?.() ?? null,
     });
     for (const override of overrides) {
-      try {
-        await applySessionConfigOptionControl(override.configId, override.valueId);
-      } catch (error) {
-        if (required) throw error;
-        logger.debug(`[${params.provider}] Failed to apply startup config option override before pending drain (non-fatal)`, error);
-      }
+      await applySessionConfigOptionControl(override.configId, override.valueId);
     }
   };
 
@@ -2530,7 +2526,7 @@ export function createAcpRuntime(params: {
     assertCurrent();
     await applyStartupModelOverride(true);
     assertCurrent();
-    await applyStartupConfigOptionOverrides(true);
+    await applyStartupConfigOptionOverrides();
     assertCurrent();
     recoveryControlsPending = false;
   };
@@ -2593,6 +2589,7 @@ export function createAcpRuntime(params: {
     prompt: string;
     localId?: string | null;
     triggerError: unknown;
+    retryFreshSession?: boolean;
     turn: RuntimeTurnState;
     assertRecoveryCurrent: () => void;
   }>): Promise<
@@ -2605,62 +2602,61 @@ export function createAcpRuntime(params: {
       }>
     | Readonly<{ kind: 'failed'; error: unknown }>
   > => {
-    const { previousSessionId, prompt, localId, triggerError, turn, assertRecoveryCurrent } = recoveryParams;
+    const { previousSessionId, prompt, localId, triggerError, retryFreshSession, turn, assertRecoveryCurrent } = recoveryParams;
     assertRecoveryCurrent();
     const recoveryGeneration = runtimeGeneration;
     turn.allowMissingNativeSessionRecovery = false;
     missingNativeSessionRecoveryInProgress = true;
     try {
-      // Step A: Reload the same saved native session on a fresh backend process using
-      // the exact same approved provider route.
-      await disposeBackendForInTurnRecovery();
-      assertRecoveryCurrent();
-      turn.responseCompletion = null;
+      let loadError = triggerError;
+      if (!retryFreshSession) {
+        // Step A: Reload the same saved native session on a fresh backend process using
+        // the exact same approved provider route.
+        await disposeBackendForInTurnRecovery();
+        assertRecoveryCurrent();
+        turn.responseCompletion = null;
 
-      const reloadedBackend = await ensureBackend();
-      assertRecoveryCurrent();
+        const reloadedBackend = await ensureBackend();
+        assertRecoveryCurrent();
 
-      let loadError: unknown = null;
-      if (reloadedBackend.loadSessionWithReplayCapture || reloadedBackend.loadSession) {
-        const sessionOpenSignal = params.getSessionOpenAbortSignal?.();
-        const sessionOpenOptions = sessionOpenSignal ? { signal: sessionOpenSignal } : undefined;
-        try {
-          const loaded = reloadedBackend.loadSessionWithReplayCapture
-            ? await reloadedBackend.loadSessionWithReplayCapture(previousSessionId)
-            : await reloadedBackend.loadSession!(previousSessionId, sessionOpenOptions);
-          assertRecoveryCurrent();
-          const validatedId = validateAcpOpenedSessionIdentity(
-            {
-              kind: 'resume',
-              expectedVendorSessionId: params.resolveExpectedVendorSessionIdForResume
-                ? params.resolveExpectedVendorSessionIdForResume(previousSessionId) ?? ''
-                : previousSessionId,
-            },
-            loaded.sessionId,
-          );
-          sessionId = validatedId;
-          pendingMissingNativeSessionRecovery = null;
-          flushPendingProviderSessionInfo();
-          recoveryControlsPending = true;
-          await restoreRecoveryControls(assertRecoveryCurrent);
-          logger.infoFile(`[${params.provider}] Recovered missing live native session by reloading saved session`, {
-            nativeSessionId: validatedId,
-          });
-          params.session.sendSessionEvent?.({
-            type: 'message',
-            message: 'Recovered missing provider native session by reloading the saved session on the same route.',
-          });
-          return {
-            kind: 'reloaded',
-            sessionId: validatedId,
-            prompt,
-          };
-        } catch (error) {
-          assertRecoveryCurrent();
-          loadError = error;
+        if (reloadedBackend.loadSessionWithReplayCapture || reloadedBackend.loadSession) {
+          const sessionOpenSignal = params.getSessionOpenAbortSignal?.();
+          const sessionOpenOptions = sessionOpenSignal ? { signal: sessionOpenSignal } : undefined;
+          try {
+            const loaded = reloadedBackend.loadSessionWithReplayCapture
+              ? await reloadedBackend.loadSessionWithReplayCapture(previousSessionId)
+              : await reloadedBackend.loadSession!(previousSessionId, sessionOpenOptions);
+            assertRecoveryCurrent();
+            const validatedId = validateAcpOpenedSessionIdentity(
+              {
+                kind: 'resume',
+                expectedVendorSessionId: params.resolveExpectedVendorSessionIdForResume
+                  ? params.resolveExpectedVendorSessionIdForResume(previousSessionId) ?? ''
+                  : previousSessionId,
+              },
+              loaded.sessionId,
+            );
+            sessionId = validatedId;
+              flushPendingProviderSessionInfo();
+            recoveryControlsPending = true;
+            await restoreRecoveryControls(assertRecoveryCurrent);
+            logger.infoFile(`[${params.provider}] Recovered missing live native session by reloading saved session`, {
+              nativeSessionId: validatedId,
+            });
+            params.session.sendSessionEvent?.({
+              type: 'message',
+              message: 'Recovered missing provider native session by reloading the saved session on the same route.',
+            });
+            return {
+              kind: 'reloaded',
+              sessionId: validatedId,
+              prompt,
+            };
+          } catch (error) {
+            assertRecoveryCurrent();
+            loadError = error;
+          }
         }
-      } else {
-        loadError = triggerError;
       }
 
       // Step B: If the saved native session is genuinely absent from provider storage
@@ -2732,14 +2728,13 @@ export function createAcpRuntime(params: {
       } catch (openError) {
         await disposeBackendForInTurnRecovery();
         await identityBinding.reset();
-        completedStartOrLoadIntentKey = null;
-        sessionId = null;
-        pendingProviderSessionInfo = null;
-        recoveryControlsPending = false;
         if (runtimeGeneration === recoveryGeneration && !isRuntimeRetiring()) {
+          pendingProviderSessionInfo = null;
+          recoveryControlsPending = false;
+          // Retain only the stored-session rejection. The next turn supplies its own prompt.
           pendingMissingNativeSessionRecovery = {
             missingNativeSessionId: previousSessionId,
-            triggerError: loadError,
+            storedSessionError: loadError,
           };
         }
         throw openError;
@@ -2898,12 +2893,14 @@ export function createAcpRuntime(params: {
     const executeInTurnRecovery = async (
       previousSessionId: string,
       triggerError: unknown,
+      retryFreshSession = false,
     ): Promise<void> => {
       const recovered = await recoverMissingNativeSessionInTurn({
         previousSessionId,
         prompt,
         localId,
         triggerError,
+        retryFreshSession,
         turn,
         assertRecoveryCurrent: assertDispatchNotCancelled,
       });
@@ -2942,7 +2939,8 @@ export function createAcpRuntime(params: {
         }
         await executeInTurnRecovery(
           pendingRecovery.missingNativeSessionId,
-          pendingRecovery.triggerError,
+          pendingRecovery.storedSessionError,
+          true,
         );
       } else {
         try {
@@ -2974,6 +2972,7 @@ export function createAcpRuntime(params: {
 
   return {
     getSessionId: () => sessionId,
+    hasPendingNativeSessionRecovery: () => pendingMissingNativeSessionRecovery !== null,
     supportsInFlightSteer: () => inFlightSteerEnabled,
     isTurnInFlight: () => turnState.turnInFlight,
 
@@ -3006,10 +3005,10 @@ export function createAcpRuntime(params: {
     },
 
     async cancel(): Promise<void> {
-      if (!sessionId) return;
+      const turn = turnState;
+      if (!sessionId && !missingNativeSessionRecoveryInProgress && !(pendingMissingNativeSessionRecovery && turn.turnInFlight)) return;
       suppressIdleStatusErrorsUntilNextTurn = true;
       const providerSessionId = sessionId;
-      const turn = turnState;
       turn.turnAborted = true;
       turn.pendingTurnOutcome = { kind: 'aborted', stopReason: 'cancelled' };
       stopPendingPump();
@@ -3017,8 +3016,10 @@ export function createAcpRuntime(params: {
       params.onThinkingChange(false);
       params.session.keepAlive(false, 'remote');
       try {
-        const b = await ensureBackend();
-        await b.cancel(providerSessionId);
+        if (providerSessionId) {
+          const b = await ensureBackend();
+          await b.cancel(providerSessionId);
+        }
       } finally {
         if (turnState === turn) await flushCapturedTurn(turn);
         else await pendingTurnSettlement;
@@ -3162,8 +3163,6 @@ export function createAcpRuntime(params: {
         await applyStartupModeOverride();
         assertRuntimeGeneration(operationGeneration);
         await applyStartupModelOverride();
-        assertRuntimeGeneration(operationGeneration);
-        await applyStartupConfigOptionOverrides();
         assertRuntimeGeneration(operationGeneration);
         if (params.pendingQueue?.drainAfterStartOrLoad === true && opts.deferPendingDrain !== true) {
           const controller = new AbortController();
