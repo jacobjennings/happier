@@ -2860,7 +2860,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             removeReportOutboxItemsForSession: async (sessionId, options) => {
               await removeRuntimeAuthFailureReportOutboxItemsForSession({
                 sessionId,
-                ...(options?.maxUpdatedAtMs !== undefined ? { maxUpdatedAtMs: options.maxUpdatedAtMs } : {}),
+                ...options,
               });
             },
             logDebug: (message, error) => logger.debug(message, error),

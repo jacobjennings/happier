@@ -260,6 +260,7 @@ export async function removeRuntimeAuthFailureReportOutboxItem(input: Readonly<{
   outboxDir?: string;
   reportKey: string;
   expectedItem?: RuntimeAuthFailureReportOutboxItem;
+  shouldRemove?: () => boolean;
 }>): Promise<void> {
   const reportKey = readBoundedString(input.reportKey);
   if (!reportKey) return;
@@ -271,6 +272,8 @@ export async function removeRuntimeAuthFailureReportOutboxItem(input: Readonly<{
       const current = await readExistingItem(outboxDir, fileId);
       if (!current || stableStringify(current) !== stableStringify(input.expectedItem)) return;
     }
+    // File I/O can outlast the lifecycle that requested removal. Check again at unlink.
+    if (input.shouldRemove && !input.shouldRemove()) return;
     await unlink(path).catch((error) => {
       const err = error as NodeJS.ErrnoException;
       if (err?.code !== 'ENOENT') throw error;
@@ -282,6 +285,7 @@ export async function removeRuntimeAuthFailureReportOutboxItemsForSession(input:
   outboxDir?: string;
   sessionId: string;
   maxUpdatedAtMs?: number;
+  shouldRemove?: () => boolean;
 }>): Promise<void> {
   const sessionId = readBoundedString(input.sessionId);
   if (!sessionId) return;
@@ -299,6 +303,7 @@ export async function removeRuntimeAuthFailureReportOutboxItemsForSession(input:
         ...(input.outboxDir ? { outboxDir: input.outboxDir } : {}),
         reportKey: item.reportKey,
         expectedItem: item,
+        ...(input.shouldRemove ? { shouldRemove: input.shouldRemove } : {}),
       });
     }));
 }

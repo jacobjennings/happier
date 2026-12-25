@@ -131,6 +131,7 @@ function createComposedHarness(input: Readonly<{
   initialBindings: ConnectedServiceRuntimeBindingIdentity[];
   authGroupStore: ReturnType<typeof createAuthGroupStore>;
   emitSessionEvent?: (sessionId: string, event: unknown) => void;
+  beforeOutboxRemoval?: () => Promise<void>;
 }>) {
   let nowMs = input.initialNowMs;
   let currentBindings = input.initialBindings;
@@ -169,10 +170,11 @@ function createComposedHarness(input: Readonly<{
   });
   const clearRecoveryAfterSupersession = createConnectedServiceRecoverySupersessionCleaner({
     removeReportOutboxItemsForSession: async (sessionId, options) => {
+      await input.beforeOutboxRemoval?.();
       await removeRuntimeAuthFailureReportOutboxItemsForSession({
         outboxDir: input.outboxDir,
         sessionId,
-        ...(options?.maxUpdatedAtMs !== undefined ? { maxUpdatedAtMs: options.maxUpdatedAtMs } : {}),
+        ...options,
       });
     },
   });
@@ -451,15 +453,20 @@ describe('applyDaemonConnectedServiceTurnLifecycleRecovery composed regression',
   });
 
   it.each([
-    { label: 'later millisecond', turnBTimestampMs: 10_050 },
-    { label: 'same millisecond', turnBTimestampMs: 10_000 },
-  ])('leaves B pending outbox failure report intact when A held turn_cancelled settles after B starts ($label)', async ({ turnBTimestampMs }) => {
+    { label: 'later millisecond during marker write', turnBTimestampMs: 10_050, holdOutboxRemoval: false },
+    { label: 'same millisecond during marker write', turnBTimestampMs: 10_000, holdOutboxRemoval: false },
+    { label: 'same millisecond after marker write', turnBTimestampMs: 10_000, holdOutboxRemoval: true },
+  ])('preserves B pending outbox report when B starts during A cancellation ($label)', async ({ turnBTimestampMs, holdOutboxRemoval }) => {
     const outboxDir = await createOutboxDir();
     const authGroupStore = createAuthGroupStore({
       activeProfileId: 'primary',
       generation: 1,
       memberStates: { primary: {} },
     });
+    let notifyOutboxRemovalStarted!: () => void;
+    const outboxRemovalStarted = new Promise<void>((resolve) => { notifyOutboxRemovalStarted = resolve; });
+    let releaseOutboxRemoval!: () => void;
+    const outboxRemovalHeld = new Promise<void>((resolve) => { releaseOutboxRemoval = resolve; });
     const harness = createComposedHarness({
       outboxDir,
       initialNowMs: 10_000,
@@ -471,6 +478,12 @@ describe('applyDaemonConnectedServiceTurnLifecycleRecovery composed regression',
         credentialRevision: null,
       }],
       authGroupStore,
+      ...(holdOutboxRemoval ? {
+        beforeOutboxRemoval: async () => {
+          notifyOutboxRemovalStarted();
+          await outboxRemovalHeld;
+        },
+      } : {}),
     });
     disposables.push(harness.dispose);
     const tracked = createTrackedSession();
@@ -491,6 +504,10 @@ describe('applyDaemonConnectedServiceTurnLifecycleRecovery composed regression',
       updateSessionMarkerActiveTurn: async () => await heldCancelMarkerA,
     });
     expect(harness.queue.isTurnInFlight(SESSION_ID)).toBe(false);
+    if (holdOutboxRemoval) {
+      releaseCancelMarkerA(true);
+      await outboxRemovalStarted;
+    }
 
     // Start B via task_started (does not itself clear outbox) and enqueue B's pending report.
     harness.setNowMs(turnBTimestampMs);
@@ -521,9 +538,13 @@ describe('applyDaemonConnectedServiceTurnLifecycleRecovery composed regression',
       },
     });
 
-    // Release A's old turn_cancelled marker write.
+    // Release the boundary where A's old cancellation is held.
     harness.setNowMs(turnBTimestampMs + 100);
-    releaseCancelMarkerA(true);
+    if (holdOutboxRemoval) {
+      releaseOutboxRemoval();
+    } else {
+      releaseCancelMarkerA(true);
+    }
     await cancelTurnAPromise;
 
     const remaining = await readRuntimeAuthFailureReportOutboxItems({ outboxDir });

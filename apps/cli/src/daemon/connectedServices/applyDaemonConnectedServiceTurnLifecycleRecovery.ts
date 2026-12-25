@@ -116,9 +116,9 @@ export async function applyDaemonConnectedServiceTurnLifecycleRecovery(input: Re
   if (!result.deferralAccepted) {
     return result;
   }
-  const supersededByNewerLifecycle =
-    input.turnDeferralQueue.getTurnLifecycleSequence(input.sessionId) !== acceptedLifecycleSequence;
-  if (supersededByNewerLifecycle) {
+  const isCurrentLifecycle = () =>
+    input.turnDeferralQueue.getTurnLifecycleSequence(input.sessionId) === acceptedLifecycleSequence;
+  if (!isCurrentLifecycle()) {
     return result;
   }
 
@@ -154,6 +154,7 @@ export async function applyDaemonConnectedServiceTurnLifecycleRecovery(input: Re
       event: input.event,
       ...(input.terminalStatus ? { terminalStatus: input.terminalStatus } : {}),
       observedAtMs,
+      shouldRemove: isCurrentLifecycle,
     },
   });
 

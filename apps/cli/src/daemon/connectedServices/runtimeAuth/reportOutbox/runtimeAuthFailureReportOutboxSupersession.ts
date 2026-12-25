@@ -7,6 +7,7 @@ export type RuntimeAuthFailureReportOutboxSupersessionEvent =
     terminalStatus?: 'completed' | 'failed';
     /** Original daemon observation timestamp used to avoid clearing newer reports. */
     observedAtMs?: number;
+    shouldRemove?: () => boolean;
   }>
   | Readonly<{
     kind: 'manual_session_supersession';
@@ -16,6 +17,7 @@ export type RuntimeAuthFailureReportOutboxSupersessionEvent =
 
 export type RemoveRuntimeAuthFailureReportOutboxItemsForSessionOptions = Readonly<{
   maxUpdatedAtMs?: number;
+  shouldRemove?: () => boolean;
 }>;
 
 export function shouldClearRuntimeAuthFailureReportOutboxForSupersession(
@@ -37,8 +39,12 @@ export async function clearRuntimeAuthFailureReportOutboxForSupersession(input: 
   const observedAtMs = typeof input.event.observedAtMs === 'number' && Number.isFinite(input.event.observedAtMs)
     ? Math.max(0, Math.trunc(input.event.observedAtMs))
     : undefined;
-  if (observedAtMs !== undefined) {
-    await input.removeForSession(input.sessionId, { maxUpdatedAtMs: observedAtMs });
+  const shouldRemove = input.event.kind === 'turn_lifecycle' ? input.event.shouldRemove : undefined;
+  if (observedAtMs !== undefined || shouldRemove) {
+    await input.removeForSession(input.sessionId, {
+      ...(observedAtMs !== undefined ? { maxUpdatedAtMs: observedAtMs } : {}),
+      ...(shouldRemove ? { shouldRemove } : {}),
+    });
     return;
   }
   await input.removeForSession(input.sessionId);
