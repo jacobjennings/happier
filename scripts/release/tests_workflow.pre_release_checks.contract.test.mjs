@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,7 +22,8 @@ test('source CI admits the release-only lanes before publication and on the nigh
   const selection = planner.steps.find((step) => step.run?.includes('resolve-source-validation-plan.mjs --pre-release-checks'));
   assert.ok(selection, 'source CI must invoke the source-validation owner');
   assert.equal(selection.env.EVENT_NAME, '${{ github.event_name }}');
-  assert.match(selection.env.CHANGED_PATHS_JSON, /steps\.changes\.outputs\.changed_files/);
+  assert.equal(selection.env.CHANGED_PATHS_FILE, '${{ steps.changes.outputs.changed_paths_file }}');
+  assert.equal(selection.env.CHANGED_PATHS_JSON, undefined, 'changed paths must travel via file rather than process env');
   for (const [id, output] of [
     ['self-host-schtasks-e2e', 'run_self_host_schtasks'],
     ['pre-release-packaged-cli', 'run_packaged_cli'],
@@ -97,10 +98,12 @@ test('every CI verdict rejects a selected pre-release failure or skip and accept
 test('workflow planner command writes the nightly selection through GitHub outputs', () => {
   const scratch = mkdtempSync(join(tmpdir(), 'pre-release-plan-output-'));
   const output = join(scratch, 'github-output');
+  const changedPathsFile = join(scratch, 'changed-paths.json');
+  writeFileSync(changedPathsFile, '[]', 'utf8');
   try {
     const result = spawnSync(process.execPath, ['scripts/pipeline/release/resolve-source-validation-plan.mjs', '--pre-release-checks'], {
       cwd: new URL('../../', import.meta.url), encoding: 'utf8',
-      env: { ...process.env, EVENT_NAME: 'schedule', CHANGED_PATHS_JSON: '[]', DEPLOY_TARGETS: '', GITHUB_OUTPUT: output },
+      env: { ...process.env, EVENT_NAME: 'schedule', CHANGED_PATHS_FILE: changedPathsFile, DEPLOY_TARGETS: '', GITHUB_OUTPUT: output },
     });
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(Object.fromEntries(readFileSync(output, 'utf8').trim().split('\n').map((line) => line.split('='))), {

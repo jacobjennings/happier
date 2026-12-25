@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { releaseTargets } from './component-registry.mjs';
+import { readSourceCiChangedPaths } from '../../ci/read-source-ci-changed-paths.mjs';
 
 /** @param {unknown} value */
 const enabled = (value) => value === true || value === 'true';
@@ -77,7 +78,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     const result = resolveSourceValidationPlanFromEnvironment(process.env);
     const output = process.argv.includes('--pre-release-checks') ? resolvePreReleaseCheckPlan({
       eventName: process.env.EVENT_NAME ?? '',
-      changedPaths: JSON.parse(process.env.CHANGED_PATHS_JSON || '[]'),
+      changedPaths: readSourceCiChangedPaths(process.env.CHANGED_PATHS_FILE),
     }) : {
       run_mysql: String(result.runMysql),
       run_platform: String(result.runPlatform),
