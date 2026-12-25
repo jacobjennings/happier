@@ -911,10 +911,18 @@ function readAcpListedSessionUpdatedAtMs(value: unknown): number | null {
 /**
  * ACP backend using the official @agentclientprotocol/sdk
  */
+type SpawnedProcessFailureState = {
+  process: ChildProcess;
+  transportClosed: boolean;
+  failureStatusEmitted: boolean;
+  turnTransportFailureGeneration: number | null;
+};
+
 export class AcpBackend implements AgentBackend {
   private listeners: AgentMessageHandler[] = [];
   private readonly providerTurnEventListeners = new Set<() => void>();
   private process: ChildProcess | null = null;
+  private activeProcessFailureState: SpawnedProcessFailureState | null = null;
   private spawnedProcessEnv: NodeJS.ProcessEnv = {};
   private processLaunchCleanup: (() => void | Promise<void>) | null = null;
   private stderrAppender: BoundedTextFileAppender | null = null;
@@ -1356,12 +1364,46 @@ export class AcpBackend implements AgentBackend {
     }
   }
 
+  private hasProcessTransportClosed(
+    state: SpawnedProcessFailureState | null = this.activeProcessFailureState,
+  ): boolean {
+    if (!state) return false;
+    return (
+      state.transportClosed
+      || state.process.exitCode !== null
+      || state.process.signalCode !== null
+      || (this.process === state.process && this.connection?.signal.aborted === true)
+    );
+  }
+
+  /** Emit at most one status:error for a spawned process whose transport closed or exited abnormally. */
+  private emitProcessTerminalStatusErrorOnce(
+    detail: string,
+    error?: unknown,
+    state: SpawnedProcessFailureState | null = this.activeProcessFailureState,
+  ): void {
+    if (state) {
+      if (state.failureStatusEmitted || state.turnTransportFailureGeneration === this.turnGeneration) {
+        state.failureStatusEmitted = true;
+        return;
+      }
+      state.failureStatusEmitted = true;
+    }
+    this.emit({
+      type: 'status',
+      status: 'error',
+      detail,
+      ...(error !== undefined ? { error } : {}),
+    });
+  }
+
   /** Detach native resources before killing the child, while revoked observer cleanup proceeds independently. */
   private async cleanupInitializedProcessConnection(params: { graceMs: number }): Promise<void> {
     const sourceStopped = this.stopProviderTurnSource();
     const proc = this.process;
     const connection = this.connection;
     this.process = null;
+    this.activeProcessFailureState = null;
     this.connection = null;
     this.acpSessionId = null;
     this.negotiatedSessionCapabilities = NO_NEGOTIATED_ACP_SESSION_CAPABILITIES;
@@ -1519,6 +1561,22 @@ export class AcpBackend implements AgentBackend {
 
 	    this.process = spawn(spec.command, spec.args, spec.options);
 	    const spawnedProcess = this.process;
+	    const processFailureState: SpawnedProcessFailureState = {
+	      process: spawnedProcess,
+	      transportClosed: false,
+	      failureStatusEmitted: false,
+	      turnTransportFailureGeneration: null,
+	    };
+	    this.activeProcessFailureState = processFailureState;
+	    spawnedProcess.stdout?.once('close', () => {
+	      processFailureState.transportClosed = true;
+	    });
+	    spawnedProcess.stdin?.once('close', () => {
+	      processFailureState.transportClosed = true;
+	    });
+	    spawnedProcess.stdin?.once('error', () => {
+	      processFailureState.transportClosed = true;
+	    });
 
 	    if (!this.process.stdin || !this.process.stdout || !this.process.stderr) {
 	      throw new Error('Failed to create stdio pipes');
@@ -1567,35 +1625,45 @@ export class AcpBackend implements AgentBackend {
 
       // Let transport handler process stderr and optionally emit messages
       if (stderrResult?.message) {
-        this.emit(stderrResult.message);
-        // If the transport surfaces a fatal error via a status message, fail any pending
-        // `waitForResponseComplete()` caller so we don't degrade into a generic timeout.
-        if (
-          stderrResult.message.type === 'status' &&
-          stderrResult.message.status === 'error' &&
-          this.shouldAcceptTransportCompletionFailure()
-        ) {
-          const detail =
-            typeof stderrResult.message.detail === 'string' && stderrResult.message.detail.trim()
-              ? stderrResult.message.detail
+        const stderrMessage = stderrResult.message;
+        if (stderrMessage.type === 'status' && stderrMessage.status === 'error') {
+          const statusDetail =
+            typeof stderrMessage.detail === 'string' && stderrMessage.detail.trim()
+              ? stderrMessage.detail
               : 'ACP transport reported an error';
-          this.failPendingResponseWait(new Error(detail));
+          if (this.hasProcessTransportClosed(processFailureState)) {
+            this.emitProcessTerminalStatusErrorOnce(statusDetail, stderrMessage.error, processFailureState);
+          } else {
+            this.emit(stderrMessage);
+          }
+          // If the transport surfaces a fatal error via a status message, fail any pending
+          // `waitForResponseComplete()` caller so we don't degrade into a generic timeout.
+          if (this.shouldAcceptTransportCompletionFailure()) {
+            if (this.waitingForResponse && !this.isCurrentTurnGenerationClosed()) {
+              processFailureState.turnTransportFailureGeneration = this.turnGeneration;
+            }
+            this.failPendingResponseWait(new Error(statusDetail));
+          }
+        } else {
+          this.emit(stderrMessage);
         }
       }
     });
 
     this.process.on('error', (err) => {
       if (this.process !== spawnedProcess) return;
+      processFailureState.transportClosed = true;
       // Log to file only, not console
       logger.debug(`[AcpBackend] Process error:`, err);
       this.abortPendingExtensionHandlers('ACP process error');
       this.failPendingResponseWait(err instanceof Error ? err : new Error(String(err)));
-      this.emit({ type: 'status', status: 'error', detail: err.message, error: err });
+      this.emitProcessTerminalStatusErrorOnce(err.message, err, processFailureState);
     });
 
 	    this.process.on('exit', (code, signal) => {
 	      // Cleanup detaches this process before killing it; that exit is not another provider failure.
 	      if (this.process !== spawnedProcess) return;
+	      processFailureState.transportClosed = true;
 	      this.abortPendingExtensionHandlers('ACP process exited');
 	      const hasSignal = typeof signal === 'string' && signal.trim().length > 0;
 	      const hasNonZeroCode = typeof code === 'number' && Number.isFinite(code) && code !== 0;
@@ -1606,7 +1674,7 @@ export class AcpBackend implements AgentBackend {
 	        const detail = hasSignal ? `Signal: ${signal}` : `Exit code: ${typeof code === 'number' ? code : 1}`;
 	        this.lastProcessExitDetail = detail;
 	        this.failPendingResponseWait(new Error(detail));
-	        this.emit({ type: 'status', status: 'error', detail });
+	        this.emitProcessTerminalStatusErrorOnce(detail, undefined, processFailureState);
 	      }
 
 	      void this.stderrAppender?.close().catch(() => {});
@@ -1703,14 +1771,23 @@ export class AcpBackend implements AgentBackend {
             const transportResult = this.transport.handleStderr?.(raw, context);
             const transportMessage = transportResult?.message ?? null;
             if (transportMessage) {
-              this.emit(transportMessage);
               if (transportMessage.type === 'status' && transportMessage.status === 'error') {
                 const detailRaw =
                   typeof transportMessage.detail === 'string' && transportMessage.detail.trim()
                     ? transportMessage.detail
                     : trimmed;
                 const detail = redactBugReportSensitiveText(detailRaw);
+                if (this.hasProcessTransportClosed(processFailureState)) {
+                  this.emitProcessTerminalStatusErrorOnce(detail, transportMessage.error, processFailureState);
+                } else {
+                  this.emit(transportMessage);
+                }
+                if (this.waitingForResponse && !this.isCurrentTurnGenerationClosed()) {
+                  processFailureState.turnTransportFailureGeneration = this.turnGeneration;
+                }
                 this.failPendingResponseWait(new Error(detail));
+              } else {
+                this.emit(transportMessage);
               }
               return;
             }
@@ -1734,12 +1811,20 @@ export class AcpBackend implements AgentBackend {
 
             const redacted = redactBugReportSensitiveText(trimmed);
             const detail = redacted.length > 500 ? `${redacted.slice(0, 500)}…` : redacted;
-            this.emit({ type: 'status', status: 'error', detail });
+            if (this.hasProcessTransportClosed(processFailureState)) {
+              this.emitProcessTerminalStatusErrorOnce(detail, undefined, processFailureState);
+            } else {
+              this.emit({ type: 'status', status: 'error', detail });
+            }
+            if (this.waitingForResponse && !this.isCurrentTurnGenerationClosed()) {
+              processFailureState.turnTransportFailureGeneration = this.turnGeneration;
+            }
             this.failPendingResponseWait(new Error(detail));
           }
         }
       },
       onDone: () => {
+        processFailureState.transportClosed = true;
         if (filteredCount > 0) {
           logger.debug(
             `[AcpBackend] Filtered out ${filteredCount} non-JSON/malformed lines from ${transport.agentName} stdout`,
@@ -2037,6 +2122,10 @@ export class AcpBackend implements AgentBackend {
         this.createExtensionHandlerContext(method, sdkSignal, sessionId)
       ),
     });
+    void this.connection.closed.then(
+      () => { processFailureState.transportClosed = true; },
+      () => { processFailureState.transportClosed = true; },
+    );
 
     // Initialize the connection with timeout and retry
     const initRequest = buildInitializeRequest({
@@ -2259,12 +2348,10 @@ export class AcpBackend implements AgentBackend {
         '[AcpBackend] Error starting session:',
         createAcpRequestFailureLogRecord({ operation: 'StartSession', error }),
       );
-      this.emit({ 
-        type: 'status', 
-        status: 'error', 
-        detail: error instanceof Error ? error.message : String(error),
+      this.emitProcessTerminalStatusErrorOnce(
+        error instanceof Error ? error.message : String(error),
         error,
-      });
+      );
       await this.cleanupInitializedProcessConnection({ graceMs: 250 });
       throw error;
     }
@@ -2333,12 +2420,10 @@ export class AcpBackend implements AgentBackend {
         '[AcpBackend] Error loading session:',
         createAcpRequestFailureLogRecord({ operation: 'LoadSession', error }),
       );
-      this.emit({
-        type: 'status',
-        status: 'error',
-        detail: error instanceof Error ? error.message : String(error),
+      this.emitProcessTerminalStatusErrorOnce(
+        error instanceof Error ? error.message : String(error),
         error,
-      });
+      );
       await this.cleanupInitializedProcessConnection({ graceMs: 250 });
       throw error;
     }
@@ -2430,12 +2515,10 @@ export class AcpBackend implements AgentBackend {
         '[AcpBackend] Error forking session:',
         createAcpRequestFailureLogRecord({ operation: 'ForkSession', error }),
       );
-      this.emit({
-        type: 'status',
-        status: 'error',
-        detail: error instanceof Error ? error.message : String(error),
+      this.emitProcessTerminalStatusErrorOnce(
+        error instanceof Error ? error.message : String(error),
         error,
-      });
+      );
       await this.cleanupInitializedProcessConnection({ graceMs: 250 });
       throw error;
     }
@@ -3539,12 +3622,16 @@ export class AcpBackend implements AgentBackend {
         errorDetail = String(error);
       }
 
-      this.emit({
-        type: 'status',
-        status: 'error',
-        detail: errorDetail,
-        error,
-      });
+      if (this.hasProcessTransportClosed()) {
+        this.emitProcessTerminalStatusErrorOnce(errorDetail, error);
+      } else {
+        this.emit({
+          type: 'status',
+          status: 'error',
+          detail: errorDetail,
+          error,
+        });
+      }
 
       return 'failed';
     };
@@ -3906,7 +3993,11 @@ export class AcpBackend implements AgentBackend {
         if (!this.disposed && this.waitingForResponse) {
           const normalizedError = error instanceof Error ? error : new Error(String(error));
           this.failPendingResponseWait(normalizedError);
-          this.emit({ type: 'status', status: 'error', detail: normalizedError.message, error: normalizedError });
+          if (this.hasProcessTransportClosed()) {
+            this.emitProcessTerminalStatusErrorOnce(normalizedError.message, normalizedError);
+          } else {
+            this.emit({ type: 'status', status: 'error', detail: normalizedError.message, error: normalizedError });
+          }
         }
         throw toAcpPromptSubmissionPhaseError('effect_may_have_occurred', error);
       });
@@ -4447,6 +4538,7 @@ export class AcpBackend implements AgentBackend {
         logger.debug('[AcpBackend] Failed to kill process tree (non-fatal):', error);
       } finally {
         this.process = null;
+        this.activeProcessFailureState = null;
       }
     }
     await connection?.closed.catch(() => undefined);
