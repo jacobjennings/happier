@@ -16,7 +16,7 @@ export type RuntimeAuthFailureReportOutboxSupersessionEvent =
   }>;
 
 export type RemoveRuntimeAuthFailureReportOutboxItemsForSessionOptions = Readonly<{
-  maxUpdatedAtMs?: number;
+  updatedBeforeMs?: number;
   shouldRemove?: () => boolean;
 }>;
 
@@ -42,7 +42,7 @@ export async function clearRuntimeAuthFailureReportOutboxForSupersession(input: 
   const shouldRemove = input.event.kind === 'turn_lifecycle' ? input.event.shouldRemove : undefined;
   if (observedAtMs !== undefined || shouldRemove) {
     await input.removeForSession(input.sessionId, {
-      ...(observedAtMs !== undefined ? { maxUpdatedAtMs: observedAtMs } : {}),
+      ...(observedAtMs !== undefined ? { updatedBeforeMs: observedAtMs } : {}),
       ...(shouldRemove ? { shouldRemove } : {}),
     });
     return;

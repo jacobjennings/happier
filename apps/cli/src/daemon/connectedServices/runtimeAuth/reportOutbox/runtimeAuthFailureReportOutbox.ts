@@ -284,20 +284,21 @@ export async function removeRuntimeAuthFailureReportOutboxItem(input: Readonly<{
 export async function removeRuntimeAuthFailureReportOutboxItemsForSession(input: Readonly<{
   outboxDir?: string;
   sessionId: string;
-  maxUpdatedAtMs?: number;
+  updatedBeforeMs?: number;
   shouldRemove?: () => boolean;
 }>): Promise<void> {
   const sessionId = readBoundedString(input.sessionId);
   if (!sessionId) return;
-  const maxUpdatedAtMs = typeof input.maxUpdatedAtMs === 'number' && Number.isFinite(input.maxUpdatedAtMs)
-    ? Math.max(0, Math.trunc(input.maxUpdatedAtMs))
+  const updatedBeforeMs = typeof input.updatedBeforeMs === 'number' && Number.isFinite(input.updatedBeforeMs)
+    ? Math.max(0, Math.trunc(input.updatedBeforeMs))
     : null;
   const items = await readRuntimeAuthFailureReportOutboxItems({
     ...(input.outboxDir ? { outboxDir: input.outboxDir } : {}),
   });
+  // A report with the same timestamp may have been written after the lifecycle event.
   await Promise.all(items
     .filter((item) => item.sessionId === sessionId
-      && (maxUpdatedAtMs === null || item.updatedAtMs <= maxUpdatedAtMs))
+      && (updatedBeforeMs === null || item.updatedAtMs < updatedBeforeMs))
     .map(async (item) => {
       await removeRuntimeAuthFailureReportOutboxItem({
         ...(input.outboxDir ? { outboxDir: input.outboxDir } : {}),

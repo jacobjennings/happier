@@ -705,7 +705,7 @@ describe('runtimeAuthFailureReportOutbox', () => {
     }
   });
 
-  it('keeps newer session failure reports when maxUpdatedAtMs scopes removal to an earlier turn', async () => {
+  it('keeps newer session failure reports when updatedBeforeMs scopes removal to an earlier turn', async () => {
     const outboxDir = await createTempDir('happier-runtime-auth-report-outbox-remove-cutoff-');
     try {
       await enqueueRuntimeAuthFailureReportOutboxItem({
@@ -736,7 +736,7 @@ describe('runtimeAuthFailureReportOutbox', () => {
       await removeRuntimeAuthFailureReportOutboxItemsForSession({
         outboxDir,
         sessionId: 'sess_scoped',
-        maxUpdatedAtMs: 1_700_000_000_000,
+        updatedBeforeMs: 1_700_000_000_500,
       });
 
       const remaining = await readRuntimeAuthFailureReportOutboxItems({ outboxDir });

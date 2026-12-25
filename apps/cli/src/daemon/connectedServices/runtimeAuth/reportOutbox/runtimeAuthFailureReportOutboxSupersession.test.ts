@@ -61,7 +61,7 @@ describe('runtimeAuthFailureReportOutboxSupersession', () => {
     expect(removeForSession).toHaveBeenCalledWith('sess_3');
   });
 
-  it('passes maxUpdatedAtMs when an original observation time is provided', async () => {
+  it('passes updatedBeforeMs when an original observation time is provided', async () => {
     const removeForSession = vi.fn(async () => {});
 
     await clearRuntimeAuthFailureReportOutboxForSupersession({
@@ -70,6 +70,6 @@ describe('runtimeAuthFailureReportOutboxSupersession', () => {
       removeForSession,
     });
 
-    expect(removeForSession).toHaveBeenCalledWith('sess_timed', { maxUpdatedAtMs: 5_000 });
+    expect(removeForSession).toHaveBeenCalledWith('sess_timed', { updatedBeforeMs: 5_000 });
   });
 });

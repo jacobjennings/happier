@@ -455,7 +455,7 @@ describe('applyDaemonConnectedServiceTurnLifecycleRecovery composed regression',
   it.each([
     { label: 'later millisecond during marker write', turnBTimestampMs: 10_050, holdOutboxRemoval: false },
     { label: 'same millisecond during marker write', turnBTimestampMs: 10_000, holdOutboxRemoval: false },
-    { label: 'same millisecond after marker write', turnBTimestampMs: 10_000, holdOutboxRemoval: true },
+    { label: 'clock moves back after marker write', turnBTimestampMs: 9_999, holdOutboxRemoval: true },
   ])('preserves B pending outbox report when B starts during A cancellation ($label)', async ({ turnBTimestampMs, holdOutboxRemoval }) => {
     const outboxDir = await createOutboxDir();
     const authGroupStore = createAuthGroupStore({
@@ -787,7 +787,7 @@ describe('applyDaemonConnectedServiceTurnLifecycleRecovery composed regression',
     expect(backupMember?.state.credentialHealthStatus).toBeUndefined();
   });
 
-  it('scopes delayed A cancellation and proof by observation time even when a later failure arrives without a new turn', async () => {
+  it('keeps a report written in the same millisecond as cancellation without a new turn', async () => {
     const outboxDir = await createOutboxDir();
     const authGroupStore = createAuthGroupStore({
       activeProfileId: 'primary',
@@ -848,10 +848,10 @@ describe('applyDaemonConnectedServiceTurnLifecycleRecovery composed regression',
       updateSessionMarkerActiveTurn: async () => await heldCancelA,
     });
 
-    // A newer failure report arrives at t=10_050 while A's marker write is still held (no new turn).
+    // A second report arrives while the cancellation is held, with the same wall-clock timestamp.
     await enqueueRuntimeAuthFailureReportOutboxItem({
       outboxDir,
-      nowMs: () => 10_050,
+      nowMs: () => 10_000,
       report: {
         reportId: 'runtime-auth-report:newer-failure',
         sessionId: SESSION_ID,
@@ -874,7 +874,7 @@ describe('applyDaemonConnectedServiceTurnLifecycleRecovery composed regression',
     releaseCancelA(true);
     await cancelAPromise;
 
-    // A's own report (updatedAtMs=9_900 <= 10_000) is cleared while the newer report (10_050 > 10_000) survives.
+    // Only the report known to predate cancellation can be cleared.
     const remaining = await readRuntimeAuthFailureReportOutboxItems({ outboxDir });
     expect(remaining).toHaveLength(1);
     expect(remaining[0]?.reportId).toBe('runtime-auth-report:newer-failure');
