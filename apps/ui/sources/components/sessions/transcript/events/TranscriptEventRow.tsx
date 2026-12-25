@@ -7,6 +7,7 @@ import { readSessionAgentTransitionDividerV1 } from '@happier-dev/protocol/sessi
 import {
     isConnectedServiceRuntimeAuthRecoveryCancellation,
     resolveConnectedServiceSwitchDeferralCompletionKind,
+    type ConnectedServiceSwitchDeferralCompletionKind,
 } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { SESSION_FOLLOW_WAKE_EVENT_MESSAGE } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import type { FollowDeliveryProjectionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowDeliveryProjectionV1';
@@ -276,6 +277,38 @@ function isObservedOnlyConnectedServiceSwitchAttempt(
     outcome: ReturnType<typeof resolveConnectedServiceSwitchAttemptOutcome>,
 ): boolean {
     return outcome === 'observed' || event.sessionAdoption === 'observed_only';
+}
+
+function resolveConnectedServiceSwitchDeferralCompletionPresentation(
+    completionKind: ConnectedServiceSwitchDeferralCompletionKind,
+): Readonly<{ iconName: IconName; text: string }> {
+    switch (completionKind) {
+        case 'cancelled':
+            return {
+                iconName: 'x-circle',
+                text: t('message.connectedServiceSwitchDeferralCancelled'),
+            };
+        case 'interrupted_after_timeout':
+            return {
+                iconName: 'info',
+                text: t('message.connectedServiceSwitchDeferralInterruptedAfterTimeout'),
+            };
+        case 'timed_out':
+            return {
+                iconName: 'info',
+                text: t('message.connectedServiceSwitchDeferralTimedOut'),
+            };
+        case 'skipped':
+            return {
+                iconName: 'info',
+                text: t('message.connectedServiceSwitchDeferralSkipped'),
+            };
+        case 'completed':
+            return {
+                iconName: 'check-circle',
+                text: t('message.connectedServiceSwitchDeferralCompleted'),
+            };
+    }
 }
 
 function formatRuntimeAuthRecoveryText(event: Extract<AgentEvent, { type: 'connected-service-runtime-auth-recovery' }>): string {
@@ -634,22 +667,13 @@ export const TranscriptEventRow = React.memo(function TranscriptEventRow(props: 
             ? t('message.connectedServiceSwitchDeferredIdle')
             : t('message.connectedServiceSwitchDeferred');
     } else if (props.event.type === 'connected-service-account-switch-deferral-completed') {
-        // O1: deferral-completed — reason + outcome distinguish boundary completion, timeout interruption, neutral historical timeout, and cancellation
+        // O1: deferral-completed — reason + outcome distinguish boundary completion, timeout interruption, neutral historical timeout, skipped, and cancellation
         testID = 'transcript-event-connected-service-account-switch-deferral-completed';
-        const completionKind = resolveConnectedServiceSwitchDeferralCompletionKind(props.event);
-        if (completionKind === 'cancelled') {
-            iconName = 'x-circle';
-            text = t('message.connectedServiceSwitchDeferralCancelled');
-        } else if (completionKind === 'interrupted_after_timeout') {
-            iconName = 'info';
-            text = t('message.connectedServiceSwitchDeferralInterruptedAfterTimeout');
-        } else if (completionKind === 'timed_out') {
-            iconName = 'info';
-            text = t('message.connectedServiceSwitchDeferralTimedOut');
-        } else {
-            iconName = 'check-circle';
-            text = t('message.connectedServiceSwitchDeferralCompleted');
-        }
+        const presentation = resolveConnectedServiceSwitchDeferralCompletionPresentation(
+            resolveConnectedServiceSwitchDeferralCompletionKind(props.event),
+        );
+        iconName = presentation.iconName;
+        text = presentation.text;
     } else if (props.event.type === 'connected-service-account-switch-deferral-superseded') {
         // O1: deferral-superseded — a newer switch replaced this one
         testID = 'transcript-event-connected-service-account-switch-deferral-superseded';

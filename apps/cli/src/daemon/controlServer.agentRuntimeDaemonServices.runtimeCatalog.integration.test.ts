@@ -1619,6 +1619,7 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
     const callOrder: string[] = [];
     let hardRevocationRevision = 0;
     let revokeOnRecord = false;
+    let retireBeforeCommit = false;
     const recordAdmission = vi.fn<RecordAdmission>(async () => {
       callOrder.push('record');
       if (revokeOnRecord) {
@@ -1628,8 +1629,10 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
     });
     const commitAdmission = vi.fn((session: TrackedSession, admission: RecordedAdmission) => {
       callOrder.push('commit');
+      if (retireBeforeCommit) return false;
       session.activeTurnId = admission.turnId;
       session.agentRuntimeDaemonServiceAdmittedTurnId = admission.turnId;
+      return true;
     });
     const clearAdmission = vi.fn(async () => {
       callOrder.push('clear');
@@ -1675,6 +1678,22 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
       expect(tracked.activeTurnId).toBe('turn-commit-1');
 
       callOrder.length = 0;
+      retireBeforeCommit = true;
+      const retiredResponse = await app.inject({
+        method: 'POST',
+        url: AGENT_RUNTIME_DAEMON_SERVICES_PATH,
+        headers: { 'x-happier-daemon-token': capabilityA },
+        payload: {
+          v: 1,
+          context: { token: capabilityA, sessionId },
+          operation: { kind: 'turn.admission.authorize', requestId: 'req-retired', witness },
+        },
+      });
+      expect(retiredResponse.statusCode).toBe(503);
+      expect(callOrder).toEqual(['record', 'commit', 'clear']);
+
+      callOrder.length = 0;
+      retireBeforeCommit = false;
       revokeOnRecord = true;
       const revokedResponse = await app.inject({
         method: 'POST',

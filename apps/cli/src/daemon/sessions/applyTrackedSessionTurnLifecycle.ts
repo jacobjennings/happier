@@ -31,10 +31,10 @@ export function applyTrackedRunnerAgentDaemonServiceAdmission(
   delete tracked.reattachedInterruptedTurnId;
 }
 
-function readRetainedDaemonServiceAdmission(
+export function readRetainedDaemonServiceAdmission(
   tracked: TrackedSession,
   turnId: string | null,
-) {
+): TrackedRunnerAgentDaemonServiceAdmission | undefined {
   if (
     !turnId
     || tracked.agentRuntimeDaemonServiceAdmittedTurnId !== turnId

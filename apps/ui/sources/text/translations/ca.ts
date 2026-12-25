@@ -14098,6 +14098,7 @@ settingsSession: {
         connectedServiceSwitchDeferralCompleted: 'Canvi de compte a punt',
         connectedServiceSwitchDeferralInterruptedAfterTimeout: 'El canvi de compte ha interromput el torn després del temps d’espera',
         connectedServiceSwitchDeferralTimedOut: 'S’ha assolit el temps d’espera del canvi de compte',
+        connectedServiceSwitchDeferralSkipped: 'Canvi de compte omès',
         connectedServiceSwitchDeferralCancelled: 'Canvi de compte cancel·lat',
         connectedServiceSwitchDeferralSuperseded: 'Canvi de compte substituït per un de més recent',
         agentStateSharingDegraded: 'Compartició d\'estat del proveïdor aplicada parcialment',

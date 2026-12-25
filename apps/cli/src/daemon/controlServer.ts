@@ -864,7 +864,7 @@ export function createDaemonControlApp({
   commitAgentRuntimeDaemonServiceAdmission?: (
     tracked: TrackedSession,
     admission: AgentRuntimeDaemonServiceAdmission,
-  ) => void;
+  ) => boolean;
   clearAgentRuntimeDaemonServiceAdmission?: (
     tracked: TrackedSession,
     admission: AgentRuntimeDaemonServiceAdmission,
@@ -3361,22 +3361,6 @@ export function createDaemonControlApp({
         return admissionCustodyUnavailable();
       }
       let admissionCommitted = false;
-      let admissionCleared = false;
-      const clearStaleTrackedAdmission = async (): Promise<void> => {
-        if (!tracked || admissionCleared) return;
-        admissionCleared = true;
-        try {
-          await clearAgentRuntimeDaemonServiceAdmission?.(
-            tracked,
-            admission,
-          );
-        } catch (error) {
-          logger.debug(
-            '[CONTROL SERVER] Failed to clear stale Runner Agent admission custody',
-            error,
-          );
-        }
-      };
       try {
         // A marker write may finish after the caller has gone. Retire that exact
         // admission through the existing stale-custody cleanup before returning.
@@ -3387,21 +3371,28 @@ export function createDaemonControlApp({
           })
           : !requestLifetime.signal.aborted;
         if (tracked && !recordedAuthorityIsCurrent) {
-          await clearStaleTrackedAdmission();
           return admissionCustodyUnavailable();
         }
         requestLifetime.signal.throwIfAborted();
         if (tracked) {
           if (commitAgentRuntimeDaemonServiceAdmission) {
-            commitAgentRuntimeDaemonServiceAdmission(tracked, admission);
+            admissionCommitted = commitAgentRuntimeDaemonServiceAdmission(tracked, admission);
+            if (!admissionCommitted) return admissionCustodyUnavailable();
           } else {
             applyTrackedRunnerAgentDaemonServiceAdmission(tracked, admission);
+            admissionCommitted = true;
           }
-          admissionCommitted = true;
         }
       } finally {
         if (tracked && !admissionCommitted) {
-          await clearStaleTrackedAdmission();
+          try {
+            await clearAgentRuntimeDaemonServiceAdmission?.(tracked, admission);
+          } catch (error) {
+            logger.debug(
+              '[CONTROL SERVER] Failed to clear stale Runner Agent admission custody',
+              error,
+            );
+          }
         }
       }
     }
@@ -4393,7 +4384,7 @@ export function startDaemonControlServer({
   commitAgentRuntimeDaemonServiceAdmission?: (
     tracked: TrackedSession,
     admission: AgentRuntimeDaemonServiceAdmission,
-  ) => void;
+  ) => boolean;
   clearAgentRuntimeDaemonServiceAdmission?: (
     tracked: TrackedSession,
     admission: AgentRuntimeDaemonServiceAdmission,

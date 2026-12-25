@@ -101,7 +101,6 @@ type StagedDaemonServiceAdmission = Readonly<{
 export type IdleWitnessSnapshot = Readonly<{
     allowed: boolean;
     epoch: number;
-    activeTurnId: string | null;
 }>;
 
 type SessionTurnState = {
@@ -550,6 +549,7 @@ export function createConnectedServiceSwitchDeferralQueue(
         const activeTurnId = state?.lastEvent == null
             ? trackedTurnId
             : state.activeTurnId;
+        if (state?.stagedAdmission) return { status: 'mismatch', activeTurnId };
         if (turnId === null || activeTurnId === turnId) {
             return { status: 'boundary', activeTurnId };
         }
@@ -575,11 +575,9 @@ export function createConnectedServiceSwitchDeferralQueue(
         const normalizedTurnId = normalizeTurnId(input.turnId);
         if (!sessionId || !normalizedTurnId) return null;
         const state = readTurnState(sessionId);
-        const previous = state.stagedAdmission
-            ? state.stagedAdmission.previous
-            : captureTurnSnapshot(state);
+        if (state.stagedAdmission) return null;
         const token = Symbol('daemon_service_turn_admission');
-        state.stagedAdmission = { token, turnId: normalizedTurnId, previous };
+        state.stagedAdmission = { token, turnId: normalizedTurnId, previous: captureTurnSnapshot(state) };
         state.turnEpoch += 1;
         state.activeTurnId = normalizedTurnId;
         state.awaitingTaskStartedTurnId = normalizedTurnId;
@@ -638,18 +636,14 @@ export function createConnectedServiceSwitchDeferralQueue(
         const trackedTurnId = normalizeTurnId(input.trackedActiveTurnId);
         const state = sessionId ? turnStateBySessionId.get(sessionId) : undefined;
         if (!state) {
-            return { allowed: true, epoch: 0, activeTurnId: trackedTurnId };
+            return { allowed: true, epoch: 0 };
         }
-        const liveActiveTurnId = state.lastEvent === null
-            ? trackedTurnId
-            : state.activeTurnId;
         const allowed = state.stagedAdmission === null
             && !(state.inFlight && state.awaitingTaskStartedTurnId !== null)
             && !(state.inFlight && state.activeTurnId !== null && state.activeTurnId !== trackedTurnId);
         return {
             allowed,
             epoch: state.turnEpoch,
-            activeTurnId: liveActiveTurnId,
         };
     };
 
@@ -672,6 +666,7 @@ export function createConnectedServiceSwitchDeferralQueue(
         const sessionId = String(input.sessionId ?? '').trim();
         if (!sessionId) return false;
         const state = readTurnState(sessionId);
+        if (state.stagedAdmission) return false;
         const normalizedTurnId = normalizeTurnId(input.turnId);
         const trackedActiveTurnId = normalizeTurnId(input.trackedActiveTurnId);
         if (input.event === 'prompt_or_steer' || input.event === 'task_started') {
@@ -680,14 +675,12 @@ export function createConnectedServiceSwitchDeferralQueue(
                     input.expectedEpoch !== undefined
                     && (
                         state.turnEpoch !== input.expectedEpoch
-                        || state.stagedAdmission !== null
                         || (state.inFlight && state.awaitingTaskStartedTurnId !== null)
                     )
                 ) {
                     return false;
                 }
                 state.turnEpoch += 1;
-                state.stagedAdmission = null;
                 state.awaitingTaskStartedTurnId = null;
                 state.lastClosedTurnId = state.activeTurnId ?? trackedActiveTurnId ?? state.lastClosedTurnId;
                 delete state.retainedTurnIdAfterMarkerFailure;
@@ -705,7 +698,6 @@ export function createConnectedServiceSwitchDeferralQueue(
             const nextActiveTurnId = normalizedTurnId ?? witnessedTurnId ?? previousActiveTurnId;
             const sameLiveTurn = state.inFlight && nextActiveTurnId !== null && state.activeTurnId === nextActiveTurnId;
             state.turnEpoch += 1;
-            state.stagedAdmission = null;
             state.activeTurnId = nextActiveTurnId;
             delete state.retainedTurnIdAfterMarkerFailure;
             state.inFlight = true;
@@ -734,7 +726,6 @@ export function createConnectedServiceSwitchDeferralQueue(
             return true;
         }
         state.turnEpoch += 1;
-        state.stagedAdmission = null;
         state.awaitingTaskStartedTurnId = null;
         state.lastClosedTurnId = normalizedTurnId ?? terminal.activeTurnId ?? state.lastClosedTurnId;
         if (input.markerWriteFailed) {

@@ -496,9 +496,11 @@ While the runner is still idle, a retry for that same terminal can repair the
 marker without releasing deferral again. Runner Agent daemon-service turn
 admissions stage and commit through that same live turn owner and deferral
 queue, so stale terminal events and stale requester source-cutover idle
-witnesses cannot retire a newly admitted or racing turn before `task_started`,
-while a matching terminal still settles pending restarts. Requester source
-cutover still waits for recorded marker custody.
+witnesses cannot retire a newly admitted or racing turn before `task_started`.
+Runner retirement invalidates the staged admission before it can commit. The
+daemon rolls back its exact marker write and preserves any retained admission
+for the previous turn. A matching terminal for a committed turn still settles
+pending restarts. Requester source cutover waits for recorded marker custody.
 Busy restart results identify the activity source in their existing diagnostics.
 An unavailable child-activity observation refuses replacement with a partial
 failure, rather than claiming that a turn is in progress.

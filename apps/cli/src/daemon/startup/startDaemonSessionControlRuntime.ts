@@ -435,6 +435,8 @@ import { resolveRecoveredSpawnNonceAdmission } from '../spawn/recoveredSpawnNonc
 import {
   applyTrackedRunnerAgentDaemonServiceAdmission,
   applyTrackedSessionTurnLifecycle,
+  readRetainedDaemonServiceAdmission,
+  type TrackedRunnerAgentDaemonServiceAdmission,
   type TrackedSessionTurnLifecycleResult,
 } from '../sessions/applyTrackedSessionTurnLifecycle';
 import {
@@ -5385,32 +5387,10 @@ daemonWorkSignal: AbortSignal;
     }
     return false;
   };
-  type StagedRunnerAgentDaemonServiceAdmission = Readonly<{
-    sessionId: string;
-    turnId: string;
-    inputId: string;
-    pendingBegin: Readonly<{ sessionId: string }>;
-    queueToken: symbol | null;
-  }>;
-  const stagedDaemonServiceAdmissions =
-    new Set<StagedRunnerAgentDaemonServiceAdmission>();
-  const takeStagedDaemonServiceAdmission = (
-    sessionId: string,
-    admission: Readonly<{ turnId: string; inputId: string }>,
-  ): StagedRunnerAgentDaemonServiceAdmission | null => {
-    let match: StagedRunnerAgentDaemonServiceAdmission | null = null;
-    for (const entry of stagedDaemonServiceAdmissions) {
-      if (
-        entry.sessionId === sessionId &&
-        entry.turnId === admission.turnId &&
-        entry.inputId === admission.inputId
-      ) {
-        match = entry;
-      }
-    }
-    if (match) stagedDaemonServiceAdmissions.delete(match);
-    return match;
-  };
+  const stagedDaemonServiceAdmissions = new WeakMap<
+    TrackedRunnerAgentDaemonServiceAdmission,
+    Readonly<{ pendingBegin: Readonly<{ sessionId: string }>; queueToken: symbol }>
+  >();
   const readSessionRunnerLiveWork = async (tracked: TrackedSession, signal: AbortSignal) => {
     const sessionId = resolveCanonicalTrackedSessionId(tracked.pid);
     return await withSessionAccountContext(sessionId || null, async requester =>
@@ -14429,30 +14409,15 @@ daemonWorkSignal: AbortSignal;
       },
       recordAgentRuntimeDaemonServiceAdmission: async (tracked, admission) => {
         const sessionId = normalizeOptionalString(tracked.happySessionId);
-        if (!sessionId) return false;
-        const trackedActiveTurnId =
-          normalizeOptionalString(tracked.activeTurnId) ||
-          normalizeOptionalString(tracked.reattachedInterruptedTurnId) ||
-          null;
-        const pendingBegin = { sessionId };
-        const queueToken = controlRuntimeResourcesDisposed
-          ? null
-          : connectedServiceTurnDeferralQueue.stageDaemonServiceTurnAdmission({
-              sessionId,
-              turnId: admission.turnId,
-              trackedActiveTurnId,
-            });
-        const staged: StagedRunnerAgentDaemonServiceAdmission = {
+        if (!sessionId || controlRuntimeResourcesDisposed) return false;
+        const queueToken = connectedServiceTurnDeferralQueue.stageDaemonServiceTurnAdmission({
           sessionId,
           turnId: admission.turnId,
-          inputId: admission.inputId,
-          pendingBegin,
-          queueToken,
-        };
-        if (!controlRuntimeResourcesDisposed) {
-          pendingTurnBegins.add(pendingBegin);
-          stagedDaemonServiceAdmissions.add(staged);
-        }
+        });
+        if (!queueToken) return false;
+        const pendingBegin = { sessionId };
+        pendingTurnBegins.add(pendingBegin);
+        stagedDaemonServiceAdmissions.set(admission, { pendingBegin, queueToken });
         let recorded = false;
         try {
           recorded = await updateSessionMarkerActiveTurn({
@@ -14464,79 +14429,50 @@ daemonWorkSignal: AbortSignal;
           return recorded;
         } finally {
           if (!recorded) {
-            stagedDaemonServiceAdmissions.delete(staged);
+            stagedDaemonServiceAdmissions.delete(admission);
             pendingTurnBegins.delete(pendingBegin);
-            if (queueToken) {
-              connectedServiceTurnDeferralQueue.abortDaemonServiceTurnAdmission({
-                sessionId,
-                token: queueToken,
-              });
-            }
+            connectedServiceTurnDeferralQueue.abortDaemonServiceTurnAdmission({
+              sessionId,
+              token: queueToken,
+            });
           }
         }
       },
       commitAgentRuntimeDaemonServiceAdmission: (tracked, admission) => {
-        const sessionId = normalizeOptionalString(tracked.happySessionId);
-        const staged = sessionId
-          ? takeStagedDaemonServiceAdmission(sessionId, admission)
-          : null;
-        if (staged) {
-          pendingTurnBegins.delete(staged.pendingBegin);
-        }
+        const staged = stagedDaemonServiceAdmissions.get(admission);
+        if (!staged || controlRuntimeResourcesDisposed) return false;
+        if (!connectedServiceTurnDeferralQueue.commitDaemonServiceTurnAdmission({
+          sessionId: staged.pendingBegin.sessionId,
+          token: staged.queueToken,
+        })) return false;
+        stagedDaemonServiceAdmissions.delete(admission);
+        pendingTurnBegins.delete(staged.pendingBegin);
         applyTrackedRunnerAgentDaemonServiceAdmission(tracked, admission);
-        if (!sessionId || controlRuntimeResourcesDisposed) return;
-        const committedStaged = staged?.queueToken
-          ? connectedServiceTurnDeferralQueue.commitDaemonServiceTurnAdmission({
-              sessionId,
-              token: staged.queueToken,
-            })
-          : false;
-        const alreadyLiveSameTurn =
-          connectedServiceTurnDeferralQueue.isTurnInFlight(sessionId) &&
-          connectedServiceTurnDeferralQueue.inspectTerminalTurn({
-            sessionId,
-            turnId: admission.turnId,
-            trackedActiveTurnId: admission.turnId,
-          }).activeTurnId === admission.turnId;
-        if (!committedStaged && !alreadyLiveSameTurn) {
-          const token =
-            connectedServiceTurnDeferralQueue.stageDaemonServiceTurnAdmission({
-              sessionId,
-              turnId: admission.turnId,
-              trackedActiveTurnId: admission.turnId,
-            });
-          if (token) {
-            connectedServiceTurnDeferralQueue.commitDaemonServiceTurnAdmission({
-              sessionId,
-              token,
-            });
-          }
-        }
+        return true;
       },
       clearAgentRuntimeDaemonServiceAdmission: async (tracked, admission) => {
-        const sessionId = normalizeOptionalString(tracked.happySessionId);
-        if (!sessionId) return false;
-        const staged = takeStagedDaemonServiceAdmission(sessionId, admission);
+        const staged = stagedDaemonServiceAdmissions.get(admission);
+        if (!staged) return false;
+        const { sessionId } = staged.pendingBegin;
+        const activeTurnId = tracked.activeTurnId ?? tracked.reattachedInterruptedTurnId ?? null;
+        const retainedAdmission = readRetainedDaemonServiceAdmission(tracked, activeTurnId);
         try {
           return await updateSessionMarkerActiveTurn({
             pid: tracked.sessionRunnerPid ?? tracked.pid,
             sessionId,
-            activeTurnId:
-              tracked.activeTurnId ??
-              tracked.reattachedInterruptedTurnId ??
-              null,
+            activeTurnId,
+            ...(retainedAdmission
+              ? { agentRuntimeDaemonServiceActiveAdmission: retainedAdmission }
+              : {}),
             expectedAgentRuntimeDaemonServiceActiveAdmission: admission,
           });
         } finally {
-          if (staged) {
-            pendingTurnBegins.delete(staged.pendingBegin);
-            if (staged.queueToken) {
-              connectedServiceTurnDeferralQueue.abortDaemonServiceTurnAdmission({
-                sessionId,
-                token: staged.queueToken,
-              });
-            }
-          }
+          stagedDaemonServiceAdmissions.delete(admission);
+          pendingTurnBegins.delete(staged.pendingBegin);
+          connectedServiceTurnDeferralQueue.abortDaemonServiceTurnAdmission({
+            sessionId,
+            token: staged.queueToken,
+          });
         }
       },
       foregroundAgentRuntimeAdmission,
@@ -15168,13 +15104,11 @@ daemonWorkSignal: AbortSignal;
             activeTurnId: liveTerminal.activeTurnId,
           });
         }
+        // The runner awaits admission before starting native work. Lifecycle
+        // notifications cannot claim or clear the marker during that publication.
         const stagedAdmittedTurnId =
-          input.event === 'task_started' && normalizedTurnId
-            ? connectedServiceTurnDeferralQueue.getStagedDaemonServiceAdmissionTurnId(
-                input.sessionId,
-              )
-            : null;
-        if (stagedAdmittedTurnId && stagedAdmittedTurnId !== normalizedTurnId) {
+          connectedServiceTurnDeferralQueue.getStagedDaemonServiceAdmissionTurnId(input.sessionId);
+        if (stagedAdmittedTurnId) {
           return connectedServiceTurnLifecycleContinue({
             status: 'ignored_turn_mismatch',
             activeTurnId: stagedAdmittedTurnId,

@@ -15238,6 +15238,7 @@ settingsSession: {
     connectedServiceSwitchDeferralCompleted: 'Cambio de cuenta listo',
     connectedServiceSwitchDeferralInterruptedAfterTimeout: 'El cambio de cuenta interrumpió el turno tras agotar el tiempo de espera',
     connectedServiceSwitchDeferralTimedOut: 'Se alcanzó el tiempo límite del cambio de cuenta',
+    connectedServiceSwitchDeferralSkipped: 'Cambio de cuenta omitido',
     connectedServiceSwitchDeferralCancelled: 'Cambio de cuenta cancelado',
     connectedServiceSwitchDeferralSuperseded: 'Cambio de cuenta reemplazado por uno más reciente',
     agentStateSharingDegraded: 'Compartición de estado del proveedor aplicada parcialmente',

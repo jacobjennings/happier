@@ -15154,6 +15154,7 @@ settingsSession: {
     connectedServiceSwitchDeferralCompleted: 'Переключение аккаунта готово',
     connectedServiceSwitchDeferralInterruptedAfterTimeout: 'Переключение аккаунта прервало ход после истечения времени ожидания',
     connectedServiceSwitchDeferralTimedOut: 'Достигнут лимит времени переключения аккаунта',
+    connectedServiceSwitchDeferralSkipped: 'Переключение аккаунта пропущено',
     connectedServiceSwitchDeferralCancelled: 'Переключение аккаунта отменено',
     connectedServiceSwitchDeferralSuperseded: 'Переключение аккаунта заменено более новым',
     agentStateSharingDegraded: 'Совместное использование состояния провайдера применено частично',
