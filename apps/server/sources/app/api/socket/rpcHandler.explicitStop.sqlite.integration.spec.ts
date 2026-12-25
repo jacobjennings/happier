@@ -221,4 +221,102 @@ describe("explicit machine stop RPC on SQLite", () => {
         expect(stored.active).toBe(true);
         expect(stored.lastActiveAt).toEqual(successorFence);
     });
+
+    it("forwards explicit stop-session to the owning daemon for an already-archived inactive session without mutating the archived row", async () => {
+        const seeded = await seed();
+        const archivedAt = new Date(Date.now() - 1_000);
+        await db.session.update({
+            where: { id: seeded.session.id },
+            data: {
+                active: false,
+                archivedAt,
+                publisherGeneration: 2n,
+                publisherGenerationLastActiveAt: null,
+            },
+        });
+        const before = await db.session.findUniqueOrThrow({
+            where: { id: seeded.session.id },
+            select: {
+                active: true,
+                archivedAt: true,
+                publisherGeneration: true,
+                publisherGenerationLastActiveAt: true,
+                seq: true,
+            },
+        });
+
+        const method = `${seeded.machineId}:${RPC_METHODS.STOP_SESSION}`;
+        const targetEmitWithAck = vi.fn()
+            .mockResolvedValueOnce({
+                v: 1,
+                result: { status: "stopped" },
+                acknowledgement: { kind: "session.stop", status: "stopped" },
+            })
+            .mockResolvedValueOnce({
+                v: 1,
+                result: { status: "not_found" },
+            });
+        const target = createFakeSocket({
+            id: "target-socket",
+            data: { clientType: "machine-scoped", machineId: seeded.machineId },
+            timeout: vi.fn(() => ({ emitWithAck: targetEmitWithAck })),
+        });
+        const caller = createFakeSocket({ id: "caller-socket" });
+        const firstCallback = vi.fn();
+        const retryCallback = vi.fn();
+
+        rpcHandler(
+            seeded.owner.id,
+            caller as unknown as Socket,
+            new Map(),
+            new Map([[seeded.owner.id, new Map([[method, target as unknown as Socket]])]]),
+            {
+                io: {} as Server,
+                redisRegistry: { enabled: false },
+                sessionPublisherPresence: seeded.presence,
+            },
+        );
+
+        await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, {
+            method,
+            params: "opaque-encrypted-stop-request",
+            authorization: {
+                kind: "session.write",
+                sessionId: seeded.session.id,
+            },
+        }, firstCallback);
+
+        expect(targetEmitWithAck).toHaveBeenCalledTimes(1);
+        expect(firstCallback).toHaveBeenCalledWith({
+            ok: true,
+            result: { status: "stopped" },
+        });
+
+        await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, {
+            method,
+            params: "opaque-encrypted-stop-request",
+            authorization: {
+                kind: "session.write",
+                sessionId: seeded.session.id,
+            },
+        }, retryCallback);
+
+        expect(targetEmitWithAck).toHaveBeenCalledTimes(2);
+        expect(retryCallback).toHaveBeenCalledWith({
+            ok: true,
+            result: { status: "not_found" },
+        });
+
+        const after = await db.session.findUniqueOrThrow({
+            where: { id: seeded.session.id },
+            select: {
+                active: true,
+                archivedAt: true,
+                publisherGeneration: true,
+                publisherGenerationLastActiveAt: true,
+                seq: true,
+            },
+        });
+        expect(after).toEqual(before);
+    });
 });

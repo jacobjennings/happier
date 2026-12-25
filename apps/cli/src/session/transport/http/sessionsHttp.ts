@@ -558,7 +558,6 @@ export async function conditionalArchiveSession(params: Readonly<{
   const serverUrl = resolveServerHttpBaseUrl();
   const featuresSnapshot = await fetchServerFeaturesSnapshot({
     serverUrl,
-    token: params.token,
     timeoutMs: 10_000,
   });
   if (featuresSnapshot.status === 'unsupported') {

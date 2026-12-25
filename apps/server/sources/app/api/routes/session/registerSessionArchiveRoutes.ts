@@ -246,7 +246,7 @@ export function registerSessionArchiveRoutes(app: Fastify) {
                     }
                     const deactivated = await tx.session.updateMany({
                         where: { id: sessionId, seq: expectedSeq, active: true },
-                        data: { active: false, publisherGeneration: { increment: 1 } },
+                        data: { active: false, publisherGeneration: { increment: 1 }, publisherGenerationLastActiveAt: null },
                     });
                     if (deactivated.count !== 1) {
                         const current = await tx.session.findUnique({
@@ -365,7 +365,7 @@ export function registerSessionArchiveRoutes(app: Fastify) {
                     },
                     data: {
                         archivedAt: archivedAtDate,
-                        ...(wasActive ? { active: false, publisherGeneration: { increment: 1 } } : {}),
+                        ...(wasActive ? { active: false, publisherGeneration: { increment: 1 }, publisherGenerationLastActiveAt: null } : {}),
                     },
                 });
                 if (transitioned.count !== 1) {
@@ -423,7 +423,7 @@ export function registerSessionArchiveRoutes(app: Fastify) {
                         },
                         data: {
                             archivedAt: archivedAtDate,
-                            ...(wasActive ? { active: false, publisherGeneration: { increment: 1 } } : {}),
+                            ...(wasActive ? { active: false, publisherGeneration: { increment: 1 }, publisherGenerationLastActiveAt: null } : {}),
                         },
                     });
                     if (transitioned.count !== 1) {
@@ -511,7 +511,11 @@ export function registerSessionArchiveRoutes(app: Fastify) {
                     randomKeyNaked(12),
                     undefined,
                     undefined,
-                    { archivedAt: res.archivedAt, ...res.runtimeActivityProjection },
+                    {
+                        archivedAt: res.archivedAt,
+                        ...(res.wasActive ? { active: false } : {}),
+                        ...res.runtimeActivityProjection,
+                    },
                 );
                 eventRouter.emitUpdate({
                     userId: accountId,

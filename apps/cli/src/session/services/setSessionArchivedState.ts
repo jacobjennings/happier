@@ -154,7 +154,7 @@ export async function setSessionConditionalArchivedState(params: Readonly<{
       };
     }
     const stopConfirmed = isSessionStopConfirmed(stopResult)
-      || stopResult.stopOutcome?.status === 'stopped_cleanup_incomplete';
+      || (!stopResult.stopped && stopResult.stopOutcome?.status === 'stopped_cleanup_incomplete');
     if (!stopConfirmed) {
       return {
         ok: false,

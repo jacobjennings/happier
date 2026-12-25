@@ -123,6 +123,7 @@ describe("sessionRoutes conditional archive fence (SQLite integration)", () => {
                 active: true,
                 lastActiveAt: committedFence,
                 publisherGeneration: BigInt(1),
+                publisherGenerationLastActiveAt: committedFence,
                 seq: 0,
             },
         });
@@ -154,6 +155,7 @@ describe("sessionRoutes conditional archive fence (SQLite integration)", () => {
         expect(stored.active).toBe(false);
         expect(stored.archivedAt).not.toBeNull();
         expect(stored.publisherGeneration).toBe(BigInt(2));
+        expect(stored.publisherGenerationLastActiveAt).toBeNull();
         expect(stored.seq).toBe(1);
 
         const fencedWrite = await createSessionMessage({

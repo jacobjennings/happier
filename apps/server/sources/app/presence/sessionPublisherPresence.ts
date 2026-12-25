@@ -372,8 +372,11 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
         if (!await hasCurrentSessionScopedMachineAccessInTx({ tx, ...params.binding })) {
             return { status: "rejected", reason: "machine_control_unavailable" };
         }
-        if (session.archivedAt !== null) return { status: "rejected", reason: "archived" };
+        // An already-archived, inactive session may still have a live runtime on the owning
+        // daemon (for example after atomic conditional-archive or a retry). Forward stop-session
+        // as already_inactive without mutating the archived row.
         if (!session.active) return { status: "already_inactive" };
+        if (session.archivedAt !== null) return { status: "rejected", reason: "archived" };
         const authority = session.publisherGeneration > 0n
             && session.publisherGenerationLastActiveAt?.getTime() === session.lastActiveAt.getTime()
             ? {

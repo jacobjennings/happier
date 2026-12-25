@@ -186,8 +186,20 @@ describe("sessionRoutes v2 archive", () => {
                 archivedAt: expect.any(Date),
                 active: false,
                 publisherGeneration: { increment: 1 },
+                publisherGenerationLastActiveAt: null,
             }),
         }));
+        expect(buildUpdateSessionUpdate).toHaveBeenCalledWith(
+            "s1",
+            expect.any(Number),
+            expect.any(String),
+            undefined,
+            undefined,
+            expect.objectContaining({
+                archivedAt: expect.any(Number),
+                active: false,
+            }),
+        );
         expect(markSessionInactive).toHaveBeenCalledWith("s1", "owner", expect.any(Number));
         expect(markAccountChanged).toHaveBeenCalledTimes(2);
         expect(emitUpdate).toHaveBeenCalledTimes(2);

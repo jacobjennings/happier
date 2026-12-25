@@ -79,6 +79,34 @@ Auth flows:
     `session-delete-precondition-failed` and preserves the session.
     Clients must use the conditional path for retention requests, including
     after a relay rollback.
+- `POST /v2/sessions/:sessionId/conditional-archive` (0.2 fork development)
+  - Requires a bearer token with `admin` access to the session. Relays advertise
+    support as `capabilities.session.conditionalArchive.protocolVersion: 1` in
+    `GET /v1/features`.
+  - Body: `{ expectedSeq, allowActive? }`, where `expectedSeq` is a non-negative
+    integer matching the authoritative session `seq` (as returned by
+    `GET /v2/sessions/:sessionId` / `happier session status --json`), and
+    `allowActive` (boolean, default `false`) permits atomically deactivating and
+    archiving an active session in one transaction.
+  - Inside the transaction, the relay verifies that `session.seq === expectedSeq`
+    and no `SessionMessage` row exists with `seq > expectedSeq`. When
+    `allowActive: true` retires an active session, the same commit sets
+    `archivedAt`, marks `active = false`, increments `publisherGeneration`, clears
+    `publisherGenerationLastActiveAt` to `null`, resets runtime activity
+    projection to `unknown`, and fences subsequent publisher writes.
+  - Success returns HTTP `200` with
+    `{ success: true, conditional: true, archivedAt, wasActive, alreadyArchived }`.
+    Repeating the request with the same `expectedSeq` against an already-archived,
+    inactive session is idempotent (`alreadyArchived: true, wasActive: false`).
+    Insufficient access returns `403`. A missing session returns `404`. A sequence
+    mismatch returns `409` with
+    `{ error: "session-archive-precondition-failed", seq }` and preserves the
+    session. An active session with `allowActive` omitted or `false` returns `409`
+    with `{ error: "session-active" }`.
+  - After committing the server-side archive fence, callers can still forward an
+    explicit machine `stop-session` RPC to the owning daemon for an
+    already-archived, inactive session (including on idempotent retry) without
+    mutating the archived row.
 
 Development CLI display-only notices (`session send --kind notice`, also spelled
 `--no-deliver`) reuse the existing committed-message endpoint and informational

@@ -532,6 +532,54 @@ describe("session publisher presence on SQLite", () => {
         });
     });
 
+    it("returns already_inactive for an already-archived inactive session with valid machine access", async () => {
+        const seeded = await seed();
+        const archivedAt = new Date(seeded.fence.getTime() + 25);
+        await db.session.update({
+            where: { id: seeded.binding.sessionId },
+            data: {
+                active: false,
+                archivedAt,
+                publisherGeneration: 2n,
+                publisherGenerationLastActiveAt: null,
+            },
+        });
+
+        const presence = createSessionPublisherPresence();
+        await expect(presence.captureExplicitMachineStop({ binding: seeded.binding })).resolves.toEqual({
+            status: "already_inactive",
+        });
+
+        await db.accessKey.deleteMany({
+            where: {
+                accountId: seeded.binding.accountId,
+                machineId: seeded.binding.machineId,
+                sessionId: seeded.binding.sessionId,
+            },
+        });
+        await expect(presence.captureExplicitMachineStop({ binding: seeded.binding })).resolves.toEqual({
+            status: "rejected",
+            reason: "machine_control_unavailable",
+        });
+    });
+
+    it("rejects explicit stop capture as archived if an archived row is still marked active", async () => {
+        const seeded = await seed();
+        await db.session.update({
+            where: { id: seeded.binding.sessionId },
+            data: {
+                active: true,
+                archivedAt: new Date(seeded.fence.getTime() + 25),
+            },
+        });
+
+        const presence = createSessionPublisherPresence();
+        await expect(presence.captureExplicitMachineStop({ binding: seeded.binding })).resolves.toEqual({
+            status: "rejected",
+            reason: "archived",
+        });
+    });
+
     it("keeps explicit-stop authority when the same publisher heartbeats before stop proof arrives", async () => {
         const seeded = await seed();
         let now = new Date(seeded.fence.getTime() + 10);
