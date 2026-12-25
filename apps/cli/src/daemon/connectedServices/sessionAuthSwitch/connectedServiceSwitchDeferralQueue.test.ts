@@ -833,4 +833,128 @@ describe('connectedServiceSwitchDeferralQueue', () => {
     expect(queue.isTurnInFlight('sess_1')).toBe(false);
     expect(queue.getTurnLifecycleState('sess_1').forcedSwitchInterruptedLiveTurn).toBe(false);
   });
+
+  it('preserves the provisional forced boundary across same-turn provider starts, restores live state on skip, and rejects stale terminals against a newer turn', async () => {
+    const emitSessionEvent = vi.fn();
+    const queue = createConnectedServiceSwitchDeferralQueue({
+      timeoutMs: 1_000,
+      disableDeferral: false,
+      emitSessionEvent,
+    });
+
+    // Subcase A: prompt_or_steer -> timeout -> same-turn task_started -> matching assistant_message_end before admission -> completed_at_boundary
+    let releaseProceeded!: (value: { signaled: boolean }) => void;
+    const proceededPromise = new Promise<{ signaled: boolean }>((resolve) => {
+      releaseProceeded = resolve;
+    });
+    queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', turnId: 'turn-same', event: 'prompt_or_steer' });
+    const proceededPending = queue.requestSwitch({
+      sessionId: 'sess_1',
+      policy: 'defer_until_turn_boundary',
+      source: 'automatic',
+      target: target({ generation: 1 }),
+      runSwitch: async () => await proceededPromise,
+      resolveCompletionOutcome: (result) => (
+        (result as { signaled?: boolean } | null | undefined)?.signaled === false ? 'skipped' : 'proceeded'
+      ),
+    });
+
+    vi.advanceTimersByTime(1_000);
+    expect(queue.getTurnLifecycleState('sess_1')).toMatchObject({
+      inFlight: false,
+      forcedSwitchInterruptedLiveTurn: true,
+    });
+
+    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', turnId: 'turn-same', event: 'task_started' })).toBe(true);
+    expect(queue.getActiveTurnId('sess_1')).toBe('turn-same');
+    expect(queue.getTurnLifecycleState('sess_1')).toMatchObject({
+      inFlight: false,
+      hasProviderActivityThisTurn: true,
+      forcedSwitchInterruptedLiveTurn: true,
+    });
+
+    // Stale terminal from a different turn is rejected without clearing the provisional boundary.
+    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', turnId: 'turn-other', event: 'assistant_message_end' })).toBe(false);
+    expect(queue.getTurnLifecycleState('sess_1').forcedSwitchInterruptedLiveTurn).toBe(true);
+
+    // Matching terminal downgrades to completed_at_boundary.
+    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', turnId: 'turn-same', event: 'assistant_message_end' })).toBe(true);
+    expect(queue.getTurnLifecycleState('sess_1')).toMatchObject({
+      inFlight: false,
+      lastEvent: 'assistant_message_end',
+      forcedSwitchInterruptedLiveTurn: false,
+    });
+
+    releaseProceeded({ signaled: true });
+    await expect(proceededPending).resolves.toEqual({ signaled: true });
+    expect(emitSessionEvent).toHaveBeenCalledWith('sess_1', expect.objectContaining({
+      type: 'connected_service_account_switch_deferral_completed',
+      reason: 'completed_at_boundary',
+      outcome: 'proceeded',
+    }));
+
+    // Subcase B: same-turn task_started after timeout followed by a skipped switch (no terminal yet) restores live turn state.
+    emitSessionEvent.mockClear();
+    let releaseSkipped!: (value: { signaled: boolean }) => void;
+    const skippedPromise = new Promise<{ signaled: boolean }>((resolve) => {
+      releaseSkipped = resolve;
+    });
+    queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', fallbackTurnId: 'turn-fallback', event: 'prompt_or_steer' });
+    const skippedPending = queue.requestSwitch({
+      sessionId: 'sess_1',
+      policy: 'defer_until_turn_boundary',
+      source: 'automatic',
+      target: target({ generation: 2 }),
+      runSwitch: async () => await skippedPromise,
+      resolveCompletionOutcome: (result) => (
+        (result as { signaled?: boolean } | null | undefined)?.signaled === false ? 'skipped' : 'proceeded'
+      ),
+    });
+
+    vi.advanceTimersByTime(1_000);
+    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', fallbackTurnId: 'turn-fallback', event: 'task_started' })).toBe(true);
+    releaseSkipped({ signaled: false });
+    await expect(skippedPending).resolves.toEqual({ signaled: false });
+    expect(queue.getTurnLifecycleState('sess_1')).toEqual({
+      inFlight: true,
+      lastEvent: 'task_started',
+      hasProviderActivityThisTurn: true,
+      forcedSwitchInterruptedLiveTurn: false,
+    });
+    // Fallback correlation survived across the provisional boundary: ID-less terminal is rejected, matching fallback closes cleanly.
+    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', event: 'assistant_message_end' })).toBe(false);
+    expect(queue.isTurnInFlight('sess_1')).toBe(true);
+    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', fallbackTurnId: 'turn-fallback', event: 'assistant_message_end' })).toBe(true);
+    expect(queue.isTurnInFlight('sess_1')).toBe(false);
+
+    // Subcase C: a distinct newer turn ID after timeout supersedes the provisional boundary and rejects stale terminals from the earlier turn.
+    emitSessionEvent.mockClear();
+    let releaseSuperseded!: (value: { signaled: boolean }) => void;
+    const supersededPromise = new Promise<{ signaled: boolean }>((resolve) => {
+      releaseSuperseded = resolve;
+    });
+    queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', turnId: 'turn-older', event: 'prompt_or_steer' });
+    const supersededPending = queue.requestSwitch({
+      sessionId: 'sess_1',
+      policy: 'defer_until_turn_boundary',
+      source: 'automatic',
+      target: target({ generation: 3 }),
+      runSwitch: async () => await supersededPromise,
+      resolveCompletionOutcome: (result) => (
+        (result as { signaled?: boolean } | null | undefined)?.signaled === false ? 'skipped' : 'proceeded'
+      ),
+    });
+
+    vi.advanceTimersByTime(1_000);
+    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', turnId: 'turn-newer', event: 'prompt_or_steer' })).toBe(true);
+    expect(queue.isTurnInFlight('sess_1')).toBe(true);
+    expect(queue.getActiveTurnId('sess_1')).toBe('turn-newer');
+    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', turnId: 'turn-older', event: 'assistant_message_end' })).toBe(false);
+    expect(queue.isTurnInFlight('sess_1')).toBe(true);
+
+    releaseSuperseded({ signaled: false });
+    await expect(supersededPending).resolves.toEqual({ signaled: false });
+    expect(queue.isTurnInFlight('sess_1')).toBe(true);
+    expect(queue.getActiveTurnId('sess_1')).toBe('turn-newer');
+  });
 });
