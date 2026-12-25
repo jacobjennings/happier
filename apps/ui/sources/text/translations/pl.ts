@@ -11039,6 +11039,7 @@ settingsSession: {
     connectedServiceSwitchDeferredIdle: "Przełączenie konta odroczone do chwili bezczynności sesji",
     connectedServiceSwitchDeferralCompleted: "Przełączenie konta gotowe",
     connectedServiceSwitchDeferralInterruptedAfterTimeout: "Przełączenie konta przerwało turę po przekroczeniu czasu oczekiwania",
+    connectedServiceSwitchDeferralTimedOut: "Osiągnięto limit czasu przełączenia konta",
     connectedServiceSwitchDeferralSkipped: "Przełączenie konta pominięte",
     connectedServiceSwitchDeferralCancelled: "Przełączenie konta anulowane",
     connectedServiceSwitchDeferralSuperseded: "Przełączenie konta zastąpione nowszym",

@@ -405,20 +405,20 @@ export type ConnectedServiceAccountSwitchDeferralCompletionOutcome =
 export type ConnectedServiceSwitchDeferralCompletionKind =
   | 'completed'
   | 'interrupted_after_timeout'
+  | 'timed_out'
   | 'skipped'
   | 'cancelled';
 
 /**
  * Classifies a connected-service switch deferral completion event for truthful presentation.
  *
- * `aborted_after_timeout` is emitted when the deferral wait timer expires and the switch
- * proceeds by interrupting the active turn (`outcome: 'proceeded'`, or omitted on legacy writers).
- * When the switch owner skips signaling or switching (for example, stale, unsafe, duplicate, or
- * blocked targets), it emits `outcome: 'skipped'` so the transcript reports the switch as skipped
- * rather than claiming a turn interruption or completed switch.
- * A hung switch execution that was rejected after its execution deadline carries
- * `outcome: 'cancelled'` and remains a genuine cancellation alongside `switch_cancelled`,
- * `session_terminated`, and `daemon_shutdown`.
+ * `aborted_after_timeout` carries `outcome: 'proceeded'` when the deferral wait timer expired
+ * and the switch callback resolved (`'interrupted_after_timeout'`), `outcome: 'skipped'` when
+ * the switch owner skipped signaling or switching (for example stale, unsafe, duplicate, or
+ * blocked targets), and `outcome: 'cancelled'` when switch execution exceeded its deadline and
+ * rejected (`'cancelled'`). Historical writers emitted `aborted_after_timeout` without `outcome`
+ * for both branches, so omitted `outcome` resolves to the neutral `'timed_out'` kind without
+ * claiming a turn interruption or switch cancellation.
  */
 export function resolveConnectedServiceSwitchDeferralCompletionKind(
   event: Readonly<{
@@ -438,7 +438,8 @@ export function resolveConnectedServiceSwitchDeferralCompletionKind(
     return 'skipped';
   }
   if (event.reason === 'aborted_after_timeout') {
-    return 'interrupted_after_timeout';
+    if (event.outcome === 'proceeded') return 'interrupted_after_timeout';
+    return 'timed_out';
   }
   return 'completed';
 }

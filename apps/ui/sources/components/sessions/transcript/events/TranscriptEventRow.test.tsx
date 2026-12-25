@@ -871,7 +871,7 @@ describe('TranscriptEventRow', () => {
         expect(serialized).not.toContain(t('message.unknownEvent'));
     });
 
-    it('renders connected-service account switch deferral-completed events accurately across boundary, forced timeout interruption, and genuine cancellation', async () => {
+    it('renders connected-service account switch deferral-completed events accurately across boundary, forced timeout interruption, neutral historical timeout, and genuine cancellation', async () => {
         const boundaryScreen = await renderScreen(
             <TranscriptEventRow
                 event={{
@@ -887,23 +887,41 @@ describe('TranscriptEventRow', () => {
         expect(boundarySerialized).toContain(t('message.connectedServiceSwitchDeferralCompleted'));
         expect(boundarySerialized).not.toContain(t('message.connectedServiceSwitchDeferralCancelled'));
 
-        for (const forcedEvent of [
+        const forcedScreen = await renderScreen(
+            <TranscriptEventRow
+                event={{
+                    type: 'connected-service-account-switch-deferral-completed',
+                    policy: 'defer_until_turn_boundary',
+                    reason: 'aborted_after_timeout',
+                    outcome: 'proceeded',
+                }}
+            />,
+        );
+        const forcedSerialized = JSON.stringify(forcedScreen.tree.toJSON());
+        expect(forcedSerialized).toContain(t('message.connectedServiceSwitchDeferralInterruptedAfterTimeout'));
+        expect(forcedSerialized).not.toContain(t('message.connectedServiceSwitchDeferralTimedOut'));
+        expect(forcedSerialized).not.toContain(t('message.connectedServiceSwitchDeferralCancelled'));
+
+        for (const historicalEvent of [
             {
                 type: 'connected-service-account-switch-deferral-completed' as const,
                 policy: 'defer_until_turn_boundary' as const,
                 reason: 'aborted_after_timeout' as const,
-                outcome: 'proceeded' as const,
             },
             {
                 type: 'connected-service-account-switch-deferral-completed' as const,
-                policy: 'defer_until_turn_boundary' as const,
+                policy: 'defer_until_idle' as const,
                 reason: 'aborted_after_timeout' as const,
             },
         ]) {
-            const forcedScreen = await renderScreen(<TranscriptEventRow event={forcedEvent} />);
-            const forcedSerialized = JSON.stringify(forcedScreen.tree.toJSON());
-            expect(forcedSerialized).toContain(t('message.connectedServiceSwitchDeferralInterruptedAfterTimeout'));
-            expect(forcedSerialized).not.toContain(t('message.connectedServiceSwitchDeferralCancelled'));
+            const historicalScreen = await renderScreen(<TranscriptEventRow event={historicalEvent} />);
+            const historicalSerialized = JSON.stringify(historicalScreen.tree.toJSON());
+            expect(historicalScreen.findByProps({ testID: 'transcript-event-connected-service-account-switch-deferral-completed' })).toBeTruthy();
+            expect(historicalSerialized).toContain(t('message.connectedServiceSwitchDeferralTimedOut'));
+            expect(historicalSerialized).not.toContain(t('message.connectedServiceSwitchDeferralInterruptedAfterTimeout'));
+            expect(historicalSerialized).not.toContain(t('message.connectedServiceSwitchDeferralCancelled'));
+            expect(historicalSerialized).not.toContain(t('message.connectedServiceSwitchDeferralCompleted'));
+            expect(historicalSerialized).not.toContain(t('message.unknownEvent'));
         }
 
         for (const skippedEvent of [
@@ -956,6 +974,7 @@ describe('TranscriptEventRow', () => {
             const cancelledSerialized = JSON.stringify(cancelledScreen.tree.toJSON());
             expect(cancelledSerialized).toContain(t('message.connectedServiceSwitchDeferralCancelled'));
             expect(cancelledSerialized).not.toContain(t('message.connectedServiceSwitchDeferralInterruptedAfterTimeout'));
+            expect(cancelledSerialized).not.toContain(t('message.connectedServiceSwitchDeferralTimedOut'));
         }
     });
 
