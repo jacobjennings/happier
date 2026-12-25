@@ -8,7 +8,7 @@ import { cleanupPidSessionResources } from './cleanupPidSessionResources';
 import { stageObservedExit } from './stageObservedExit';
 import { classifyTrackedSessionRunnerPresence } from './isSessionRunnerActive';
 
-export type ChildExit = { reason: string; code: number | null; signal: string | null };
+export type ChildExit = { reason: string; code: number | null; signal: string | null; source?: string };
 
 function isPidAlive(pid: number): boolean {
   try {
@@ -50,6 +50,22 @@ function findLiveReplacementForSameSession(
   return null;
 }
 
+function buildExitLogFields(tracked: TrackedSession | undefined, exit: ChildExit): Readonly<{
+  sessionId: string | null;
+  reason: string;
+  code: number | null;
+  signal: string | null;
+  source?: string;
+}> {
+  return {
+    sessionId: tracked?.happySessionId ?? null,
+    reason: exit.reason,
+    code: exit.code,
+    signal: exit.signal,
+    ...(exit.source ? { source: exit.source } : {}),
+  };
+}
+
 export function createOnChildExited(params: Readonly<{
   pidToTrackedSession: Map<number, TrackedSession>;
   spawnResourceCleanupByPid: Map<number, () => void>;
@@ -83,12 +99,34 @@ export function createOnChildExited(params: Readonly<{
     updateSessionMarkerActiveTurnFn = updateSessionMarkerActiveTurn,
     stageObservedExitFn = stageObservedExit,
   } = params;
+  // Key in-flight retirements by TrackedSession instance so overlapping observations
+  // (e.g. ESRCH process-missing + child exit callback) coalesce onto one retirement
+  // while distinct replacement runners for the same session remain independent.
+  const inFlightRetirements = new WeakMap<TrackedSession, Promise<void>>();
 
   return async (pid: number, exit: ChildExit) => {
-    logger.debug(`[DAEMON RUN] Removing exited process PID ${pid} from tracking`);
     const tracked = pidToTrackedSession.get(pid);
+    if (tracked) {
+      const existingRetirement = inFlightRetirements.get(tracked);
+      if (existingRetirement) {
+        logger.debug(
+          `[DAEMON RUN] Ignoring overlapping exit observation for retiring PID ${pid}`,
+          buildExitLogFields(tracked, exit),
+        );
+        return await existingRetirement;
+      }
+    }
+    logger.debug(`[DAEMON RUN] Removing exited process PID ${pid} from tracking`, buildExitLogFields(tracked, exit));
     if (tracked?.startupCustody && exit.reason === 'process-missing') {
       const presence = await classifyTrackedSessionRunnerPresence({ tracked });
+      const activeRetirement = inFlightRetirements.get(tracked);
+      if (activeRetirement) {
+        logger.debug(
+          `[DAEMON RUN] Ignoring overlapping exit observation for retiring PID ${pid}`,
+          buildExitLogFields(tracked, exit),
+        );
+        return await activeRetirement;
+      }
       // Presence reads may overlap promotion, reports, or explicit cancellation.
       if (pidToTrackedSession.get(pid) !== tracked || tracked.reportMarkerCustody?.retiring) return;
       if (tracked.startupCustody && tracked.stopRequestedAtMs === undefined
@@ -98,10 +136,17 @@ export function createOnChildExited(params: Readonly<{
       }
     }
     const runnerPid = tracked?.sessionRunnerPid;
-    const override = tracked && isExitUnexpectedOverride ? isExitUnexpectedOverride(tracked, exit) : null;
     let canPromoteRunner = Boolean(tracked && typeof runnerPid === 'number' && runnerPid !== pid && isPidAlive(runnerPid));
     if (tracked && canPromoteRunner && tracked.processInstanceFingerprint) {
       const presence = await classifyTrackedSessionRunnerPresence({ tracked });
+      const activeRetirement = inFlightRetirements.get(tracked);
+      if (activeRetirement) {
+        logger.debug(
+          `[DAEMON RUN] Ignoring overlapping exit observation for retiring PID ${pid}`,
+          buildExitLogFields(tracked, exit),
+        );
+        return await activeRetirement;
+      }
       if (pidToTrackedSession.get(pid) !== tracked || tracked.sessionRunnerPid !== runnerPid
         || tracked.reportMarkerCustody?.retiring) return;
       if (presence === 'unknown' || presence === 'recoverable_stopped') {
@@ -139,158 +184,190 @@ export function createOnChildExited(params: Readonly<{
       return;
     }
 
-    // Promotion is not a runner exit. Every actual exit source must settle startup
-    // immediately, then let its existing marker/binding finalizer finish before retirement.
-    const startup = tracked?.startupCustody;
-    startup?.observeExit(exit);
-    const markerCustody = tracked?.reportMarkerCustody;
-    // Close the same write owner synchronously even when no report has arrived:
-    // a first report during startup retirement must not open new marker work.
     if (tracked) {
-      tracked.reportMarkerCustody ??= { pending: Promise.resolve(), retiring: true };
-      tracked.reportMarkerCustody.retiring = true;
-    }
-    if (markerCustody) await markerCustody.pending;
-    if (startup) await startup.finalization;
-
-    if (tracked) {
-      const liveReplacement = findLiveReplacementForSameSession(pidToTrackedSession, pid, tracked);
-      const shouldReportSessionEnd = liveReplacement === null;
-      const isUnexpectedBase =
-        exit.reason === 'process-missing' ||
-        exit.reason === 'process-reused' ||
-        exit.reason === 'process-error' ||
-        (typeof exit.code === 'number' && exit.code !== 0) ||
-        (typeof exit.signal === 'string' && exit.signal.length > 0 && !['SIGTERM', 'SIGINT'].includes(exit.signal));
-      const isUnexpected = typeof override === 'boolean' ? override : isUnexpectedBase;
-
-      if (liveReplacement) {
-        logger.debug('[DAEMON RUN] Skipping session-end for exited PID because another live PID owns the same session', {
-          sessionId: tracked.happySessionId,
-          exitedPid: pid,
-          livePid: liveReplacement.pid,
-        });
+      const activeRetirement = inFlightRetirements.get(tracked);
+      if (activeRetirement) {
+        logger.debug(
+          `[DAEMON RUN] Ignoring overlapping exit observation for retiring PID ${pid}`,
+          buildExitLogFields(tracked, exit),
+        );
+        return await activeRetirement;
       }
+      if (pidToTrackedSession.get(pid) !== tracked) return;
+    }
 
-      const finalSessionId = normalizeSessionId(tracked.happySessionId);
-      const hasServerBackedSession = Boolean(finalSessionId) && isServerBackedSessionId(finalSessionId);
-      const actionableUnexpectedExit = shouldReportSessionEnd && isUnexpected && hasServerBackedSession;
-      const preserveExitedMarker = hasServerBackedSession
-        && await shouldPreserveSessionMarkerOnExit?.({ pid, trackedSession: tracked, exit }) === true;
-      const apiMachineForSessions = getApiMachineForSessions();
-      const observedAt = Date.now();
-      try {
-        await stageObservedExitFn({
-          trackedSession: tracked,
-          observedAt,
-          enqueueExactTurnEnd: async (mutation) => {
-            if (!apiMachineForSessions?.enqueueDaemonTerminalExactTurnEnd) {
-              throw new Error('Daemon terminal custody is unavailable');
-            }
-            await apiMachineForSessions.enqueueDaemonTerminalExactTurnEnd(mutation);
-          },
-          releaseMarkerEvidence: async ({ markerPid, sessionId, turnId }) => {
-            const markerPids = Array.from(new Set([pid, markerPid]));
-            if (preserveExitedMarker) {
-              if (turnId === null) return;
-              await Promise.all(markerPids.map(async (candidatePid) => {
-                await updateSessionMarkerActiveTurnFn({
-                  pid: candidatePid,
-                  sessionId,
-                  activeTurnId: null,
-                });
-              }));
-              return;
-            }
-            await Promise.all(markerPids.map(async (candidatePid) => {
-              await removeSessionMarkerFn(candidatePid);
-            }));
-          },
-        });
-        if (typeof tracked.stopRequestedAtMs === 'number') {
-          logger.infoFile('[DAEMON STOP] Runner exit durable staging completed', {
+    const runRetirement = async (): Promise<void> => {
+      const override = tracked && isExitUnexpectedOverride ? isExitUnexpectedOverride(tracked, exit) : null;
+      // Promotion is not a runner exit. Every actual exit source must settle startup
+      // immediately, then let its existing marker/binding finalizer finish before retirement.
+      const startup = tracked?.startupCustody;
+      startup?.observeExit(exit);
+      const markerCustody = tracked?.reportMarkerCustody;
+      // Close the same write owner synchronously even when no report has arrived:
+      // a first report during startup retirement must not open new marker work.
+      if (tracked) {
+        tracked.reportMarkerCustody ??= { pending: Promise.resolve(), retiring: true };
+        tracked.reportMarkerCustody.retiring = true;
+      }
+      if (markerCustody) await markerCustody.pending;
+      if (startup) await startup.finalization;
+
+      if (tracked) {
+        const liveReplacement = findLiveReplacementForSameSession(pidToTrackedSession, pid, tracked);
+        const shouldReportSessionEnd = liveReplacement === null;
+        const isUnexpectedBase =
+          exit.reason === 'process-missing' ||
+          exit.reason === 'process-reused' ||
+          exit.reason === 'process-error' ||
+          (typeof exit.code === 'number' && exit.code !== 0) ||
+          (typeof exit.signal === 'string' && exit.signal.length > 0 && !['SIGTERM', 'SIGINT'].includes(exit.signal));
+        const isUnexpected = typeof override === 'boolean' ? override : isUnexpectedBase;
+
+        if (liveReplacement) {
+          logger.debug('[DAEMON RUN] Skipping session-end for exited PID because another live PID owns the same session', {
             sessionId: tracked.happySessionId,
-            pid,
-            elapsedMs: Date.now() - observedAt,
+            exitedPid: pid,
+            livePid: liveReplacement.pid,
           });
         }
-      } catch (error) {
-        logger.warn('[DAEMON RUN] Failed to durably stage observed runner exit; retaining marker evidence', {
-          sessionId: tracked.happySessionId,
-          pid,
-          error,
-        });
-        throw error;
-      }
-      if (
-        shouldReportSessionEnd
-        && hasServerBackedSession
-        && exit.reason !== 'startup-cancelled-before-ack'
-        && onFinalTrackedSessionExitStaged
-      ) {
-        const recoveryStartedAtMs = Date.now();
+
+        const finalSessionId = normalizeSessionId(tracked.happySessionId);
+        const hasServerBackedSession = Boolean(finalSessionId) && isServerBackedSessionId(finalSessionId);
+        const actionableUnexpectedExit = shouldReportSessionEnd && isUnexpected && hasServerBackedSession;
+        const preserveExitedMarker = hasServerBackedSession
+          && await shouldPreserveSessionMarkerOnExit?.({ pid, trackedSession: tracked, exit }) === true;
+        const apiMachineForSessions = getApiMachineForSessions();
+        const observedAt = Date.now();
         try {
-          await onFinalTrackedSessionExitStaged({
-            pid,
+          await stageObservedExitFn({
             trackedSession: tracked,
-            exit,
             observedAt,
+            enqueueExactTurnEnd: async (mutation) => {
+              if (!apiMachineForSessions?.enqueueDaemonTerminalExactTurnEnd) {
+                throw new Error('Daemon terminal custody is unavailable');
+              }
+              await apiMachineForSessions.enqueueDaemonTerminalExactTurnEnd(mutation);
+            },
+            releaseMarkerEvidence: async ({ markerPid, sessionId, turnId }) => {
+              const markerPids = Array.from(new Set([pid, markerPid]));
+              if (preserveExitedMarker) {
+                if (turnId === null) return;
+                await Promise.all(markerPids.map(async (candidatePid) => {
+                  await updateSessionMarkerActiveTurnFn({
+                    pid: candidatePid,
+                    sessionId,
+                    activeTurnId: null,
+                  });
+                }));
+                return;
+              }
+              await Promise.all(markerPids.map(async (candidatePid) => {
+                await removeSessionMarkerFn(candidatePid);
+              }));
+            },
           });
           if (typeof tracked.stopRequestedAtMs === 'number') {
-            logger.infoFile('[DAEMON STOP] Runner exit terminal recovery completed', {
+            logger.infoFile('[DAEMON STOP] Runner exit durable staging completed', {
               sessionId: tracked.happySessionId,
               pid,
-              elapsedMs: Date.now() - recoveryStartedAtMs,
+              elapsedMs: Date.now() - observedAt,
             });
           }
         } catch (error) {
-          // The runner exit is already durably staged above; this step only
-          // registers the disconnected terminal host as a RECOVERY candidate.
-          // Losing that affordance must not un-observe a proven exit: aborting
-          // here left the dead pid tracked forever, so every later
-          // `stop-session` re-entered this path, could never prove the runner
-          // had exited, and the Session became permanently unstoppable — and
-          // therefore unswitchable. A host that outlives its runner is still
-          // reachable through `stopSession`'s stranded-terminal recovery.
-          logger.warn('[DAEMON RUN] Failed to retain terminal-host recovery after observed runner exit; completing the exit lifecycle', {
+          logger.warn('[DAEMON RUN] Failed to durably stage observed runner exit; retaining marker evidence', {
             sessionId: tracked.happySessionId,
             pid,
             error,
           });
+          throw error;
         }
-      }
-      if (actionableUnexpectedExit) {
-        try {
-          onUnexpectedExit?.(tracked, exit);
-        } catch (e) {
-          logger.debug('[DAEMON RUN] Failed to run onUnexpectedExit handler', e);
+        if (
+          shouldReportSessionEnd
+          && hasServerBackedSession
+          && exit.reason !== 'startup-cancelled-before-ack'
+          && onFinalTrackedSessionExitStaged
+        ) {
+          const recoveryStartedAtMs = Date.now();
+          try {
+            await onFinalTrackedSessionExitStaged({
+              pid,
+              trackedSession: tracked,
+              exit,
+              observedAt,
+            });
+            if (typeof tracked.stopRequestedAtMs === 'number') {
+              logger.infoFile('[DAEMON STOP] Runner exit terminal recovery completed', {
+                sessionId: tracked.happySessionId,
+                pid,
+                elapsedMs: Date.now() - recoveryStartedAtMs,
+              });
+            }
+          } catch (error) {
+            // The runner exit is already durably staged above; this step only
+            // registers the disconnected terminal host as a RECOVERY candidate.
+            // Losing that affordance must not un-observe a proven exit: aborting
+            // here left the dead pid tracked forever, so every later
+            // `stop-session` re-entered this path, could never prove the runner
+            // had exited, and the Session became permanently unstoppable — and
+            // therefore unswitchable. A host that outlives its runner is still
+            // reachable through `stopSession`'s stranded-terminal recovery.
+            logger.warn('[DAEMON RUN] Failed to retain terminal-host recovery after observed runner exit; completing the exit lifecycle', {
+              sessionId: tracked.happySessionId,
+              pid,
+              error,
+            });
+          }
         }
+        if (actionableUnexpectedExit) {
+          try {
+            onUnexpectedExit?.(tracked, exit);
+          } catch (e) {
+            logger.debug('[DAEMON RUN] Failed to run onUnexpectedExit handler', e);
+          }
+        }
+        void writeSessionExitReport({
+          sessionId: tracked.happySessionId ?? null,
+          pid,
+          report: {
+            observedAt: Date.now(),
+            observedBy: 'daemon',
+            reason: exit.reason,
+            code: exit.code,
+            signal: exit.signal,
+          },
+        }).catch((e) => logger.debug('[DAEMON RUN] Failed to write session exit report', e));
       }
-      void writeSessionExitReport({
-        sessionId: tracked.happySessionId ?? null,
+      const resourceCleanupStartedAtMs = Date.now();
+      await cleanupPidSessionResources({
         pid,
-        report: {
-          observedAt: Date.now(),
-          observedBy: 'daemon',
-          reason: exit.reason,
-          code: exit.code,
-          signal: exit.signal,
-        },
-      }).catch((e) => logger.debug('[DAEMON RUN] Failed to write session exit report', e));
-    }
-    const resourceCleanupStartedAtMs = Date.now();
-    await cleanupPidSessionResources({
-      pid,
-      spawnResourceCleanupByPid,
-      sessionAttachCleanupByPid,
-    });
-    pidToTrackedSession.delete(pid);
-    if (typeof tracked?.stopRequestedAtMs === 'number') {
-      logger.infoFile('[DAEMON STOP] Runner exit resources completed', {
-        sessionId: tracked.happySessionId,
-        pid,
-        elapsedMs: Date.now() - resourceCleanupStartedAtMs,
+        spawnResourceCleanupByPid,
+        sessionAttachCleanupByPid,
       });
+      if (!tracked || pidToTrackedSession.get(pid) === tracked) {
+        pidToTrackedSession.delete(pid);
+      }
+      if (typeof tracked?.stopRequestedAtMs === 'number') {
+        logger.infoFile('[DAEMON STOP] Runner exit resources completed', {
+          sessionId: tracked.happySessionId,
+          pid,
+          elapsedMs: Date.now() - resourceCleanupStartedAtMs,
+        });
+      }
+    };
+
+    if (!tracked) {
+      await runRetirement();
+      return;
+    }
+
+    const retirement = runRetirement();
+    inFlightRetirements.set(tracked, retirement);
+    try {
+      await retirement;
+    } finally {
+      if (inFlightRetirements.get(tracked) === retirement) {
+        inFlightRetirements.delete(tracked);
+      }
     }
   };
 }

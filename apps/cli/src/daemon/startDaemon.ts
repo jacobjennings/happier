@@ -4742,7 +4742,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           happyProcess.on('exit', (code, signal) => {
             logger.debug(`[DAEMON RUN] Child PID ${happyProcess.pid} exited with code ${code}, signal ${signal}`);
             if (happyProcess.pid) {
-              const exit = { reason: 'process-exited', code, signal };
+              const exit = { reason: 'process-exited', code, signal, source: 'child_exit' };
               void onChildExited(happyProcess.pid, exit).catch((error) => {
                 logger.warn('[DAEMON RUN] Failed to complete child-exit lifecycle after process exit', { pid: happyProcess.pid, error });
               });
@@ -4752,7 +4752,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           happyProcess.on('error', (error) => {
             logger.debug(`[DAEMON RUN] Child process error:`, error);
             if (happyProcess.pid) {
-              const exit = { reason: 'process-error', code: null, signal: null };
+              const exit = { reason: 'process-error', code: null, signal: null, source: 'child_error' };
               void onChildExited(happyProcess.pid, exit).catch((error) => {
                 logger.warn('[DAEMON RUN] Failed to complete child-exit lifecycle after process error', { pid: happyProcess.pid, error });
               });
@@ -5686,7 +5686,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             }
           },
             });
-        const onChildExited = async (pid: number, exit: { reason: string; code: number | null; signal: string | null }) => {
+        const onChildExited = async (pid: number, exit: { reason: string; code: number | null; signal: string | null; source?: string }) => {
           const trackedBeforeExit = pidToTrackedSession.get(pid) ?? null;
           const wasConnectedServicesRestartRequested = connectedServicesRestartRequestedPids.has(pid);
           await onChildExitedBase(pid, exit);
@@ -5717,7 +5717,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         };
 
         observeConnectedServiceRestartProcessMissing = async (tracked) => {
-          const exit = { reason: 'process-missing', code: null, signal: null };
+          const exit = { reason: 'process-missing', code: null, signal: null, source: 'connected_service_restart_esrch' };
           try {
             await onChildExited(tracked.pid, exit);
           } catch (error) {
