@@ -6,7 +6,7 @@ const ACCOUNT_ENDPOINT_OVERRIDES = ['AGY_ACP_CCPA_BASE_URL', 'AGY_ACP_CCPA_PROJE
 
 export function createAgyAcpBackend(options: CatalogDefinedAcpBackendOptions) {
   const connected = findConnectedServiceChildSelection({ ...process.env, ...options.env }, 'antigravity');
-  options = { ...options, resolveAuthenticationSetupFailure: ({ code, data, message }) => {
+  options = { ...options, missingLiveSessionPromptRejectedBeforeEffect: true, resolveAuthenticationSetupFailure: ({ code, data, message }) => {
     if (code !== -32000) return null;
     if (data !== null && typeof data === 'object' && !Array.isArray(data)
       && 'reason' in data && data.reason === 'onboarding_failed') return {};

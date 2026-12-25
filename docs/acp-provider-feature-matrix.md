@@ -40,6 +40,20 @@ takeover, writer safety, transcript following or import, or terminal attachment.
 `sessionStorage.direct` is a storage-mode declaration, not proof of session
 listing or any of those stronger external-session behaviors.
 
+## Missing Antigravity native sessions
+
+In fork development source, an exact missing native session can surface as
+`provider_native_session_not_found` in the existing `provider_session_error`
+category. The Antigravity ACP adapter identifies the live-session rejection that
+occurs before the prompt is processed. The ACP runtime then tries to reload the
+saved native session on the same provider route. Prompt output or cancellation
+ends automatic replay.
+
+If native storage also reports the requested session missing, the runtime can
+open a fresh native session within the same Happier session. It needs readable
+prior context and a verified transcript boundary when a prompt is already
+queued. Strict native returns still require the original native session.
+
 ## Reading tool support
 
 `tools.support` records whether the integration is supported, experimental, or

@@ -2,9 +2,11 @@ import {
   readDisplayableSessionWorkStateV1,
   readSessionRollbackRangesV1FromMetadata,
 } from '@happier-dev/protocol';
+import { fitHappierReplaySeedWithinTotalBudget } from '@happier-dev/agents';
 
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import { findTranscriptEncryptedMessageByLocalId } from '@/api/session/transcriptMessageLookup';
+import type { Metadata } from '@/api/types';
 import { configuration } from '@/configuration';
 import type { Credentials } from '@/persistence';
 import { readSafeAcpNativeSessionId } from '@/agent/acp/errors/acpNativeSessionNotFound';
@@ -49,7 +51,7 @@ export type RecoverMissingNativeSessionFn = (
 type RecoverySessionLike = Readonly<{
   sessionId: string;
   getMetadataSnapshot?: () => Record<string, unknown> | null | undefined;
-  updateMetadata?: (updater: (metadata: any) => any) => void | Promise<void>;
+  updateMetadata?: (updater: (metadata: Metadata) => Metadata) => void | Promise<void>;
 }>;
 
 function isWithinRollbackRange(
@@ -122,41 +124,34 @@ async function fetchInitialUserInstructionForRecovery(params: Readonly<{
     ? null
     : resolveSessionEncryptionContextFromCredentials(params.credentials, rawSession);
 
-  const page = await fetchEncryptedTranscriptMessagesPage({
-    token: params.credentials.token,
-    sessionId: params.sessionId,
-    limit: 10,
-    afterSeq: 0,
-    roles: ['user'],
-  }).catch((error) => {
-    if (isAuthenticationError(error)) throw error;
-    return null;
-  });
-  if (!page || page.messages.length === 0) return null;
+  let afterSeq = 0;
+  for (let request = 0; request < configuration.replaySeedMaxTranscriptRequests; request += 1) {
+    if (params.upToSeqInclusive !== undefined && afterSeq >= params.upToSeqInclusive) return null;
+    const page = await fetchEncryptedTranscriptMessagesPage({
+      token: params.credentials.token,
+      sessionId: params.sessionId,
+      limit: configuration.replaySeedCandidateLimit,
+      afterSeq,
+      roles: ['user'],
+    });
+    if (!page) return null;
 
-  const filteredRows = page.messages.filter((row) => {
-    if (isWithinRollbackRange(row.seq, rollbackRanges)) return false;
-    if (typeof params.upToSeqInclusive === 'number' && typeof row.seq === 'number' && row.seq > params.upToSeqInclusive) {
-      return false;
+    const rows = page.messages.filter((row) => (
+      typeof row.seq === 'number'
+      && !isWithinRollbackRange(row.seq, rollbackRanges)
+      && (params.upToSeqInclusive === undefined || row.seq <= params.upToSeqInclusive)
+    ));
+    // Retain the full opening prompt until head-and-tail budgeting can preserve its closing instructions.
+    const slice = decryptTranscriptReplaySlice({ rows, ...(ctx ?? {}), maxDialogItems: page.messages.length });
+    if (slice.unreadableRowCount > 0) return null;
+    const earliestUser = slice.dialog.find((item) => item.role === 'User' && item.text.trim().length > 0);
+    if (earliestUser) {
+      return { seq: earliestUser.seq ?? null, text: earliestUser.text.trim() };
     }
-    return true;
-  });
-  if (filteredRows.length === 0) return null;
-
-  // Omit maxTextChars so long worker prompts retain closing reporting/status-line
-  // obligations until boundInitialTaskInstructions applies head+tail preservation.
-  const slice = decryptTranscriptReplaySlice({
-    rows: filteredRows,
-    ...(ctx ?? {}),
-    maxDialogItems: 10,
-  });
-  const earliestUser = slice.dialog.find((item) => item.role === 'User' && item.text.trim().length > 0);
-  if (!earliestUser) return null;
-
-  return {
-    seq: typeof earliestUser.seq === 'number' ? earliestUser.seq : null,
-    text: earliestUser.text.trim(),
-  };
+    if (!page.hasMore || page.nextAfterSeq === null) return null;
+    afterSeq = page.nextAfterSeq;
+  }
+  return null;
 }
 
 export async function buildMissingNativeSessionRecoveryContext(params: Readonly<{
@@ -180,20 +175,19 @@ export async function buildMissingNativeSessionRecoveryContext(params: Readonly<
         ? params.request.upToSeqInclusive
         : undefined;
 
-    if (
-      effectiveUpToSeqInclusive === undefined
-      && typeof params.request.currentPromptLocalId === 'string'
-      && params.request.currentPromptLocalId.trim().length > 0
-    ) {
+    if (effectiveUpToSeqInclusive === undefined && params.request.currentPromptLocalId !== undefined) {
+      const localId = params.request.currentPromptLocalId?.trim();
+      if (!localId) return { status: 'unavailable', reason: 'transcript_unavailable' };
       const findByLocalId = params.deps?.findTranscriptEncryptedMessageByLocalId ?? findTranscriptEncryptedMessageByLocalId;
       const found = await findByLocalId({
         token: params.credentials.token,
         sessionId: params.session.sessionId,
-        localId: params.request.currentPromptLocalId.trim(),
-      }).catch(() => null);
-      if (found && typeof found.seq === 'number' && Number.isSafeInteger(found.seq) && found.seq > 0) {
-        effectiveUpToSeqInclusive = found.seq - 1;
+        localId,
+      });
+      if (!found || !Number.isSafeInteger(found.seq) || found.seq <= 0) {
+        return { status: 'unavailable', reason: 'transcript_unavailable' };
       }
+      effectiveUpToSeqInclusive = found.seq - 1;
     }
 
     const metadata = params.session.getMetadataSnapshot?.() ?? null;
@@ -213,7 +207,7 @@ export async function buildMissingNativeSessionRecoveryContext(params: Readonly<
       strategy: 'recent_messages',
       recentMessagesCount: null,
       maxSeedChars: configuration.replaySeedMaxChars,
-      candidateLimit: 500,
+      candidateLimit: configuration.replaySeedCandidateLimit,
       sourceAgentLabel: params.providerName,
       workState,
     });
@@ -230,33 +224,31 @@ export async function buildMissingNativeSessionRecoveryContext(params: Readonly<
         credentials: params.credentials,
         sessionId: params.session.sessionId,
         upToSeqInclusive: effectiveUpToSeqInclusive,
-      }).catch(() => null);
+      });
+      if (!initialUser && effectiveUpToSeqInclusive !== 0) {
+        return { status: 'unavailable', reason: 'transcript_unavailable' };
+      }
 
       const initialAlreadyPresent = initialUser
-        ? resolution.dialog.some((item) => {
-            if (item.role !== 'User') return false;
-            const trimmedItem = item.text.trim();
-            if (trimmedItem.endsWith('...[truncated]')) return false;
-            return (
-              (initialUser.seq !== null && item.seq === initialUser.seq)
-              || trimmedItem === initialUser.text
-            );
-          })
-        : true;
+        && resolution.seedDraft.includes(initialUser.text)
+        && resolution.seedDraft.length + sections[0].length + 2 <= configuration.replaySeedMaxChars;
 
       if (initialUser && !initialAlreadyPresent) {
-        const safeInitialText = sanitizeRecoveryBlockText(
-          boundInitialTaskInstructions(initialUser.text, INITIAL_TASK_INSTRUCTIONS_MAX_CHARS),
-        );
+        const open = '<initial_task_instructions>\n';
+        const close = '\n</initial_task_instructions>';
+        const initialBudget = Math.min(INITIAL_TASK_INSTRUCTIONS_MAX_CHARS,
+          configuration.replaySeedMaxChars - sections[0].length - open.length - close.length - 2);
+        const safeInitialText = boundInitialTaskInstructions(sanitizeRecoveryBlockText(initialUser.text), initialBudget);
         if (safeInitialText.length > 0) {
-          sections.push([
-            '<initial_task_instructions>',
-            safeInitialText,
-            '</initial_task_instructions>',
-          ].join('\n'));
+          sections.push(`${open}${safeInitialText}${close}`);
         }
       }
-      sections.push(resolution.seedDraft);
+      const fittedDraft = fitHappierReplaySeedWithinTotalBudget({
+        seedText: resolution.seedDraft,
+        maxPromptChars: configuration.replaySeedMaxChars,
+        reservedChars: sections.join('\n\n').length + 2,
+      });
+      if (fittedDraft) sections.push(fittedDraft);
     }
 
     const recoverySeedText = sections.join('\n\n').trim();
@@ -273,8 +265,8 @@ export async function buildMissingNativeSessionRecoveryContext(params: Readonly<
       promptPrefix,
       sourceCutoffSeqInclusive: resolution.status === 'seeded' ? resolution.sourceCutoffSeqInclusive : 0,
     };
-  } catch (error) {
-    logger.debug('[ACP] Failed to build missing-native-session recovery context', error);
+  } catch {
+    logger.warnFile('[ACP] Failed to build missing-native-session recovery context');
     return { status: 'unavailable', reason: 'recovery_failed' };
   }
 }
@@ -289,7 +281,7 @@ export async function persistMissingNativeSessionRecoverySeedToMetadata(params: 
   const seedText = params.recoverySeedText.trim();
   if (!seedText) return false;
   try {
-    await params.session.updateMetadata((metadata: Record<string, unknown>) => ({
+    await params.session.updateMetadata((metadata) => ({
       ...metadata,
       replaySeedV1: {
         v: 1,

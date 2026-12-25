@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { Credentials } from '@/persistence';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import {
   boundInitialTaskInstructions,
   buildMissingNativeSessionRecoveryContext,
@@ -118,7 +119,7 @@ describe('recoverMissingNativeSession', () => {
       deps: {
         resolveReplaySeedDraft: (async () => ({
           status: 'seeded' as const,
-          seedDraft: '<happier_replay>full dialog</happier_replay>',
+          seedDraft: `<happier_replay>${initialPrompt}</happier_replay>`,
           dialog: [{ role: 'User' as const, seq: 1, createdAt: 1, text: initialPrompt }],
           summaryText: null,
           sourceCutoffSeqInclusive: 5,
@@ -160,7 +161,8 @@ describe('recoverMissingNativeSession', () => {
   });
 
   it('persists replaySeedV1 metadata scoped to the current session', async () => {
-    let metadata: Record<string, unknown> = { path: '/tmp/workspace' };
+    const originalMetadata = createTestMetadata({ path: '/tmp/workspace' });
+    let metadata = originalMetadata;
     const persisted = await persistMissingNativeSessionRecoverySeedToMetadata({
       session: {
         sessionId: 'sess-persist',
@@ -175,7 +177,7 @@ describe('recoverMissingNativeSession', () => {
 
     expect(persisted).toBe(true);
     expect(metadata).toEqual({
-      path: '/tmp/workspace',
+      ...originalMetadata,
       replaySeedV1: {
         v: 1,
         seedText: '<native_session_recovery>seed</native_session_recovery>',

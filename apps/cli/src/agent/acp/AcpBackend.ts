@@ -791,6 +791,9 @@ export interface AcpBackendOptions {
   /** Provider-owned fixed category extracted before the shared peer strips error data. */
   resolveAuthenticationSetupFailure?: import('./connection/types').AcpClientConnectionOptions['resolveAuthenticationSetupFailure'];
 
+  /** This provider rejects session/prompt for a missing live session before processing the prompt. */
+  missingLiveSessionPromptRejectedBeforeEffect?: boolean;
+
   /** Optional ACP initialize _meta payload for provider-specific extension negotiation. */
   initializeMeta?: Record<string, unknown>;
 
@@ -3490,11 +3493,15 @@ export class AcpBackend implements AgentBackend {
     this.responseCompletionTimeout.unref?.();
   }
 
-  private annotateMissingNativeSessionPromptError(error: unknown): unknown {
+  private annotateMissingNativeSessionPromptError(error: unknown, generation: number): unknown {
+    if (this.options.missingLiveSessionPromptRejectedBeforeEffect !== true) return error;
     const details = readAcpNativeSessionNotFoundDetails(error);
-    if (!details) return error;
+    if (details?.scope !== 'live_session') return error;
     const rejectedBeforeEffect =
-      matchesExpectedNativeSessionId(details, this.acpSessionId)
+      generation === this.turnGeneration
+      && !this.isTurnGenerationClosed(generation)
+      && !this.responseCompletionError
+      && matchesExpectedNativeSessionId(details, this.acpSessionId)
       && !this.sawSessionUpdateSincePrompt
       && !this.sawAssistantMessageSincePrompt
       && this.toolCallCountSincePrompt === 0;
@@ -3771,6 +3778,8 @@ export class AcpBackend implements AgentBackend {
       const promptPromise = this.connection.peer.prompt(promptRequest).then(async (response) => {
         await this.catchUpProviderTurns();
         return response;
+      }, (error: unknown) => {
+        throw this.annotateMissingNativeSessionPromptError(error, turnGeneration);
       });
       const activePromptRpc = {
         generation: turnGeneration,
@@ -3791,12 +3800,11 @@ export class AcpBackend implements AgentBackend {
       })).catch((error: unknown) => {
         promptTransportWriteReceipt.cancel();
         promptErrorHandled = true;
-        const annotatedError = this.annotateMissingNativeSessionPromptError(error);
-        handlePromptError(annotatedError);
-        const phase = isPreEffectMissingNativeSessionError(annotatedError, this.acpSessionId)
+        handlePromptError(error);
+        const phase = isPreEffectMissingNativeSessionError(error, this.acpSessionId)
           ? 'rejected_before_effect'
           : 'effect_may_have_occurred';
-        throw toAcpPromptSubmissionPhaseError(phase, annotatedError);
+        throw toAcpPromptSubmissionPhaseError(phase, error);
       });
       // Direct AgentBackend callers intentionally consume only liveness. Keep the exact
       // evidence promise safe until createAcpRuntime opts into awaiting it.

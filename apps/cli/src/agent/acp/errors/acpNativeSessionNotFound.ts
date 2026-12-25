@@ -19,9 +19,9 @@ const SAFE_NATIVE_SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u;
 const LIVE_SESSION_NOT_FOUND_PATTERN =
   /^(?:Internal error:\s*)?Session not found:\s*([A-Za-z0-9][A-Za-z0-9._:-]{0,255})$/iu;
 const STORED_SESSION_NOT_FOUND_MESSAGE_PATTERN =
-  /^Session not found(?:\s+in\s+the\s+current\s+GEMINI_HOME)?(?::\s*([A-Za-z0-9][A-Za-z0-9._:-]{0,255})|(?:\s*:.*)?$)/iu;
+  /^Session not found in the current GEMINI_HOME$/u;
 const STORED_SESSION_NOT_FOUND_DETAILS_PATTERN =
-  /^(?:No session with this ID exists under GEMINI_HOME|Session not found(?::\s*([A-Za-z0-9][A-Za-z0-9._:-]{0,255}))?)/iu;
+  /^No session with this ID exists under GEMINI_HOME(?:\s|[.]|$)/u;
 
 function readRecord(value: unknown): Record<string, unknown> | null {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
@@ -84,17 +84,13 @@ export function detectAcpNativeSessionNotFound(error: unknown): AcpNativeSession
   const dataSessionId = readSafeAcpNativeSessionId(dataRecord?.sessionId);
 
   if (rpcCode === -32002) {
-    const messageMatch = STORED_SESSION_NOT_FOUND_MESSAGE_PATTERN.exec(message);
-    const detailsMatch = STORED_SESSION_NOT_FOUND_DETAILS_PATTERN.exec(detailsText);
-    if (!messageMatch && !detailsMatch) return null;
-    const sessionId = dataSessionId
-      ?? readSafeAcpNativeSessionId(messageMatch?.[1])
-      ?? readSafeAcpNativeSessionId(detailsMatch?.[1]);
+    if (!STORED_SESSION_NOT_FOUND_MESSAGE_PATTERN.test(message)
+        && !STORED_SESSION_NOT_FOUND_DETAILS_PATTERN.test(detailsText)) return null;
     return {
       code: PROVIDER_NATIVE_SESSION_NOT_FOUND_ISSUE_CODE,
       scope: 'stored_session',
       rpcCode: -32002,
-      sessionId,
+      sessionId: dataSessionId,
     };
   }
 

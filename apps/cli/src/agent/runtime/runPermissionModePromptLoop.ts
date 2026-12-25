@@ -18,7 +18,7 @@ import { normalizePendingDeliveryLocalIds } from '@/agent/runtime/session/pendin
 import { isAbortLikeError } from '@/agent/executionRuns/runtime/turnDelivery';
 import { configuration } from '@/configuration';
 import { isAgentNativeResumeIdentityMismatchError } from '@/session/agentTransition/agentNativeReturn';
-import { readAcpNativeSessionNotFoundDetails } from '@/agent/acp/errors/acpNativeSessionNotFound';
+import { matchesExpectedNativeSessionId, readAcpNativeSessionNotFoundDetails } from '@/agent/acp/errors/acpNativeSessionNotFound';
 import {
   persistMissingNativeSessionRecoverySeedToMetadata,
   type RecoverMissingNativeSessionFn,
@@ -273,6 +273,7 @@ export async function runPermissionModePromptLoop(opts: {
 
   const ensureRuntimeStarted = async (
     upToSeqInclusive?: number,
+    currentPromptLocalId?: string | null,
   ): Promise<{ startedFreshSessionForTurn: boolean }> => {
     if (wasStarted) return { startedFreshSessionForTurn: false };
 
@@ -302,12 +303,15 @@ export async function runPermissionModePromptLoop(opts: {
         if (
           !strictNativeIdentityMismatch
           && missingNativeSessionDetails?.scope === 'stored_session'
+          && missingNativeSessionDetails.sessionId !== null
+          && matchesExpectedNativeSessionId(missingNativeSessionDetails, resumeId)
           && typeof opts.recoverMissingNativeSession === 'function'
         ) {
           const recovery = await opts.recoverMissingNativeSession({
             missingNativeSessionId: resumeId,
             error,
             ...(typeof upToSeqInclusive === 'number' ? { upToSeqInclusive } : {}),
+            currentPromptLocalId,
             includeFreshSessionSystemPrompt: false,
           });
           if (opts.shouldExit()) return { startedFreshSessionForTurn };
@@ -323,6 +327,7 @@ export async function runPermissionModePromptLoop(opts: {
             await opts.runtime.reset();
             if (opts.shouldExit()) return { startedFreshSessionForTurn };
             await opts.runtime.startOrLoad(buildStartOrLoadOptions());
+            if (currentPromptLocalId !== undefined) opts.runtime.beginTurn();
             startedFreshSessionForTurn = true;
             recoveredMissingNativeSession = true;
             opts.messageBuffer.addMessage('Restored missing provider native session with a fresh native session.', 'status');
@@ -579,6 +584,7 @@ export async function runPermissionModePromptLoop(opts: {
           committedUserMessageSeq !== null && committedUserMessageSeq > 0
             ? committedUserMessageSeq - 1
             : undefined,
+          localId,
         );
         if (opts.shouldExit()) {
           shouldSendReady = false;

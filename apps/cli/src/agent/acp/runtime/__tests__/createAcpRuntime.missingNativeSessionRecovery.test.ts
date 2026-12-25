@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { PROVIDER_NATIVE_SESSION_NOT_FOUND_ISSUE_CODE } from '@happier-dev/protocol';
 import { AcpBackend } from '@/agent/acp/AcpBackend';
 import { createAcpRuntime } from '@/agent/acp/runtime/createAcpRuntime';
+import type { RecoverMissingNativeSessionFn } from '@/agent/acp/runtime/recoverMissingNativeSession';
 import type { AcpBoundSessionIdentity } from '@/agent/acp/runtime/sessionIdentityBinding';
 import {
   createAcpTestTransportHandler,
@@ -363,6 +364,7 @@ describe('createAcpRuntime missing native session recovery (synthetic Antigravit
         },
         ensureBackend: async () => new AcpBackend({
           agentName: 'agy',
+          missingLiveSessionPromptRejectedBeforeEffect: true,
           cwd: dir,
           command: process.execPath,
           args: [scriptPath],
@@ -408,7 +410,7 @@ describe('createAcpRuntime missing native session recovery (synthetic Antigravit
     });
   }, 20_000);
 
-  it('Step B: opens a fresh native session with hydrated recovery context and report obligations when reload returns -32002', async () => {
+  it.each([false, true])('carries reporting context on fresh recovery and honors cancellation during hydration (cancelled=%s)', async (cancelled) => {
     await withTempDir('happier-agy-recover-step-b-', async (dir) => {
       const stateFile = join(dir, 'state.json');
       const scriptPath = writeSyntheticAntigravityAcpFixture({
@@ -419,12 +421,16 @@ describe('createAcpRuntime missing native session recovery (synthetic Antigravit
 
       const transcript: ACPMessageData[] = [];
       const persistedIdentities: AcpBoundSessionIdentity[] = [];
-      const recoverMissingNativeSession = vi.fn(async (request) => ({
+      const buildRecoveryContext = async (request: { missingNativeSessionId: string }) => ({
         status: 'ready' as const,
         recoverySeedText: `<native_session_recovery>Restored ${request.missingNativeSessionId}</native_session_recovery>`,
         promptPrefix: `SYSTEM_INSTRUCTIONS\n\n<native_session_recovery>Restored ${request.missingNativeSessionId}\nReport with bd comment hap-evv and end with REVIEW_READY.</native_session_recovery>`,
         sourceCutoffSeqInclusive: 17,
-      }));
+      });
+      const recoverMissingNativeSession = vi.fn<RecoverMissingNativeSessionFn>(async (request) => {
+        if (cancelled) await runtime.cancel();
+        return buildRecoveryContext(request);
+      });
 
       const session = createMutableApiSessionClientFixture({
         overrides: {
@@ -459,6 +465,7 @@ describe('createAcpRuntime missing native session recovery (synthetic Antigravit
         },
         ensureBackend: async () => new AcpBackend({
           agentName: 'agy',
+          missingLiveSessionPromptRejectedBeforeEffect: true,
           cwd: dir,
           command: process.execPath,
           args: [scriptPath],
@@ -469,10 +476,18 @@ describe('createAcpRuntime missing native session recovery (synthetic Antigravit
       try {
         await runtime.startOrLoad({});
         runtime.beginTurn();
-        await runtime.sendPromptWithMeta({
+        const prompt = runtime.sendPromptWithMeta({
           text: 'finish the task',
           localId: 'local-18',
         });
+        if (cancelled) {
+          await expect(prompt).rejects.toMatchObject({ name: 'AbortError' });
+          const state = readFixtureState(stateFile);
+          expect(state.newCalls).toBe(1);
+          expect(state.promptCalls).toHaveLength(1);
+          return;
+        }
+        await prompt;
         await runtime.flushTurn();
 
         const state = readFixtureState(stateFile);
@@ -535,6 +550,7 @@ describe('createAcpRuntime missing native session recovery (synthetic Antigravit
         sessionIdentity: { kind: 'external-owner' },
         ensureBackend: async () => new AcpBackend({
           agentName: 'agy',
+          missingLiveSessionPromptRejectedBeforeEffect: true,
           cwd: dir,
           command: process.execPath,
           args: [scriptPath],
@@ -598,6 +614,7 @@ describe('createAcpRuntime missing native session recovery (synthetic Antigravit
         sessionIdentity: { kind: 'external-owner' },
         ensureBackend: async () => new AcpBackend({
           agentName: 'agy',
+          missingLiveSessionPromptRejectedBeforeEffect: true,
           cwd: dir,
           command: process.execPath,
           args: [scriptPath],
@@ -651,6 +668,7 @@ describe('createAcpRuntime missing native session recovery (synthetic Antigravit
         sessionIdentity: { kind: 'external-owner' },
         ensureBackend: async () => new AcpBackend({
           agentName: 'agy',
+          missingLiveSessionPromptRejectedBeforeEffect: true,
           cwd: dir,
           command: process.execPath,
           args: [usageScriptPath],
@@ -701,6 +719,7 @@ describe('createAcpRuntime missing native session recovery (synthetic Antigravit
         sessionIdentity: { kind: 'external-owner' },
         ensureBackend: async () => new AcpBackend({
           agentName: 'agy',
+          missingLiveSessionPromptRejectedBeforeEffect: true,
           cwd: dir,
           command: process.execPath,
           args: [genericScriptPath],
