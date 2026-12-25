@@ -58,6 +58,9 @@ export async function applyTrackedSessionTurnLifecycle(input: Readonly<{
   if (!markerUpdated) {
     return { status: 'ignored_marker_not_updated', activeTurnId: currentActiveTurnId };
   }
+  if (isTerminal && (tracked.activeTurnId ?? null) !== turnId) {
+    return { status: 'ignored_turn_mismatch', activeTurnId: tracked.activeTurnId ?? null };
+  }
 
   if (nextActiveTurnId) {
     tracked.activeTurnId = nextActiveTurnId;

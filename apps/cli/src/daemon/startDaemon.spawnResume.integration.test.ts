@@ -4434,6 +4434,77 @@ describe('startDaemon spawn resume wiring (integration)', () => {
     }
   });
 
+  it('keeps turn B in flight through stale turn A terminal events and clears once on turn B completion', async () => {
+    const sessionRegistryModule = await import('./sessionRegistry');
+    const markerSpy = vi.spyOn(sessionRegistryModule, 'updateSessionMarkerActiveTurn').mockResolvedValue(true);
+    try {
+      await runStaleRunnerOnUpdateScenario(async ({ run, waitUntil }) => {
+        await waitUntil(() => harness.getTurnLifecycleHandler() !== null && harness.getSessionRunnerStatusHandler() !== null);
+        const turnLifecycleHandler = harness.getTurnLifecycleHandler()!;
+        const statusHandler = harness.getSessionRunnerStatusHandler()!;
+
+        await expect(turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'prompt_or_steer',
+          turnId: 'turn-A',
+        })).resolves.toEqual({
+          status: 'continue',
+          turnCustody: { status: 'recorded', activeTurnId: 'turn-A' },
+        });
+        await expect(turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'task_started',
+          turnId: 'turn-B',
+        })).resolves.toEqual({
+          status: 'continue',
+          turnCustody: { status: 'recorded', activeTurnId: 'turn-B' },
+        });
+
+        providerActivityRecorderCapture.record.mockClear();
+
+        await expect(turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'assistant_message_end',
+          terminalStatus: 'completed',
+          turnId: 'turn-A',
+        })).resolves.toEqual({
+          status: 'continue',
+          turnCustody: { status: 'ignored_turn_mismatch', activeTurnId: 'turn-B' },
+        });
+        await expect(turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'turn_cancelled',
+          turnId: 'turn-A',
+        })).resolves.toEqual({
+          status: 'continue',
+          turnCustody: { status: 'ignored_turn_mismatch', activeTurnId: 'turn-B' },
+        });
+
+        expect((await statusHandler({ sessionId: 'sess-current-on-update' })).plannedRestart.disabledReason).toBe('turn_in_progress');
+        expect(providerActivityRecorderCapture.record).not.toHaveBeenCalled();
+
+        await expect(turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'assistant_message_end',
+          terminalStatus: 'completed',
+          turnId: 'turn-B',
+        })).resolves.toEqual({
+          status: 'continue',
+          turnCustody: { status: 'recorded', activeTurnId: null },
+        });
+        expect((await statusHandler({ sessionId: 'sess-current-on-update' })).plannedRestart.disabledReason).not.toBe('turn_in_progress');
+
+        harness.requestShutdown('happier-cli');
+        await run;
+      }, {
+        // Keep the startup pass from signalling so the scenario isolates turn-lifecycle gating.
+        isPidSafe: async () => false,
+      });
+    } finally {
+      markerSpy.mockRestore();
+    }
+  });
+
   it('ignores live connected-service restart intents during startup without signalling the runner', async () => {
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: NodeJS.Signals | number) => {

@@ -102,4 +102,41 @@ describe('applyTrackedSessionTurnLifecycle', () => {
     })).rejects.toThrow('marker write failed');
     expect(current.activeTurnId).toBe('session-turn:existing');
   });
+
+  it('does not clear a newer active turn if it commits while an older terminal marker write is in flight', async () => {
+    const current = tracked({ activeTurnId: 'session-turn:turn-A' });
+    let releaseTurnAWrite: (() => void) | null = null;
+    const updateSessionMarkerActiveTurn = vi.fn(async ({ activeTurnId }: { activeTurnId: string | null }) => {
+      if (activeTurnId === null) {
+        await new Promise<void>((resolve) => {
+          releaseTurnAWrite = resolve;
+        });
+      }
+      return true;
+    });
+
+    const turnAEnd = applyTrackedSessionTurnLifecycle({
+      trackedSessions: [current],
+      sessionId: 'session-1',
+      event: 'assistant_message_end',
+      turnId: 'session-turn:turn-A',
+      updateSessionMarkerActiveTurn,
+    });
+
+    await expect(applyTrackedSessionTurnLifecycle({
+      trackedSessions: [current],
+      sessionId: 'session-1',
+      event: 'task_started',
+      turnId: 'session-turn:turn-B',
+      updateSessionMarkerActiveTurn,
+    })).resolves.toEqual({ status: 'recorded', activeTurnId: 'session-turn:turn-B' });
+    expect(current.activeTurnId).toBe('session-turn:turn-B');
+
+    releaseTurnAWrite!();
+    await expect(turnAEnd).resolves.toEqual({
+      status: 'ignored_turn_mismatch',
+      activeTurnId: 'session-turn:turn-B',
+    });
+    expect(current.activeTurnId).toBe('session-turn:turn-B');
+  });
 });
