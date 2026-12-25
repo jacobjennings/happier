@@ -11370,6 +11370,7 @@ settingsSession: {
     connectedServiceSwitchDeferred: "Cambio account rinviato fino al limite del turno",
     connectedServiceSwitchDeferredIdle: "Cambio account rinviato fino a quando la sessione è inattiva",
     connectedServiceSwitchDeferralCompleted: "Cambio account pronto",
+    connectedServiceSwitchDeferralInterruptedAfterTimeout: "Il cambio account ha interrotto il turno dopo il timeout",
     connectedServiceSwitchDeferralCancelled: "Cambio account annullato",
     connectedServiceSwitchDeferralSuperseded: "Cambio account sostituito da uno più recente",
     providerStateSharingDegraded: "Condivisione stato provider applicata parzialmente",

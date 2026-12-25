@@ -653,7 +653,10 @@ export async function runPermissionModePromptLoop(opts: {
         suppressFlushTurnFailure = true;
         throw error;
       }
-      if (!isAbortLikeError(error)) {
+      const runtimeRetiring = opts.shouldExit() || opts.session.hasRuntimeTerminationStarted?.() === true;
+      if (runtimeRetiring) {
+        shouldSendReady = false;
+      } else if (!isAbortLikeError(error)) {
         let surfacedStructuredFailure = false;
         if (typeof opts.runtime.failTurn === 'function') {
           try {

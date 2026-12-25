@@ -933,6 +933,10 @@ export function createAcpRuntime(params: {
   /** Classify cancellation by its error type; provider error prose cannot establish user intent. */
   const isTurnCancellationError = (error: unknown): boolean => error instanceof Error && error.name === 'AbortError';
 
+  /** True once runtime teardown (reset or runner termination signal) has begun. */
+  const isRuntimeRetiring = (): boolean =>
+    resetInProgress || params.session.hasRuntimeTerminationStarted?.() === true;
+
   /** Preserve typed cancellation while distinguishing failures already surfaced by this turn from a fresh prompt error. */
   const rethrowPromptError = (error: unknown, turn: RuntimeTurnState = turnState): never => {
     if (isTurnCancellationError(error)) rememberTurnOutcome({ kind: 'aborted', stopReason: 'cancelled' }, turn);
@@ -1234,7 +1238,7 @@ export function createAcpRuntime(params: {
     turn: TerminalTurnSnapshot = captureTerminalTurn(),
     cause: 'status_error' | 'session_error' = 'status_error',
   ): Promise<Extract<ACPMessageData, { type: 'turn_failed' }> | null> | null => {
-    if (isTurnCancellationError(detailRaw)) return null;
+    if (isTurnCancellationError(detailRaw) || isRuntimeRetiring()) return null;
     const compatibilityMarkerId = beginCapturedLifecycleTurn(turn);
     let failureTurnId: string | null = null;
     const issuePromise = surfacePrimarySessionRuntimeIssue({
@@ -1310,6 +1314,11 @@ export function createAcpRuntime(params: {
   };
 
   const settlePromptFailure = async (detailRaw: unknown, turn: RuntimeTurnState): Promise<boolean> => {
+    if (isRuntimeRetiring()) {
+      clearToolCallCache();
+      params.turnAssistantPreviewTracker?.reset();
+      return true;
+    }
     const failedTurn = captureTerminalTurn(turn);
     const issueError = normalizeAcpPromptFailureRuntimeIssueError({
       provider: params.provider,
@@ -1365,6 +1374,13 @@ export function createAcpRuntime(params: {
   /** Queue failure settlement once for the originating turn without stopping a newer turn's activity indicator. */
   const surfacePromptFailure = async (detailRaw: unknown, turn = hostCallerTurn ?? turnState): Promise<boolean> => {
     if (isTurnCancellationError(detailRaw)) return false;
+    if (isRuntimeRetiring()) {
+      if (turn === turnState) {
+        params.onThinkingChange(false);
+        params.session.keepAlive(false, 'remote');
+      }
+      return true;
+    }
     if (turn.turnAborted) return true;
     turn.turnAborted = true;
     if (turn === turnState) {
@@ -1396,7 +1412,9 @@ export function createAcpRuntime(params: {
       if (turn.pendingTurnOutcome?.kind === 'failed') {
         if (!turn.turnAborted) {
           turn.turnAborted = true;
-          await settlePromptFailure(turn.pendingTurnOutcome.error, turn);
+          if (!isRuntimeRetiring()) {
+            await settlePromptFailure(turn.pendingTurnOutcome.error, turn);
+          }
         }
         return;
       }
@@ -1404,7 +1422,7 @@ export function createAcpRuntime(params: {
         try {
           rememberTurnOutcome(await completion, turn);
         } catch (error) {
-          if (isTurnCancellationError(error)) {
+          if (isTurnCancellationError(error) || isRuntimeRetiring()) {
             rememberTurnOutcome({ kind: 'aborted', stopReason: 'cancelled' }, turn);
           } else if (!turn.turnAborted) {
             turn.pendingTurnOutcome = { kind: 'failed', error: error instanceof Error ? error : new Error(String(error)) };
@@ -1472,6 +1490,11 @@ export function createAcpRuntime(params: {
           await completeCapturedTurn(terminalTurn);
         }
       } catch (error) {
+        if (isRuntimeRetiring()) {
+          turn.turnAborted = true;
+          logger.debug(`[${params.provider}] Suppressed turn settlement error during runtime retirement`, error);
+          return;
+        }
         if (!turn.turnAborted) {
           turn.turnAborted = true;
           const marker = await beginStatusErrorSurface(error, terminalTurn, 'session_error');
@@ -1622,8 +1645,7 @@ export function createAcpRuntime(params: {
         if (msg.status === 'error') {
           const turn = turnState;
           if (
-            resetInProgress
-            || params.session.hasRuntimeTerminationStarted?.() === true
+            isRuntimeRetiring()
             || (!turn.turnInFlight && !turn.currentTurnId && suppressIdleStatusErrorsUntilNextTurn)
           ) {
             params.onThinkingChange(false);

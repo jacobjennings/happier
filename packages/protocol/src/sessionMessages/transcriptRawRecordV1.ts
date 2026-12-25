@@ -393,6 +393,47 @@ const ConnectedServiceAccountSwitchDeferralCompletionReasonSchema = lazySchema((
   'daemon_shutdown',
 ]));
 
+export const ConnectedServiceAccountSwitchDeferralCompletionOutcomeSchema = lazySchema(() => z.enum([
+  'proceeded',
+  'cancelled',
+]));
+
+export type ConnectedServiceAccountSwitchDeferralCompletionOutcome =
+  z.infer<typeof ConnectedServiceAccountSwitchDeferralCompletionOutcomeSchema>;
+
+export type ConnectedServiceSwitchDeferralCompletionKind =
+  | 'completed'
+  | 'interrupted_after_timeout'
+  | 'cancelled';
+
+/**
+ * Classifies a connected-service switch deferral completion event for truthful presentation.
+ *
+ * `aborted_after_timeout` is emitted when the deferral wait timer expires and the switch
+ * proceeds by interrupting the active turn (`outcome: 'proceeded'`, or omitted on legacy writers).
+ * A hung switch execution that was rejected after its execution deadline carries
+ * `outcome: 'cancelled'` and remains a genuine cancellation alongside `switch_cancelled`,
+ * `session_terminated`, and `daemon_shutdown`.
+ */
+export function resolveConnectedServiceSwitchDeferralCompletionKind(
+  event: Readonly<{
+    reason: z.infer<typeof ConnectedServiceAccountSwitchDeferralCompletionReasonSchema>;
+    outcome?: ConnectedServiceAccountSwitchDeferralCompletionOutcome;
+  }>,
+): ConnectedServiceSwitchDeferralCompletionKind {
+  if (
+    event.reason === 'switch_cancelled'
+    || event.reason === 'session_terminated'
+    || event.reason === 'daemon_shutdown'
+  ) {
+    return 'cancelled';
+  }
+  if (event.reason === 'aborted_after_timeout') {
+    return event.outcome === 'cancelled' ? 'cancelled' : 'interrupted_after_timeout';
+  }
+  return 'completed';
+}
+
 export const ConnectedServiceRuntimeAuthRecoveryTranscriptStatusV1Schema = lazySchema(() => z.enum([
   'retry_scheduled',
   'dead_lettered',
@@ -722,6 +763,7 @@ const AgentEventSchema = lazySchema(() => z.discriminatedUnion('type', [
       type: z.literal('connected-service-account-switch-deferral-completed'),
       policy: ConnectedServiceAccountSwitchDeferralPolicySchema,
       reason: ConnectedServiceAccountSwitchDeferralCompletionReasonSchema,
+      outcome: ConnectedServiceAccountSwitchDeferralCompletionOutcomeSchema.optional(),
     }),
   ),
   withAgentEventLifecycle(

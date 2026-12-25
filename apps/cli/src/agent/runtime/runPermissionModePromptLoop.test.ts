@@ -1015,6 +1015,85 @@ describe('runPermissionModePromptLoop', () => {
     ]);
   });
 
+  it('suppresses prompt failure surfacing when runtime termination has started before the prompt rejects', async () => {
+    const session = createPromptLoopSession();
+    const sentMessages: unknown[] = [];
+    const mutations: SessionTurnMutationV1[] = [];
+    let runtimeTerminationStarted = false;
+    const sessionTurnLifecycle = createSessionTurnLifecycle({
+      sessionId: 'happy-session-prompt-retire',
+      createId: () => 'turn-1',
+      now: () => 123,
+      enqueueSessionTurn: async (mutation) => {
+        mutations.push(mutation);
+      },
+    });
+    vi.spyOn(session, 'sendAgentMessage').mockImplementation((_provider, body) => {
+      sentMessages.push(body);
+    });
+    (session as typeof session & {
+      sessionTurnLifecycle: typeof sessionTurnLifecycle;
+      hasRuntimeTerminationStarted: () => boolean;
+    }).sessionTurnLifecycle = sessionTurnLifecycle;
+    (session as typeof session & { hasRuntimeTerminationStarted: () => boolean }).hasRuntimeTerminationStarted = () =>
+      runtimeTerminationStarted;
+
+    let shouldExit = false;
+    const backend = createFakeAcpRuntimeBackend({
+      sessionId: 'agy-session-prompt-retire',
+      sendPrompt: async () => {
+        runtimeTerminationStarted = true;
+        shouldExit = true;
+        throw new Error('ACP connection closed on SIGTERM');
+      },
+    });
+
+    const queue = createModeQueue();
+    const runtime = createAcpRuntime({
+      provider: 'agy',
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+    });
+    const permissionHandler = {
+      setPermissionMode: vi.fn(),
+      reset: vi.fn(),
+    } as unknown as Parameters<typeof runPermissionModePromptLoop>[0]['permissionHandler'];
+
+    queue.push({ text: 'hello', localId: 'local-prompt-retire' }, { permissionMode: 'default' });
+    const sendReady = vi.fn();
+
+    await runPermissionModePromptLoop({
+      providerName: 'Antigravity',
+      agentMessageType: 'agy',
+      explicitPermissionMode: undefined,
+      session,
+      messageQueue: queue,
+      permissionHandler,
+      runtime,
+      createOverrideSynchronizer: () => ({ syncFromMetadata: () => {}, flushPendingAfterStart: async () => {} }),
+      messageBuffer: new MessageBuffer(),
+      shouldExit: () => shouldExit,
+      getAbortSignal: () => new AbortController().signal,
+      keepAlive: () => {},
+      setThinking: () => {},
+      sendReady,
+      currentPermissionModeUpdatedAt: 0,
+      setCurrentPermissionMode: () => {},
+      setCurrentPermissionModeUpdatedAt: () => {},
+      formatPromptErrorMessage: formatProviderPromptErrorMessage,
+    });
+
+    expect(sendReady).not.toHaveBeenCalled();
+    expect(sentMessages.filter((message) => Boolean(message && typeof message === 'object' && (message as { type?: unknown }).type === 'turn_failed'))).toEqual([]);
+    expect(sentMessages.filter((message) => Boolean(message && typeof message === 'object' && (message as { type?: unknown }).type === 'message'))).toEqual([]);
+    expect(mutations.filter((mutation) => mutation.action === 'fail')).toEqual([]);
+  });
+
   it('refreshes the session snapshot and re-syncs metadata overrides before sending the next queued prompt when queue delivery wins the race', async () => {
     const session = createPromptLoopSession();
     const initialMetadata = createPromptLoopMetadata({

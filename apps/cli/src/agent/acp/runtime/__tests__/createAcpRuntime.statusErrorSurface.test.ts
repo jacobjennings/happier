@@ -975,4 +975,79 @@ describe('createAcpRuntime (status error surfacing)', () => {
     expect(sent.filter((msg) => msg.type === 'turn_cancelled')).toHaveLength(1);
     expect(mutations.filter((mutation) => mutation.action === 'fail')).toEqual([]);
   });
+
+  it('suppresses provider_session_error from prompt failure and settlement during runtime retirement while still surfacing unplanned provider failures', async () => {
+    const waitForResponseControl: { reject: ((error: unknown) => void) | null } = { reject: null };
+    const backend = createFakeAcpRuntimeBackend({
+      sessionId: 'sess_prompt_retire_race',
+      sendPrompt: async () => {},
+      waitForResponseComplete: () => new Promise((_resolve, reject) => {
+        waitForResponseControl.reject = reject;
+      }),
+    });
+    const sent: ACPMessageData[] = [];
+    const mutations: SessionTurnMutationV1[] = [];
+    let nextTurnId = 0;
+    let runtimeTerminationStarted = false;
+    const sessionTurnLifecycle = createSessionTurnLifecycle({
+      sessionId: 'happy-session-prompt-retire-race',
+      createId: () => `turn-${++nextTurnId}`,
+      now: () => 789,
+      enqueueSessionTurn: async (mutation) => {
+        mutations.push(mutation);
+      },
+    });
+    const session = {
+      ...createBasicSessionClientWithOverrides({
+        sendAgentMessage: (_provider, body) => {
+          sent.push(body);
+        },
+        hasRuntimeTerminationStarted: () => runtimeTerminationStarted,
+      }),
+      sessionTurnLifecycle,
+    };
+
+    const runtime = createAcpRuntime({
+      provider: 'agy',
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+    });
+
+    await runtime.startOrLoad({});
+    runtime.beginTurn();
+    backend.emit({ type: 'status', status: 'running' } satisfies AgentMessage);
+
+    const promptPromise = runtime.sendPrompt('long task');
+    await Promise.resolve();
+
+    // Planned runner retirement starts before the child process closes its ACP stream.
+    runtimeTerminationStarted = true;
+    backend.emit({ type: 'status', status: 'idle', turnFinished: true } satisfies AgentMessage);
+    waitForResponseControl.reject?.(new Error('Provider session failed'));
+    await expect(promptPromise).rejects.toThrow();
+
+    // Calling failTurn during retirement also suppresses provider_session_error.
+    await expect(runtime.failTurn(new Error('Provider session failed'))).resolves.toBe(true);
+    await runtime.cancel();
+    await Promise.resolve();
+
+    expect(sent.filter((msg) => msg.type === 'turn_failed')).toEqual([]);
+    expect(sent.filter((msg) => msg.type === 'turn_cancelled')).toHaveLength(1);
+    expect(mutations.filter((mutation) => mutation.action === 'fail')).toEqual([]);
+
+    // Unplanned failure (when not retiring) still surfaces provider_session_error.
+    runtimeTerminationStarted = false;
+    runtime.beginTurn();
+    backend.emit({ type: 'status', status: 'running' } satisfies AgentMessage);
+    await expect(runtime.failTurn(new Error('Unexpected provider crash'))).resolves.toBe(true);
+    expect(sent.filter((msg) => msg.type === 'turn_failed')).toContainEqual(expect.objectContaining({
+      type: 'turn_failed',
+      issue: expect.objectContaining({ source: 'provider_session_error' }),
+    }));
+  });
 });

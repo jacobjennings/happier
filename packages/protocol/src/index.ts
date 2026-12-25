@@ -1090,6 +1090,8 @@ export {
 } from './sessionMedia/index.js';
 export {
   TranscriptRawRecordV1Schema,
+  ConnectedServiceAccountSwitchDeferralCompletionOutcomeSchema,
+  resolveConnectedServiceSwitchDeferralCompletionKind,
   ConnectedServiceRuntimeAuthRecoveryTranscriptStatusV1Schema,
   isConnectedServiceRuntimeAuthRecoveryCancellation,
   ConnectedServiceSwitchAttemptedContinuityModeV1Schema,
@@ -1112,6 +1114,8 @@ export {
   createTranscriptRawRecordV1Schema,
   type SessionMessageAttentionImpact,
   type TranscriptRawRecordV1,
+  type ConnectedServiceAccountSwitchDeferralCompletionOutcome,
+  type ConnectedServiceSwitchDeferralCompletionKind,
   type ConnectedServiceRuntimeAuthRecoveryTranscriptStatusV1,
   type ConnectedServiceSwitchAttemptedContinuityModeV1,
   type ConnectedServiceSwitchAttemptOutcomeActionV1,

@@ -1,13 +1,22 @@
 import type { SessionContinuationResumePromptModeV1 } from '@happier-dev/protocol';
 
 import type { RestartSessionRunnerCompletion } from '@/daemon/plannedRunnerRestart/restartSessionRunnerOnCurrentRuntime';
-import type { ConnectedServiceContinuationInterruption } from '../continuation/createConnectedServiceContinuationMessageDispatcher';
+import type {
+  ConnectedServiceContinuationEnqueueResult,
+  ConnectedServiceContinuationInterruption,
+} from '../continuation/createConnectedServiceContinuationMessageDispatcher';
 import type { ConnectedServiceDaemonRestartTrigger } from '../sessionAuthSwitch/requestConnectedServiceSessionRestartSignal';
 
 export type ForcedAuthUpdateRestartContinuationResult = Readonly<{
-  status: 'skipped_not_interrupted' | 'skipped_respawn_failed' | 'dispatched';
+  status:
+    | 'skipped_not_interrupted'
+    | 'skipped_respawn_failed'
+    | 'skipped_disabled'
+    | 'suppressed_newer_user_input'
+    | 'enqueued';
   attemptId?: string;
   interruptedOriginId?: string;
+  localId?: string;
 }>;
 
 /**
@@ -35,7 +44,7 @@ export async function continueAfterForcedAuthUpdateRestart(input: Readonly<{
     interruption: ConnectedServiceContinuationInterruption;
     resumePromptMode: SessionContinuationResumePromptModeV1;
     customResumePrompt: string | null;
-  }>) => Promise<unknown>;
+  }>) => Promise<ConnectedServiceContinuationEnqueueResult>;
   logDebug?: (message: string, payload?: unknown) => void;
   logWarn?: (message: string, payload?: unknown) => void;
 }>): Promise<ForcedAuthUpdateRestartContinuationResult> {
@@ -58,7 +67,7 @@ export async function continueAfterForcedAuthUpdateRestart(input: Readonly<{
   try {
     const resumePromptMode = await input.resolveResumePromptMode();
     const customResumePrompt = input.readCustomResumePrompt();
-    await input.enqueueContinuation({
+    const outcome = await input.enqueueContinuation({
       sessionId,
       attemptId,
       interruptedOriginId,
@@ -66,16 +75,46 @@ export async function continueAfterForcedAuthUpdateRestart(input: Readonly<{
       resumePromptMode,
       customResumePrompt,
     });
-    input.logDebug?.('[DAEMON RUN] Enqueued continuation after forced auth-update restart interrupted live turn', {
+    const logPayload = {
       sessionId,
       previousPid: input.previousPid,
       trigger: input.trigger,
       attemptId,
       interruptedOriginId,
       resumePromptMode,
-    });
+      outcome: outcome.status,
+    };
+    if (outcome.status === 'enqueued') {
+      input.logDebug?.('[DAEMON RUN] Enqueued continuation after forced auth-update restart interrupted live turn', {
+        ...logPayload,
+        localId: outcome.localId,
+      });
+      return {
+        status: 'enqueued',
+        attemptId,
+        interruptedOriginId,
+        localId: outcome.localId,
+      };
+    }
+    if (outcome.status === 'suppressed_newer_user_input') {
+      input.logDebug?.('[DAEMON RUN] Suppressed continuation after forced auth-update restart due to newer user input', logPayload);
+      return {
+        status: 'suppressed_newer_user_input',
+        attemptId,
+        interruptedOriginId,
+      };
+    }
+    if (outcome.status === 'disabled') {
+      input.logDebug?.('[DAEMON RUN] Skipped continuation after forced auth-update restart because continuation is disabled', logPayload);
+      return {
+        status: 'skipped_disabled',
+        attemptId,
+        interruptedOriginId,
+      };
+    }
+    input.logDebug?.('[DAEMON RUN] Skipped continuation after forced auth-update restart because turn was not interrupted', logPayload);
     return {
-      status: 'dispatched',
+      status: 'skipped_not_interrupted',
       attemptId,
       interruptedOriginId,
     };
