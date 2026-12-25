@@ -10,6 +10,10 @@ import {
   redactBugReportSensitiveText,
 } from '@happier-dev/protocol';
 
+import {
+  buildAcpNativeSessionNotFoundPreview,
+  readAcpNativeSessionNotFoundDetails,
+} from '@/agent/acp/errors/acpNativeSessionNotFound';
 import { classifyProviderLimitEvidence, parseProviderResetAt } from '@/daemon/connectedServices/quotas/normalization';
 import { classifyProviderOutputFailure } from '@/agent/runtime/classifyProviderOutputFailure';
 import { ProviderCliNotFoundError } from '@/runtime/managedTools/requireProviderCliCommand';
@@ -429,10 +433,15 @@ export function classifyPrimarySessionRuntimeIssue(
   const runtimeAuthUsageLimit = buildUsageLimitDetailsFromRuntimeAuthClassification(runtimeAuthClassification);
   const runtimeAuthSource = refineRuntimeAuthClassificationSource(runtimeAuthClassification);
   const providerProcessExitAfterSwitch = readProviderProcessExitAfterSwitchDetails(input.error);
+  const nativeSessionNotFound = !missingCli && !piBrokerReadinessFailure && !runtimeAuthSource
+    ? readAcpNativeSessionNotFoundDetails(input.error)
+    : null;
   const source = missingCli || piBrokerReadinessFailure
     ? 'dependency_failure'
     : runtimeAuthSource
     ? runtimeAuthSource
+    : nativeSessionNotFound
+    ? 'provider_session_error'
     : input.cause === 'process_exit' && providerProcessExitAfterSwitch
     ? 'provider_process_exit_after_switch'
     : input.cause === 'status_error' || input.cause === 'session_error'
@@ -454,7 +463,11 @@ export function classifyPrimarySessionRuntimeIssue(
     scope: 'primary_session',
     status: 'failed',
     code: temporaryThrottle === null
-      ? (missingCli ? 'provider_cli_not_found' : null) ?? piBrokerReadinessFailure?.code ?? piProviderFailure?.code ?? source
+      ? (missingCli ? 'provider_cli_not_found' : null)
+        ?? piBrokerReadinessFailure?.code
+        ?? piProviderFailure?.code
+        ?? nativeSessionNotFound?.code
+        ?? source
       : 'provider_temporary_throttle',
     source,
     occurredAt,
@@ -465,6 +478,7 @@ export function classifyPrimarySessionRuntimeIssue(
       ? missingCli?.message
         ?? piBrokerReadinessFailure?.sanitizedPreview
         ?? piProviderFailure?.sanitizedPreview
+        ?? (nativeSessionNotFound ? buildAcpNativeSessionNotFoundPreview(nativeSessionNotFound.sessionId) : null)
         ?? buildSafeModelNotFoundPreview(input.error)
         ?? buildSafePiTerminalDiagnosticPreview({ provider, error: input.error })
         ?? buildSafeProviderRejectionPreview(input.error)

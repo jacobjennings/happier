@@ -57,6 +57,7 @@ export async function runCatalogDefinedAcpAgent(
       processEnv,
       pendingQueueDrainMaxPopPerWake,
       providerInputConsumer,
+      recoverMissingNativeSession,
     }) => {
       const backendOptions = backendOptionsResolver?.({ session });
       return createCatalogProviderAcpRuntime<Record<string, unknown>>({
@@ -79,6 +80,7 @@ export async function runCatalogDefinedAcpAgent(
         processEnv,
         pendingQueueDrainMaxPopPerWake,
         providerInputConsumer,
+        recoverMissingNativeSession,
         ...(sessionModelAdapter ?? {}),
         ...(turnHooks ? { hooks: turnHooks } : {}),
         ...(backendOptions ? { backendOptions } : {}),

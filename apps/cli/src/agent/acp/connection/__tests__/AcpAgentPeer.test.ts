@@ -1,6 +1,8 @@
 import { agent, methods, RequestError, type ClientContext } from '@agentclientprotocol/sdk';
 import { describe, expect, it } from 'vitest';
 
+import { PROVIDER_NATIVE_SESSION_NOT_FOUND_ISSUE_CODE } from '@happier-dev/protocol';
+import { readAcpNativeSessionNotFoundDetails } from '@/agent/acp/errors/acpNativeSessionNotFound';
 import { createAcpClientConnection } from '../createAcpClientConnection';
 import { AcpAgentPeer } from '../AcpAgentPeer';
 
@@ -222,6 +224,78 @@ describe('AcpAgentPeer', () => {
       expect(failure).toMatchObject({ code: -32603 });
       expect((failure as Error).message).toContain('Provider request failed');
       expect(serializedData.length).toBeLessThan(20_000);
+    } finally {
+      connection.close();
+      await connection.closed;
+    }
+  });
+
+  it('attaches live_session missing-native-session metadata for Antigravity -32603 Session not found errors', async () => {
+    const nativeSessionId = 'f8095a72-f928-4ae1-a042-c83e9527b4e8';
+    const testAgent = agent({ name: 'peer-live-missing-session-agent' })
+      .onRequest('session/prompt', async () => {
+        throw RequestError.internalError({
+          details: `Session not found: ${nativeSessionId}`,
+        });
+      });
+    const connection = await createConnection(testAgent);
+
+    try {
+      const failure = await connection.peer.prompt({
+        sessionId: nativeSessionId,
+        prompt: [{ type: 'text', text: 'hello' }],
+      }).catch((error: unknown) => error);
+
+      expect(failure).toBeInstanceOf(Error);
+      expect(readAcpNativeSessionNotFoundDetails(failure)).toEqual({
+        code: PROVIDER_NATIVE_SESSION_NOT_FOUND_ISSUE_CODE,
+        scope: 'live_session',
+        rpcCode: -32603,
+        sessionId: nativeSessionId,
+      });
+      expect((failure as Error & { data?: unknown }).data).toEqual({
+        details: `Session not found: ${nativeSessionId}`,
+        sessionId: nativeSessionId,
+      });
+    } finally {
+      connection.close();
+      await connection.closed;
+    }
+  });
+
+  it('suppresses local GEMINI_HOME paths while preserving stored_session metadata on -32002 load errors', async () => {
+    const nativeSessionId = '9cabd870-b34b-40d8-8b3b-65e14e845bea';
+    const testAgent = agent({ name: 'peer-stored-missing-session-agent' })
+      .onRequest('session/load', async () => {
+        throw new RequestError(-32002, 'Session not found in the current GEMINI_HOME', {
+          sessionId: nativeSessionId,
+          geminiHome: '/home/private-user/.happier/gemini-home',
+          expectedPath: `/home/private-user/.happier/gemini-home/antigravity-acp/conversations/${nativeSessionId}.db`,
+          details: "No session with this ID exists under GEMINI_HOME ('/home/private-user/.happier/gemini-home').",
+        });
+      });
+    const connection = await createConnection(testAgent);
+
+    try {
+      const failure = await connection.peer.loadSession({
+        sessionId: nativeSessionId,
+        cwd: '/tmp',
+        mcpServers: [],
+      }).catch((error: unknown) => error);
+
+      expect(failure).toBeInstanceOf(Error);
+      expect((failure as Error).message).toBe(`Provider native session not found: ${nativeSessionId}`);
+      expect((failure as Error).message).not.toContain('/home/private-user');
+      expect(JSON.stringify((failure as Error & { data?: unknown }).data)).not.toContain('/home/private-user');
+      expect((failure as Error & { data?: unknown }).data).toEqual({
+        sessionId: nativeSessionId,
+      });
+      expect(readAcpNativeSessionNotFoundDetails(failure)).toEqual({
+        code: PROVIDER_NATIVE_SESSION_NOT_FOUND_ISSUE_CODE,
+        scope: 'stored_session',
+        rpcCode: -32002,
+        sessionId: nativeSessionId,
+      });
     } finally {
       connection.close();
       await connection.closed;

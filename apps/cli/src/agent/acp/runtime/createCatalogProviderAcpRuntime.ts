@@ -63,6 +63,7 @@ type CatalogAcpProviderRuntimeParams<TBackendOptions extends object> = {
   resolveSessionConfigOptionUpdate?: Parameters<typeof createAcpRuntime>[0]['resolveSessionConfigOptionUpdate'];
   sessionMediaProviderRoots?: readonly (string | null | undefined)[];
   startupOverrides?: Parameters<typeof createAcpRuntime>[0]['startupOverrides'];
+  recoverMissingNativeSession?: Parameters<typeof createAcpRuntime>[0]['recoverMissingNativeSession'];
   pendingQueueDrainMaxPopPerWake?: number;
   providerInputConsumer: SessionProviderInputConsumer<unknown, unknown>;
 };
@@ -119,6 +120,7 @@ export function createCatalogProviderAcpRuntime<TBackendOptions extends object =
     deriveSessionModelsFromConfigOptions: params.deriveSessionModelsFromConfigOptions,
     resolveSessionConfigOptionUpdate: params.resolveSessionConfigOptionUpdate,
     startupOverrides: params.startupOverrides,
+    recoverMissingNativeSession: params.recoverMissingNativeSession,
     pendingQueue: {
       drainAfterStartOrLoad: true,
       // Exact pending actions such as send-now/interrupt must be claimable while a

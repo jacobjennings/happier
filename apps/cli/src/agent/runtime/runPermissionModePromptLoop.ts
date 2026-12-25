@@ -18,6 +18,11 @@ import { normalizePendingDeliveryLocalIds } from '@/agent/runtime/session/pendin
 import { isAbortLikeError } from '@/agent/executionRuns/runtime/turnDelivery';
 import { configuration } from '@/configuration';
 import { isAgentNativeResumeIdentityMismatchError } from '@/session/agentTransition/agentNativeReturn';
+import { readAcpNativeSessionNotFoundDetails } from '@/agent/acp/errors/acpNativeSessionNotFound';
+import {
+  persistMissingNativeSessionRecoverySeedToMetadata,
+  type RecoverMissingNativeSessionFn,
+} from '@/agent/acp/runtime/recoverMissingNativeSession';
 import { readNonBlankOpaqueIdentifier } from '@/utils/opaqueIdentifiers';
 import { readPendingLocalId } from '@happier-dev/protocol';
 import { readNewestSessionModelsMetadataStateV1 } from '@happier-dev/agents';
@@ -142,6 +147,7 @@ export async function runPermissionModePromptLoop(opts: {
     error: unknown;
   }>) => void | Promise<void>) | null;
   failClosedOnResumeFailure?: boolean;
+  recoverMissingNativeSession?: RecoverMissingNativeSessionFn;
   startRuntimeBeforeFirstPrompt?: boolean;
   onAfterStart?: ((controls: ProviderStartupControls) => void | Promise<void>) | null;
   onAfterReset?: (() => void | Promise<void>) | null;
@@ -157,6 +163,7 @@ export async function runPermissionModePromptLoop(opts: {
   let didReplaySeedBootstrap = false;
   let turnInFlight = false;
   let pendingFreshSessionSystemPrompt = false;
+  let pendingMissingNativeSessionRecoverySeed: string | null = null;
   let snapshotFreshForNextPromptBoundary = false;
 
   const normalizedResumeId = readNonBlankOpaqueIdentifier(opts.initialResumeId) ?? '';
@@ -264,7 +271,9 @@ export async function runPermissionModePromptLoop(opts: {
     return await overrideSync.flushPendingAfterStart() === true && !opts.shouldExit();
   };
 
-  const ensureRuntimeStarted = async (): Promise<{ startedFreshSessionForTurn: boolean }> => {
+  const ensureRuntimeStarted = async (
+    upToSeqInclusive?: number,
+  ): Promise<{ startedFreshSessionForTurn: boolean }> => {
     if (wasStarted) return { startedFreshSessionForTurn: false };
 
     const resume = storedSessionIdForResume;
@@ -288,32 +297,76 @@ export async function runPermissionModePromptLoop(opts: {
           opts.strictInitialResume === true
           && resume?.origin === 'initial'
           && isAgentNativeResumeIdentityMismatchError(error);
-        const shouldFailClosed =
-          opts.failClosedOnResumeFailure === true ||
-          strictNativeIdentityMismatch;
-        if (shouldFailClosed) {
-          if (strictNativeIdentityMismatch) {
-            await opts.onStrictInitialResumeFailure?.({ resumeId, error });
-          }
-          const formatted = opts.formatPromptErrorMessage(error);
-          opts.messageBuffer.addMessage(`Resume failed; cannot continue: ${formatted}`, 'status');
-          opts.session.sendAgentMessage(opts.agentMessageType, { type: 'message', message: `Resume failed; cannot continue: ${formatted}` });
-          try {
+        const missingNativeSessionDetails = readAcpNativeSessionNotFoundDetails(error);
+        let recoveredMissingNativeSession = false;
+        if (
+          !strictNativeIdentityMismatch
+          && missingNativeSessionDetails?.scope === 'stored_session'
+          && typeof opts.recoverMissingNativeSession === 'function'
+        ) {
+          const recovery = await opts.recoverMissingNativeSession({
+            missingNativeSessionId: resumeId,
+            error,
+            ...(typeof upToSeqInclusive === 'number' ? { upToSeqInclusive } : {}),
+            includeFreshSessionSystemPrompt: false,
+          });
+          if (opts.shouldExit()) return { startedFreshSessionForTurn };
+          if (recovery.status === 'ready') {
+            const persisted = await persistMissingNativeSessionRecoverySeedToMetadata({
+              session: opts.session,
+              recoverySeedText: recovery.recoverySeedText,
+              sourceCutoffSeqInclusive: recovery.sourceCutoffSeqInclusive,
+            });
+            if (!persisted && recovery.recoverySeedText.trim().length > 0) {
+              pendingMissingNativeSessionRecoverySeed = recovery.recoverySeedText.trim();
+            }
             await opts.runtime.reset();
-          } catch {
-            // ignore cleanup failure
+            if (opts.shouldExit()) return { startedFreshSessionForTurn };
+            await opts.runtime.startOrLoad(buildStartOrLoadOptions());
+            startedFreshSessionForTurn = true;
+            recoveredMissingNativeSession = true;
+            opts.messageBuffer.addMessage('Restored missing provider native session with a fresh native session.', 'status');
+            opts.session.sendSessionEvent?.({
+              type: 'message',
+              message: 'Restored missing provider native session with a fresh native session on the same route.',
+            });
           }
-          if (opts.shouldExit()) return { startedFreshSessionForTurn };
-          strictAbort = strictNativeIdentityMismatch
-            ? new StrictInitialResumeError('Strict initial resume failed', error)
-            : new ResumeFailClosedError('Resume failed closed', error);
-        } else {
-          opts.messageBuffer.addMessage('Resume failed; starting a new session.', 'status');
-          opts.session.sendAgentMessage(opts.agentMessageType, { type: 'message', message: 'Resume failed; starting a new session.' });
-          await opts.runtime.reset();
-          if (opts.shouldExit()) return { startedFreshSessionForTurn };
-          await opts.runtime.startOrLoad(buildStartOrLoadOptions());
-          startedFreshSessionForTurn = true;
+        }
+        if (!recoveredMissingNativeSession) {
+          const shouldFailClosed =
+            opts.failClosedOnResumeFailure === true ||
+            strictNativeIdentityMismatch;
+          if (shouldFailClosed) {
+            if (strictNativeIdentityMismatch) {
+              await opts.onStrictInitialResumeFailure?.({ resumeId, error });
+            }
+            if (missingNativeSessionDetails !== null && typeof opts.runtime.failTurn === 'function') {
+              try {
+                await opts.runtime.failTurn(error);
+              } catch {
+                // ignore runtime issue surfacing failure during fail-closed teardown
+              }
+            }
+            const formatted = opts.formatPromptErrorMessage(error);
+            opts.messageBuffer.addMessage(`Resume failed; cannot continue: ${formatted}`, 'status');
+            opts.session.sendAgentMessage(opts.agentMessageType, { type: 'message', message: `Resume failed; cannot continue: ${formatted}` });
+            try {
+              await opts.runtime.reset();
+            } catch {
+              // ignore cleanup failure
+            }
+            if (opts.shouldExit()) return { startedFreshSessionForTurn };
+            strictAbort = strictNativeIdentityMismatch
+              ? new StrictInitialResumeError('Strict initial resume failed', error)
+              : new ResumeFailClosedError('Resume failed closed', error);
+          } else {
+            opts.messageBuffer.addMessage('Resume failed; starting a new session.', 'status');
+            opts.session.sendAgentMessage(opts.agentMessageType, { type: 'message', message: 'Resume failed; starting a new session.' });
+            await opts.runtime.reset();
+            if (opts.shouldExit()) return { startedFreshSessionForTurn };
+            await opts.runtime.startOrLoad(buildStartOrLoadOptions());
+            startedFreshSessionForTurn = true;
+          }
         }
       }
     } else {
@@ -478,9 +531,13 @@ export async function runPermissionModePromptLoop(opts: {
     // entire carry-over context onto the next message.
     let pendingReplaySeedSettlement: (() => Promise<unknown>) | null = null;
     let replaySeedSettlement: Promise<unknown> | null = null;
+    let appliedInMemoryRecoverySeed = false;
     const confirmProviderAccepted = (): void => {
       if (didConfirmProviderAccepted) return;
       didConfirmProviderAccepted = true;
+      if (appliedInMemoryRecoverySeed) {
+        pendingMissingNativeSessionRecoverySeed = null;
+      }
       const settle = pendingReplaySeedSettlement;
       pendingReplaySeedSettlement = null;
       // The seed owner reports its own failures and never rejects; the promise is
@@ -518,7 +575,11 @@ export async function runPermissionModePromptLoop(opts: {
       opts.runtime.beginTurn();
       didBeginRuntimeTurn = true;
       if (!wasStarted) {
-        const runtimeStart = await ensureRuntimeStarted();
+        const runtimeStart = await ensureRuntimeStarted(
+          committedUserMessageSeq !== null && committedUserMessageSeq > 0
+            ? committedUserMessageSeq - 1
+            : undefined,
+        );
         if (opts.shouldExit()) {
           shouldSendReady = false;
           break;
@@ -599,10 +660,23 @@ export async function runPermissionModePromptLoop(opts: {
       const effectiveAppendSystemPrompt = typeof freshSessionSystemPrompt === 'string'
         ? freshSessionSystemPrompt.trim()
         : '';
+      const inMemoryRecoverySeed =
+        !seedResolution.seedApplied
+        && special.type === null
+        && !providerNativeCommand
+        && pendingMissingNativeSessionRecoverySeed
+          ? pendingMissingNativeSessionRecoverySeed
+          : '';
+      if (inMemoryRecoverySeed) {
+        appliedInMemoryRecoverySeed = true;
+      }
+      const seededProviderPrompt = inMemoryRecoverySeed
+        ? `${inMemoryRecoverySeed}\n\n${seedResolution.providerPrompt}`
+        : seedResolution.providerPrompt;
       const providerPrompt =
         shouldApplyFreshSessionSystemPrompt && effectiveAppendSystemPrompt.trim().length > 0
-          ? `${effectiveAppendSystemPrompt.trim()}\n\n${seedResolution.providerPrompt}`
-          : seedResolution.providerPrompt;
+          ? `${effectiveAppendSystemPrompt.trim()}\n\n${seededProviderPrompt}`
+          : seededProviderPrompt;
 
       const dispatchProviderPrompt = async () => {
         const modelState = readNewestSessionModelsMetadataStateV1(opts.session.getMetadataSnapshot());

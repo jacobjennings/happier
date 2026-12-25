@@ -1,9 +1,18 @@
 import { redactBugReportSensitiveText } from '@happier-dev/protocol';
+import {
+  buildAcpNativeSessionNotFoundPreview,
+  readAcpNativeSessionNotFoundDetails,
+} from '@/agent/acp/errors/acpNativeSessionNotFound';
 import { classifyProviderOutputFailure } from './classifyProviderOutputFailure';
 
 const PROVIDER_PROMPT_ERROR_MAX_CHARS = 4_000;
 
 function formatProviderPromptErrorSummary(error: unknown): string {
+  const nativeSessionNotFound = readAcpNativeSessionNotFoundDetails(error);
+  if (nativeSessionNotFound) {
+    return buildAcpNativeSessionNotFoundPreview(nativeSessionNotFound.sessionId);
+  }
+
   if (error instanceof Error) {
     const name = error.name && error.name !== 'Error' ? `${error.name}: ` : '';
     return `${name}${error.message || String(error)}`;

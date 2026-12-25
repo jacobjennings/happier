@@ -31,6 +31,11 @@ import {
 
 import type { AcpSdk } from './acpSdk';
 import type { AcpClientConnectionOptions } from './types';
+import {
+  attachAcpNativeSessionNotFoundMetadata,
+  buildAcpNativeSessionNotFoundPreview,
+  detectAcpNativeSessionNotFound,
+} from '@/agent/acp/errors/acpNativeSessionNotFound';
 import { classifyProviderLimitEvidence, parseProviderResetAt } from '@/daemon/connectedServices/quotas/normalization';
 
 const ACP_ERROR_DIAGNOSTIC_MAX_BYTES = 16_384;
@@ -42,6 +47,7 @@ function cloneErrorWithSanitizedData(
   const descriptors = Object.getOwnPropertyDescriptors(error);
   delete descriptors.data;
   delete descriptors.authenticationSetupFailure;
+  delete descriptors.acpNativeSessionNotFound;
   const clone = Object.create(Object.getPrototypeOf(error)) as Error & { data: Record<string, unknown> };
   Object.defineProperties(clone, descriptors);
   Object.defineProperty(clone, 'data', {
@@ -77,6 +83,7 @@ export class AcpAgentPeer {
         const dataRecord = data && typeof data === 'object' && !Array.isArray(data)
           ? data as Record<string, unknown>
           : null;
+        const nativeSessionNotFound = detectAcpNativeSessionNotFound(error);
         const authenticationSetupFailure = this.resolveAuthenticationSetupFailure?.({
           code: 'code' in error ? error.code : undefined,
           data,
@@ -88,7 +95,10 @@ export class AcpAgentPeer {
         const rawDetails = typeof details === 'string'
           ? details.trim().slice(0, ACP_ERROR_DIAGNOSTIC_MAX_BYTES)
           : '';
-        const sanitizedDetails = rawDetails
+        // Stored-session -32002 diagnostics embed local GEMINI_HOME paths in data.details;
+        // suppress rawDetails for those so local paths never leak into sanitized errors.
+        const includeRawDetails = nativeSessionNotFound?.scope !== 'stored_session';
+        const sanitizedDetails = includeRawDetails && rawDetails
           ? trimBugReportTextToMaxBytes(
             redactBugReportSensitiveText(rawDetails),
             ACP_ERROR_DIAGNOSTIC_MAX_BYTES,
@@ -97,6 +107,7 @@ export class AcpAgentPeer {
         const limitCategory = classifyProviderLimitEvidence([error, dataRecord]);
         const sanitizedData = {
           ...(sanitizedDetails ? { details: sanitizedDetails } : {}),
+          ...(nativeSessionNotFound?.sessionId ? { sessionId: nativeSessionNotFound.sessionId } : {}),
           ...(limitCategory === 'usage_limit' || limitCategory === 'rate_limit' ? {
             limitCategory,
             ...parseProviderResetAt({ body: dataRecord, headers: dataRecord?.headers, nowMs: Date.now() }),
@@ -113,9 +124,11 @@ export class AcpAgentPeer {
             safeError = cloneErrorWithSanitizedData(error, sanitizedData);
           }
         }
-        const messageWithDetails = rawDetails && !error.message.includes(rawDetails)
+        const messageWithDetails = includeRawDetails && rawDetails && !error.message.includes(rawDetails)
           ? `${error.message}: ${rawDetails}`
-          : error.message;
+          : nativeSessionNotFound?.scope === 'stored_session'
+            ? buildAcpNativeSessionNotFoundPreview(nativeSessionNotFound.sessionId)
+            : error.message;
         safeError.message = trimBugReportTextToMaxBytes(
           redactBugReportSensitiveText(authenticationSetupFailure?.message ?? messageWithDetails),
           ACP_ERROR_DIAGNOSTIC_MAX_BYTES,
@@ -135,6 +148,9 @@ export class AcpAgentPeer {
             configurable: true,
             value: true,
           });
+        }
+        if (nativeSessionNotFound) {
+          safeError = attachAcpNativeSessionNotFoundMetadata(safeError, nativeSessionNotFound);
         }
         failure = safeError;
       }

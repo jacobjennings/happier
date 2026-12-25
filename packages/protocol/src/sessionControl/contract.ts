@@ -84,6 +84,7 @@ export {
   type SessionTurnsProjectionV1,
 } from '../sessions/turns/sessionTurnsProjectionV1.js';
 export {
+  PROVIDER_NATIVE_SESSION_NOT_FOUND_ISSUE_CODE,
   PrimaryTurnStatusV1Schema,
   SessionRuntimeIssueSourceV1Schema,
   SessionRuntimeTemporaryThrottleDetailsV1Schema,

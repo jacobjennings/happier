@@ -67,6 +67,12 @@ import {
 import { classifyProviderOutputFailure } from '@/agent/runtime/classifyProviderOutputFailure';
 import { buildSafeProviderRejectionPreview } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import {
+  attachAcpNativeSessionNotFoundMetadata,
+  isPreEffectMissingNativeSessionError,
+  matchesExpectedNativeSessionId,
+  readAcpNativeSessionNotFoundDetails,
+} from './errors/acpNativeSessionNotFound';
+import {
   type SessionUpdate,
   type HandlerContext,
   DEFAULT_IDLE_TIMEOUT_MS,
@@ -2311,7 +2317,9 @@ export class AcpBackend implements AgentBackend {
         {
           operationName: 'NewSession',
           maxAttempts,
-          shouldRetry: (error) => this.readMcpStartupFailure(request, error) === null,
+          shouldRetry: (error) =>
+            this.readMcpStartupFailure(request, error) === null
+            && readAcpNativeSessionNotFoundDetails(error) === null,
           baseDelayMs: RETRY_CONFIG.baseDelayMs,
           maxDelayMs: RETRY_CONFIG.maxDelayMs,
         }
@@ -2398,7 +2406,9 @@ export class AcpBackend implements AgentBackend {
         {
           operationName: 'LoadSession',
           maxAttempts,
-          shouldRetry: (error) => this.readMcpStartupFailure(request, error) === null,
+          shouldRetry: (error) =>
+            this.readMcpStartupFailure(request, error) === null
+            && readAcpNativeSessionNotFoundDetails(error) === null,
           baseDelayMs: RETRY_CONFIG.baseDelayMs,
           maxDelayMs: RETRY_CONFIG.maxDelayMs,
         }
@@ -3480,6 +3490,20 @@ export class AcpBackend implements AgentBackend {
     this.responseCompletionTimeout.unref?.();
   }
 
+  private annotateMissingNativeSessionPromptError(error: unknown): unknown {
+    const details = readAcpNativeSessionNotFoundDetails(error);
+    if (!details) return error;
+    const rejectedBeforeEffect =
+      matchesExpectedNativeSessionId(details, this.acpSessionId)
+      && !this.sawSessionUpdateSincePrompt
+      && !this.sawAssistantMessageSincePrompt
+      && this.toolCallCountSincePrompt === 0;
+    return attachAcpNativeSessionNotFoundMetadata(error, {
+      ...details,
+      rejectedBeforeEffect,
+    });
+  }
+
   private failPendingResponseWait(error: Error): void {
     // Multiple sources can surface the same underlying failure (stderr parsing, transport errors, process exit).
     // Preserve the first error to keep `waitForResponseComplete()` deterministic and avoid churn.
@@ -3767,8 +3791,12 @@ export class AcpBackend implements AgentBackend {
       })).catch((error: unknown) => {
         promptTransportWriteReceipt.cancel();
         promptErrorHandled = true;
-        handlePromptError(error);
-        throw toAcpPromptSubmissionPhaseError('effect_may_have_occurred', error);
+        const annotatedError = this.annotateMissingNativeSessionPromptError(error);
+        handlePromptError(annotatedError);
+        const phase = isPreEffectMissingNativeSessionError(annotatedError, this.acpSessionId)
+          ? 'rejected_before_effect'
+          : 'effect_may_have_occurred';
+        throw toAcpPromptSubmissionPhaseError(phase, annotatedError);
       });
       // Direct AgentBackend callers intentionally consume only liveness. Keep the exact
       // evidence promise safe until createAcpRuntime opts into awaiting it.

@@ -1757,6 +1757,7 @@ export {
   findCompletedSessionTurnByStartUserSeq,
   listCompletedSessionTurns,
   resolveLatestCompletedSessionTurn,
+  PROVIDER_NATIVE_SESSION_NOT_FOUND_ISSUE_CODE,
   PrimaryTurnStatusV1Schema,
   SessionContinuationRecoveryIdentityV1Schema,
   SessionContinuationRecoverySelectionKindV1Schema,

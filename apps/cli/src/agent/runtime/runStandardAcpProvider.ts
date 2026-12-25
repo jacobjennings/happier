@@ -57,6 +57,10 @@ import {
 } from '@/session/agentTransition/agentNativeReturn';
 import { withCurrentHappierSessionId } from '@/agent/runtime/session/currentSessionIdEnv';
 import type { ProviderTurnCompletionResult } from './providerPromptSubmission';
+import {
+  buildMissingNativeSessionRecoveryContext,
+  type RecoverMissingNativeSessionFn,
+} from '@/agent/acp/runtime/recoverMissingNativeSession';
 
 type RuntimeForLoop = {
   beginTurn: () => void;
@@ -156,6 +160,7 @@ export type StandardAcpProviderConfig = {
     pendingQueueDrainMaxPopPerWake?: number;
     providerInputConsumer: SessionProviderInputConsumer<unknown, unknown>;
     turnAssistantPreviewTracker: TurnAssistantPreviewTracker;
+    recoverMissingNativeSession?: RecoverMissingNativeSessionFn;
     startupOverrides?: {
       mode?: { modeId: string; updatedAt?: number } | null;
       model?: { modelId: string; updatedAt?: number } | null;
@@ -577,6 +582,58 @@ export async function runStandardAcpProvider(
       });
     },
   });
+  let isTrackedStrictNativeReturn = false;
+  let runtimeRef: RuntimeForLoop | null = null;
+  const resolveFreshSessionSystemPrompt = async ({ baseOverride }: { baseOverride?: string | null }) => {
+    const toolDeliverySessionId = toolDelivery === 'shell_bridge'
+      ? session.sessionId
+      : runtimeRef?.getSessionId() ?? null;
+    if (config.deliversSystemPromptAtSpawn !== true) {
+      return await resolveEffectiveCodingPromptText({
+        credentials: opts.credentials,
+        settings: opts.accountSettingsContext?.settings ?? null,
+        profileId: session.getMetadataSnapshot()?.profileId ?? null,
+        sessionMetadata: session.getMetadataSnapshot(),
+        baseOverride,
+        executionRunsFeatureEnabled: resolveCliFeatureDecision({
+          featureId: 'execution.runs',
+          env: process.env,
+        }).state === 'enabled',
+        providerId: policyAgentId,
+        toolDelivery,
+        toolDeliverySessionId,
+        toolDeliveryDirectory: runtimeDirectory,
+        memoryMachineId: machineId,
+        memoryRecallGuidanceEnabled,
+        cache: promptArtifactBodyCache,
+      });
+    }
+    // The backend delivers the effective coding system prompt at process
+    // spawn. Pi uses one canonically ordered protected bridge config when its
+    // native extension binds, or --append-system-prompt for the fallback. The
+    // first-message prepend must not duplicate either path; only an explicit
+    // per-message base override, unavailable at spawn, still rides here.
+    return typeof baseOverride === 'string' && baseOverride.trim()
+      ? baseOverride.trim()
+      : '';
+  };
+  const recoverMissingNativeSession: RecoverMissingNativeSessionFn | undefined =
+    config.declaredSessionLoadSupport === true
+      ? async (request) => {
+          if (isTrackedStrictNativeReturn) {
+            return { status: 'unavailable', reason: 'strict_native_return' };
+          }
+          return await buildMissingNativeSessionRecoveryContext({
+            credentials: opts.credentials,
+            session,
+            cwd: runtimeDirectory,
+            providerName: config.providerName,
+            request,
+            resolveFreshSessionSystemPrompt: async () => await resolveFreshSessionSystemPrompt({}),
+          });
+        }
+      : undefined;
+
   const runtime = config.createRuntime({
     directory: runtimeDirectory,
     metadata: runtimeMetadata,
@@ -594,7 +651,9 @@ export async function runStandardAcpProvider(
     pendingQueueDrainMaxPopPerWake,
     providerInputConsumer: providerInputConsumer as SessionProviderInputConsumer<unknown, unknown>,
     turnAssistantPreviewTracker,
+    recoverMissingNativeSession,
   });
+  runtimeRef = runtime;
   runtime.drainPendingAfterStartOrLoad = async () => {
     await providerInputConsumer.drainPending({ reason: 'standard-acp-start-or-load' });
   };
@@ -764,9 +823,7 @@ export async function runStandardAcpProvider(
       ),
     })
     : null;
-  const toolDeliverySessionId = toolDelivery === 'shell_bridge'
-    ? session.sessionId
-    : runtime.getSessionId();
+  isTrackedStrictNativeReturn = trackedNativeReturn?.isTracked === true;
 
   try {
     // A local native return removes only its own prior projection before the
@@ -810,37 +867,9 @@ export async function runStandardAcpProvider(
         }
         : undefined,
       failClosedOnResumeFailure: config.declaredSessionLoadSupport === true,
+      recoverMissingNativeSession,
       startRuntimeBeforeFirstPrompt: config.startRuntimeBeforeFirstPrompt === true,
-      resolveFreshSessionSystemPrompt: async ({ baseOverride }) => {
-        if (config.deliversSystemPromptAtSpawn !== true) {
-          return await resolveEffectiveCodingPromptText({
-            credentials: opts.credentials,
-            settings: opts.accountSettingsContext?.settings ?? null,
-            profileId: session.getMetadataSnapshot()?.profileId ?? null,
-            sessionMetadata: session.getMetadataSnapshot(),
-            baseOverride,
-            executionRunsFeatureEnabled: resolveCliFeatureDecision({
-              featureId: 'execution.runs',
-              env: process.env,
-            }).state === 'enabled',
-            providerId: policyAgentId,
-            toolDelivery,
-            toolDeliverySessionId,
-            toolDeliveryDirectory: runtimeDirectory,
-            memoryMachineId: machineId,
-            memoryRecallGuidanceEnabled,
-            cache: promptArtifactBodyCache,
-          });
-        }
-        // The backend delivers the effective coding system prompt at process
-        // spawn. Pi uses one canonically ordered protected bridge config when its
-        // native extension binds, or --append-system-prompt for the fallback. The
-        // first-message prepend must not duplicate either path; only an explicit
-        // per-message base override, unavailable at spawn, still rides here.
-        return typeof baseOverride === 'string' && baseOverride.trim()
-          ? baseOverride.trim()
-          : '';
-      },
+      resolveFreshSessionSystemPrompt,
       onAfterStart: config.onAfterStart ? (controls) => config.onAfterStart?.({ session, runtime, ...controls }) : undefined,
       onAfterReset: config.onAfterReset ? () => config.onAfterReset?.({ session, runtime }) : undefined,
       formatPromptErrorMessage: config.formatPromptErrorMessage,
