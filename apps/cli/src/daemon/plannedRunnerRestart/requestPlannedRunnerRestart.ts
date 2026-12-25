@@ -1,4 +1,8 @@
-import { ConnectedServiceSwitchDeferralConflictError, isSameConnectedServiceSwitchTarget } from '../connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
+import {
+  ConnectedServiceSwitchDeferralConflictError,
+  isSameConnectedServiceSwitchTarget,
+  type ConnectedServiceSwitchExecutionContext,
+} from '../connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
 import { isPidSafeHappySessionProcess } from '../pidSafety';
 import type {
   PlannedRunnerRestartDeferral,
@@ -125,7 +129,10 @@ export async function requestPlannedRunnerRestart(
     ...(notSignaledReason ? { notSignaledReason } : {}),
     ...(completionState.promise ? { completionPromise: completionState.promise } : {}),
   });
-  const runSwitch = async (deferralSignal?: AbortSignal): Promise<PlannedRunnerRestartExecution> => {
+  const runSwitch = async (
+    deferralSignal?: AbortSignal,
+    deferralContext?: ConnectedServiceSwitchExecutionContext,
+  ): Promise<PlannedRunnerRestartExecution> => {
     const joined = params.completion?.join();
     if (joined) {
       signaled = true;
@@ -247,6 +254,15 @@ export async function requestPlannedRunnerRestart(
             notSignaledReason = 'shutting_down';
             return false;
           }
+          // Commit any provisional forced boundary at exact signal admission so a
+          // subsequent turn_cancelled caused by the signal cannot downgrade a
+          // genuine live-turn interruption to a clean boundary.
+          if (params.deferral.kind === 'connected_service_switch') {
+            const turnState = params.deferral.turnDeferralQueue.getTurnLifecycleState?.(params.sessionId);
+            if (turnState?.forcedSwitchInterruptedLiveTurn || turnState?.inFlight) {
+              deferralContext?.commitForcedBoundary();
+            }
+          }
           params.tracked.plannedRestartReason = params.reason;
           completionState.waiter?.start();
           return true;
@@ -328,6 +344,11 @@ export async function requestPlannedRunnerRestart(
         policy: params.deferral.policy,
         target: params.deferral.target,
         runSwitch,
+        resolveCompletionOutcome: (result) => (
+          result instanceof PlannedRunnerRestartExecution && !result.outcome.signaled
+            ? 'skipped'
+            : 'proceeded'
+        ),
       });
     }
   } catch (error) {

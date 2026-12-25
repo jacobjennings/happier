@@ -1,4 +1,7 @@
-import { buildAgentEventLocalId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import {
+  buildAgentEventLocalId,
+  ConnectedServiceAccountSwitchDeferralCompletionOutcomeSchema,
+} from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { normalizeConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import type { ConnectedServiceId, ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol';
 
@@ -8,6 +11,7 @@ import {
   type ConnectedServiceNotificationProfileSummary,
 } from '../notifications/connectedServiceNotificationLabels';
 import { isBackgroundConnectedServiceSwitchReason } from '../connectedServiceSwitchEventVisibility';
+import type { ConnectedServiceSwitchDeferralCompletionOutcome } from '../sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
 import type { DaemonSessionMutationCustody } from '../usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
 
 type ConnectedServiceRuntimeSwitchSessionEvent = Readonly<{
@@ -33,6 +37,7 @@ type ConnectedServiceRuntimeSwitchDeferralCompletionSessionEvent = Readonly<{
   type: 'connected_service_account_switch_deferral_completed';
   policy: 'defer_until_turn_boundary' | 'defer_until_idle';
   reason: 'completed_at_boundary' | 'aborted_after_timeout' | 'switch_cancelled' | 'session_terminated' | 'daemon_shutdown';
+  outcome?: ConnectedServiceSwitchDeferralCompletionOutcome;
 }>;
 
 type ConnectedServiceRuntimeSwitchDeferralSupersededSessionEvent = Readonly<{
@@ -151,6 +156,13 @@ function parseDeferralPolicy(value: unknown): 'defer_until_turn_boundary' | 'def
   return value === 'defer_until_turn_boundary' || value === 'defer_until_idle' ? value : null;
 }
 
+function parseRuntimeSwitchDeferralCompletionOutcome(
+  value: unknown,
+): ConnectedServiceSwitchDeferralCompletionOutcome | undefined {
+  const parsed = ConnectedServiceAccountSwitchDeferralCompletionOutcomeSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
 function parseRuntimeSwitchDeferralEvent(value: unknown): ConnectedServiceRuntimeSwitchDeferralSessionEvent | null {
   const record = asRecord(value);
   if (!record || record.type !== 'connected_service_account_switch_deferred') return null;
@@ -180,10 +192,12 @@ function parseRuntimeSwitchDeferralCompletionEvent(value: unknown): ConnectedSer
       ? record.reason
       : null;
   if (!policy || !reason) return null;
+  const outcome = parseRuntimeSwitchDeferralCompletionOutcome(record.outcome);
   return {
     type: 'connected_service_account_switch_deferral_completed',
     policy,
     reason,
+    ...(outcome ? { outcome } : {}),
   };
 }
 
@@ -372,6 +386,7 @@ function buildSwitchDeferralCompletionEventId(
   return buildAgentEventLocalId('connected-service-account-switch-deferral-completed', [
     deferralCompletion.policy,
     deferralCompletion.reason,
+    ...(deferralCompletion.outcome ? [deferralCompletion.outcome] : []),
   ]);
 }
 
@@ -479,6 +494,7 @@ export async function commitConnectedServiceAccountSwitchSessionEvent(params: Re
         type: 'connected-service-account-switch-deferral-completed',
         policy: deferralCompletion.policy,
         reason: deferralCompletion.reason,
+        ...(deferralCompletion.outcome ? { outcome: deferralCompletion.outcome } : {}),
       },
     });
     return;

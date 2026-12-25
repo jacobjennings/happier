@@ -115,6 +115,84 @@ describe('commitConnectedServiceAccountSwitchSessionEvent', () => {
     });
   });
 
+  it('persists deferral completion outcome in eventId and payload while dropping unknown outcomes', async () => {
+    const mutationCustody = createCustody();
+    for (const event of [
+      {
+        type: 'connected_service_account_switch_deferral_completed',
+        policy: 'defer_until_turn_boundary',
+        reason: 'completed_at_boundary',
+        outcome: 'proceeded',
+      },
+      {
+        type: 'connected_service_account_switch_deferral_completed',
+        policy: 'defer_until_turn_boundary',
+        reason: 'aborted_after_timeout',
+        outcome: 'cancelled',
+      },
+      {
+        type: 'connected_service_account_switch_deferral_completed',
+        policy: 'defer_until_turn_boundary',
+        reason: 'completed_at_boundary',
+        outcome: 'skipped',
+      },
+      {
+        type: 'connected_service_account_switch_deferral_completed',
+        policy: 'defer_until_turn_boundary',
+        reason: 'aborted_after_timeout',
+        outcome: 'unknown_future_value',
+      },
+    ]) {
+      await commitConnectedServiceAccountSwitchSessionEvent({
+        mutationCustody,
+        sessionId: 'sess-1',
+        event,
+      });
+    }
+
+    expect(mutationCustody.stageTranscriptEvent.mock.calls.map(([input]) => input)).toEqual([
+      {
+        sessionId: 'sess-1',
+        eventId: 'connected-service-account-switch-deferral-completed:defer_until_turn_boundary:completed_at_boundary:proceeded',
+        data: {
+          type: 'connected-service-account-switch-deferral-completed',
+          policy: 'defer_until_turn_boundary',
+          reason: 'completed_at_boundary',
+          outcome: 'proceeded',
+        },
+      },
+      {
+        sessionId: 'sess-1',
+        eventId: 'connected-service-account-switch-deferral-completed:defer_until_turn_boundary:aborted_after_timeout:cancelled',
+        data: {
+          type: 'connected-service-account-switch-deferral-completed',
+          policy: 'defer_until_turn_boundary',
+          reason: 'aborted_after_timeout',
+          outcome: 'cancelled',
+        },
+      },
+      {
+        sessionId: 'sess-1',
+        eventId: 'connected-service-account-switch-deferral-completed:defer_until_turn_boundary:completed_at_boundary:skipped',
+        data: {
+          type: 'connected-service-account-switch-deferral-completed',
+          policy: 'defer_until_turn_boundary',
+          reason: 'completed_at_boundary',
+          outcome: 'skipped',
+        },
+      },
+      {
+        sessionId: 'sess-1',
+        eventId: 'connected-service-account-switch-deferral-completed:defer_until_turn_boundary:aborted_after_timeout',
+        data: {
+          type: 'connected-service-account-switch-deferral-completed',
+          policy: 'defer_until_turn_boundary',
+          reason: 'aborted_after_timeout',
+        },
+      },
+    ]);
+  });
+
   it('attaches profile and event-carried group labels without giving settings delivery ownership', async () => {
     const mutationCustody = createCustody();
     await commitConnectedServiceAccountSwitchSessionEvent({
