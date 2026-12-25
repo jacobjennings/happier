@@ -579,4 +579,208 @@ describe('applyDaemonConnectedServiceTurnLifecycle ordering with planned runner 
     });
     expect(tracked.activeTurnId).toBeUndefined();
   });
+
+  it('protects deferred restarts during Pending admission against delayed earlier terminals and releases once on new turn end or cancellation', async () => {
+    vi.useFakeTimers();
+    const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+    const emitSessionEvent = vi.fn();
+    const sendMessage = vi.fn(async (input: Readonly<{ localId?: string }>) => ({
+      ok: true as const,
+      sessionId: 'sess-1',
+      localId: input.localId ?? 'local-1',
+      waited: false,
+    }));
+    const dispatcher = createConnectedServiceContinuationMessageDispatcher({
+      credentials: dummyCredentials,
+      sendMessage,
+    });
+    const queue = createConnectedServiceSwitchDeferralQueue({
+      timeoutMs: 10_000,
+      pendingAdmissionTimeoutMs: 5_000,
+      disableDeferral: false,
+      emitSessionEvent,
+    });
+    const tracked = createTrackedSession();
+    const pidToTrackedSession = new Map<number, TrackedSession>([[tracked.pid, tracked]]);
+    const restartRequestedPids = new Set<number>();
+    const completionWaiters = createRestartCompletionWaiters({ timeoutMs: 60_000 });
+
+    await applyDaemonConnectedServiceTurnLifecycle({
+      trackedSessions: [tracked],
+      turnDeferralQueue: queue,
+      sessionId: 'sess-1',
+      event: 'prompt_or_steer',
+      turnId: 'turn-A',
+      updateSessionMarkerActiveTurn: async () => true,
+    });
+    expect(tracked.activeTurnId).toBe('turn-A');
+
+    const restartPromise = requestPlannedRunnerRestart({
+      sessionId: 'sess-1',
+      tracked,
+      reason: 'connected_service_switch',
+      deferral: {
+        kind: 'connected_service_switch',
+        source: 'automatic',
+        policy: 'defer_until_turn_boundary',
+        target: { serviceId: 'antigravity', profileId: 'default', groupId: 'default', generation: 1 },
+        deferralTimeoutMs: null,
+        turnDeferralQueue: queue,
+      },
+      completionWaiters,
+      awaitCompletion: true,
+      restartRequestedPids,
+      pidToTrackedSession,
+      isProcessSafeToSignal: async () => true,
+      canSignal: () => resolveSessionRunnerActivityDisabledReason('sess-1', {
+        isTurnInProgress: (id) => queue.isTurnInFlight(id),
+      }) ?? true,
+      requestSignal: ({ runnerPid, shouldSignal, onSignalFailure, onProcessAlreadyMissing }) =>
+        requestConnectedServiceSessionRestartSignal({
+          pid: runnerPid,
+          delayMs: 0,
+          shouldSignal,
+          onSignalFailure,
+          onProcessAlreadyMissing,
+        }),
+      logDebug: () => {},
+    });
+
+    // Pending admits the next prompt while the runner already closed Turn A locally (activeTurnId: null).
+    await applyDaemonConnectedServiceTurnLifecycle({
+      trackedSessions: [tracked],
+      turnDeferralQueue: queue,
+      sessionId: 'sess-1',
+      event: 'prompt_or_steer',
+      hasRequestedAction: true,
+      activeTurnId: null,
+      updateSessionMarkerActiveTurn: async () => true,
+    });
+
+    // Delayed Turn A exact terminal clears stale disk custody without releasing the waiting restart.
+    await expect(applyDaemonConnectedServiceTurnLifecycle({
+      trackedSessions: [tracked],
+      turnDeferralQueue: queue,
+      sessionId: 'sess-1',
+      event: 'assistant_message_end',
+      turnId: 'turn-A',
+      updateSessionMarkerActiveTurn: async () => true,
+    })).resolves.toEqual({
+      trackedTurnResult: { status: 'recorded', activeTurnId: null },
+      deferralAccepted: false,
+    });
+    expect(tracked.activeTurnId).toBeUndefined();
+    expect(queue.isTurnInFlight('sess-1')).toBe(true);
+    expect(kill).not.toHaveBeenCalled();
+
+    // New Turn B starts and finishes -> releases the deferred restart once.
+    await applyDaemonConnectedServiceTurnLifecycle({
+      trackedSessions: [tracked],
+      turnDeferralQueue: queue,
+      sessionId: 'sess-1',
+      event: 'prompt_or_steer',
+      turnId: 'turn-B',
+      updateSessionMarkerActiveTurn: async () => true,
+    });
+    await expect(applyDaemonConnectedServiceTurnLifecycle({
+      trackedSessions: [tracked],
+      turnDeferralQueue: queue,
+      sessionId: 'sess-1',
+      event: 'assistant_message_end',
+      turnId: 'turn-B',
+      updateSessionMarkerActiveTurn: async () => true,
+    })).resolves.toEqual({
+      trackedTurnResult: { status: 'recorded', activeTurnId: null },
+      deferralAccepted: true,
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(kill).toHaveBeenCalledTimes(1);
+    queue.cancelSession('sess-1', 'session_restarting');
+    completionWaiters.settle('sess-1', tracked.pid, { ok: true, next: { pid: tracked.pid + 1 } });
+    const restart = await restartPromise;
+    expect(restart).toEqual({
+      signaled: true,
+      completion: { ok: true, next: { pid: tracked.pid + 1 } },
+    });
+    expect(sendMessage).not.toHaveBeenCalled();
+
+    // Cancelled Pending admission releases without claiming a live-turn interruption.
+    kill.mockClear();
+    const tracked2 = createTrackedSession({ pid: 4243 });
+    pidToTrackedSession.set(tracked2.pid, tracked2);
+    await applyDaemonConnectedServiceTurnLifecycle({
+      trackedSessions: [tracked2],
+      turnDeferralQueue: queue,
+      sessionId: 'sess-1',
+      event: 'prompt_or_steer',
+      hasRequestedAction: true,
+      activeTurnId: null,
+      updateSessionMarkerActiveTurn: async () => true,
+    });
+    const cancelRestartPromise = (async () => {
+      const res = await requestPlannedRunnerRestart({
+        sessionId: 'sess-1',
+        tracked: tracked2,
+        reason: 'connected_service_switch',
+        deferral: {
+          kind: 'connected_service_switch',
+          source: 'automatic',
+          policy: 'defer_until_turn_boundary',
+          target: { serviceId: 'antigravity', profileId: 'default', groupId: 'default', generation: 2 },
+          deferralTimeoutMs: null,
+          turnDeferralQueue: queue,
+        },
+        completionWaiters,
+        awaitCompletion: true,
+        restartRequestedPids,
+        pidToTrackedSession,
+        isProcessSafeToSignal: async () => true,
+        canSignal: () => resolveSessionRunnerActivityDisabledReason('sess-1', {
+          isTurnInProgress: (id) => queue.isTurnInFlight(id),
+        }) ?? true,
+        requestSignal: ({ runnerPid, shouldSignal, onSignalFailure, onProcessAlreadyMissing }) =>
+          requestConnectedServiceSessionRestartSignal({
+            pid: runnerPid,
+            delayMs: 0,
+            shouldSignal,
+            onSignalFailure,
+            onProcessAlreadyMissing,
+          }),
+        logDebug: () => {},
+      });
+      if (res.signaled && res.interruptedTurn) {
+        await continueAfterForcedAuthUpdateRestart({
+          sessionId: 'sess-1',
+          previousPid: tracked2.pid,
+          trigger: 'reconnect_propagation',
+          interruptedLiveTurn: true,
+          interruptedOriginId: res.interruptedTurn.originId,
+          completion: res.completion,
+          resolveResumePromptMode: async () => 'standard',
+          readCustomResumePrompt: () => null,
+          enqueueContinuation: (params) => dispatcher.enqueueInterruptedOriginContinuation(params),
+        });
+      }
+      return res;
+    })();
+    await expect(applyDaemonConnectedServiceTurnLifecycle({
+      trackedSessions: [tracked2],
+      turnDeferralQueue: queue,
+      sessionId: 'sess-1',
+      event: 'turn_cancelled',
+      hasRequestedAction: true,
+      activeTurnId: null,
+      updateSessionMarkerActiveTurn: async () => true,
+    })).resolves.toMatchObject({ deferralAccepted: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(kill).toHaveBeenCalledTimes(1);
+    queue.cancelSession('sess-1', 'session_restarting');
+    completionWaiters.settle('sess-1', tracked2.pid, { ok: true, next: { pid: tracked2.pid + 1 } });
+    await expect(cancelRestartPromise).resolves.toEqual({
+      signaled: true,
+      completion: { ok: true, next: { pid: tracked2.pid + 1 } },
+    });
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
 });

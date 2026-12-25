@@ -2071,7 +2071,13 @@ release the deferred restart for that turn. Marker custody still requires an
 exact `turnId`. The released stable and preview daemon schemas already accept
 `activeTurnId`, and older runners can still release their deferred restarts
 with an ID-less boundary. On Pending admission, `activeTurnId` samples the
-runner's current turn for the request.
+runner's current turn for the request. When Pending admits a prompt with no
+active runner turn (`activeTurnId: null`), the daemon keeps deferred restarts
+protected against delayed terminals from earlier turns until the new turn
+reports its start, the runner cancels the unstarted Pending admission through
+the existing Pending cancellation boundaries (`turn_cancelled` with
+`requestedAction` and `activeTurnId: null`), or the bounded Pending admission
+start window expires.
 
 Setting `HAPPIER_CONNECTED_SERVICES_REFRESH_TURN_DEFERRAL_TIMEOUT_MS` in the
 daemon environment enables a bounded wait for background restarts. If that

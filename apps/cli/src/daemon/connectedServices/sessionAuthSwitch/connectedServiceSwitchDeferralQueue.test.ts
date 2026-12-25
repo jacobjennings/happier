@@ -996,4 +996,228 @@ describe('connectedServiceSwitchDeferralQueue', () => {
     queue.cancelSession('sess_1', 'session_terminated');
     expect(queue.getTurnLifecycleSequence('sess_1')).toBe(0);
   });
+
+  it('protects deferral during Pending admission against delayed earlier terminals until the new turn completes', async () => {
+    const runSwitch = vi.fn(async () => {});
+    const queue = createConnectedServiceSwitchDeferralQueue({
+      timeoutMs: 60_000,
+      disableDeferral: false,
+    });
+
+    queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', turnId: 'turn-0', event: 'prompt_or_steer' });
+    queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', turnId: 'turn-0', event: 'assistant_message_end' });
+    queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', turnId: 'turn-A', event: 'prompt_or_steer' });
+
+    const pending = queue.requestSwitch({
+      sessionId: 'sess_1',
+      policy: 'defer_until_turn_boundary',
+      source: 'automatic',
+      target: target(),
+      deferralTimeoutMs: null,
+      runSwitch,
+    });
+
+    // Pending materializes the next prompt while the runner already ended Turn A locally.
+    queue.recordTurnLifecycleEvent({
+      sessionId: 'sess_1',
+      event: 'prompt_or_steer',
+      isPendingAdmissionSample: true,
+      pendingAdmissionStart: true,
+    });
+
+    // Delayed earlier Turn A, Turn 0, fallback, and ID-less terminals must all be rejected.
+    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', turnId: 'turn-A', event: 'assistant_message_end' })).toBe(false);
+    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', turnId: 'turn-0', event: 'assistant_message_end' })).toBe(false);
+    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', fallbackTurnId: 'turn-A', event: 'assistant_message_end' })).toBe(false);
+    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', event: 'assistant_message_end' })).toBe(false);
+    expect(runSwitch).not.toHaveBeenCalled();
+
+    // New Turn B starts and later completes -> releases the deferred restart once.
+    queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', turnId: 'turn-B', event: 'prompt_or_steer' });
+    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', turnId: 'turn-A', event: 'assistant_message_end' })).toBe(false);
+    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', turnId: 'turn-B', event: 'assistant_message_end' })).toBe(true);
+    await pending;
+
+    expect(runSwitch).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases deferred restarts when a Pending admission is cancelled or never starts without claiming a live-turn interruption', async () => {
+    const emitSessionEvent = vi.fn();
+    const runCancelled = vi.fn(async () => {});
+    const runExpired = vi.fn(async () => {});
+    const queue = createConnectedServiceSwitchDeferralQueue({
+      timeoutMs: 60_000,
+      pendingAdmissionTimeoutMs: 5_000,
+      disableDeferral: false,
+      emitSessionEvent,
+    });
+
+    // Case 1: explicit Pending admission cancellation releases immediately (even with deferralTimeoutMs: null).
+    queue.recordTurnLifecycleEvent({ sessionId: 'sess_cancel', turnId: 'turn-A', event: 'prompt_or_steer' });
+    const pendingCancel = queue.requestSwitch({
+      sessionId: 'sess_cancel',
+      policy: 'defer_until_turn_boundary',
+      source: 'automatic',
+      target: target(),
+      deferralTimeoutMs: null,
+      runSwitch: runCancelled,
+    });
+    queue.recordTurnLifecycleEvent({
+      sessionId: 'sess_cancel',
+      event: 'prompt_or_steer',
+      isPendingAdmissionSample: true,
+      pendingAdmissionStart: true,
+    });
+    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_cancel', turnId: 'turn-A', event: 'assistant_message_end' })).toBe(false);
+    expect(queue.recordTurnLifecycleEvent({
+      sessionId: 'sess_cancel',
+      event: 'turn_cancelled',
+      isPendingAdmissionSample: true,
+      pendingAdmissionCancel: true,
+    })).toBe(true);
+    await pendingCancel;
+    expect(runCancelled).toHaveBeenCalledTimes(1);
+    expect(queue.getTurnLifecycleState('sess_cancel').forcedSwitchInterruptedLiveTurn).toBe(false);
+
+    // Late Pending cancellation must never cancel a real turn that already started.
+    queue.recordTurnLifecycleEvent({ sessionId: 'sess_cancel', turnId: 'turn-C', event: 'prompt_or_steer' });
+    expect(queue.recordTurnLifecycleEvent({
+      sessionId: 'sess_cancel',
+      event: 'turn_cancelled',
+      isPendingAdmissionSample: true,
+      pendingAdmissionCancel: true,
+    })).toBe(false);
+    expect(queue.isTurnInFlight('sess_cancel')).toBe(true);
+
+    // Case 2: Pending admission that never starts (e.g. older runner) expires at pendingAdmissionTimeoutMs.
+    queue.recordTurnLifecycleEvent({ sessionId: 'sess_expire', turnId: 'turn-A', event: 'prompt_or_steer' });
+    const pendingExpire = queue.requestSwitch({
+      sessionId: 'sess_expire',
+      policy: 'defer_until_turn_boundary',
+      source: 'automatic',
+      target: target(),
+      deferralTimeoutMs: null,
+      runSwitch: runExpired,
+    });
+    queue.recordTurnLifecycleEvent({
+      sessionId: 'sess_expire',
+      event: 'prompt_or_steer',
+      isPendingAdmissionSample: true,
+      pendingAdmissionStart: true,
+    });
+    vi.advanceTimersByTime(4_999);
+    expect(runExpired).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    await pendingExpire;
+    expect(runExpired).toHaveBeenCalledTimes(1);
+    expect(queue.isTurnInFlight('sess_expire')).toBe(false);
+    expect(queue.getTurnLifecycleState('sess_expire').forcedSwitchInterruptedLiveTurn).toBe(false);
+
+    // Case 3: Pending steer reporting a newer active turn adopts it so Turn A is rejected and Turn B releases once.
+    const runSteer = vi.fn(async () => {});
+    queue.recordTurnLifecycleEvent({ sessionId: 'sess_steer', turnId: 'turn-A', event: 'prompt_or_steer' });
+    const pendingSteer = queue.requestSwitch({
+      sessionId: 'sess_steer',
+      policy: 'defer_until_turn_boundary',
+      source: 'automatic',
+      target: target(),
+      deferralTimeoutMs: null,
+      runSwitch: runSteer,
+    });
+    queue.recordTurnLifecycleEvent({
+      sessionId: 'sess_steer',
+      event: 'prompt_or_steer',
+      isPendingAdmissionSample: true,
+      sampledActiveTurnId: 'turn-B',
+    });
+    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_steer', turnId: 'turn-A', event: 'assistant_message_end' })).toBe(false);
+    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_steer', event: 'assistant_message_end' })).toBe(false);
+    expect(runSteer).not.toHaveBeenCalled();
+    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_steer', turnId: 'turn-B', event: 'assistant_message_end' })).toBe(true);
+    await pendingSteer;
+    expect(runSteer).toHaveBeenCalledTimes(1);
+  });
+
+  it('supersedes a provisional forced boundary on Pending admission and restores Pending admission if a forced switch skips', async () => {
+    const emitSessionEvent = vi.fn();
+    let releaseSuperseded!: (value: { signaled: boolean }) => void;
+    const supersededPromise = new Promise<{ signaled: boolean }>((resolve) => {
+      releaseSuperseded = resolve;
+    });
+    const queue = createConnectedServiceSwitchDeferralQueue({
+      timeoutMs: 1_000,
+      pendingAdmissionTimeoutMs: 5_000,
+      disableDeferral: false,
+      emitSessionEvent,
+    });
+
+    // Subcase A: Turn A times out provisionally, then Pending admission arrives -> supersedes provisional boundary and rejects Turn A terminal.
+    queue.recordTurnLifecycleEvent({ sessionId: 'sess_prov', turnId: 'turn-A', event: 'prompt_or_steer' });
+    const supersededPending = queue.requestSwitch({
+      sessionId: 'sess_prov',
+      policy: 'defer_until_turn_boundary',
+      source: 'automatic',
+      target: target({ generation: 1 }),
+      runSwitch: async () => await supersededPromise,
+      resolveCompletionOutcome: (result) => (
+        (result as { signaled?: boolean } | null | undefined)?.signaled === false ? 'skipped' : 'proceeded'
+      ),
+    });
+
+    vi.advanceTimersByTime(1_000);
+    expect(queue.getTurnLifecycleState('sess_prov')).toMatchObject({
+      inFlight: false,
+      forcedSwitchInterruptedLiveTurn: true,
+    });
+
+    queue.recordTurnLifecycleEvent({
+      sessionId: 'sess_prov',
+      event: 'prompt_or_steer',
+      isPendingAdmissionSample: true,
+      pendingAdmissionStart: true,
+    });
+    expect(queue.isTurnInFlight('sess_prov')).toBe(true);
+    expect(queue.getTurnLifecycleState('sess_prov').forcedSwitchInterruptedLiveTurn).toBe(false);
+    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_prov', turnId: 'turn-A', event: 'assistant_message_end' })).toBe(false);
+
+    releaseSuperseded({ signaled: false });
+    await expect(supersededPending).resolves.toEqual({ signaled: false });
+    expect(queue.isTurnInFlight('sess_prov')).toBe(true);
+    expect(queue.getTurnLifecycleState('sess_prov').forcedSwitchInterruptedLiveTurn).toBe(false);
+
+    // Subcase B: Forced wait timeout during Pending admission does not claim live-turn interruption, and restores Pending admission on skip.
+    let releaseSkipped!: (value: { signaled: boolean }) => void;
+    const skippedPromise = new Promise<{ signaled: boolean }>((resolve) => {
+      releaseSkipped = resolve;
+    });
+    const skippedPending = queue.requestSwitch({
+      sessionId: 'sess_prov',
+      policy: 'defer_until_turn_boundary',
+      source: 'manual',
+      target: target({ generation: 2 }),
+      deferralTimeoutMs: 1_000,
+      runSwitch: async () => await skippedPromise,
+      resolveCompletionOutcome: (result) => (
+        (result as { signaled?: boolean } | null | undefined)?.signaled === false ? 'skipped' : 'proceeded'
+      ),
+    });
+
+    vi.advanceTimersByTime(1_000);
+    expect(queue.getTurnLifecycleState('sess_prov')).toMatchObject({
+      inFlight: false,
+      forcedSwitchInterruptedLiveTurn: false,
+    });
+
+    releaseSkipped({ signaled: false });
+    await expect(skippedPending).resolves.toEqual({ signaled: false });
+    expect(queue.isTurnInFlight('sess_prov')).toBe(true);
+    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_prov', turnId: 'turn-A', event: 'assistant_message_end' })).toBe(false);
+    expect(queue.recordTurnLifecycleEvent({
+      sessionId: 'sess_prov',
+      event: 'turn_cancelled',
+      isPendingAdmissionSample: true,
+      pendingAdmissionCancel: true,
+    })).toBe(true);
+    expect(queue.isTurnInFlight('sess_prov')).toBe(false);
+  });
 });

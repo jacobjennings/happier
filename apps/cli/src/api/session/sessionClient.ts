@@ -658,6 +658,8 @@ export class ApiSessionClient extends EventEmitter {
     // Generic reversible provider-path blocks retain identity so exact late provider evidence can
     // still settle the row. A proven pre-provider lifecycle failure retires it after durable block.
     private readonly serverBlockedCanonicalPendingDeliveryLocalIds = new Set<string>();
+    private readonly unstartedPendingAdmissionsByLocalId = new Map<string, PendingRequestedActionV1>();
+    private notifiedUnstartedPendingAdmissionAction: PendingRequestedActionV1 | null = null;
     // The provider can report a precise rejection while a terminal turn observer reports only
     // ambiguity. Serialize those writes per exact claim so a later weaker report observes the
     // already-settled claim instead of overwriting the durable reason.
@@ -1939,11 +1941,20 @@ export class ApiSessionClient extends EventEmitter {
         reason: PendingQueueDeliveryBlockedReason;
         providerEffect?: 'none';
     }>): Promise<boolean> {
-        return await this.blockCanonicalPendingDeliveries(
+        const didBlock = await this.blockCanonicalPendingDeliveries(
             params.localIds,
             params.reason,
             params.providerEffect,
         );
+        if (
+            params.reason !== 'delivery_outcome_uncertain'
+            && params.reason !== 'ambiguous_terminal_delivery'
+        ) {
+            for (const localId of this.normalizeProviderAcceptedUserMessageLocalIds(params.localIds)) {
+                this.cancelUnstartedPendingAdmission(localId);
+            }
+        }
+        return didBlock;
     }
 
     private async blockCanonicalPendingDeliveries(
@@ -2010,6 +2021,9 @@ export class ApiSessionClient extends EventEmitter {
                 : reason;
 
         const supervisor = this.sessionConnectionSupervisor;
+        const shouldCancelPendingAdmission =
+            settlementReason !== 'delivery_outcome_uncertain'
+            && settlementReason !== 'ambiguous_terminal_delivery';
         try {
             const request = () => blockPendingQueueV2Delivery({
                 token: this.token,
@@ -2077,6 +2091,10 @@ export class ApiSessionClient extends EventEmitter {
                 return false;
             }
             return opts.canonicalOnly && wasCanonical;
+        } finally {
+            if (shouldCancelPendingAdmission) {
+                this.cancelUnstartedPendingAdmission(localId);
+            }
         }
     }
 
@@ -2108,8 +2126,12 @@ export class ApiSessionClient extends EventEmitter {
                 // Unlike successful settlement or an exact committed replay, authoritative
                 // absence/discard proves there is no remaining Pending row whose acceptance
                 // this session client should expose.
+                const wasAccepted = this.providerInputTerminalOutcomeByLocalId.get(localId) === 'accepted';
                 this.acceptedProviderInputLocalIds.delete(localId);
                 this.clearCanonicalPendingDeliveryLocalState(localId);
+                if (!wasAccepted) {
+                    this.cancelUnstartedPendingAdmission(localId);
+                }
             }
         } catch (error) {
             logger.debug('[pendingQueue] exact local provider custody reconciliation failed closed', {
@@ -4729,17 +4751,71 @@ export class ApiSessionClient extends EventEmitter {
         );
     }
 
+    private cancelUnstartedPendingAdmission(
+        localId: string | null | undefined,
+        fallbackRequestedAction?: PendingRequestedActionV1,
+    ): void {
+        if (!this.startedByDaemonProcess) return;
+        const exactLocalId = readPendingLocalId(localId);
+        const trackedAction = exactLocalId
+            ? this.unstartedPendingAdmissionsByLocalId.get(exactLocalId)
+            : undefined;
+        if (exactLocalId) {
+            if (!trackedAction) return;
+            this.unstartedPendingAdmissionsByLocalId.delete(exactLocalId);
+        }
+        const requestedAction = trackedAction ?? fallbackRequestedAction;
+        if (!requestedAction) return;
+        if (this.unstartedPendingAdmissionsByLocalId.size > 0) return;
+        void this.notifyDaemonConnectedServiceTurnLifecycle(
+            'turn_cancelled',
+            undefined,
+            undefined,
+            requestedAction,
+        );
+    }
+
     private async notifyDaemonConnectedServiceTurnLifecycle(
         event: 'prompt_or_steer' | 'task_started' | 'assistant_message_end' | 'turn_cancelled',
         terminalStatus?: 'completed' | 'failed',
         turnId?: string,
         requestedAction?: PendingRequestedActionV1,
         localTurnId?: string,
+        pendingAdmissionLocalId?: string,
     ): Promise<ConnectedServiceTurnLifecycleResult | null> {
         if (!this.startedByDaemonProcess) return null;
         let lifecycleResult: ConnectedServiceTurnLifecycleResult | null = null;
         const notify = async (): Promise<void> => {
             try {
+                const isRealTurnStart = (event === 'prompt_or_steer' || event === 'task_started') && !requestedAction;
+                if (isRealTurnStart) {
+                    this.unstartedPendingAdmissionsByLocalId.clear();
+                    this.notifiedUnstartedPendingAdmissionAction = null;
+                }
+                const isPendingAdmissionCancel = event === 'turn_cancelled' && requestedAction !== undefined;
+                if (isPendingAdmissionCancel) {
+                    // Only cancel an unstarted Pending admission when no other admission is pending
+                    // and no real turn is active on this runner (keeps both current and released
+                    // daemons from closing a live turn).
+                    if (
+                        this.notifiedUnstartedPendingAdmissionAction === null
+                        || this.unstartedPendingAdmissionsByLocalId.size > 0
+                        || this.sessionTurnLifecycle.getActiveTurnId() !== null
+                    ) {
+                        return;
+                    }
+                    this.notifiedUnstartedPendingAdmissionAction = null;
+                }
+                const sampledPendingActiveTurnId = requestedAction
+                    ? (isPendingAdmissionCancel ? null : this.sessionTurnLifecycle.getActiveTurnId())
+                    : undefined;
+                if (event === 'prompt_or_steer' && requestedAction !== undefined) {
+                    if (sampledPendingActiveTurnId === null) {
+                        this.notifiedUnstartedPendingAdmissionAction = requestedAction;
+                    } else if (pendingAdmissionLocalId) {
+                        this.unstartedPendingAdmissionsByLocalId.delete(pendingAdmissionLocalId);
+                    }
+                }
                 const result = await notifyDaemonConnectedServiceTurnLifecycle({
                     sessionId: this.sessionId,
                     event,
@@ -4750,7 +4826,7 @@ export class ApiSessionClient extends EventEmitter {
                             requestedAction,
                             // Sample runner-local custody inside the serialized operation,
                             // immediately before the predecessor daemon boundary.
-                            activeTurnId: this.sessionTurnLifecycle.getActiveTurnId(),
+                            activeTurnId: sampledPendingActiveTurnId,
                         }
                         : !turnId && localTurnId
                             ? { activeTurnId: localTurnId }
@@ -5589,7 +5665,12 @@ export class ApiSessionClient extends EventEmitter {
             }
         }
 
-        if (!this.canonicalPendingDeliveryByLocalId.has(localId)) return;
+        if (!this.canonicalPendingDeliveryByLocalId.has(localId)) {
+            if (terminalOutcome === 'rejected_before_effect') {
+                this.cancelUnstartedPendingAdmission(localId);
+            }
+            return;
+        }
         if (outcome.kind === 'accepted') {
             const claim = this.canonicalPendingDeliveryByLocalId.get(localId)!;
             this.canonicalPendingDeliveryByLocalId.set(localId, { ...claim, acceptedDeliveryKind: outcome.delivery?.kind });
@@ -6066,6 +6147,8 @@ export class ApiSessionClient extends EventEmitter {
         this.pendingQueueMaterializedLocalIds.clear();
         this.canonicalPendingDeliveryByLocalId.clear();
         this.serverBlockedCanonicalPendingDeliveryLocalIds.clear();
+        this.unstartedPendingAdmissionsByLocalId.clear();
+        this.notifiedUnstartedPendingAdmissionAction = null;
         this.canonicalPendingDeliveryBlockWritesByLocalId.clear();
         this.committedUserMessageSeqTracker.clear();
         this.agentQueueEchoSuppressedLocalIds.clear();
@@ -6692,23 +6775,6 @@ export class ApiSessionClient extends EventEmitter {
             return { didMaterialize: false, result: { type: 'no_pending' } };
         }
 
-        if (
-            this.startedByDaemonProcess
-            && materializedMessage?.messageRole === 'user'
-        ) {
-            const requestedAction = materializedMessage.requestedAction;
-            // Prompt admission belongs to Pending and the runner. The daemon observes lifecycle
-            // for recovery and switching, but its response is not provider-input authorization.
-            // Keep notifications serialized without holding an admitted prompt behind local IPC.
-            reportPendingMaterializationDiagnosticPhase(opts.onDiagnosticPhase, 'materialize.daemon_lifecycle');
-            void this.notifyDaemonConnectedServiceTurnLifecycle(
-                'prompt_or_steer',
-                undefined,
-                undefined,
-                requestedAction,
-            );
-        }
-
         const shouldClearResolvedCanonicalDelivery = (
             !unresolvedProviderDeliveryState
             && materializedMessage
@@ -6728,13 +6794,49 @@ export class ApiSessionClient extends EventEmitter {
                 },
             };
         }
+
+        let admittedPendingLocalId: string | null = null;
+        let admittedPendingRequestedAction: PendingRequestedActionV1 | undefined;
+        if (
+            this.startedByDaemonProcess
+            && materializedMessage?.messageRole === 'user'
+        ) {
+            const requestedAction = materializedMessage.requestedAction;
+            admittedPendingLocalId = materializedLocalId;
+            admittedPendingRequestedAction = requestedAction;
+            if (requestedAction && materializedLocalId) {
+                this.unstartedPendingAdmissionsByLocalId.set(materializedLocalId, requestedAction);
+            }
+            // Prompt admission belongs to Pending and the runner. The daemon observes lifecycle
+            // for recovery and switching, but its response is not provider-input authorization.
+            // Keep notifications serialized without holding an admitted prompt behind local IPC.
+            reportPendingMaterializationDiagnosticPhase(opts.onDiagnosticPhase, 'materialize.daemon_lifecycle');
+            void this.notifyDaemonConnectedServiceTurnLifecycle(
+                'prompt_or_steer',
+                undefined,
+                undefined,
+                requestedAction,
+                undefined,
+                materializedLocalId ?? undefined,
+            );
+        }
+
         if (materializedLocalId) {
             this.pendingQueueMaterializedLocalIds.add(materializedLocalId);
         }
         reportPendingMaterializationDiagnosticPhase(opts.onDiagnosticPhase, 'materialize.provider_handoff');
-        const deliveredMaterializedMessage = await this.deliverPendingQueueMessage(materializedMessage, {
-            providerAcceptancePending: isProviderDeliveryHandoff,
-        });
+        let deliveredMaterializedMessage = false;
+        try {
+            deliveredMaterializedMessage = await this.deliverPendingQueueMessage(materializedMessage, {
+                providerAcceptancePending: isProviderDeliveryHandoff,
+            });
+        } catch (error) {
+            this.cancelUnstartedPendingAdmission(admittedPendingLocalId, admittedPendingRequestedAction);
+            throw error;
+        }
+        if (!deliveredMaterializedMessage && !(isProviderDeliveryHandoff && materializedMessage?.localId)) {
+            this.cancelUnstartedPendingAdmission(admittedPendingLocalId, admittedPendingRequestedAction);
+        }
         if (shouldClearResolvedCanonicalDelivery && materializedMessage?.localId) {
             this.clearCanonicalPendingDeliveryLocalState(materializedMessage.localId);
         }
@@ -6764,7 +6866,11 @@ export class ApiSessionClient extends EventEmitter {
             && !deliveredMaterializedMessage
         ) {
             reportPendingMaterializationDiagnosticPhase(opts.onDiagnosticPhase, 'materialize.delivery_settlement');
-            await this.blockCanonicalPendingDeliveries([materializedMessage.localId], 'invalid_prompt_text');
+            try {
+                await this.blockCanonicalPendingDeliveries([materializedMessage.localId], 'invalid_prompt_text');
+            } finally {
+                this.cancelUnstartedPendingAdmission(admittedPendingLocalId, admittedPendingRequestedAction);
+            }
         }
 
         if (
