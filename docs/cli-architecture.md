@@ -2061,11 +2061,22 @@ waits for the active turn to complete or be cancelled. Manual connected-service
 switches keep their own deferral timeout. A runner can restart immediately when
 its session is idle.
 
+When the daemon knows the active turn ID, a completion or cancellation for a
+different turn leaves the restart deferred. A failed local marker write does
+not change that live turn identity. Runners that omit the turn ID still report
+their boundaries through the same lifecycle handler.
+
 Setting `HAPPIER_CONNECTED_SERVICES_REFRESH_TURN_DEFERRAL_TIMEOUT_MS` in the
 daemon environment enables a bounded wait for background restarts. If that
 timeout interrupts a turn and the runner successfully resumes the same session,
 the daemon follows the configured continuation prompt policy. The pending input
 queue gives newer user input priority.
+
+The transcript marks an account switch that interrupts an active turn after
+the deferral timeout. Explicit switch cancellations retain their cancellation
+row. ACP runner retirement suppresses provider errors emitted by teardown.
+For the restarted runner, the daemon logs whether continuation was enqueued,
+suppressed by newer user input, or disabled by the prompt policy.
 
 ### Connected-service quota refresh outcomes (development)
 

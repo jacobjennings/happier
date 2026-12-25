@@ -25,6 +25,7 @@ export async function applyTrackedSessionTurnLifecycle(input: Readonly<{
   sessionId: string;
   event: TurnLifecycleEvent;
   turnId?: string;
+  admittedTerminalTurnId?: string;
   updateSessionMarkerActiveTurn?: typeof updateSessionMarkerActiveTurn;
 }>): Promise<TrackedSessionTurnLifecycleResult> {
   const matches = Array.from(input.trackedSessions).filter(
@@ -45,7 +46,8 @@ export async function applyTrackedSessionTurnLifecycle(input: Readonly<{
   }
 
   const isTerminal = input.event === 'assistant_message_end' || input.event === 'turn_cancelled';
-  if (isTerminal && currentActiveTurnId !== turnId) {
+  // The live turn can be ahead of its marker if the start could not be persisted.
+  if (isTerminal && (input.admittedTerminalTurnId ?? currentActiveTurnId) !== turnId) {
     return { status: 'ignored_turn_mismatch', activeTurnId: currentActiveTurnId };
   }
 
@@ -57,6 +59,9 @@ export async function applyTrackedSessionTurnLifecycle(input: Readonly<{
   });
   if (!markerUpdated) {
     return { status: 'ignored_marker_not_updated', activeTurnId: currentActiveTurnId };
+  }
+  if (isTerminal && (tracked.activeTurnId ?? null) !== currentActiveTurnId) {
+    return { status: 'ignored_turn_mismatch', activeTurnId: tracked.activeTurnId ?? null };
   }
 
   if (nextActiveTurnId) {

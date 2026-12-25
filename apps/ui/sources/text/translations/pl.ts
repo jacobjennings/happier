@@ -11038,6 +11038,7 @@ settingsSession: {
     connectedServiceSwitchDeferred: "Przełączenie konta odroczone do granicy tury",
     connectedServiceSwitchDeferredIdle: "Przełączenie konta odroczone do chwili bezczynności sesji",
     connectedServiceSwitchDeferralCompleted: "Przełączenie konta gotowe",
+    connectedServiceSwitchDeferralInterruptedAfterTimeout: "Przełączenie konta przerwało turę po przekroczeniu czasu oczekiwania",
     connectedServiceSwitchDeferralCancelled: "Przełączenie konta anulowane",
     connectedServiceSwitchDeferralSuperseded: "Przełączenie konta zastąpione nowszym",
     providerStateSharingDegraded: "Udostępnianie stanu dostawcy zastosowane częściowo",

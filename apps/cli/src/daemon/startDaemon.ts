@@ -137,7 +137,7 @@ import {
 import { HAPPIER_CLAUDE_ENDPOINT_STATE_ENV_KEY } from '@/backends/claude/endpointRecovery/claudeEndpointArtifacts';
 import { buildTerminalAttachmentMetadataFromHostHandle } from '@/agent/runtime/terminal/attachmentMetadata';
 import { adoptReportedHappySessionId, adoptReportedSessionRunnerIdentity, correlateTrackedSessionReport, createOnHappySessionWebhook } from './sessions/onHappySessionWebhook';
-import { applyTrackedSessionTurnLifecycle } from './sessions/applyTrackedSessionTurnLifecycle';
+import { applyDaemonConnectedServiceTurnLifecycle } from './connectedServices/applyDaemonConnectedServiceTurnLifecycle';
 import { connectedServiceTurnLifecycleContinue } from './connectedServices/connectedServiceTurnLifecycleContract';
 import { resolveSessionRuntimeSnapshot } from './sessions/runtimeSnapshot/resolveSessionRuntimeSnapshot';
 import { resolveRespawnSessionRuntimeSnapshot } from './sessions/runtimeSnapshot/resolveRespawnSessionRuntimeSnapshot';
@@ -7181,25 +7181,18 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         const lifecycleObservedAtMs = Date.now();
         // A starting turn must be visible to restart gates before the awaited marker write; turn
         // ends are recorded once the marker is settled, before any slower recovery cleanup, so a
-        // pending or failed cleanup cannot leave the session looking busy.
-        const isTurnStart = input.event === 'prompt_or_steer' || input.event === 'task_started';
-        if (isTurnStart) {
-          connectedServiceTurnDeferralQueue.recordTurnLifecycleEvent({
-            sessionId: input.sessionId,
-            event: input.event,
-          });
-        }
-        const trackedTurnResult = await applyTrackedSessionTurnLifecycle({
+        // pending or failed cleanup cannot leave the session looking busy. Stale terminal events
+        // that do not match the active turn leave the deferral queue and downstream recovery state
+        // intact.
+        const { trackedTurnResult, deferralAccepted } = await applyDaemonConnectedServiceTurnLifecycle({
           trackedSessions: getCurrentChildren(),
+          turnDeferralQueue: connectedServiceTurnDeferralQueue,
           sessionId: input.sessionId,
           event: input.event,
           ...(input.turnId ? { turnId: input.turnId } : {}),
         });
-        if (!isTurnStart) {
-          connectedServiceTurnDeferralQueue.recordTurnLifecycleEvent({
-            sessionId: input.sessionId,
-            event: input.event,
-          });
+        if (!deferralAccepted) {
+          return connectedServiceTurnLifecycleContinue(trackedTurnResult);
         }
         if (trackedTurnResult.status === 'recorded') {
           await temporaryThrottleRecoveryScheduler.recordTurnLifecycle({ ...input, observedAtMs: lifecycleObservedAtMs });
