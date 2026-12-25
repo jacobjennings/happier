@@ -10,6 +10,7 @@ import type { Metadata } from '@/api/types';
 import { configuration } from '@/configuration';
 import type { Credentials } from '@/persistence';
 import { readSafeAcpNativeSessionId } from '@/agent/acp/errors/acpNativeSessionNotFound';
+import { createReplaySeedV1ConsumeUpdater } from '@/agent/runtime/replaySeed/replaySeedV1';
 import { decryptTranscriptReplaySlice } from '@/session/replay/decryptTranscriptReplaySlice';
 import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { resolveReplaySeedDraft } from '@/session/replay/resolveReplaySeedDraft';
@@ -293,7 +294,30 @@ export async function persistMissingNativeSessionRecoverySeedToMetadata(params: 
     }));
     return true;
   } catch (error) {
-    logger.debug('[ACP] Failed to persist missing-native-session recovery seed to metadata', error);
+    logger.warnFile('[ACP] Failed to persist missing-native-session recovery seed to metadata', error);
+    return false;
+  }
+}
+
+export async function retireMissingNativeSessionRecoverySeedInMetadata(params: Readonly<{
+  session: RecoverySessionLike;
+  localId?: string | null;
+  nowMs?: number;
+}>): Promise<boolean> {
+  if (typeof params.session.updateMetadata !== 'function') return false;
+  try {
+    await params.session.updateMetadata(
+      createReplaySeedV1ConsumeUpdater({
+        localId: params.localId ?? null,
+        nowMs: params.nowMs ?? Date.now(),
+      }),
+    );
+    return true;
+  } catch (error) {
+    logger.warnFile(
+      '[ACP] Failed to retire missing-native-session recovery seed after provider acceptance; it stays live and may be applied again',
+      error,
+    );
     return false;
   }
 }

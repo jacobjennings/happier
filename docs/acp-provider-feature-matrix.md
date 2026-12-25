@@ -52,7 +52,12 @@ ends automatic replay.
 If native storage also reports the requested session missing, the runtime can
 open a fresh native session within the same Happier session. It needs readable
 prior context and a verified transcript boundary when a prompt is already
-queued. Strict native returns still require the original native session.
+queued. Strict native returns still require the original native session. Fresh
+recovery persists the same-session `replaySeedV1` before publishing the new
+native session ID and retires it only after confirmed prompt acceptance, so a
+CLI restart between identity publication and prompt acceptance preserves opening
+and reporting instructions without automatically replaying accepted or
+uncertain prompt deliveries.
 
 ## Reading tool support
 
