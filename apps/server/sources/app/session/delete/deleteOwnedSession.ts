@@ -9,12 +9,20 @@ import { emitSessionDeletedUpdate } from './emitSessionDeletedUpdate';
 import { loadSessionDeleteRecipients } from './loadSessionDeleteRecipients';
 import { tombstoneSessionDraftForLifecycleInTx } from '@/app/account/sessionDrafts/sessionDraftService';
 
-export async function deleteOwnedSession(params: {
+export type DeleteOwnedSessionResult = 'deleted' | 'not_found' | 'precondition_failed';
+
+type DeleteOwnedSessionParams = {
     sessionId: string;
     ownerAccountId?: string | null;
     reason: 'user_request' | 'retention_policy';
     sessionWhereGuard?: Record<string, unknown>;
-}): Promise<boolean> {
+    sessionMessageDeleteGuard?: Record<string, unknown>;
+    isObservedActive?: () => boolean;
+};
+
+export async function deleteOwnedSessionWithResult(
+    params: DeleteOwnedSessionParams,
+): Promise<DeleteOwnedSessionResult> {
     try {
         return await inTx(async (tx) => {
             const session = await loadSessionDeleteRecipients(tx as any, {
@@ -24,11 +32,34 @@ export async function deleteOwnedSession(params: {
             });
 
             if (!session) {
+                if (params.sessionWhereGuard) {
+                    const ownedSession = await tx.session.findFirst({
+                        where: params.ownerAccountId
+                            ? { id: params.sessionId, accountId: params.ownerAccountId }
+                            : { id: params.sessionId },
+                        select: { id: true },
+                    });
+                    if (ownedSession) {
+                        log(
+                            { module: 'session-delete', userId: params.ownerAccountId ?? null, sessionId: params.sessionId, reason: params.reason },
+                            'Session delete precondition failed',
+                        );
+                        return 'precondition_failed' as const;
+                    }
+                }
                 log(
                     { module: 'session-delete', userId: params.ownerAccountId ?? null, sessionId: params.sessionId, reason: params.reason },
                     'Session not found or not owned by user',
                 );
-                return false;
+                return 'not_found' as const;
+            }
+
+            if (params.isObservedActive?.()) {
+                log(
+                    { module: 'session-delete', userId: session.accountId, sessionId: params.sessionId, reason: params.reason },
+                    'Session delete precondition failed: session observed active',
+                );
+                return 'precondition_failed' as const;
             }
 
             const recipientAccountIds = new Set<string>();
@@ -60,7 +91,11 @@ export async function deleteOwnedSession(params: {
                 actorAccountId: session.accountId,
                 reason: params.reason,
                 sessionDeleteWhere: Object.keys(sessionDeleteWhere).length > 0 ? sessionDeleteWhere : undefined,
+                sessionMessageDeleteGuard: params.sessionMessageDeleteGuard,
             });
+            if (params.isObservedActive?.()) {
+                throw new SessionDeleteConditionLostError();
+            }
 
             afterTx(tx as any, async () => {
                 // The session and its access keys are gone: cached relay publish authorizations are stale.
@@ -86,12 +121,16 @@ export async function deleteOwnedSession(params: {
                 }));
             });
 
-            return true;
+            return 'deleted' as const;
         });
     } catch (error) {
         if (error instanceof SessionDeleteConditionLostError) {
-            return false;
+            return params.sessionWhereGuard ? 'precondition_failed' : 'not_found';
         }
         throw error;
     }
+}
+
+export async function deleteOwnedSession(params: DeleteOwnedSessionParams): Promise<boolean> {
+    return (await deleteOwnedSessionWithResult(params)) === 'deleted';
 }

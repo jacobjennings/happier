@@ -3398,7 +3398,9 @@ export {
   PetsSyncSupportedMediaTypeSchema,
   SERVER_IDENTITY_ID_PATTERN,
   ServerIdentityCapabilitiesSchema,
+  SESSION_CONDITIONAL_DELETE_PROTOCOL_VERSION,
   SessionCapabilitiesSchema,
+  SessionConditionalDeleteCapabilitiesSchema,
   SessionMessagesCapabilitiesSchema,
   coerceBugReportsCapabilitiesFromFeaturesPayload,
   normalizeMachineTransferServerRoutedMaxBytes,
@@ -3420,6 +3422,7 @@ export {
   type PetsSyncSupportedMediaType,
   type ServerIdentityCapabilities,
   type SessionCapabilities,
+  type SessionConditionalDeleteCapabilities,
   type SessionMessagesCapabilities,
 } from './features.js';
 export * from './pets/index.js';
