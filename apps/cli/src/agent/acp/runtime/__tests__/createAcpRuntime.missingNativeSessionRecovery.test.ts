@@ -38,6 +38,7 @@ type SyntheticAgyScenario =
   | 'evicted_live_reload_succeeds'
   | 'evicted_live_stored_missing_fresh_succeeds'
   | 'evicted_live_stored_missing_fresh_reloadable'
+  | 'startup_stored_missing_fresh_reloadable'
   | 'evicted_live_after_update_ambiguous'
   | 'evicted_live_stored_missing_fresh_prompt_fails_before_acceptance'
   | 'evicted_live_stored_missing_fresh_prompt_ambiguous_after_update'
@@ -190,7 +191,9 @@ function writeSyntheticAntigravityAcpFixture(params: Readonly<{
 
           if (method === 'session/new') {
             const nextState = updateState((s) => { s.newCalls += 1; });
-            const sessionId = nextState.newCalls === 1 ? INITIAL_SESSION_ID : FRESH_SESSION_ID;
+            const sessionId = (SCENARIO === 'startup_stored_missing_fresh_reloadable' || nextState.newCalls > 1)
+              ? FRESH_SESSION_ID
+              : INITIAL_SESSION_ID;
             ok(id, { sessionId, ...buildSessionControlState() });
             continue;
           }
@@ -204,7 +207,8 @@ function writeSyntheticAntigravityAcpFixture(params: Readonly<{
             }
             if (
               (SCENARIO === 'evicted_live_stored_missing_fresh_reloadable'
-                || SCENARIO === 'evicted_live_stored_missing_fresh_prompt_ambiguous_after_update')
+                || SCENARIO === 'evicted_live_stored_missing_fresh_prompt_ambiguous_after_update'
+                || SCENARIO === 'startup_stored_missing_fresh_reloadable')
               && requestedId === FRESH_SESSION_ID
             ) {
               ok(id, { sessionId: requestedId, ...buildSessionControlState() });
@@ -289,7 +293,7 @@ function writeSyntheticAntigravityAcpFixture(params: Readonly<{
               continue;
             }
 
-            if (stateAfter.promptCalls.length === 1) {
+            if (SCENARIO !== 'startup_stored_missing_fresh_reloadable' && stateAfter.promptCalls.length === 1) {
               if (SCENARIO === 'evicted_live_after_update_ambiguous') {
                 send({
                   jsonrpc: '2.0',
@@ -1459,4 +1463,335 @@ describe('createAcpRuntime missing native session recovery (synthetic Antigravit
       }
     });
   }, 25_000);
+
+  it('refuses to publish fresh agySessionId on a one-shot startup seed write failure, then preserves session, route, and reporting context across retry and restart', async () => {
+    await withTempDir('happier-agy-startup-seed-retry-', async (dir) => {
+      const stateFile = join(dir, 'state.json');
+      const scriptPath = writeSyntheticAntigravityAcpFixture({
+        dir,
+        stateFile,
+        scenario: 'startup_stored_missing_fresh_reloadable',
+      });
+
+      const sharedSessionId = 'happier-session-startup-seed-retry';
+      let persistedMetadata: RestartRecoveryMetadata = {
+        ...createTestMetadata({
+          permissionMode: 'default',
+          permissionModeUpdatedAt: 0,
+          acpSessionModeOverrideV1: { v: 1, updatedAt: 100, modeId: 'code' },
+          modelOverrideV1: { v: 1, updatedAt: 100, modelId: 'gemini-2.5-flash' },
+          acpConfigOptionOverridesV1: {
+            v: 1,
+            updatedAt: 100,
+            overrides: {
+              effort: { updatedAt: 100, value: 'high' },
+            },
+          },
+        }),
+        agySessionId: INITIAL_NATIVE_SESSION_ID,
+      };
+      let remainingSeedWriteFailures = 1;
+      const metadataWriteLog: string[] = [];
+
+      const createSharedSession = (
+        isTerminating: () => boolean,
+        transcript?: ACPMessageData[],
+      ) => {
+        return createMutableApiSessionClientFixture<RestartRecoveryMetadata>({
+          overrides: {
+            sessionId: sharedSessionId,
+            hasRuntimeTerminationStarted: isTerminating,
+            getMetadataSnapshot: () => persistedMetadata,
+            ...(transcript
+              ? {
+                  sendAgentMessage: (_provider, body) => {
+                    transcript.push(body);
+                  },
+                  sendAgentMessageCommitted: async (_provider, body) => {
+                    transcript.push(body);
+                  },
+                }
+              : {}),
+            updateMetadata: async (updater: (current: Metadata) => Metadata) => {
+              const prev = persistedMetadata;
+              const next = updater(persistedMetadata) as RestartRecoveryMetadata;
+              if (next.replaySeedV1 !== prev.replaySeedV1 && next.replaySeedV1?.seedText && remainingSeedWriteFailures > 0) {
+                remainingSeedWriteFailures -= 1;
+                metadataWriteLog.push('replaySeedV1:failed');
+                throw new Error('simulated one-shot startup metadata failure for replaySeedV1');
+              }
+              persistedMetadata = next;
+              if (next.replaySeedV1 !== prev.replaySeedV1) {
+                if (next.replaySeedV1?.seedText) {
+                  metadataWriteLog.push('replaySeedV1:live');
+                } else if (next.replaySeedV1?.appliedToLocalId) {
+                  metadataWriteLog.push(`replaySeedV1:retired:${next.replaySeedV1.appliedToLocalId}`);
+                }
+              }
+              if (next.agySessionId !== prev.agySessionId && next.agySessionId) {
+                metadataWriteLog.push(`agySessionId:${next.agySessionId}`);
+              }
+            },
+          },
+        });
+      };
+
+      const recoverySeedText = [
+        `<native_session_recovery>Restored ${INITIAL_NATIVE_SESSION_ID}</native_session_recovery>`,
+        '<initial_task_instructions>\nReport with bd comment hap-o4k and end with REVIEW_READY.\n</initial_task_instructions>',
+      ].join('\n\n');
+
+      // Process 1: first startup recovery hits a one-shot replaySeedV1 write failure (must not publish fresh agySessionId);
+      // retry in the same process persists replaySeedV1 before publishing fresh agySessionId, then exits before prompt acceptance.
+      let process1ShouldExit = false;
+      let process1Terminating = false;
+      let process1ReadyCount = 0;
+      const process1AbortController = new AbortController();
+      const process1Outcomes: SessionProviderInputOutcome[] = [];
+      const process1Transcript: ACPMessageData[] = [];
+      const publishSnapshots: RestartRecoveryMetadata[] = [];
+      let stateAfterSeedFailure: FixtureState | null = null;
+      let metadataAfterSeedFailure: RestartRecoveryMetadata | null = null;
+      let writeLogAfterSeedFailure: string[] = [];
+
+      const session1 = createSharedSession(() => process1Terminating, process1Transcript);
+      const publisher1 = createVendorResumeIdMetadataPublisher({
+        agentId: 'agy',
+        getMetadataSnapshot: () => session1.getMetadataSnapshot(),
+        updateMetadata: (updater) => session1.updateMetadata(updater),
+      });
+      const runtime1 = createAcpRuntime({
+        provider: 'agy',
+        directory: dir,
+        happierSessionId: sharedSessionId,
+        session: session1,
+        messageBuffer: new MessageBuffer(),
+        mcpServers: {},
+        permissionHandler: createApprovedPermissionHandler(),
+        onThinkingChange: () => {},
+        sessionIdentity: {
+          kind: 'persist-bound',
+          persistBound: async (event) => {
+            await publisher1.persistBound(event);
+            if (event.vendorSessionId === FRESH_NATIVE_SESSION_ID) {
+              publishSnapshots.push({ ...persistedMetadata });
+              // Interrupt CLI process between fresh identity publication and prompt acceptance.
+              process1Terminating = true;
+              process1ShouldExit = true;
+              process1AbortController.abort();
+            }
+          },
+        },
+        ensureBackend: async () => new AcpBackend({
+          agentName: 'agy',
+          missingLiveSessionPromptRejectedBeforeEffect: true,
+          cwd: dir,
+          command: process.execPath,
+          args: [scriptPath],
+          transportHandler: createAcpTestTransportHandler({ agentName: 'agy', idleTimeoutMs: 5 }),
+        }),
+      });
+
+      const queue1 = createModeQueue();
+      enqueuePrompt(queue1, 'startup attempt during transient seed failure', 'local-startup-fail-1');
+
+      try {
+        await runPermissionModePromptLoop({
+          providerName: 'Antigravity',
+          providerId: 'agy',
+          agentMessageType: 'agy',
+          explicitPermissionMode: undefined,
+          session: session1,
+          providerInputOutcomeObserver: (outcome) => { process1Outcomes.push(outcome); },
+          messageQueue: queue1,
+          permissionHandler: new ProviderEnforcedPermissionHandler(session1, { logPrefix: '[agy startup fixture]' }),
+          runtime: runtime1,
+          createOverrideSynchronizer: (isStarted) => createRuntimeOverrideSynchronizers({
+            session: session1,
+            runtime: runtime1,
+            isStarted,
+          }),
+          messageBuffer: new MessageBuffer(),
+          shouldExit: () => process1ShouldExit,
+          getAbortSignal: () => process1AbortController.signal,
+          keepAlive: () => {},
+          setThinking: () => {},
+          sendReady: () => {
+            process1ReadyCount += 1;
+            if (process1ReadyCount === 1) {
+              stateAfterSeedFailure = readFixtureState(stateFile);
+              metadataAfterSeedFailure = { ...persistedMetadata };
+              writeLogAfterSeedFailure = [...metadataWriteLog];
+              enqueuePrompt(queue1, 'retry startup recovery', 'local-startup-retry-2');
+              return;
+            }
+            process1ShouldExit = true;
+          },
+          currentPermissionModeUpdatedAt: 0,
+          setCurrentPermissionMode: () => {},
+          setCurrentPermissionModeUpdatedAt: () => {},
+          initialResumeId: persistedMetadata.agySessionId,
+          failClosedOnResumeFailure: true,
+          recoverMissingNativeSession: async () => ({
+            status: 'ready',
+            recoverySeedText,
+            promptPrefix: recoverySeedText,
+            sourceCutoffSeqInclusive: 17,
+          }),
+          formatPromptErrorMessage: formatProviderPromptErrorMessage,
+        });
+      } finally {
+        await runtime1.reset();
+      }
+
+      // Verify Attempt 1 never opened a fresh session or published fresh agySessionId without durable replaySeedV1.
+      expect(metadataAfterSeedFailure).toEqual(expect.objectContaining({
+        agySessionId: INITIAL_NATIVE_SESSION_ID,
+      }));
+      expect((metadataAfterSeedFailure as RestartRecoveryMetadata | null)?.replaySeedV1).toBeUndefined();
+      expect(writeLogAfterSeedFailure).toEqual(['replaySeedV1:failed']);
+      expect(stateAfterSeedFailure).toEqual(expect.objectContaining({
+        newCalls: 0,
+        loadCalls: [{ sessionId: INITIAL_NATIVE_SESSION_ID }],
+        promptCalls: [],
+      }));
+      expect(process1Transcript.some((msg) => msg.type === 'turn_failed')).toBe(true);
+
+      // Verify Attempt 2 persisted replaySeedV1 strictly before publishing FRESH_NATIVE_SESSION_ID.
+      expect(metadataWriteLog).toEqual([
+        'replaySeedV1:failed',
+        'replaySeedV1:live',
+        `agySessionId:${FRESH_NATIVE_SESSION_ID}`,
+      ]);
+      expect(publishSnapshots).toHaveLength(1);
+      expect(publishSnapshots[0]?.agySessionId).toBe(FRESH_NATIVE_SESSION_ID);
+      expect(publishSnapshots[0]?.replaySeedV1?.seedText).toContain('Report with bd comment hap-o4k and end with REVIEW_READY.');
+      expect(persistedMetadata.agySessionId).toBe(FRESH_NATIVE_SESSION_ID);
+      expect(persistedMetadata.replaySeedV1).toEqual(expect.objectContaining({
+        v: 1,
+        seedText: recoverySeedText,
+        sourceSessionId: sharedSessionId,
+        sourceCutoffSeqInclusive: 17,
+      }));
+      expect(persistedMetadata.replaySeedV1?.appliedToLocalId).toBeUndefined();
+      expect(process1Outcomes).toEqual([
+        {
+          kind: 'rejected_before_effect',
+          localId: 'local-startup-fail-1',
+          reason: 'provider_rejected_before_acceptance',
+        },
+      ]);
+
+      const stateAfterInterrupt = readFixtureState(stateFile);
+      expect(stateAfterInterrupt.newCalls).toBe(1);
+      expect(stateAfterInterrupt.promptCalls).toHaveLength(0);
+
+      // Process 2: restarted CLI on the SAME Happier session and persisted metadata.
+      let process2ShouldExit = false;
+      let process2ReadyCount = 0;
+      const process2Outcomes: SessionProviderInputOutcome[] = [];
+      const session2 = createSharedSession(() => false);
+      const publisher2 = createVendorResumeIdMetadataPublisher({
+        agentId: 'agy',
+        getMetadataSnapshot: () => session2.getMetadataSnapshot(),
+        updateMetadata: (updater) => session2.updateMetadata(updater),
+      });
+      const runtime2 = createAcpRuntime({
+        provider: 'agy',
+        directory: dir,
+        happierSessionId: sharedSessionId,
+        session: session2,
+        messageBuffer: new MessageBuffer(),
+        mcpServers: {},
+        permissionHandler: createApprovedPermissionHandler(),
+        onThinkingChange: () => {},
+        sessionIdentity: {
+          kind: 'persist-bound',
+          persistBound: publisher2.persistBound,
+        },
+        ensureBackend: async () => new AcpBackend({
+          agentName: 'agy',
+          missingLiveSessionPromptRejectedBeforeEffect: true,
+          cwd: dir,
+          command: process.execPath,
+          args: [scriptPath],
+          transportHandler: createAcpTestTransportHandler({ agentName: 'agy', idleTimeoutMs: 5 }),
+        }),
+      });
+
+      const queue2 = createModeQueue();
+      enqueuePrompt(queue2, 'continue after startup recovery restart', 'local-startup-after-restart-1');
+
+      try {
+        await runPermissionModePromptLoop({
+          providerName: 'Antigravity',
+          providerId: 'agy',
+          agentMessageType: 'agy',
+          explicitPermissionMode: undefined,
+          session: session2,
+          providerInputOutcomeObserver: (outcome) => { process2Outcomes.push(outcome); },
+          messageQueue: queue2,
+          permissionHandler: new ProviderEnforcedPermissionHandler(session2, { logPrefix: '[agy startup fixture]' }),
+          runtime: runtime2,
+          createOverrideSynchronizer: (isStarted) => createRuntimeOverrideSynchronizers({
+            session: session2,
+            runtime: runtime2,
+            isStarted,
+          }),
+          messageBuffer: new MessageBuffer(),
+          shouldExit: () => process2ShouldExit,
+          getAbortSignal: () => new AbortController().signal,
+          keepAlive: () => {},
+          setThinking: () => {},
+          sendReady: () => {
+            process2ReadyCount += 1;
+            if (process2ReadyCount === 1) {
+              enqueuePrompt(queue2, 'follow-up after startup seed retired', 'local-startup-after-restart-2');
+              return;
+            }
+            process2ShouldExit = true;
+          },
+          currentPermissionModeUpdatedAt: 0,
+          setCurrentPermissionMode: () => {},
+          setCurrentPermissionModeUpdatedAt: () => {},
+          initialResumeId: persistedMetadata.agySessionId,
+          failClosedOnResumeFailure: true,
+          formatPromptErrorMessage: formatProviderPromptErrorMessage,
+        });
+      } finally {
+        await runtime2.reset();
+      }
+
+      const finalState = readFixtureState(stateFile);
+      expect(finalState.newCalls).toBe(1);
+      expect(finalState.loadCalls).toEqual([
+        { sessionId: INITIAL_NATIVE_SESSION_ID },
+        { sessionId: INITIAL_NATIVE_SESSION_ID },
+        { sessionId: FRESH_NATIVE_SESSION_ID },
+      ]);
+      expect(finalState.promptCalls).toHaveLength(2);
+      expect(finalState.promptCalls[0]?.sessionId).toBe(FRESH_NATIVE_SESSION_ID);
+      expect(finalState.promptCalls[0]?.text).toContain('Report with bd comment hap-o4k and end with REVIEW_READY.');
+      expect(finalState.promptCalls[0]?.text.endsWith('\n\ncontinue after startup recovery restart')).toBe(true);
+      expect(finalState.promptCalls[1]?.sessionId).toBe(FRESH_NATIVE_SESSION_ID);
+      expect(finalState.promptCalls[1]?.text).toBe('follow-up after startup seed retired');
+
+      // Selected route controls (mode, model, config) restored on Process 2's loaded fresh session.
+      const restartSpawn = finalState.promptCalls[0]?.spawn;
+      expect(finalState.modeCalls.some((c) => c.spawn === restartSpawn && c.sessionId === FRESH_NATIVE_SESSION_ID && c.modeId === 'code')).toBe(true);
+      expect(finalState.modelCalls.some((c) => c.spawn === restartSpawn && c.sessionId === FRESH_NATIVE_SESSION_ID && c.modelId === 'gemini-2.5-flash')).toBe(true);
+      expect(finalState.configCalls.some((c) => c.spawn === restartSpawn && c.sessionId === FRESH_NATIVE_SESSION_ID && c.configId === 'effort' && c.value === 'high')).toBe(true);
+
+      // Seed retired on confirmed acceptance of local-startup-after-restart-1.
+      expect(persistedMetadata.replaySeedV1).toEqual(expect.objectContaining({
+        v: 1,
+        seedText: '',
+        appliedToLocalId: 'local-startup-after-restart-1',
+      }));
+      expect(process2Outcomes).toEqual([
+        expect.objectContaining({ kind: 'accepted', localId: 'local-startup-after-restart-1' }),
+        expect.objectContaining({ kind: 'accepted', localId: 'local-startup-after-restart-2' }),
+      ]);
+    });
+  }, 30_000);
 });

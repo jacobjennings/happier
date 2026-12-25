@@ -7,6 +7,8 @@ import {
   combinePermissionModeQueuedPrompts,
   type PermissionModeQueuedPrompt,
 } from '@/agent/runtime/permission/permissionModeQueuedPrompt';
+import type { ReplaySeedV1 } from '@/agent/runtime/replaySeed/replaySeedV1';
+import type { SessionProviderInputOutcome } from '@/api/session/sessionClient';
 import type { Metadata } from '@/api/types';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -15,15 +17,8 @@ import { formatProviderPromptErrorMessage } from './formatProviderPromptErrorMes
 import { runPermissionModePromptLoop } from './runPermissionModePromptLoop';
 
 type PromptLoopMetadata = Metadata & {
-  replaySeedV1?: {
-    v: 1;
-    seedText: string;
-    sourceSessionId: string;
-    sourceCutoffSeqInclusive: number;
-    createdAtMs: number;
-    appliedToLocalId?: string;
-    appliedAtMs?: number;
-  };
+  agySessionId?: string;
+  replaySeedV1?: ReplaySeedV1;
 };
 
 function createModeQueue() {
@@ -135,27 +130,65 @@ describe('runPermissionModePromptLoop missing native session startup recovery', 
     expect(session.__getMetadata()?.replaySeedV1?.appliedToLocalId).toBe('local-recover-1');
   });
 
-  it('falls back to the in-memory recovery seed when replaySeedV1 metadata persistence fails and applies it once', async () => {
+  it('refuses to start a fresh native session on a one-shot replaySeedV1 write failure and recovers durably on retry', async () => {
     const missingNativeId = '411c371a-ce3c-4bc8-9855-668a583599dc';
+    const freshNativeId = 'fresh-native-id';
+    let metadata: PromptLoopMetadata = {
+      ...createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 }),
+      agySessionId: missingNativeId,
+    };
+    let remainingSeedWriteFailures = 1;
+    const writeLog: string[] = [];
+
     const session = createMutableApiSessionClientFixture<PromptLoopMetadata>({
       overrides: {
-        updateMetadata: vi.fn(async () => {
-          throw new Error('metadata store temporarily unavailable');
-        }),
+        getMetadataSnapshot: () => metadata,
+        updateMetadata: async (updater: (current: Metadata) => Metadata) => {
+          const prev = metadata;
+          const next = updater(metadata) as PromptLoopMetadata;
+          if (next.replaySeedV1 !== prev.replaySeedV1 && next.replaySeedV1?.seedText && remainingSeedWriteFailures > 0) {
+            remainingSeedWriteFailures -= 1;
+            writeLog.push('replaySeedV1:failed');
+            throw new Error('metadata store temporarily unavailable');
+          }
+          metadata = next;
+          if (next.replaySeedV1 !== prev.replaySeedV1) {
+            if (next.replaySeedV1?.seedText) {
+              writeLog.push('replaySeedV1:live');
+            } else if (next.replaySeedV1?.appliedToLocalId) {
+              writeLog.push(`replaySeedV1:retired:${next.replaySeedV1.appliedToLocalId}`);
+            }
+          }
+          if (next.agySessionId !== prev.agySessionId && next.agySessionId) {
+            writeLog.push(`agySessionId:${next.agySessionId}`);
+          }
+        },
       },
     });
-    session.__setMetadata(createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 }));
 
     const queue = createModeQueue();
-    queue.push({ text: 'first prompt', localId: 'local-mem-1' }, { permissionMode: 'default' });
+    queue.push(
+      { text: 'first prompt', localId: 'local-seed-fail-1' },
+      { permissionMode: 'default' },
+      { userMessageLocalId: 'local-seed-fail-1' },
+    );
 
+    const outcomes: SessionProviderInputOutcome[] = [];
     const startOrLoad = vi.fn(async (opts: { resumeId?: string; importHistory?: boolean }) => {
       if (opts.resumeId) {
         throw createStoredMissingNativeSessionError(opts.resumeId);
       }
+      await session.updateMetadata((current) => ({
+        ...current,
+        agySessionId: freshNativeId,
+      }));
     });
     const sendPrompt = vi.fn(async () => {});
+    const reset = vi.fn(async () => {});
+    const failTurn = vi.fn(async () => true);
 
+    let metadataAfterFirstFailure: PromptLoopMetadata | null = null;
+    let writeLogAfterFirstFailure: string[] = [];
     let shouldExit = false;
     let readyCount = 0;
     await runPermissionModePromptLoop({
@@ -163,6 +196,9 @@ describe('runPermissionModePromptLoop missing native session startup recovery', 
       agentMessageType: 'agy',
       explicitPermissionMode: undefined,
       session,
+      providerInputOutcomeObserver: (outcome) => {
+        outcomes.push(outcome);
+      },
       messageQueue: queue,
       permissionHandler: { setPermissionMode: vi.fn(), reset: vi.fn() } as any,
       runtime: {
@@ -170,8 +206,9 @@ describe('runPermissionModePromptLoop missing native session startup recovery', 
         startOrLoad,
         sendPrompt,
         flushTurn: vi.fn(),
-        reset: vi.fn(async () => {}),
-        getSessionId: vi.fn(() => 'fresh-native-id'),
+        reset,
+        failTurn,
+        getSessionId: vi.fn(() => (metadata.agySessionId === freshNativeId ? freshNativeId : null)),
         shouldResumeAfterPermissionModeChange: vi.fn(() => true),
       },
       createOverrideSynchronizer: () => ({ syncFromMetadata: () => {}, flushPendingAfterStart: async () => true }),
@@ -183,7 +220,21 @@ describe('runPermissionModePromptLoop missing native session startup recovery', 
       sendReady: () => {
         readyCount += 1;
         if (readyCount === 1) {
-          queue.push({ text: 'second prompt', localId: 'local-mem-2' }, { permissionMode: 'default' });
+          metadataAfterFirstFailure = { ...metadata };
+          writeLogAfterFirstFailure = [...writeLog];
+          queue.push(
+            { text: 'retry prompt', localId: 'local-seed-retry-2' },
+            { permissionMode: 'default' },
+            { userMessageLocalId: 'local-seed-retry-2' },
+          );
+          return;
+        }
+        if (readyCount === 2) {
+          queue.push(
+            { text: 'follow-up prompt', localId: 'local-seed-followup-3' },
+            { permissionMode: 'default' },
+            { userMessageLocalId: 'local-seed-followup-3' },
+          );
           return;
         }
         shouldExit = true;
@@ -195,18 +246,54 @@ describe('runPermissionModePromptLoop missing native session startup recovery', 
       failClosedOnResumeFailure: true,
       recoverMissingNativeSession: async () => ({
         status: 'ready',
-        recoverySeedText: '<native_session_recovery>In-memory seed</native_session_recovery>',
-        promptPrefix: '<native_session_recovery>In-memory seed</native_session_recovery>',
+        recoverySeedText: '<native_session_recovery>Durable seed required</native_session_recovery>',
+        promptPrefix: '<native_session_recovery>Durable seed required</native_session_recovery>',
         sourceCutoffSeqInclusive: 8,
       }),
       formatPromptErrorMessage: formatProviderPromptErrorMessage,
     });
 
+    // After the one-shot seed write failure, no fresh session was opened or published.
+    expect(metadataAfterFirstFailure).toEqual(expect.objectContaining({
+      agySessionId: missingNativeId,
+    }));
+    expect((metadataAfterFirstFailure as PromptLoopMetadata | null)?.replaySeedV1).toBeUndefined();
+    expect(writeLogAfterFirstFailure).toEqual(['replaySeedV1:failed']);
+    expect(failTurn).toHaveBeenCalledTimes(1);
+
+    // Retry persisted replaySeedV1 strictly before publishing freshNativeId.
+    expect(startOrLoad).toHaveBeenCalledTimes(3);
+    expect(startOrLoad).toHaveBeenNthCalledWith(1, { resumeId: missingNativeId, importHistory: false });
+    expect(startOrLoad).toHaveBeenNthCalledWith(2, { resumeId: missingNativeId, importHistory: false });
+    expect(startOrLoad).toHaveBeenNthCalledWith(3, {});
+    expect(reset).toHaveBeenCalledTimes(2);
+    expect(writeLog).toEqual([
+      'replaySeedV1:failed',
+      'replaySeedV1:live',
+      `agySessionId:${freshNativeId}`,
+      'replaySeedV1:retired:local-seed-retry-2',
+    ]);
+    expect(sendPrompt).toHaveBeenCalledTimes(2);
     expect(sendPrompt).toHaveBeenNthCalledWith(
       1,
-      '<native_session_recovery>In-memory seed</native_session_recovery>\n\nfirst prompt',
+      '<native_session_recovery>Durable seed required</native_session_recovery>\n\nretry prompt',
     );
-    expect(sendPrompt).toHaveBeenNthCalledWith(2, 'second prompt');
+    expect(sendPrompt).toHaveBeenNthCalledWith(2, 'follow-up prompt');
+    expect(metadata.agySessionId).toBe(freshNativeId);
+    expect(metadata.replaySeedV1).toEqual(expect.objectContaining({
+      v: 1,
+      seedText: '',
+      appliedToLocalId: 'local-seed-retry-2',
+    }));
+    expect(outcomes).toEqual([
+      {
+        kind: 'rejected_before_effect',
+        localId: 'local-seed-fail-1',
+        reason: 'provider_rejected_before_acceptance',
+      },
+      expect.objectContaining({ kind: 'accepted', localId: 'local-seed-retry-2' }),
+      expect.objectContaining({ kind: 'accepted', localId: 'local-seed-followup-3' }),
+    ]);
   });
 
   it('surfaces runtime failure via failTurn and fails closed when missing-native-session recovery is unavailable', async () => {
