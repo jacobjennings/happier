@@ -16,6 +16,11 @@ import { createSessionRunnerRestartAdmission, prepareSessionRunnerRestartAdmissi
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { adoptTrackedSessionRunnerIdentity } from '../sessions/sessionReportCorrelation';
 import { isPidSafeHappySessionProcess } from '../pidSafety';
+import { resolveConnectedServiceSwitchDeferralCompletionKind } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import type { StoredCredentials } from '@/persistence';
+import { commitConnectedServiceAccountSwitchSessionEvent } from '../connectedServices/runtimeAuth/commitConnectedServiceAccountSwitchSessionEvent';
+import { createConnectedServiceContinuationMessageDispatcher } from '../connectedServices/continuation/createConnectedServiceContinuationMessageDispatcher';
+import { resolveConnectedServiceContinuationInterruptionForSwitch } from '../connectedServices/continuation/switchRecovery';
 
 function makeTracked(overrides: Partial<TrackedSession> = {}): TrackedSession {
   return {
@@ -938,6 +943,397 @@ describe('requestPlannedRunnerRestart cancelled signal admission', () => {
     } finally {
       kill.mockRestore();
       vi.useRealTimers();
+    }
+  });
+});
+
+describe('requestPlannedRunnerRestart connected-service boundary reporting on 0.3', () => {
+  const credentials = {
+    token: 'token',
+    encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) },
+  } satisfies StoredCredentials;
+
+  it('reports completed_at_boundary with no continuation when a real terminal lands after deferral timer before signal admission (proceeded and skipped)', async () => {
+    for (const mode of ['proceeded', 'skipped'] as const) {
+      vi.useFakeTimers();
+      const kill = vi.spyOn(process, 'kill').mockImplementation(() => true);
+      try {
+        const tracked = makeTracked();
+        const restartRequestedPids = new Set<number>();
+        const pidToTrackedSession = new Map([[tracked.pid, tracked]]);
+        const stagedEvents: Array<{ eventId: string; data: Record<string, unknown> }> = [];
+        const mutationCustody = {
+          stageTranscriptEvent: vi.fn(async (input: { eventId: string; data: Record<string, unknown> }) => {
+            stagedEvents.push({ eventId: input.eventId, data: input.data });
+            return { persisted: true as const, delivered: false };
+          }),
+        };
+        const turnDeferralQueue = createConnectedServiceSwitchDeferralQueue({
+          timeoutMs: 1_000,
+          disableDeferral: false,
+          emitSessionEvent: async (sessionId, event) => {
+            await commitConnectedServiceAccountSwitchSessionEvent({
+              mutationCustody,
+              sessionId,
+              event,
+            });
+          },
+        });
+        const sendMessage = vi.fn(async (input: Readonly<{ localId?: string }>) => ({
+          ok: true as const,
+          sessionId: 'sess-1',
+          localId: input.localId ?? 'missing',
+          waited: false,
+          admissionResult: { status: 'accepted' as const, localId: input.localId ?? 'missing' },
+        }));
+        const dispatcher = createConnectedServiceContinuationMessageDispatcher({
+          credentials,
+          sendMessage: sendMessage as typeof import('@/session/services/sendSessionMessage').sendSessionMessage,
+        });
+
+        let releaseProbe!: () => void;
+        const probeGate = new Promise<void>((resolve) => {
+          releaseProbe = resolve;
+        });
+
+        turnDeferralQueue.recordTurnLifecycleEvent({
+          sessionId: 'sess-1',
+          event: 'task_started',
+          turnId: 'turn-1',
+        });
+
+        const params: RequestPlannedRunnerRestartParams = {
+          sessionId: 'sess-1',
+          tracked,
+          restartRequestedPids,
+          pidToTrackedSession,
+          isProcessSafeToSignal: async () => {
+            await probeGate;
+            return true;
+          },
+          isShuttingDown: () => mode === 'skipped',
+          requestSignal: (input) => requestConnectedServiceSessionRestartSignal({
+            pid: tracked.pid,
+            delayMs: 0,
+            shouldSignal: input.shouldSignal,
+            onSignalFailure: input.onSignalFailure,
+            onProcessAlreadyMissing: input.onProcessAlreadyMissing,
+          }),
+          deferral: {
+            kind: 'connected_service_switch',
+            source: 'manual',
+            policy: 'defer_until_turn_boundary',
+            target: { serviceId: 'openai-codex', profileId: 'next', groupId: 'main', generation: 2 },
+            turnDeferralQueue,
+          },
+        };
+
+        const first = requestPlannedRunnerRestart(params);
+
+        // A same-target request joins the selected switch even after the timer has opened admission.
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(kill).not.toHaveBeenCalled();
+        const coalesced = requestPlannedRunnerRestart(params);
+
+        // Real terminal closes the turn before signal admission commits the forced boundary.
+        expect(turnDeferralQueue.recordTurnLifecycleEvent({
+          sessionId: 'sess-1',
+          event: 'assistant_message_end',
+          turnId: 'turn-1',
+        })).toBe(true);
+
+        releaseProbe();
+        const [firstOutcome, coalescedOutcome] = await Promise.all([first, coalesced]);
+
+        if (mode === 'proceeded') {
+          expect(firstOutcome).toEqual({ signaled: true });
+          expect(coalescedOutcome).toEqual({ signaled: true });
+          expect(kill).toHaveBeenCalledTimes(1);
+        } else {
+          expect(firstOutcome).toEqual({ signaled: false, notSignaledReason: 'shutting_down' });
+          expect(coalescedOutcome).toEqual({ signaled: false, notSignaledReason: 'shutting_down' });
+          expect(kill).not.toHaveBeenCalled();
+        }
+
+        expect(turnDeferralQueue.getTurnLifecycleState('sess-1')).toMatchObject({
+          inFlight: false,
+          lastEvent: 'assistant_message_end',
+          forcedSwitchInterruptedLiveTurn: false,
+        });
+
+        const completion = stagedEvents.find(
+          (entry) => entry.data.type === 'connected-service-account-switch-deferral-completed',
+        );
+        expect(completion).toEqual({
+          eventId: `connected-service-account-switch-deferral-completed:defer_until_turn_boundary:completed_at_boundary:${mode}`,
+          data: {
+            type: 'connected-service-account-switch-deferral-completed',
+            policy: 'defer_until_turn_boundary',
+            reason: 'completed_at_boundary',
+            outcome: mode,
+          },
+        });
+        expect(resolveConnectedServiceSwitchDeferralCompletionKind({
+          reason: String(completion?.data.reason ?? ''),
+          outcome: typeof completion?.data.outcome === 'string' ? completion.data.outcome : undefined,
+        })).toBe(mode === 'proceeded' ? 'completed' : 'skipped');
+
+        const interruption = resolveConnectedServiceContinuationInterruptionForSwitch({
+          sessionId: 'sess-1',
+          action: 'restart_requested',
+          turnDeferralQueue,
+        });
+        expect(interruption).toBe('clean_boundary');
+        const continuation = await dispatcher.enqueueInterruptedOriginContinuation({
+          sessionId: 'sess-1',
+          attemptId: `attempt-${mode}`,
+          interruptedOriginId: 'turn-1',
+          interruption,
+          resumePromptMode: 'standard',
+        });
+        expect(continuation).toEqual({ status: 'not_interrupted' });
+        expect(sendMessage).not.toHaveBeenCalled();
+      } finally {
+        kill.mockRestore();
+        vi.useRealTimers();
+      }
+    }
+  });
+
+  it.each([
+    'persisted',
+    'admission_failed',
+    'admission_timed_out',
+  ] as const)('retains the live interruption and continuation after post-signal retirement (%s)', async (completionAdmission) => {
+    vi.useFakeTimers();
+    const stagedEvents: Array<{ eventId: string; data: Record<string, unknown> }> = [];
+    const mutationCustody = {
+      stageTranscriptEvent: vi.fn(async (input: { eventId: string; data: Record<string, unknown> }) => {
+        stagedEvents.push({ eventId: input.eventId, data: input.data });
+        if (input.data.type === 'connected-service-account-switch-deferral-completed') {
+          if (completionAdmission === 'admission_failed') throw new Error('transcript unavailable');
+          if (completionAdmission === 'admission_timed_out') await new Promise<void>(() => {});
+        }
+        return { persisted: true as const, delivered: false };
+      }),
+    };
+    const turnDeferralQueue = createConnectedServiceSwitchDeferralQueue({
+      timeoutMs: 1_000,
+      disableDeferral: false,
+      emitSessionEvent: async (sessionId, event) => {
+        await commitConnectedServiceAccountSwitchSessionEvent({
+          mutationCustody,
+          sessionId,
+          event,
+        });
+      },
+    });
+    const sendMessage = vi.fn(async (input: Readonly<{ localId?: string }>) => ({
+      ok: true as const,
+      sessionId: 'sess-1',
+      localId: input.localId ?? 'missing',
+      waited: false,
+      admissionResult: { status: 'accepted' as const, localId: input.localId ?? 'missing' },
+    }));
+    const dispatcher = createConnectedServiceContinuationMessageDispatcher({
+      credentials,
+      sendMessage: sendMessage as typeof import('@/session/services/sendSessionMessage').sendSessionMessage,
+    });
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+      // Simulate the runner emitting signal-induced turn_cancelled and session_restarting immediately on SIGTERM.
+      turnDeferralQueue.recordTurnLifecycleEvent({
+        sessionId: 'sess-1',
+        event: 'turn_cancelled',
+        turnId: 'turn-live',
+      });
+      void turnDeferralQueue.cancelSession('sess-1', 'session_restarting');
+      return true;
+    });
+
+    try {
+      const tracked = makeTracked();
+      const params: RequestPlannedRunnerRestartParams = {
+        sessionId: 'sess-1',
+        tracked,
+        restartRequestedPids: new Set<number>(),
+        pidToTrackedSession: new Map([[tracked.pid, tracked]]),
+        isProcessSafeToSignal: async () => true,
+        requestSignal: (input) => requestConnectedServiceSessionRestartSignal({
+          pid: tracked.pid,
+          delayMs: 0,
+          shouldSignal: input.shouldSignal,
+          onSignalFailure: input.onSignalFailure,
+          onProcessAlreadyMissing: input.onProcessAlreadyMissing,
+        }),
+        deferral: {
+          kind: 'connected_service_switch',
+          source: 'manual',
+          policy: 'defer_until_turn_boundary',
+          target: { serviceId: 'openai-codex', profileId: 'next', groupId: 'main', generation: 2 },
+          turnDeferralQueue,
+        },
+      };
+
+      turnDeferralQueue.recordTurnLifecycleEvent({
+        sessionId: 'sess-1',
+        event: 'task_started',
+        turnId: 'turn-live',
+      });
+
+      const first = requestPlannedRunnerRestart(params);
+      const coalesced = requestPlannedRunnerRestart(params);
+
+      await vi.advanceTimersByTimeAsync(completionAdmission === 'admission_timed_out' ? 2_000 : 1_000);
+      await expect(first).resolves.toEqual({ signaled: true });
+      await expect(coalesced).resolves.toEqual({ signaled: true });
+      expect(kill).toHaveBeenCalledTimes(1);
+
+      expect(turnDeferralQueue.getTurnLifecycleState('sess-1')).toMatchObject({
+        inFlight: false,
+        forcedSwitchInterruptedLiveTurn: true,
+      });
+
+      const completions = stagedEvents.filter(
+        (entry) => entry.data.type === 'connected-service-account-switch-deferral-completed',
+      );
+      expect(completions).toHaveLength(1);
+      const [completion] = completions;
+      expect(completion).toEqual({
+        eventId: 'connected-service-account-switch-deferral-completed:defer_until_turn_boundary:aborted_after_timeout:proceeded',
+        data: {
+          type: 'connected-service-account-switch-deferral-completed',
+          policy: 'defer_until_turn_boundary',
+          reason: 'aborted_after_timeout',
+          outcome: 'proceeded',
+        },
+      });
+      expect(resolveConnectedServiceSwitchDeferralCompletionKind({
+        reason: String(completion?.data.reason ?? ''),
+        outcome: typeof completion?.data.outcome === 'string' ? completion.data.outcome : undefined,
+      })).toBe('interrupted_after_timeout');
+
+      const interruption = resolveConnectedServiceContinuationInterruptionForSwitch({
+        sessionId: 'sess-1',
+        action: 'restart_requested',
+        turnDeferralQueue,
+      });
+      expect(interruption).toBe('forced_turn_cancelled');
+      const continuation = await dispatcher.enqueueInterruptedOriginContinuation({
+        sessionId: 'sess-1',
+        attemptId: 'attempt-live',
+        interruptedOriginId: 'turn-live',
+        interruption,
+        resumePromptMode: 'standard',
+      });
+      expect(continuation.status).toBe('enqueued');
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+    } finally {
+      kill.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('restores live-turn state without continuation when forced admission skips or hits CL-1 execution timeout', async () => {
+    for (const mode of ['skipped', 'cl1_timeout'] as const) {
+      vi.useFakeTimers();
+      const kill = vi.spyOn(process, 'kill').mockImplementation(() => true);
+      try {
+        const tracked = makeTracked();
+        const stagedEvents: Array<{ eventId: string; data: Record<string, unknown> }> = [];
+        const mutationCustody = {
+          stageTranscriptEvent: vi.fn(async (input: { eventId: string; data: Record<string, unknown> }) => {
+            stagedEvents.push({ eventId: input.eventId, data: input.data });
+            return { persisted: true as const, delivered: false };
+          }),
+        };
+        const turnDeferralQueue = createConnectedServiceSwitchDeferralQueue({
+          timeoutMs: 1_000,
+          disableDeferral: false,
+          emitSessionEvent: async (sessionId, event) => {
+            await commitConnectedServiceAccountSwitchSessionEvent({
+              mutationCustody,
+              sessionId,
+              event,
+            });
+          },
+        });
+        let releaseHang!: () => void;
+        const hang = new Promise<void>((resolve) => {
+          releaseHang = resolve;
+        });
+
+        turnDeferralQueue.recordTurnLifecycleEvent({
+          sessionId: 'sess-1',
+          event: 'task_started',
+          turnId: 'turn-live',
+        });
+
+        const pending = requestPlannedRunnerRestart({
+          sessionId: 'sess-1',
+          tracked,
+          restartRequestedPids: new Set<number>(),
+          pidToTrackedSession: new Map([[tracked.pid, tracked]]),
+          isProcessSafeToSignal: async () => {
+            if (mode === 'cl1_timeout') await hang;
+            return true;
+          },
+          canSignal: () => mode !== 'skipped',
+          requestSignal: (input) => requestConnectedServiceSessionRestartSignal({
+            pid: tracked.pid,
+            delayMs: 0,
+            shouldSignal: input.shouldSignal,
+            onSignalFailure: input.onSignalFailure,
+            onProcessAlreadyMissing: input.onProcessAlreadyMissing,
+          }),
+          deferral: {
+            kind: 'connected_service_switch',
+            source: 'manual',
+            policy: 'defer_until_turn_boundary',
+            target: { serviceId: 'openai-codex', profileId: 'next', groupId: 'main', generation: 2 },
+            turnDeferralQueue,
+          },
+        });
+
+        if (mode === 'skipped') {
+          await vi.advanceTimersByTimeAsync(1_000);
+          await expect(pending).resolves.toEqual({
+            signaled: false,
+            notSignaledReason: 'activity_in_progress',
+          });
+        } else {
+          const rejected = expect(pending).rejects.toMatchObject({ code: 'switch_execution_timeout' });
+          await vi.advanceTimersByTimeAsync(2_000);
+          await rejected;
+          releaseHang();
+        }
+
+        expect(kill).not.toHaveBeenCalled();
+        expect(turnDeferralQueue.getTurnLifecycleState('sess-1')).toMatchObject({
+          inFlight: true,
+          lastEvent: 'task_started',
+          forcedSwitchInterruptedLiveTurn: false,
+        });
+        const expectedOutcome = mode === 'skipped' ? 'skipped' : 'cancelled';
+        const completion = stagedEvents.find(
+          (entry) => entry.data.type === 'connected-service-account-switch-deferral-completed',
+        );
+        expect(completion).toEqual({
+          eventId: `connected-service-account-switch-deferral-completed:defer_until_turn_boundary:aborted_after_timeout:${expectedOutcome}`,
+          data: {
+            type: 'connected-service-account-switch-deferral-completed',
+            policy: 'defer_until_turn_boundary',
+            reason: 'aborted_after_timeout',
+            outcome: expectedOutcome,
+          },
+        });
+        expect(resolveConnectedServiceSwitchDeferralCompletionKind({
+          reason: String(completion?.data.reason ?? ''),
+          outcome: typeof completion?.data.outcome === 'string' ? completion.data.outcome : undefined,
+        })).toBe(mode === 'skipped' ? 'skipped' : 'cancelled');
+      } finally {
+        kill.mockRestore();
+        vi.useRealTimers();
+      }
     }
   });
 });

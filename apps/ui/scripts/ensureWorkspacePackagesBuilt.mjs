@@ -162,7 +162,6 @@ export function watchUiSourcePluginInventory({ metroServer, metroConfig, uiPacka
     }).catch(report);
   };
   watcher.on('change', onChange);
-  void inputs().catch(report);
   return { async ready() {
     // A one-shot preparer or warm-start parent can publish outside this process.
     // Bundle/asset admission consumes the same file-map readiness as live refresh.

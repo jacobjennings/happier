@@ -1274,7 +1274,7 @@ export async function updateSessionMarkerActiveTurn(params: Readonly<{
   pid: number;
   sessionId: string;
   activeTurnId: string | null;
-  expectedActiveTurnId?: string;
+  expectedActiveTurnId?: string | null | readonly (string | null)[];
   agentRuntimeDaemonServiceActiveAdmission?:
     AgentRuntimeDaemonServiceActiveAdmission;
   expectedAgentRuntimeDaemonServiceActiveAdmission?:
@@ -1290,8 +1290,14 @@ export async function updateSessionMarkerActiveTurn(params: Readonly<{
   return await runWithSessionMarkerMutationLock(params.pid, async () => {
     const existing = await readSessionMarkerForPid(params.pid);
     if (!existing || existing.happySessionId !== params.sessionId) return false;
-    if (params.expectedActiveTurnId !== undefined && existing.activeTurnId !== params.expectedActiveTurnId) {
-      return false;
+    if (params.expectedActiveTurnId !== undefined) {
+      const existingActiveTurnId = existing.activeTurnId ?? null;
+      const expectedMatches = Array.isArray(params.expectedActiveTurnId)
+        ? params.expectedActiveTurnId.includes(existingActiveTurnId)
+        : existingActiveTurnId === params.expectedActiveTurnId;
+      if (!expectedMatches) {
+        return false;
+      }
     }
     if (
       params.expectedAgentRuntimeDaemonServiceActiveAdmission

@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { TrackedSession } from '../types';
-import { applyTrackedSessionTurnLifecycle } from './applyTrackedSessionTurnLifecycle';
+import {
+  applyTrackedRunnerAgentDaemonServiceAdmission,
+  applyTrackedSessionTurnLifecycle,
+} from './applyTrackedSessionTurnLifecycle';
 
 function tracked(overrides: Partial<TrackedSession> = {}): TrackedSession {
   return {
@@ -193,7 +196,81 @@ describe('applyTrackedSessionTurnLifecycle', () => {
       pid: 42,
       sessionId: 'session-1',
       activeTurnId: null,
+      expectedActiveTurnId: 'session-turn:reattached',
     });
+  });
+
+  it('prevents a racing idle witness or stale terminal from retiring a newly admitted turn', async () => {
+    const current = tracked({
+      activeTurnId: 'session-turn:old',
+      reattachedInterruptedTurnId: 'session-turn:stale-reattach',
+    });
+    let witnessStillCurrent = true;
+    const updateSessionMarkerActiveTurn = vi.fn(async () => {
+      witnessStillCurrent = false;
+      applyTrackedRunnerAgentDaemonServiceAdmission(current, {
+        turnId: 'session-turn:admitted',
+        inputId: 'input:admitted',
+        userMessageSeq: 12,
+        userMessageSeqs: [12],
+      });
+      return true;
+    });
+
+    await expect(applyTrackedSessionTurnLifecycle({
+      trackedSessions: [current],
+      sessionId: 'session-1',
+      event: 'prompt_or_steer',
+      activeTurnIdWitness: null,
+      isIdleWitnessCurrent: () => witnessStillCurrent,
+      updateSessionMarkerActiveTurn,
+    })).resolves.toEqual({
+      status: 'ignored_turn_mismatch',
+      activeTurnId: 'session-turn:admitted',
+    });
+    expect(current.activeTurnId).toBe('session-turn:admitted');
+    expect(current.agentRuntimeDaemonServiceAdmittedTurnId).toBe('session-turn:admitted');
+    expect(current.agentRuntimeDaemonServiceAdmittedInputId).toBe('input:admitted');
+    expect(current.reattachedInterruptedTurnId).toBeUndefined();
+
+    // A pre-I/O stale witness short-circuits without touching the marker.
+    updateSessionMarkerActiveTurn.mockClear();
+    await expect(applyTrackedSessionTurnLifecycle({
+      trackedSessions: [current],
+      sessionId: 'session-1',
+      event: 'prompt_or_steer',
+      activeTurnIdWitness: null,
+      isIdleWitnessCurrent: () => false,
+      updateSessionMarkerActiveTurn,
+    })).resolves.toEqual({
+      status: 'ignored_turn_mismatch',
+      activeTurnId: 'session-turn:admitted',
+    });
+    expect(updateSessionMarkerActiveTurn).not.toHaveBeenCalled();
+
+    // A racing terminal whose marker write fails after a newer admission returns ignored_turn_mismatch.
+    const racingTracked = tracked({ activeTurnId: 'session-turn:old' });
+    const racingMarkerUpdate = vi.fn(async () => {
+      applyTrackedRunnerAgentDaemonServiceAdmission(racingTracked, {
+        turnId: 'session-turn:new',
+        inputId: 'input:new',
+        userMessageSeq: 13,
+        userMessageSeqs: [13],
+      });
+      return false;
+    });
+    await expect(applyTrackedSessionTurnLifecycle({
+      trackedSessions: [racingTracked],
+      sessionId: 'session-1',
+      event: 'assistant_message_end',
+      turnId: 'session-turn:old',
+      updateSessionMarkerActiveTurn: racingMarkerUpdate,
+    })).resolves.toEqual({
+      status: 'ignored_turn_mismatch',
+      activeTurnId: 'session-turn:new',
+    });
+    expect(racingTracked.activeTurnId).toBe('session-turn:new');
+    expect(racingTracked.agentRuntimeDaemonServiceAdmittedTurnId).toBe('session-turn:new');
   });
 
   it('fails closed for missing exact identity, ambiguous sessions, and marker failure', async () => {

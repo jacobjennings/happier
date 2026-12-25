@@ -146,7 +146,7 @@ export const SessionListViewOptionsButton = React.memo(function SessionListViewO
     const [sessionListRowContextV1] = useSettingMutable('sessionListRowContextV1');
     const [sessionListStatusWords] = useSettingMutable('sessionListStatusWords');
     const { theme } = useUnistyles();
-    const [sessionListAttentionPlacementV1] = useSettingMutable('sessionListAttentionPlacementV1');
+    const [sessionListAttentionPromotionModeV1] = useSettingMutable('sessionListAttentionPromotionModeV1');
     const applyViewOption = useSessionListViewOptionWriter();
     const [menuOpen, setMenuOpen] = React.useState(false);
     const organize = useSessionListOrganizeMode();
@@ -158,7 +158,7 @@ export const SessionListViewOptionsButton = React.memo(function SessionListViewO
     // settings a visit intent may currently be overriding.
     const effectiveLayout = useSessionListLayoutChoice();
     const yieldLayoutIntent = useYieldSessionListLayoutIntent();
-    const presentation = resolveSessionListViewOptionsPresentation({ sessionListAttentionPlacementV1 }, effectiveLayout);
+    const presentation = resolveSessionListViewOptionsPresentation({ sessionListAttentionPromotionModeV1 }, effectiveLayout);
     const withSelection = React.useCallback((
         items: ReadonlyArray<SessionListViewOptionDescriptor>,
         selectedId: string,

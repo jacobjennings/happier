@@ -493,8 +493,27 @@ marker writes: an accepted turn start protects the newer turn against restarts
 and stale terminals even if its marker write fails, and a matching terminal
 event still settles pending restarts even if clearing the disk marker fails.
 While the runner is still idle, a retry for that same terminal can repair the
-marker without releasing deferral again. Requester source cutover still waits
-for recorded marker custody.
+marker without releasing deferral again. Runner Agent daemon-service turn
+admissions stage and commit through that same live turn owner and deferral
+queue, so stale terminal events and stale requester source-cutover idle
+witnesses cannot retire a newly admitted or racing turn before `task_started`.
+Runner retirement invalidates the staged admission before it can commit. The
+daemon rolls back its exact marker write and preserves any retained admission
+for the previous turn. A matching terminal for a committed turn still settles
+pending restarts. Requester source cutover waits for recorded marker custody.
+When a connected-service deferral timeout fires, the queue provisionally closes
+the active turn while retaining its exact turn identity until signal admission.
+If a matching real terminal event arrives before signal admission commits the
+forced boundary, the switch completes as `completed_at_boundary` without
+recording a forced live-turn interruption, whether the restart proceeds or is
+skipped. If the forced switch is skipped, fails, or times out before any real
+lifecycle event arrives, the queue restores the live-turn snapshot. The
+deferral completion event carries an explicit `outcome` (`proceeded`,
+`skipped`, or `cancelled`). Once signal admission commits a forced boundary for
+a live turn, post-admission `turn_cancelled` and `session_restarting` events
+preserve the interruption witness for recovery continuation. The selected
+result and its interruption witness survive a failure or deadline while
+recording the completion event.
 Busy restart results identify the activity source in their existing diagnostics.
 An unavailable child-activity observation refuses replacement with a partial
 failure, rather than claiming that a turn is in progress.

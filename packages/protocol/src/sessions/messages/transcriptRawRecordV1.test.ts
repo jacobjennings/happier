@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { z as miniZod } from 'zod/mini';
 
 import {
+  ConnectedServiceAccountSwitchDeferralCompletionOutcomeSchema,
   agentEventAttentionImpact,
   isConnectedServiceRuntimeAuthRecoveryCancellation,
   resolveConnectedServiceSwitchDeferralCompletionKind,
@@ -64,6 +65,25 @@ describe('TranscriptRawRecordV1Schema', () => {
     if (!parsedProceeded.success) throw new Error('expected proceeded deferral completion to parse');
     expect(parsedProceeded.data).toEqual(proceededRecord);
 
+    const skippedAfterTimeoutRecord = {
+      role: 'agent',
+      content: {
+        type: 'event',
+        id: 'connected-service-account-switch-deferral-completed:defer_until_turn_boundary:aborted_after_timeout:skipped',
+        data: {
+          type: 'connected-service-account-switch-deferral-completed',
+          policy: 'defer_until_turn_boundary',
+          reason: 'aborted_after_timeout',
+          outcome: 'skipped',
+        },
+      },
+    };
+    const parsedSkipped = TranscriptRawRecordV1Schema.safeParse(skippedAfterTimeoutRecord);
+    expect(parsedSkipped.success).toBe(true);
+    if (!parsedSkipped.success) throw new Error('expected skipped deferral completion to parse');
+    expect(parsedSkipped.data).toEqual(skippedAfterTimeoutRecord);
+    expect(ConnectedServiceAccountSwitchDeferralCompletionOutcomeSchema.safeParse('skipped').success).toBe(true);
+
     const cancelledRecord = {
       role: 'agent',
       content: {
@@ -119,11 +139,15 @@ describe('TranscriptRawRecordV1Schema', () => {
 
     expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'completed_at_boundary' })).toBe('completed');
     expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'completed_at_boundary', outcome: 'proceeded' })).toBe('completed');
+    expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'completed_at_boundary', outcome: 'skipped' })).toBe('skipped');
+    expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'completed_at_boundary', outcome: 'cancelled' })).toBe('cancelled');
     expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'aborted_after_timeout', outcome: 'proceeded' })).toBe('interrupted_after_timeout');
+    expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'aborted_after_timeout', outcome: 'skipped' })).toBe('skipped');
     expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'aborted_after_timeout', outcome: 'cancelled' })).toBe('cancelled');
     expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'aborted_after_timeout' })).toBe('timed_out');
     expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'aborted_after_timeout', outcome: 'future_outcome_v2' })).toBe('timed_out');
     expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'switch_cancelled' })).toBe('cancelled');
+    expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'switch_cancelled', outcome: 'skipped' })).toBe('cancelled');
     expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'session_terminated' })).toBe('cancelled');
     expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'daemon_shutdown' })).toBe('cancelled');
   });

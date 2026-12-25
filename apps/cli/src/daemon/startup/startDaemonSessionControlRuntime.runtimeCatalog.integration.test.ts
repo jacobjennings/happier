@@ -19738,6 +19738,7 @@ describe('startDaemonSessionControlRuntime', () => {
             pid: 78,
             sessionId: 'sess-begin-custody',
             activeTurnId: null,
+            expectedActiveTurnId: 'session-turn:exact-1',
         });
         expect(tracked.activeTurnId).toBeUndefined();
         await vi.waitFor(() => {
@@ -23439,5 +23440,124 @@ describe('startDaemonSessionControlRuntime', () => {
         });
         expect(updateSessionMetadataWithRetryMock).toHaveBeenCalledTimes(1);
         expect(requestConnectedServiceSessionRestartSignalMock).not.toHaveBeenCalled();
+    });
+
+    it('unifies daemon-service turn admission with restart deferral and blocks stale terminals and racing idle witnesses', async () => {
+        const tracked: TrackedSession = {
+            startedBy: 'daemon',
+            happySessionId: 'sess-daemon-service-turn-custody',
+            pid: 93,
+            activeTurnId: 'session-turn:old',
+            spawnOptions: {
+                directory: '/tmp/project',
+                backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+            },
+        };
+        const runtime = await startDaemonSessionControlRuntime({
+            machineId: 'machine-1',
+            credentials: {
+                token: 'token-daemon',
+                encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
+            },
+            api: {} as never,
+            connectedServicesMaterializationBaseDir: '/tmp/connected-services',
+            getConnectedServiceRefreshCoordinator: () => null,
+            getConnectedServiceQuotasCoordinator: () => null,
+            pidToTrackedSession: new Map([[tracked.pid, tracked]]),
+            pidToAwaiter: new Map(),
+            pidToSpawnResultResolver: new Map(),
+            pidToSpawnWebhookTimeout: new Map(),
+            getApiMachineForSessions: () => null,
+            spawnResourceCleanupByPid: new Map(),
+            sessionAttachCleanupByPid: new Map(),
+            connectedServicesRestartRequestedPids: new Set(),
+            beforeShutdown: vi.fn(),
+            onHappySessionWebhook: vi.fn(),
+            requestShutdown: vi.fn(),
+            processEnv: {},
+        });
+        const controlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
+        const admissionB = {
+            turnId: 'session-turn:admitted-b',
+            inputId: 'input:admitted-b',
+            userMessageSeq: 22,
+            userMessageSeqs: [22],
+        };
+
+        // Observe turn-old live, then stage and commit turn-admitted-b before task_started(turn-admitted-b).
+        await expect(controlServerInput?.handleConnectedServiceTurnLifecycle?.({
+            sessionId: 'sess-daemon-service-turn-custody',
+            turnId: 'session-turn:old',
+            event: 'task_started',
+        })).resolves.toEqual({
+            status: 'continue',
+            turnCustody: { status: 'recorded', activeTurnId: 'session-turn:old' },
+        });
+        await expect(controlServerInput?.recordAgentRuntimeDaemonServiceAdmission?.(
+            tracked,
+            admissionB,
+        )).resolves.toBe(true);
+        // While staged (before commit), the deferral gate sees pending foreground begin and rejects stale terminals.
+        await expect(controlServerInput?.handleConnectedServiceTurnLifecycle?.({
+            sessionId: 'sess-daemon-service-turn-custody',
+            turnId: 'session-turn:old',
+            event: 'assistant_message_end',
+            terminalStatus: 'completed',
+        })).resolves.toEqual({
+            status: 'continue',
+            turnCustody: { status: 'ignored_turn_mismatch', activeTurnId: 'session-turn:admitted-b' },
+        });
+        controlServerInput?.commitAgentRuntimeDaemonServiceAdmission?.(tracked, admissionB);
+        expect(tracked.activeTurnId).toBe('session-turn:admitted-b');
+        expect(tracked.agentRuntimeDaemonServiceAdmittedTurnId).toBe('session-turn:admitted-b');
+
+        // After commit (still before task_started), stale terminals cannot retire turn-admitted-b.
+        await expect(controlServerInput?.handleConnectedServiceTurnLifecycle?.({
+            sessionId: 'sess-daemon-service-turn-custody',
+            turnId: 'session-turn:old',
+            event: 'turn_cancelled',
+        })).resolves.toEqual({
+            status: 'continue',
+            turnCustody: { status: 'ignored_turn_mismatch', activeTurnId: 'session-turn:admitted-b' },
+        });
+        expect(tracked.activeTurnId).toBe('session-turn:admitted-b');
+
+        // Current terminal for turn-admitted-b settles live custody even without an intervening task_started.
+        await expect(controlServerInput?.handleConnectedServiceTurnLifecycle?.({
+            sessionId: 'sess-daemon-service-turn-custody',
+            turnId: 'session-turn:admitted-b',
+            event: 'assistant_message_end',
+            terminalStatus: 'completed',
+        })).resolves.toEqual({
+            status: 'continue',
+            turnCustody: { status: 'recorded', activeTurnId: null },
+        });
+        expect(tracked.activeTurnId).toBeUndefined();
+        expect(tracked.agentRuntimeDaemonServiceAdmittedTurnId).toBeUndefined();
+
+        // Rollback of a staged admission via clearAgentRuntimeDaemonServiceAdmission releases live turn custody cleanly.
+        const admissionC = {
+            turnId: 'session-turn:admitted-c',
+            inputId: 'input:admitted-c',
+            userMessageSeq: 23,
+            userMessageSeqs: [23],
+        };
+        await expect(controlServerInput?.recordAgentRuntimeDaemonServiceAdmission?.(
+            tracked,
+            admissionC,
+        )).resolves.toBe(true);
+        await expect(controlServerInput?.clearAgentRuntimeDaemonServiceAdmission?.(
+            tracked,
+            admissionC,
+        )).resolves.toBe(true);
+        await expect(controlServerInput?.handleConnectedServiceTurnLifecycle?.({
+            sessionId: 'sess-daemon-service-turn-custody',
+            turnId: 'session-turn:next-normal',
+            event: 'task_started',
+        })).resolves.toEqual({
+            status: 'continue',
+            turnCustody: { status: 'recorded', activeTurnId: 'session-turn:next-normal' },
+        });
+        await runtime.stopControlServer();
     });
 });

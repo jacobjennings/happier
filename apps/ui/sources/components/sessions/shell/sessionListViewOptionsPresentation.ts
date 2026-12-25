@@ -22,7 +22,6 @@ export type SessionListViewOptionDescriptor = Readonly<{
 }>;
 
 type SessionListViewOptionsSettings = SessionListLayoutSettings & Readonly<{
-    sessionListAttentionPlacementV1?: unknown;
     sessionListAttentionPromotionModeV1?: unknown;
     sessionListWorkingPlacementModeV1?: unknown;
     sessionFolderViewModeV1?: unknown;
@@ -106,7 +105,7 @@ export function resolveSessionListViewOptionsPresentation(
             ? 'grouping:inactive:project'
             : 'grouping:inactive:date',
         selectedAttentionPlacement: normalizeSessionListAttentionPlacementMode(
-            settings.sessionListAttentionPromotionModeV1 ?? settings.sessionListAttentionPlacementV1,
+            settings.sessionListAttentionPromotionModeV1,
         ),
         attentionItems: attentionItems(),
         selectedWorkingPlacement: normalizeSessionListWorkingPlacementMode(

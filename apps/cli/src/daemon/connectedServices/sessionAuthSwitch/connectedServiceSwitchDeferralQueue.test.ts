@@ -646,4 +646,377 @@ describe('connectedServiceSwitchDeferralQueue', () => {
         await queue.cancelSession('sess_1', 'session_terminated');
         expect(queue.getTurnLifecycleState('sess_1').forcedSwitchInterruptedLiveTurn).toBe(false);
     });
+
+    it('unifies staged and committed daemon-service turn admissions with deferral and blocks stale terminals and idle witnesses', async () => {
+        const runSwitch = vi.fn(async () => ({ restarted: true }));
+        const queue = createConnectedServiceSwitchDeferralQueue({
+            timeoutMs: 60_000,
+            disableDeferral: false,
+        });
+
+        // Turn A is observed live, then Turn B is admitted through daemon services before task_started(turn-B).
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_unified',
+            event: 'task_started',
+            turnId: 'turn-A',
+        })).toBe(true);
+        const token = queue.stageDaemonServiceTurnAdmission({
+            sessionId: 'sess_unified',
+            turnId: 'turn-B',
+            trackedActiveTurnId: 'turn-A',
+        });
+        expect(token).not.toBeNull();
+        expect(queue.getStagedDaemonServiceAdmissionTurnId('sess_unified')).toBe('turn-B');
+        expect(queue.commitDaemonServiceTurnAdmission({
+            sessionId: 'sess_unified',
+            token: token!,
+        })).toBe(true);
+        expect(queue.getStagedDaemonServiceAdmissionTurnId('sess_unified')).toBeNull();
+        expect(queue.isTurnInFlight('sess_unified')).toBe(true);
+
+        const deferredSwitch = queue.requestSwitch({
+            sessionId: 'sess_unified',
+            policy: 'defer_until_turn_boundary',
+            source: 'manual',
+            target: target(),
+            runSwitch,
+        });
+        expect(runSwitch).not.toHaveBeenCalled();
+
+        // A stale terminal for turn-A cannot retire turn-B or settle the deferred restart.
+        expect(queue.inspectTerminalTurn({
+            sessionId: 'sess_unified',
+            turnId: 'turn-A',
+            trackedActiveTurnId: 'turn-B',
+        })).toEqual({ status: 'mismatch', activeTurnId: 'turn-B' });
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_unified',
+            event: 'assistant_message_end',
+            turnId: 'turn-A',
+            trackedActiveTurnId: 'turn-B',
+        })).toBe(false);
+        expect(runSwitch).not.toHaveBeenCalled();
+
+        // A requester source-cutover idle witness cannot retire turn-B before task_started(turn-B).
+        expect(queue.captureIdleWitnessSnapshot({
+            sessionId: 'sess_unified',
+            trackedActiveTurnId: 'turn-B',
+        }).allowed).toBe(false);
+
+        // Current terminal for turn-B settles the deferred restart even if task_started(turn-B) never landed.
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_unified',
+            event: 'assistant_message_end',
+            turnId: 'turn-B',
+            trackedActiveTurnId: 'turn-B',
+        })).toBe(true);
+        await expect(deferredSwitch).resolves.toEqual({ restarted: true });
+        expect(runSwitch).toHaveBeenCalledTimes(1);
+    });
+
+    it('rolls back aborted staged daemon-service admissions and rejects stale idle witnesses racing with task_started', async () => {
+        const runSwitch = vi.fn(async () => ({ restarted: true }));
+        const queue = createConnectedServiceSwitchDeferralQueue({
+            timeoutMs: 60_000,
+            disableDeferral: false,
+        });
+
+        const token = queue.stageDaemonServiceTurnAdmission({
+            sessionId: 'sess_abort',
+            turnId: 'turn-aborted',
+            trackedActiveTurnId: null,
+        });
+        const deferredSwitch = queue.requestSwitch({
+            sessionId: 'sess_abort',
+            policy: 'defer_until_turn_boundary',
+            source: 'manual',
+            target: target(),
+            runSwitch,
+        });
+        expect(runSwitch).not.toHaveBeenCalled();
+        expect(queue.abortDaemonServiceTurnAdmission({
+            sessionId: 'sess_abort',
+            token: token!,
+        })).toBe(true);
+        await expect(deferredSwitch).resolves.toEqual({ restarted: true });
+        expect(queue.isTurnInFlight('sess_abort')).toBe(false);
+
+        // Idle witness snapshot captured before a racing task_started cannot clear the newer turn.
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_race',
+            event: 'task_started',
+            turnId: 'turn-old',
+        })).toBe(true);
+        const snapshot = queue.captureIdleWitnessSnapshot({
+            sessionId: 'sess_race',
+            trackedActiveTurnId: 'turn-old',
+        });
+        expect(snapshot.allowed).toBe(true);
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_race',
+            event: 'task_started',
+            turnId: 'turn-new',
+        })).toBe(true);
+        expect(queue.isIdleWitnessEpochCurrent('sess_race', snapshot.epoch)).toBe(false);
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_race',
+            event: 'prompt_or_steer',
+            activeTurnIdWitness: null,
+            expectedEpoch: snapshot.epoch,
+            trackedActiveTurnId: 'turn-old',
+        })).toBe(false);
+        expect(queue.isTurnInFlight('sess_race')).toBe(true);
+        expect(queue.inspectTerminalTurn({
+            sessionId: 'sess_race',
+            turnId: 'turn-new',
+            trackedActiveTurnId: 'turn-new',
+        })).toEqual({ status: 'boundary', activeTurnId: 'turn-new' });
+    });
+
+    it('downgrades a provisional forced timeout to completed_at_boundary when a real terminal arrives before admission on proceed or skip', async () => {
+        for (const outcome of ['proceeded', 'skipped'] as const) {
+            const emitSessionEvent = vi.fn();
+            const queue = createConnectedServiceSwitchDeferralQueue({
+                timeoutMs: 60_000,
+                disableDeferral: false,
+                emitSessionEvent,
+            });
+            let releaseRunSwitch!: () => void;
+            const runSwitch = vi.fn(() => new Promise<string>((resolve) => {
+                releaseRunSwitch = () => resolve(outcome);
+            }));
+
+            queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', event: 'task_started', turnId: 'turn_1' });
+            const pending = queue.requestSwitch({
+                sessionId: 'sess_1',
+                policy: 'defer_until_turn_boundary',
+                source: 'manual',
+                target: target(),
+                runSwitch,
+                resolveCompletionOutcome: (result) => (result === 'skipped' ? 'skipped' : 'proceeded'),
+            });
+
+            vi.advanceTimersByTime(60_000);
+            expect(runSwitch).toHaveBeenCalledTimes(1);
+            expect(queue.getTurnLifecycleState('sess_1').forcedSwitchInterruptedLiveTurn).toBe(true);
+
+            // Real terminal event arrives after deferral timer but before signal admission commits.
+            const accepted = queue.recordTurnLifecycleEvent({
+                sessionId: 'sess_1',
+                event: 'assistant_message_end',
+                turnId: 'turn_1',
+            });
+            expect(accepted).toBe(true);
+            expect(queue.getTurnLifecycleState('sess_1')).toMatchObject({
+                inFlight: false,
+                lastEvent: 'assistant_message_end',
+                forcedSwitchInterruptedLiveTurn: false,
+            });
+
+            releaseRunSwitch();
+            await expect(pending).resolves.toBe(outcome);
+
+            expect(queue.getTurnLifecycleState('sess_1')).toMatchObject({
+                inFlight: false,
+                lastEvent: 'assistant_message_end',
+                forcedSwitchInterruptedLiveTurn: false,
+            });
+            expect(emitSessionEvent).toHaveBeenCalledWith('sess_1', {
+                type: 'connected_service_account_switch_deferral_completed',
+                policy: 'defer_until_turn_boundary',
+                reason: 'completed_at_boundary',
+                outcome,
+            });
+        }
+    });
+
+    it('restores live-turn state without a stale interruption when a forced switch skips, fails, or hits CL-1 execution timeout', async () => {
+        for (const mode of ['skip', 'throw', 'cl1_timeout'] as const) {
+            const emitSessionEvent = vi.fn();
+            const queue = createConnectedServiceSwitchDeferralQueue({
+                timeoutMs: 60_000,
+                disableDeferral: false,
+                emitSessionEvent,
+            });
+
+            queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', event: 'task_started', turnId: 'turn_1' });
+            const pending = queue.requestSwitch({
+                sessionId: 'sess_1',
+                policy: 'defer_until_turn_boundary',
+                source: 'manual',
+                target: target(),
+                runSwitch: async () => {
+                    if (mode === 'skip') return { signaled: false };
+                    if (mode === 'throw') throw new Error('signal_failed');
+                    return await new Promise<void>(() => {});
+                },
+                resolveCompletionOutcome: (result) => (
+                    (result as { signaled?: boolean } | undefined)?.signaled === false ? 'skipped' : 'proceeded'
+                ),
+            });
+
+            if (mode === 'skip') {
+                vi.advanceTimersByTime(60_000);
+                await expect(pending).resolves.toEqual({ signaled: false });
+                expect(emitSessionEvent).toHaveBeenCalledWith('sess_1', {
+                    type: 'connected_service_account_switch_deferral_completed',
+                    policy: 'defer_until_turn_boundary',
+                    reason: 'aborted_after_timeout',
+                    outcome: 'skipped',
+                });
+            } else if (mode === 'throw') {
+                const rejection = expect(pending).rejects.toThrow('signal_failed');
+                vi.advanceTimersByTime(60_000);
+                await rejection;
+            } else {
+                const rejection = expect(pending).rejects.toMatchObject({
+                    name: 'ConnectedServiceSwitchDeferralConflictError',
+                    code: 'switch_execution_timeout',
+                });
+                vi.advanceTimersByTime(60_000);
+                vi.advanceTimersByTime(60_000);
+                await rejection;
+                expect(emitSessionEvent).toHaveBeenCalledWith('sess_1', {
+                    type: 'connected_service_account_switch_deferral_completed',
+                    policy: 'defer_until_turn_boundary',
+                    reason: 'aborted_after_timeout',
+                    outcome: 'cancelled',
+                });
+            }
+
+            expect(queue.getTurnLifecycleState('sess_1')).toMatchObject({
+                inFlight: true,
+                lastEvent: 'task_started',
+                forcedSwitchInterruptedLiveTurn: false,
+            });
+        }
+    });
+
+    it('retains forced interruption across post-admission turn_cancelled and rejects stale turn ids during provisional forced close', async () => {
+        const emitSessionEvent = vi.fn();
+        const queue = createConnectedServiceSwitchDeferralQueue({
+            timeoutMs: 60_000,
+            disableDeferral: false,
+            emitSessionEvent,
+        });
+
+        let releaseAfterCommit!: () => void;
+        let commitBoundary!: () => void;
+        queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', event: 'task_started', turnId: 'turn_live' });
+        const pending = queue.requestSwitch({
+            sessionId: 'sess_1',
+            policy: 'defer_until_turn_boundary',
+            source: 'manual',
+            target: target(),
+            runSwitch: (_signal, context) => {
+                commitBoundary = () => context?.commitForcedBoundary();
+                return new Promise<void>((resolve) => {
+                    releaseAfterCommit = resolve;
+                });
+            },
+        });
+
+        vi.advanceTimersByTime(60_000);
+
+        // Stale terminal with mismatched turnId must be rejected and must NOT downgrade provisional close.
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_1',
+            event: 'assistant_message_end',
+            turnId: 'turn_stale',
+        })).toBe(false);
+        expect(queue.getTurnLifecycleState('sess_1').forcedSwitchInterruptedLiveTurn).toBe(true);
+
+        // Signal admission commits the forced boundary; signal-induced turn_cancelled and session_restarting preserve interruption.
+        commitBoundary();
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_1',
+            event: 'turn_cancelled',
+            turnId: 'turn_live',
+        })).toBe(true);
+        await queue.cancelSession('sess_1', 'session_restarting');
+
+        releaseAfterCommit();
+        await pending;
+
+        expect(queue.getTurnLifecycleState('sess_1')).toMatchObject({
+            inFlight: false,
+            forcedSwitchInterruptedLiveTurn: true,
+        });
+        expect(emitSessionEvent).toHaveBeenCalledWith('sess_1', {
+            type: 'connected_service_account_switch_deferral_completed',
+            policy: 'defer_until_turn_boundary',
+            reason: 'aborted_after_timeout',
+            outcome: 'proceeded',
+        });
+    });
+
+    it('downgrades a provisional forced boundary even when the matching terminal fails to clear its local marker', async () => {
+        const emitSessionEvent = vi.fn();
+        const queue = createConnectedServiceSwitchDeferralQueue({
+            timeoutMs: 60_000,
+            disableDeferral: false,
+            emitSessionEvent,
+        });
+
+        let releaseRunSwitch!: () => void;
+        queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_1',
+            event: 'task_started',
+            turnId: 'turn_1',
+            trackedActiveTurnId: 'turn_1',
+        });
+        const pending = queue.requestSwitch({
+            sessionId: 'sess_1',
+            policy: 'defer_until_turn_boundary',
+            source: 'manual',
+            target: target(),
+            runSwitch: () => new Promise<void>((resolve) => {
+                releaseRunSwitch = resolve;
+            }),
+        });
+
+        vi.advanceTimersByTime(60_000);
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_1',
+            event: 'assistant_message_end',
+            turnId: 'turn_1',
+            trackedActiveTurnId: 'turn_1',
+            markerWriteFailed: true,
+        })).toBe(true);
+        expect(queue.isTrackedTurnClosed('sess_1', 'turn_1')).toBe(true);
+
+        releaseRunSwitch();
+        await pending;
+
+        expect(queue.getTurnLifecycleState('sess_1').forcedSwitchInterruptedLiveTurn).toBe(false);
+        expect(emitSessionEvent).toHaveBeenCalledWith('sess_1', {
+            type: 'connected_service_account_switch_deferral_completed',
+            policy: 'defer_until_turn_boundary',
+            reason: 'completed_at_boundary',
+            outcome: 'proceeded',
+        });
+    });
+
+    it('restores live-turn state when a disableDeferral immediate switch skips without a real terminal', async () => {
+        const queue = createConnectedServiceSwitchDeferralQueue({
+            timeoutMs: 60_000,
+            disableDeferral: true,
+        });
+
+        queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', event: 'prompt_or_steer', turnId: 'turn_1' });
+        await queue.requestSwitch({
+            sessionId: 'sess_1',
+            policy: 'defer_until_turn_boundary',
+            source: 'manual',
+            target: target(),
+            runSwitch: async () => ({ signaled: false }),
+            resolveCompletionOutcome: () => 'skipped',
+        });
+
+        expect(queue.getTurnLifecycleState('sess_1')).toMatchObject({
+            inFlight: true,
+            lastEvent: 'prompt_or_steer',
+            forcedSwitchInterruptedLiveTurn: false,
+        });
+    });
 });

@@ -195,8 +195,7 @@ import type {
     AcpConfigOptionValueId,
 } from '@/sync/domains/sessionControl/configOptionsControl';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
-import { isBuiltInOpenApprovalArtifactForSession,
-    type OpenApprovalAttentionArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
+import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
 import {
     selectComposerApprovalRequestsForSurface,
     useComposerApprovalRequests,
@@ -766,7 +765,7 @@ interface AgentInputProps {
     attachmentDropHint?: string;
     hasSendableAttachments?: boolean;
     permissionRequests?: ReadonlyArray<PendingPermissionRequest>;
-    approvalRequests?: ReadonlyArray<OpenApprovalAttentionArtifactForSession>;
+    approvalRequests?: ReadonlyArray<OpenApprovalArtifactForSession>;
     canApprovePermissions?: boolean;
     permissionDisabledReason?: TranscriptPermissionDisabledReason;
 }
@@ -774,7 +773,7 @@ interface AgentInputProps {
 type AgentInputPermissionRequestsProps = React.ComponentProps<typeof AgentInputPermissionRequests>;
 
 const EMPTY_PERMISSION_LOCATIONS_BY_ID: ReadonlyMap<string, PermissionToolCallMessageLocation | null> = new Map();
-const NO_APPROVAL_REQUESTS: ReadonlyArray<OpenApprovalAttentionArtifactForSession> = [];
+const NO_APPROVAL_REQUESTS: ReadonlyArray<OpenApprovalArtifactForSession> = [];
 const EMPTY_APPROVAL_LOCATIONS_BY_ARTIFACT_ID: ReadonlyMap<string, PermissionToolCallMessageLocation | null> = new Map();
 
 const AgentInputAttentionRequestsWithLocations = React.memo(function AgentInputAttentionRequestsWithLocations(
@@ -809,7 +808,7 @@ const AgentInputAttentionRequestsWithLocations = React.memo(function AgentInputA
     ]);
 
     const approvalLocationsByArtifactId = React.useMemo(() => {
-        const approvals = (props.approvalRequests ?? []).filter(isBuiltInOpenApprovalArtifactForSession).map((request) => ({
+        const approvals = (props.approvalRequests ?? []).map((request) => ({
             artifactId: request.artifact.id,
             approval: request.approval,
         }));

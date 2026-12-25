@@ -414,6 +414,7 @@ export function isConnectedServiceRuntimeAuthRecoveryCancellation(reason: string
 export const ConnectedServiceAccountSwitchDeferralCompletionOutcomeSchema = lazyZodSchema(() => z.enum([
   'proceeded',
   'cancelled',
+  'skipped',
 ]));
 
 export type ConnectedServiceAccountSwitchDeferralCompletionOutcome =
@@ -423,14 +424,17 @@ export type ConnectedServiceSwitchDeferralCompletionKind =
   | 'completed'
   | 'interrupted_after_timeout'
   | 'timed_out'
+  | 'skipped'
   | 'cancelled';
 
 /**
  * Classifies a connected-service switch deferral completion event for truthful presentation.
  *
  * `aborted_after_timeout` carries `outcome: 'proceeded'` when the deferral wait timer expired
- * and the switch callback resolved (`'interrupted_after_timeout'`), and `outcome: 'cancelled'`
- * when switch execution exceeded its deadline and rejected (`'cancelled'`).
+ * and the switch callback resolved (`'interrupted_after_timeout'`), `outcome: 'skipped'` when
+ * the switch owner skipped signaling or switching (for example stale, unsafe, duplicate, or
+ * blocked targets), and `outcome: 'cancelled'` when switch execution exceeded its deadline and
+ * rejected (`'cancelled'`).
  * Historical writers emitted `aborted_after_timeout` without `outcome` for both branches, so
  * omitted or unrecognized `outcome` resolves to the neutral `'timed_out'` kind without claiming
  * a turn interruption or switch cancellation.
@@ -445,12 +449,15 @@ export function resolveConnectedServiceSwitchDeferralCompletionKind(
     event.reason === 'switch_cancelled'
     || event.reason === 'session_terminated'
     || event.reason === 'daemon_shutdown'
+    || event.outcome === 'cancelled'
   ) {
     return 'cancelled';
   }
+  if (event.outcome === 'skipped') {
+    return 'skipped';
+  }
   if (event.reason === 'aborted_after_timeout') {
     if (event.outcome === 'proceeded') return 'interrupted_after_timeout';
-    if (event.outcome === 'cancelled') return 'cancelled';
     return 'timed_out';
   }
   return 'completed';

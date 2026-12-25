@@ -433,7 +433,10 @@ import type { SkillStore } from '@/prompts/skills/store/skillStore';
 import type { SkillUsageRecorder } from '@/prompts/skills/store/skillUsage';
 import { resolveRecoveredSpawnNonceAdmission } from '../spawn/recoveredSpawnNonceAdmission';
 import {
+  applyTrackedRunnerAgentDaemonServiceAdmission,
   applyTrackedSessionTurnLifecycle,
+  readRetainedDaemonServiceAdmission,
+  type TrackedRunnerAgentDaemonServiceAdmission,
   type TrackedSessionTurnLifecycleResult,
 } from '../sessions/applyTrackedSessionTurnLifecycle';
 import {
@@ -5378,6 +5381,16 @@ daemonWorkSignal: AbortSignal;
   // during that observation without giving rejected lifecycle input authority in the queue.
   // Separate entries keep overlapping begins protected until each observation settles.
   const pendingTurnBegins = new Set<Readonly<{ sessionId: string }>>();
+  const hasPendingTurnBegin = (sessionId: string): boolean => {
+    for (const begin of pendingTurnBegins) {
+      if (begin.sessionId === sessionId) return true;
+    }
+    return false;
+  };
+  const stagedDaemonServiceAdmissions = new WeakMap<
+    TrackedRunnerAgentDaemonServiceAdmission,
+    Readonly<{ pendingBegin: Readonly<{ sessionId: string }>; queueToken: symbol }>
+  >();
   const readSessionRunnerLiveWork = async (tracked: TrackedSession, signal: AbortSignal) => {
     const sessionId = resolveCanonicalTrackedSessionId(tracked.pid);
     return await withSessionAccountContext(sessionId || null, async requester =>
@@ -5401,9 +5414,7 @@ daemonWorkSignal: AbortSignal;
       reasonCode: 'turn_in_progress' as const, diagnostics: { busySource, ...details },
     });
     if (childRuns?.some(isExecutionRunActive)) return busy('child_turn');
-    for (const begin of pendingTurnBegins) {
-      if (begin.sessionId === sessionId) return busy('pending_foreground_begin');
-    }
+    if (hasPendingTurnBegin(sessionId)) return busy('pending_foreground_begin');
     const tracked = findTrackedSessionByHappySessionId(
       params.pidToTrackedSession.values(),
       sessionId,
@@ -14398,23 +14409,71 @@ daemonWorkSignal: AbortSignal;
       },
       recordAgentRuntimeDaemonServiceAdmission: async (tracked, admission) => {
         const sessionId = normalizeOptionalString(tracked.happySessionId);
-        if (!sessionId) return false;
-        return await updateSessionMarkerActiveTurn({
-          pid: tracked.sessionRunnerPid ?? tracked.pid,
+        if (!sessionId || controlRuntimeResourcesDisposed) return false;
+        const queueToken = connectedServiceTurnDeferralQueue.stageDaemonServiceTurnAdmission({
           sessionId,
-          activeTurnId: admission.turnId,
-          agentRuntimeDaemonServiceActiveAdmission: admission,
+          turnId: admission.turnId,
         });
+        if (!queueToken) return false;
+        const pendingBegin = { sessionId };
+        pendingTurnBegins.add(pendingBegin);
+        stagedDaemonServiceAdmissions.set(admission, { pendingBegin, queueToken });
+        let recorded = false;
+        try {
+          recorded = await updateSessionMarkerActiveTurn({
+            pid: tracked.sessionRunnerPid ?? tracked.pid,
+            sessionId,
+            activeTurnId: admission.turnId,
+            agentRuntimeDaemonServiceActiveAdmission: admission,
+          });
+          return recorded;
+        } finally {
+          if (!recorded) {
+            stagedDaemonServiceAdmissions.delete(admission);
+            pendingTurnBegins.delete(pendingBegin);
+            connectedServiceTurnDeferralQueue.abortDaemonServiceTurnAdmission({
+              sessionId,
+              token: queueToken,
+            });
+          }
+        }
+      },
+      commitAgentRuntimeDaemonServiceAdmission: (tracked, admission) => {
+        const staged = stagedDaemonServiceAdmissions.get(admission);
+        if (!staged || controlRuntimeResourcesDisposed) return false;
+        if (!connectedServiceTurnDeferralQueue.commitDaemonServiceTurnAdmission({
+          sessionId: staged.pendingBegin.sessionId,
+          token: staged.queueToken,
+        })) return false;
+        stagedDaemonServiceAdmissions.delete(admission);
+        pendingTurnBegins.delete(staged.pendingBegin);
+        applyTrackedRunnerAgentDaemonServiceAdmission(tracked, admission);
+        return true;
       },
       clearAgentRuntimeDaemonServiceAdmission: async (tracked, admission) => {
-        const sessionId = normalizeOptionalString(tracked.happySessionId);
-        if (!sessionId) return false;
-        return await updateSessionMarkerActiveTurn({
-          pid: tracked.sessionRunnerPid ?? tracked.pid,
-          sessionId,
-          activeTurnId: tracked.activeTurnId ?? null,
-          expectedAgentRuntimeDaemonServiceActiveAdmission: admission,
-        });
+        const staged = stagedDaemonServiceAdmissions.get(admission);
+        if (!staged) return false;
+        const { sessionId } = staged.pendingBegin;
+        const activeTurnId = tracked.activeTurnId ?? tracked.reattachedInterruptedTurnId ?? null;
+        const retainedAdmission = readRetainedDaemonServiceAdmission(tracked, activeTurnId);
+        try {
+          return await updateSessionMarkerActiveTurn({
+            pid: tracked.sessionRunnerPid ?? tracked.pid,
+            sessionId,
+            activeTurnId,
+            ...(retainedAdmission
+              ? { agentRuntimeDaemonServiceActiveAdmission: retainedAdmission }
+              : {}),
+            expectedAgentRuntimeDaemonServiceActiveAdmission: admission,
+          });
+        } finally {
+          stagedDaemonServiceAdmissions.delete(admission);
+          pendingTurnBegins.delete(staged.pendingBegin);
+          connectedServiceTurnDeferralQueue.abortDaemonServiceTurnAdmission({
+            sessionId,
+            token: staged.queueToken,
+          });
+        }
       },
       foregroundAgentRuntimeAdmission,
       simulatorPreview: simulatorPreviewRuntime.routes,
@@ -14937,6 +14996,9 @@ daemonWorkSignal: AbortSignal;
             return CONNECTED_SERVICE_TURN_LIFECYCLE_SOURCE_CUTOVER_BLOCK;
           }
           if (input.activeTurnId === null) {
+            if (hasPendingTurnBegin(input.sessionId)) {
+              return CONNECTED_SERVICE_TURN_LIFECYCLE_SOURCE_CUTOVER_BLOCK;
+            }
             const idleTrackedActiveTurnId =
               normalizeOptionalString(
                 pendingSourceCutover.tracked.activeTurnId,
@@ -14945,24 +15007,43 @@ daemonWorkSignal: AbortSignal;
                 pendingSourceCutover.tracked.reattachedInterruptedTurnId,
               ) ||
               null;
+            const idleSnapshot =
+              connectedServiceTurnDeferralQueue.captureIdleWitnessSnapshot({
+                sessionId: input.sessionId,
+                trackedActiveTurnId: idleTrackedActiveTurnId,
+              });
+            if (!idleSnapshot.allowed) {
+              return CONNECTED_SERVICE_TURN_LIFECYCLE_SOURCE_CUTOVER_BLOCK;
+            }
+            const isIdleWitnessCurrent = (): boolean =>
+              !hasPendingTurnBegin(input.sessionId) &&
+              connectedServiceTurnDeferralQueue.isIdleWitnessEpochCurrent(
+                input.sessionId,
+                idleSnapshot.epoch,
+              );
             const idleCustody = await applyTrackedSessionTurnLifecycle({
               trackedSessions: params.pidToTrackedSession.values(),
               sessionId: input.sessionId,
               event: input.event,
               activeTurnIdWitness: null,
+              isIdleWitnessCurrent,
             });
             if (idleCustody.status === 'recorded') {
-              connectedServiceTurnDeferralQueue.recordTurnLifecycleEvent({
-                sessionId: input.sessionId,
-                event: input.event,
-                activeTurnIdWitness: null,
-                ...(idleTrackedActiveTurnId
-                  ? { trackedActiveTurnId: idleTrackedActiveTurnId }
-                  : {}),
-              });
-              await requestPendingRequestAuthSourceCutoverAtBoundary(
-                pendingSourceCutover,
-              );
+              const idleAccepted =
+                connectedServiceTurnDeferralQueue.recordTurnLifecycleEvent({
+                  sessionId: input.sessionId,
+                  event: input.event,
+                  activeTurnIdWitness: null,
+                  expectedEpoch: idleSnapshot.epoch,
+                  ...(idleTrackedActiveTurnId
+                    ? { trackedActiveTurnId: idleTrackedActiveTurnId }
+                    : {}),
+                });
+              if (idleAccepted) {
+                await requestPendingRequestAuthSourceCutoverAtBoundary(
+                  pendingSourceCutover,
+                );
+              }
             }
             return CONNECTED_SERVICE_TURN_LIFECYCLE_SOURCE_CUTOVER_BLOCK;
           }
@@ -15023,6 +15104,19 @@ daemonWorkSignal: AbortSignal;
             activeTurnId: liveTerminal.activeTurnId,
           });
         }
+        // The runner awaits admission before starting native work. Keep exact
+        // notifications from changing the staged marker. ID-less notifications
+        // still reach downstream recovery with no marker custody.
+        const stagedAdmittedTurnId =
+          normalizedTurnId || promptActiveTurnWitness
+            ? connectedServiceTurnDeferralQueue.getStagedDaemonServiceAdmissionTurnId(input.sessionId)
+            : null;
+        if (stagedAdmittedTurnId) {
+          return connectedServiceTurnLifecycleContinue({
+            status: 'ignored_turn_mismatch',
+            activeTurnId: stagedAdmittedTurnId,
+          });
+        }
 
         const pendingBegin = { sessionId: input.sessionId };
         let turnCustody: TrackedSessionTurnLifecycleResult | null = null;
@@ -15078,7 +15172,23 @@ daemonWorkSignal: AbortSignal;
                 });
             }
           }
-          const settledTurnCustody = turnCustody;
+          const settledTurnCustody =
+            !deferralAccepted && isTerminal && normalizedTurnId
+              ? {
+                  status: 'ignored_turn_mismatch' as const,
+                  activeTurnId:
+                    connectedServiceTurnDeferralQueue.inspectTerminalTurn({
+                      sessionId: input.sessionId,
+                      turnId: normalizedTurnId,
+                      trackedActiveTurnId:
+                        normalizeOptionalString(trackedSession?.activeTurnId) ||
+                        normalizeOptionalString(
+                          trackedSession?.reattachedInterruptedTurnId,
+                        ) ||
+                        null,
+                    }).activeTurnId,
+                }
+              : turnCustody;
           const acceptsDownstreamLifecycle =
             settledTurnCustody.status === 'recorded' ||
             settledTurnCustody.status === 'ignored_missing_exact_turn';
@@ -15187,7 +15297,7 @@ daemonWorkSignal: AbortSignal;
             });
           if (
             pendingSourceCutover &&
-            turnCustody.status === 'recorded' &&
+            settledTurnCustody.status === 'recorded' &&
             (input.event === 'assistant_message_end' ||
               input.event === 'turn_cancelled')
           ) {
@@ -15195,7 +15305,7 @@ daemonWorkSignal: AbortSignal;
               pendingSourceCutover,
             );
           }
-          return connectedServiceTurnLifecycleContinue(turnCustody);
+          return connectedServiceTurnLifecycleContinue(settledTurnCustody);
         } finally {
           pendingTurnBegins.delete(pendingBegin);
         }
