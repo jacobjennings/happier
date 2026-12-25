@@ -4574,6 +4574,15 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         providerActivityRecorderCapture.record.mockClear();
         markerSpy.mockClear();
 
+        // Pending admission samples the runner's current turn but does not supply
+        // the identity of a new turn. It must not erase fallback correlation.
+        await turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'prompt_or_steer',
+          requestedAction: { v: 1, kind: 'send_now' },
+          activeTurnId: null,
+        });
+
         // Delayed older typed terminal, delayed fallback terminal, and delayed completely ID-less terminal
         // must all be rejected while Turn 2 remains active.
         await expect(turnLifecycleHandler({

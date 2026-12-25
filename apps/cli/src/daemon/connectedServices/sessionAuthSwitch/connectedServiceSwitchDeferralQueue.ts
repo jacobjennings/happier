@@ -74,14 +74,12 @@ type PendingSwitch = {
   executing: boolean;
 };
 
-const MAX_CLOSED_TURN_IDS = 64;
-
 type SessionTurnState = {
   version: number;
   inFlight: boolean;
   activeTurnId: string | null;
   activeTurnRequiresCorrelation: boolean;
-  closedTurnIds: Set<string>;
+  lastClosedTurnId: string | null;
   lastEvent: ConnectedServiceTurnLifecycleEvent | null;
   hasProviderActivityThisTurn: boolean;
   // True when a deferred switch's forced-boundary timeout closed a LIVE turn (the switch genuinely
@@ -90,23 +88,10 @@ type SessionTurnState = {
   forcedSwitchInterruptedLiveTurn: boolean;
 };
 
-function rememberClosedTurnId(state: SessionTurnState, turnId: string | null): void {
-  if (!turnId) return;
-  state.closedTurnIds.delete(turnId);
-  state.closedTurnIds.add(turnId);
-  while (state.closedTurnIds.size > MAX_CLOSED_TURN_IDS) {
-    const oldest = state.closedTurnIds.values().next().value;
-    if (oldest === undefined) break;
-    state.closedTurnIds.delete(oldest);
-  }
-}
-
 type ForcedBoundaryRestore = Readonly<{
   state: SessionTurnState;
   version: number;
-  previousActiveTurnId: string | null;
-  previousActiveTurnRequiresCorrelation: boolean;
-  previousClosedTurnIds: readonly string[];
+  previousLastClosedTurnId: string | null;
   previousLastEvent: ConnectedServiceTurnLifecycleEvent | null;
   previousForcedSwitchInterruptedLiveTurn: boolean;
 }>;
@@ -120,8 +105,7 @@ function normalizeTurnId(turnId: string | null | undefined): string | null {
 type TurnIdentityInput = Readonly<{
   sessionId: string;
   turnId?: string;
-  runnerActiveTurnId?: string | null;
-  runnerCorrelatesFallbackBoundaries?: boolean;
+  fallbackTurnId?: string;
   trackedActiveTurnId?: string;
 }>;
 
@@ -234,7 +218,7 @@ export function createConnectedServiceSwitchDeferralQueue(
       inFlight: false,
       activeTurnId: null,
       activeTurnRequiresCorrelation: false,
-      closedTurnIds: new Set<string>(),
+      lastClosedTurnId: null,
       lastEvent: null,
       hasProviderActivityThisTurn: false,
       forcedSwitchInterruptedLiveTurn: false,
@@ -249,16 +233,14 @@ export function createConnectedServiceSwitchDeferralQueue(
     const restore: ForcedBoundaryRestore = {
       state,
       version: state.version,
-      previousActiveTurnId: state.activeTurnId,
-      previousActiveTurnRequiresCorrelation: state.activeTurnRequiresCorrelation,
-      previousClosedTurnIds: [...state.closedTurnIds],
+      previousLastClosedTurnId: state.lastClosedTurnId,
       previousLastEvent: state.lastEvent,
       previousForcedSwitchInterruptedLiveTurn: state.forcedSwitchInterruptedLiveTurn,
     };
-    rememberClosedTurnId(state, state.activeTurnId);
+    // The real terminal can arrive while the switch is deciding whether to
+    // proceed. Keep its identity so that it can settle the turn in that window.
+    state.lastClosedTurnId = state.activeTurnId;
     state.inFlight = false;
-    state.activeTurnId = null;
-    state.activeTurnRequiresCorrelation = false;
     state.lastEvent = 'turn_cancelled';
     // The forced boundary interrupted a LIVE turn: record the fact for the continuation replay
     // plan, which runs after this close and can no longer observe inFlight (idle-session manual
@@ -275,9 +257,7 @@ export function createConnectedServiceSwitchDeferralQueue(
     if (turnStateBySessionId.get(sessionId) !== restore.state) return;
     if (restore.state.version !== restore.version) return;
     restore.state.inFlight = true;
-    restore.state.activeTurnId = restore.previousActiveTurnId;
-    restore.state.activeTurnRequiresCorrelation = restore.previousActiveTurnRequiresCorrelation;
-    restore.state.closedTurnIds = new Set(restore.previousClosedTurnIds);
+    restore.state.lastClosedTurnId = restore.previousLastClosedTurnId;
     restore.state.lastEvent = restore.previousLastEvent;
     restore.state.forcedSwitchInterruptedLiveTurn = restore.previousForcedSwitchInterruptedLiveTurn;
   };
@@ -519,18 +499,17 @@ export function createConnectedServiceSwitchDeferralQueue(
   };
 
   const inspectTerminalTurn = (input: TurnIdentityInput): { accepted: boolean; activeTurnId: string | null } => {
-    const incomingTurnId = normalizeTurnId(input.turnId) ?? normalizeTurnId(input.runnerActiveTurnId);
+    const incomingTurnId = normalizeTurnId(input.turnId) ?? normalizeTurnId(input.fallbackTurnId);
     const state = turnStateBySessionId.get(input.sessionId.trim());
     // A restored marker seeds custody before the queue sees a lifecycle event. Once it has,
     // an old or failed marker write must never fill in a deliberately unknown live identity.
     const activeTurnId = state?.lastEvent == null ? normalizeTurnId(input.trackedActiveTurnId) : state.activeTurnId;
-    const requiresCorrelation = state?.lastEvent != null && state.inFlight && state.activeTurnRequiresCorrelation;
     if (incomingTurnId === null) {
-      return { accepted: !requiresCorrelation, activeTurnId };
+      return { accepted: state?.activeTurnRequiresCorrelation !== true, activeTurnId };
     }
     const accepted = activeTurnId !== null
       ? activeTurnId === incomingTurnId
-      : !(state?.closedTurnIds.has(incomingTurnId) ?? false);
+      : state?.lastClosedTurnId !== incomingTurnId;
     return { accepted, activeTurnId };
   };
 
@@ -539,35 +518,18 @@ export function createConnectedServiceSwitchDeferralQueue(
     if (!sessionId) return false;
     const state = readTurnState(sessionId);
     const normalizedTurnId = normalizeTurnId(input.turnId);
-    const hasExplicitRunnerActiveTurnId = input.runnerActiveTurnId !== undefined;
-    const normalizedRunnerActiveTurnId = normalizeTurnId(input.runnerActiveTurnId);
+    const fallbackTurnId = normalizeTurnId(input.fallbackTurnId);
+    const incomingTurnId = normalizedTurnId ?? fallbackTurnId;
     if (input.event === 'prompt_or_steer' || input.event === 'task_started') {
       const previousActiveTurnId = state.lastEvent === null
         ? normalizeTurnId(input.trackedActiveTurnId)
         : state.inFlight ? state.activeTurnId : null;
-      const previousRequiresCorrelation = state.lastEvent !== null && state.inFlight
-        ? state.activeTurnRequiresCorrelation
-        : false;
+      const continuesCorrelatedTurn = previousActiveTurnId !== null
+        && state.activeTurnRequiresCorrelation
+        && (incomingTurnId === null || incomingTurnId === previousActiveTurnId);
       state.version += 1;
-      const incomingStartTurnId = normalizedTurnId ?? normalizedRunnerActiveTurnId;
-      if (incomingStartTurnId !== null) {
-        if (previousActiveTurnId && previousActiveTurnId !== incomingStartTurnId) {
-          rememberClosedTurnId(state, previousActiveTurnId);
-        }
-        state.closedTurnIds.delete(incomingStartTurnId);
-        state.activeTurnId = incomingStartTurnId;
-        state.activeTurnRequiresCorrelation = input.runnerCorrelatesFallbackBoundaries === true
-          || (previousActiveTurnId === incomingStartTurnId && previousRequiresCorrelation);
-      } else if (hasExplicitRunnerActiveTurnId) {
-        // Explicit activeTurnId: null (e.g. Pending prompt admission from idle) proves no prior
-        // turn remains active, so any previously tracked turn is superseded instead of inherited.
-        rememberClosedTurnId(state, previousActiveTurnId);
-        state.activeTurnId = null;
-        state.activeTurnRequiresCorrelation = false;
-      } else {
-        state.activeTurnId = previousActiveTurnId;
-        state.activeTurnRequiresCorrelation = previousRequiresCorrelation;
-      }
+      state.activeTurnId = incomingTurnId ?? previousActiveTurnId;
+      state.activeTurnRequiresCorrelation = fallbackTurnId !== null || continuesCorrelatedTurn;
       state.inFlight = true;
       state.lastEvent = input.event;
       // A new turn supersedes any recorded forced-boundary interruption of a previous turn.
@@ -584,8 +546,7 @@ export function createConnectedServiceSwitchDeferralQueue(
     const terminal = inspectTerminalTurn(input);
     if (!terminal.accepted) return false;
     state.version += 1;
-    const incomingTerminalTurnId = normalizedTurnId ?? normalizedRunnerActiveTurnId;
-    rememberClosedTurnId(state, incomingTerminalTurnId ?? terminal.activeTurnId);
+    state.lastClosedTurnId = incomingTurnId ?? terminal.activeTurnId ?? state.lastClosedTurnId;
     state.lastEvent = input.event;
     state.inFlight = false;
     state.activeTurnId = null;

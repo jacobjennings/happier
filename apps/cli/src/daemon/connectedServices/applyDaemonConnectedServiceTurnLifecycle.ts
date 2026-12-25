@@ -37,17 +37,14 @@ export async function applyDaemonConnectedServiceTurnLifecycle(input: Readonly<{
   const isTurnStart = input.event === 'prompt_or_steer' || input.event === 'task_started';
   const matchingSessions = Array.from(input.trackedSessions).filter((session) => session.happySessionId === input.sessionId);
   const trackedActiveTurnId = matchingSessions.length === 1 ? matchingSessions[0]?.activeTurnId : undefined;
-  const hasRunnerFallbackCorrelationId =
-    !input.turnId
-    && input.hasRequestedAction !== true
-    && typeof input.activeTurnId === 'string'
-    && input.activeTurnId.trim().length > 0;
+  // Pending admission carries a sample of the current turn, while a fallback
+  // event carries the identity of the turn that emitted that event.
+  const fallbackTurnId = !input.turnId && !input.hasRequestedAction ? input.activeTurnId : undefined;
   const lifecycleEvent = {
     sessionId: input.sessionId,
     event: input.event,
     ...(input.turnId ? { turnId: input.turnId } : {}),
-    ...(input.activeTurnId !== undefined ? { runnerActiveTurnId: input.activeTurnId } : {}),
-    ...(isTurnStart && hasRunnerFallbackCorrelationId ? { runnerCorrelatesFallbackBoundaries: true } : {}),
+    ...(fallbackTurnId ? { fallbackTurnId } : {}),
     ...(trackedActiveTurnId ? { trackedActiveTurnId } : {}),
   };
   const terminal = isTurnStart ? null : input.turnDeferralQueue.inspectTerminalTurn(lifecycleEvent);
