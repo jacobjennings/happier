@@ -1,12 +1,18 @@
 import { z } from "zod";
 
-import { sessionDelete, sessionDeleteConditional } from "@/app/session/sessionDelete";
+import {
+    loadOwnedSessionConditionalDeleteSnapshot,
+    sessionDelete,
+    sessionDeleteConditional,
+} from "@/app/session/sessionDelete";
+import { SESSION_TRANSCRIPT_SNAPSHOT_PATTERN } from "@/app/session/sessionTranscriptSnapshot";
 import { type Fastify } from "../../types";
 
 const decimalInteger = z.string().regex(/^(0|[1-9]\d*)$/).transform(Number);
 const timestamp = decimalInteger.pipe(z.number().int().min(0).max(8_640_000_000_000_000));
 const positiveTimestamp = timestamp.refine((value) => value > 0);
 const counter = decimalInteger.pipe(z.number().int().min(0).max(2_147_483_647));
+const transcriptSnapshotToken = z.string().regex(SESSION_TRANSCRIPT_SNAPSHOT_PATTERN);
 
 const conditionalDeleteQuerySchema = z.object({
     expectedArchivedAt: positiveTimestamp,
@@ -17,7 +23,31 @@ const conditionalDeleteQuerySchema = z.object({
     expectedAgentStateVersion: counter,
     expectedPendingVersion: counter,
     expectedMessageUpdatedAt: timestamp,
+    expectedTranscriptSnapshot: transcriptSnapshotToken.optional(),
 }).strict();
+
+const conditionalDeleteSnapshotResponseSchema = z.object({
+    snapshot: z.object({
+        sessionId: z.string(),
+        active: z.boolean(),
+        archivedAt: z.number().int().nonnegative().nullable(),
+        activeAt: z.number().int().nonnegative(),
+        updatedAt: z.number().int().nonnegative(),
+        seq: z.number().int().nonnegative(),
+        metadataVersion: z.number().int().nonnegative(),
+        agentStateVersion: z.number().int().nonnegative(),
+        pendingVersion: z.number().int().nonnegative(),
+        pendingCount: z.number().int().nonnegative(),
+        pendingBlockedCount: z.number().int().nonnegative(),
+        pendingOwnerCount: z.number().int().nonnegative(),
+        hasPendingActivationRequest: z.boolean(),
+        hasQueuedPendingMessages: z.boolean(),
+        messageCount: z.number().int().nonnegative(),
+        messageMaxSeq: z.number().int().nonnegative(),
+        messageUpdatedAt: z.number().int().nonnegative(),
+        transcriptSnapshot: transcriptSnapshotToken,
+    }),
+});
 
 export function registerSessionDeleteRoute(app: Fastify) {
     app.delete('/v1/sessions/:sessionId', {
@@ -31,6 +61,26 @@ export function registerSessionDeleteRoute(app: Fastify) {
             return reply.code(404).send({ error: 'Session not found or not owned by user' });
         }
         return reply.send({ success: true });
+    });
+
+    app.get('/v1/sessions/:sessionId/conditional-delete/snapshot', {
+        schema: {
+            params: z.object({ sessionId: z.string() }),
+            response: {
+                200: conditionalDeleteSnapshotResponseSchema,
+                404: z.object({ error: z.string() }),
+            },
+        },
+        preHandler: app.authenticate,
+    }, async (request, reply) => {
+        const snapshot = await loadOwnedSessionConditionalDeleteSnapshot(
+            { uid: request.userId },
+            request.params.sessionId,
+        );
+        if (!snapshot) {
+            return reply.code(404).send({ error: 'Session not found or not owned by user' });
+        }
+        return reply.send({ snapshot });
     });
 
     // Give retention its own URL so a rollback to an older relay cannot route

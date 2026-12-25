@@ -61,21 +61,54 @@ Auth flows:
   an active, unarchived Session returns it unchanged.
 - `GET /v1/sessions/:sessionId/messages`
 - `DELETE /v1/sessions/:sessionId`
+- `GET /v1/sessions/:sessionId/conditional-delete/snapshot` (0.2 fork development)
+  - Requires a bearer token for the session owner; missing or unowned sessions
+    return `404`. Relays advertise support as
+    `capabilities.session.conditionalDeleteTranscriptSnapshot.protocolVersion: 1`
+    alongside `capabilities.session.conditionalDelete.protocolVersion: 1` in
+    `GET /v1/features`.
+  - Returns `{ snapshot }` from a single database transaction containing the
+    session precondition fields (`sessionId`, `active`, `archivedAt`, `activeAt`,
+    `updatedAt`, `seq`, `metadataVersion`, `agentStateVersion`, `pendingVersion`,
+    `pendingCount`, `pendingBlockedCount`, `pendingOwnerCount`,
+    `hasPendingActivationRequest`, `hasQueuedPendingMessages`) and transcript
+    summary (`messageCount`, `messageMaxSeq`, `messageUpdatedAt`,
+    `transcriptSnapshot`).
+  - `transcriptSnapshot` is an opaque session-bound digest (`v1:<64 hex>`) over
+    every stored message's identity, sequence, millisecond `updatedAt`, and
+    private monotonic `rowRevision`, distinguishing two in-place revisions at
+    the same stored millisecond without exposing `rowRevision`.
 - `DELETE /v1/sessions/:sessionId/conditional-delete` (0.2 fork development)
-  - Requires a bearer token for the session owner. Relays advertise support as
-    `capabilities.session.conditionalDelete.protocolVersion: 1` in `GET /v1/features`.
+  - Requires a bearer token for the session owner. Relays advertise v1 support
+    as `capabilities.session.conditionalDelete.protocolVersion: 1` and
+    transcript-snapshot support as
+    `capabilities.session.conditionalDeleteTranscriptSnapshot.protocolVersion: 1`
+    in `GET /v1/features`.
   - The required query fields `expectedArchivedAt`, `expectedActiveAt`,
     `expectedUpdatedAt`, `expectedSeq`, `expectedMetadataVersion`,
     `expectedAgentStateVersion`, and `expectedPendingVersion` match the session
-    detail response. `expectedMessageUpdatedAt` is the highest stored `updatedAt`
-    observed across the transcript, or `0` for an empty transcript. Send each
-    value as a decimal integer and express timestamps in Unix milliseconds.
+    detail or snapshot response. `expectedMessageUpdatedAt` is the highest stored
+    `updatedAt` observed across the transcript, or `0` for an empty transcript.
+    Send each value as a decimal integer and express timestamps in Unix
+    milliseconds.
+  - Callers that need to distinguish in-place edits at the same stored
+    millisecond, including callers deleting recently archived sessions, proceed
+    only when `capabilities.session.conditionalDeleteTranscriptSnapshot.protocolVersion`
+    is `1`. Fetch `GET /v1/sessions/:sessionId/conditional-delete/snapshot` and
+    send its precondition values together with `expectedTranscriptSnapshot`
+    (`v1:<64 hex>`). Skip deletion if the capability is missing or unsupported.
+    An older or rolled-back v1 relay omits the capability, returns `404` for the
+    snapshot endpoint, and rejects the snapshot query field with `400`.
+    Existing Harness v1 callers that enforce a seven-day quiet window may
+    continue sending the eight v1 fields.
   - The transaction requires an archived, inactive session with no queued or
     unresolved pending input. It rejects messages above the expected sequence
-    or message timestamp bound.
+    or message timestamp bound, and when `expectedTranscriptSnapshot` is supplied
+    it atomically verifies the exact transcript revision digest before and during
+    deletion so any same-millisecond in-place `rowRevision` change aborts.
   - Success returns HTTP `200` with `{ success: true, conditional: true }`.
-    Invalid query fields return `400`. A missing or unowned session returns
-    `404`. A failed precondition returns `409` with code
+    Invalid or malformed query fields return `400`. A missing or unowned session
+    returns `404`. A failed precondition returns `409` with code
     `session-delete-precondition-failed` and preserves the session.
     Clients must use the conditional path for retention requests, including
     after a relay rollback.

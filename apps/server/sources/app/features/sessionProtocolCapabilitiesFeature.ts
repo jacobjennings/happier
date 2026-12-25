@@ -1,6 +1,7 @@
 import {
     CURRENT_PENDING_INPUT_PROTOCOL_VERSION,
     SESSION_CONDITIONAL_DELETE_PROTOCOL_VERSION,
+    SESSION_CONDITIONAL_DELETE_TRANSCRIPT_SNAPSHOT_PROTOCOL_VERSION,
     SESSION_SYNC_PROTOCOL_VERSION_RUNTIME_ACTIVITY,
 } from '@happier-dev/protocol';
 
@@ -18,6 +19,9 @@ export function resolveSessionProtocolCapabilitiesFeature(): FeaturesPayloadDelt
                 },
                 conditionalDelete: {
                     protocolVersion: SESSION_CONDITIONAL_DELETE_PROTOCOL_VERSION,
+                },
+                conditionalDeleteTranscriptSnapshot: {
+                    protocolVersion: SESSION_CONDITIONAL_DELETE_TRANSCRIPT_SNAPSHOT_PROTOCOL_VERSION,
                 },
             },
         },
