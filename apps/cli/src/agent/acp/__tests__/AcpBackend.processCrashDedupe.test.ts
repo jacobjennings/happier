@@ -1,4 +1,5 @@
-import { join } from 'node:path';
+import type { ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
 import { describe, expect, it } from 'vitest';
 
 import type { AgentMessage } from '@/agent/core';
@@ -15,14 +16,12 @@ import { createAcpTestTransportHandler, writeAcpTestAgentScript } from '../testk
 
 function writeCrashTestAgentScript(params: Readonly<{
   dir: string;
-  mode: 'hang_on_prompt' | 'rpc_error_then_idle';
-  pidFile: string;
+  mode: 'close_stdout_on_prompt' | 'hang_on_prompt' | 'rpc_error_then_idle';
 }>): string {
   return writeAcpTestAgentScript({
     dir: params.dir,
     fileName: `crash-dedupe-${params.mode}.mjs`,
     source: `
-      import { writeFileSync } from 'node:fs';
       const decoder = new TextDecoder();
       let buf = '';
       function send(obj) {
@@ -31,7 +30,6 @@ function writeCrashTestAgentScript(params: Readonly<{
       function ok(id, result) {
         send({ jsonrpc: '2.0', id, result });
       }
-      writeFileSync(${JSON.stringify(params.pidFile)}, String(process.pid), 'utf8');
       process.stdin.on('data', (chunk) => {
         buf += decoder.decode(chunk, { stream: true });
         const lines = buf.split('\\n');
@@ -73,6 +71,11 @@ function writeCrashTestAgentScript(params: Readonly<{
                 },
               },
             });
+            if (${JSON.stringify(params.mode)} === 'close_stdout_on_prompt') {
+              process.stdout.end();
+              // Keep the child alive after EOF until the test explicitly delivers the exit.
+              setInterval(() => {}, 60_000);
+            }
             continue;
           }
           ok(id, {});
@@ -82,19 +85,20 @@ function writeCrashTestAgentScript(params: Readonly<{
   });
 }
 
-function readChildPid(backend: AcpBackend): number {
-  const proc = (backend as unknown as { process: { pid?: number } | null }).process;
-  if (!proc || typeof proc.pid !== 'number') {
-    throw new Error('Expected spawned ACP child process PID');
+async function killAcpChildAndWaitForExit(backend: AcpBackend): Promise<void> {
+  const child = (backend as unknown as { process: ChildProcess | null }).process;
+  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) {
+    throw new Error('Expected a live ACP fixture child');
   }
-  return proc.pid;
+  const exited = once(child, 'exit');
+  expect(child.kill('SIGKILL')).toBe(true);
+  await exited;
 }
 
 describe('AcpBackend process crash deduplication (real process boundary)', () => {
-  it('emits exactly one turn_failed transcript row and one failed turn projection when SIGKILL kills an active prompt', async () => {
+  it('emits one failed turn when prompt transport closes before the provider exits', async () => {
     await withTempDir('happier-acp-sigkill-active-', async (dir) => {
-      const pidFile = join(dir, 'child.pid');
-      const scriptPath = writeCrashTestAgentScript({ dir, mode: 'hang_on_prompt', pidFile });
+      const scriptPath = writeCrashTestAgentScript({ dir, mode: 'close_stdout_on_prompt' });
       const backend = new AcpBackend({
         agentName: 'agy',
         cwd: dir,
@@ -139,18 +143,17 @@ describe('AcpBackend process crash deduplication (real process boundary)', () =>
       try {
         await runtime.startOrLoad({});
         runtime.beginTurn();
-        const promptPromise = runtime.sendPrompt('run sleep 60');
+        const promptFailure = expect(runtime.sendPrompt('run sleep 60')).rejects.toThrow();
 
         await expect.poll(() => transcript.some((msg) => msg.type === 'tool-call')).toBe(true);
 
-        const childPid = readChildPid(backend);
-        process.kill(childPid, 'SIGKILL');
-
-        await expect(promptPromise).rejects.toThrow();
+        await promptFailure;
         await runtime.flushTurn();
+        expect(transcript.filter((msg) => msg.type === 'turn_failed')).toHaveLength(1);
 
-        // Allow both EOF prompt rejection and Node child exit callbacks to settle.
-        await new Promise((resolve) => setTimeout(resolve, 150));
+        // The original bug projected a second failed turn because exit arrived after retirement.
+        await killAcpChildAndWaitForExit(backend);
+        await runtime.flushTurn();
 
         const statusErrors = rawBackendMessages.filter(
           (msg) => msg.type === 'status' && msg.status === 'error',
@@ -181,8 +184,7 @@ describe('AcpBackend process crash deduplication (real process boundary)', () =>
 
   it('still surfaces an idle SIGKILL crash after a live JSON-RPC prompt error', async () => {
     await withTempDir('happier-acp-rpc-then-sigkill-', async (dir) => {
-      const pidFile = join(dir, 'child.pid');
-      const scriptPath = writeCrashTestAgentScript({ dir, mode: 'rpc_error_then_idle', pidFile });
+      const scriptPath = writeCrashTestAgentScript({ dir, mode: 'rpc_error_then_idle' });
       const backend = new AcpBackend({
         agentName: 'agy',
         cwd: dir,
@@ -234,8 +236,7 @@ describe('AcpBackend process crash deduplication (real process boundary)', () =>
         expect(mutations.filter((mutation) => mutation.action === 'fail')).toHaveLength(1);
 
         // Process is still alive after the JSON-RPC error; a later idle SIGKILL must still surface.
-        const childPid = readChildPid(backend);
-        process.kill(childPid, 'SIGKILL');
+        await killAcpChildAndWaitForExit(backend);
 
         await expect.poll(() => transcript.filter((msg) => msg.type === 'turn_failed')).toHaveLength(2);
         expect(rawBackendMessages.filter((msg) => msg.type === 'status' && msg.status === 'error')).toHaveLength(2);
@@ -248,8 +249,7 @@ describe('AcpBackend process crash deduplication (real process boundary)', () =>
 
   it('emits zero provider-failure rows when SIGKILL hits during planned runtime retirement', async () => {
     await withTempDir('happier-acp-sigkill-retiring-', async (dir) => {
-      const pidFile = join(dir, 'child.pid');
-      const scriptPath = writeCrashTestAgentScript({ dir, mode: 'hang_on_prompt', pidFile });
+      const scriptPath = writeCrashTestAgentScript({ dir, mode: 'hang_on_prompt' });
       const backend = new AcpBackend({
         agentName: 'agy',
         cwd: dir,
@@ -291,16 +291,15 @@ describe('AcpBackend process crash deduplication (real process boundary)', () =>
       try {
         await runtime.startOrLoad({});
         runtime.beginTurn();
-        const promptPromise = runtime.sendPrompt('run sleep 60');
+        const promptFailure = expect(runtime.sendPrompt('run sleep 60')).rejects.toThrow();
 
         await expect.poll(() => transcript.some((msg) => msg.type === 'tool-call')).toBe(true);
 
         runtimeTerminationStarted = true;
-        process.kill(readChildPid(backend), 'SIGKILL');
+        await killAcpChildAndWaitForExit(backend);
 
-        await expect(promptPromise).rejects.toThrow();
+        await promptFailure;
         await runtime.cancel();
-        await new Promise((resolve) => setTimeout(resolve, 150));
 
         expect(transcript.filter((msg) => msg.type === 'turn_failed')).toEqual([]);
         expect(mutations.filter((mutation) => mutation.action === 'fail')).toEqual([]);
