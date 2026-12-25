@@ -7190,6 +7190,8 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           sessionId: input.sessionId,
           event: input.event,
           ...(input.turnId ? { turnId: input.turnId } : {}),
+          ...(input.activeTurnId !== undefined ? { activeTurnId: input.activeTurnId } : {}),
+          ...(input.requestedAction !== undefined ? { hasRequestedAction: true } : {}),
         });
         if (!deferralAccepted) {
           return connectedServiceTurnLifecycleContinue(trackedTurnResult);

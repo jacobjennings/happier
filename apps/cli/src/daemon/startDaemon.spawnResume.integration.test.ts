@@ -312,6 +312,8 @@ const harness = vi.hoisted(() => {
     event: string;
     terminalStatus?: string;
     turnId?: string;
+    activeTurnId?: string | null;
+    requestedAction?: unknown;
   }) => Promise<unknown>) | null = null;
   let resolveSpawnSessionByNonceRef: ((spawnNonce: string) => Promise<unknown> | unknown) | null = null;
   let sessionRunnerStatusHandlerRef: ((input: { sessionId: string }) => Promise<any>) | null = null;
@@ -398,6 +400,9 @@ const harness = vi.hoisted(() => {
       sessionId: string;
       event: string;
       terminalStatus?: string;
+      turnId?: string;
+      activeTurnId?: string | null;
+      requestedAction?: unknown;
     }) => Promise<unknown>) => {
       turnLifecycleHandlerRef = fn;
     },
@@ -771,6 +776,9 @@ vi.mock('./controlServer', async (importOriginal) => ({
       sessionId: string;
       event: string;
       terminalStatus?: string;
+      turnId?: string;
+      activeTurnId?: string | null;
+      requestedAction?: unknown;
     }) => Promise<unknown>;
     resolveSpawnSessionByNonce?: (spawnNonce: string) => Promise<unknown> | unknown;
     handleSessionRunnerStatusGet?: (input: { sessionId: string }) => Promise<any>;
@@ -4501,6 +4509,146 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         await run;
       }, {
         // Keep the startup pass from signalling so the scenario isolates turn-lifecycle gating.
+        isPidSafe: async () => false,
+      });
+    } finally {
+      markerSpy.mockRestore();
+    }
+  });
+
+  it('correlates server-write fallback turns without exact turnId while preserving older ID-less runners', async () => {
+    const sessionRegistryModule = await import('./sessionRegistry');
+    const markerSpy = vi.spyOn(sessionRegistryModule, 'updateSessionMarkerActiveTurn').mockResolvedValue(true);
+    try {
+      await runStaleRunnerOnUpdateScenario(async ({ run, waitUntil }) => {
+        await waitUntil(() => harness.getTurnLifecycleHandler() !== null && harness.getSessionRunnerStatusHandler() !== null);
+        const turnLifecycleHandler = harness.getTurnLifecycleHandler()!;
+        const statusHandler = harness.getSessionRunnerStatusHandler()!;
+
+        await expect(turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'prompt_or_steer',
+          turnId: 'turn-0',
+        })).resolves.toEqual({
+          status: 'continue',
+          turnCustody: { status: 'recorded', activeTurnId: 'turn-0' },
+        });
+        await expect(turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'assistant_message_end',
+          terminalStatus: 'completed',
+          turnId: 'turn-0',
+        })).resolves.toEqual({
+          status: 'continue',
+          turnCustody: { status: 'recorded', activeTurnId: null },
+        });
+        await expect(turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'prompt_or_steer',
+          turnId: 'turn-1',
+        })).resolves.toEqual({
+          status: 'continue',
+          turnCustody: { status: 'recorded', activeTurnId: 'turn-1' },
+        });
+        await expect(turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'assistant_message_end',
+          terminalStatus: 'completed',
+          turnId: 'turn-1',
+        })).resolves.toEqual({
+          status: 'continue',
+          turnCustody: { status: 'recorded', activeTurnId: null },
+        });
+
+        // Turn 2 admitted without exact server-committed turnId (server-write fallback carries activeTurnId).
+        await expect(turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'prompt_or_steer',
+          activeTurnId: 'turn-2',
+        })).resolves.toEqual({
+          status: 'continue',
+          turnCustody: { status: 'ignored_missing_exact_turn', activeTurnId: null },
+        });
+        expect((await statusHandler({ sessionId: 'sess-current-on-update' })).plannedRestart.disabledReason).toBe('turn_in_progress');
+
+        providerActivityRecorderCapture.record.mockClear();
+        markerSpy.mockClear();
+
+        // Pending admission samples the runner's current turn but does not supply
+        // the identity of a new turn. It must not erase fallback correlation.
+        await turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'prompt_or_steer',
+          requestedAction: { v: 1, kind: 'send_now' },
+          activeTurnId: null,
+        });
+
+        // Delayed older typed terminal, delayed fallback terminal, and delayed completely ID-less terminal
+        // must all be rejected while Turn 2 remains active.
+        await expect(turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'assistant_message_end',
+          terminalStatus: 'completed',
+          turnId: 'turn-0',
+        })).resolves.toEqual({
+          status: 'continue',
+          turnCustody: { status: 'ignored_turn_mismatch', activeTurnId: 'turn-2' },
+        });
+        await expect(turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'assistant_message_end',
+          terminalStatus: 'completed',
+          activeTurnId: 'turn-1',
+        })).resolves.toEqual({
+          status: 'continue',
+          turnCustody: { status: 'ignored_turn_mismatch', activeTurnId: 'turn-2' },
+        });
+        await expect(turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'assistant_message_end',
+          terminalStatus: 'completed',
+        })).resolves.toEqual({
+          status: 'continue',
+          turnCustody: { status: 'ignored_turn_mismatch', activeTurnId: 'turn-2' },
+        });
+        expect((await statusHandler({ sessionId: 'sess-current-on-update' })).plannedRestart.disabledReason).toBe('turn_in_progress');
+        expect(providerActivityRecorderCapture.record).not.toHaveBeenCalled();
+        expect(markerSpy).not.toHaveBeenCalled();
+
+        // Genuine Turn 2 fallback completion clears turn_in_progress once.
+        await expect(turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'assistant_message_end',
+          terminalStatus: 'completed',
+          activeTurnId: 'turn-2',
+        })).resolves.toEqual({
+          status: 'continue',
+          turnCustody: { status: 'ignored_missing_exact_turn', activeTurnId: null },
+        });
+        expect((await statusHandler({ sessionId: 'sess-current-on-update' })).plannedRestart.disabledReason).not.toBe('turn_in_progress');
+
+        // Supported older runner omitting both turnId and activeTurnId still defers and clears once.
+        await expect(turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'task_started',
+        })).resolves.toEqual({
+          status: 'continue',
+          turnCustody: { status: 'ignored_missing_exact_turn', activeTurnId: null },
+        });
+        expect((await statusHandler({ sessionId: 'sess-current-on-update' })).plannedRestart.disabledReason).toBe('turn_in_progress');
+        await expect(turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'assistant_message_end',
+          terminalStatus: 'completed',
+        })).resolves.toEqual({
+          status: 'continue',
+          turnCustody: { status: 'ignored_missing_exact_turn', activeTurnId: null },
+        });
+        expect((await statusHandler({ sessionId: 'sess-current-on-update' })).plannedRestart.disabledReason).not.toBe('turn_in_progress');
+
+        harness.requestShutdown('happier-cli');
+        await run;
+      }, {
         isPidSafe: async () => false,
       });
     } finally {
