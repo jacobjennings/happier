@@ -1,14 +1,24 @@
 import { randomUUID } from "node:crypto";
 
+import { canonicalSessionDraftAddressV1, SESSION_DRAFT_SOCKET_EVENT } from "@happier-dev/protocol";
 import Fastify from "fastify";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 
+import {
+    mutateSessionDraft,
+    readSessionDraft,
+    SESSION_DRAFT_ACCOUNT_CHANGE_ENTITY_PREFIX,
+    sessionDraftPhysicalKey,
+} from "@/app/account/sessionDrafts/sessionDraftService";
 import { enableContentTypeParsers } from "@/app/api/api";
 import { featuresRoutes } from "@/app/api/routes/features/featuresRoutes";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { auth } from "@/app/auth/auth";
+import { markAccountChanged } from "@/app/changes/markAccountChanged";
+import { eventRouter } from "@/app/events/eventRouter";
 import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import { sessionPendingRoutes } from "./pendingRoutes";
@@ -45,6 +55,10 @@ function buildConditionalDeleteQuery(snapshot: V2SessionSnapshot, messageUpdated
         expectedMessageUpdatedAt: String(messageUpdatedAt),
     });
     return params.toString();
+}
+
+function escapeSqlLiteral(value: string): string {
+    return value.replace(/'/g, "''");
 }
 
 describe("conditional session deletion over authenticated HTTP and SQLite", () => {
@@ -331,6 +345,338 @@ describe("conditional session deletion over authenticated HTTP and SQLite", () =
         expect(await db.sessionMessage.findUnique({ where: { id: message.id } })).toMatchObject({
             content: { t: "encrypted", c: "updated-ciphertext" },
         });
+    });
+
+    it("rolls back session, related rows, drafts, and account changes without emitting notifications on a late abort after deletion work starts", async () => {
+        const ownerAccount = await db.account.create({ data: { publicKey: randomUUID() } });
+        const sharedAccount = await db.account.create({ data: { publicKey: randomUUID() } });
+        const ownerToken = await auth.createToken(ownerAccount.id);
+        const archivedAt = new Date(Date.now() - 10 * 86_400_000);
+
+        const machine = await db.machine.create({
+            data: {
+                id: randomUUID(),
+                accountId: ownerAccount.id,
+                metadata: JSON.stringify({ host: "synthetic-machine" }),
+                active: false,
+            },
+        });
+
+        const session = await db.session.create({
+            data: {
+                accountId: ownerAccount.id,
+                tag: randomUUID(),
+                metadata: JSON.stringify({ host: "host", tag: "harness:happier:hap-brk" }),
+                metadataVersion: 1,
+                agentStateVersion: 0,
+                seq: 1,
+                active: false,
+                archivedAt,
+                lastActiveAt: archivedAt,
+            },
+        });
+
+        const message = await db.sessionMessage.create({
+            data: {
+                id: randomUUID(),
+                sessionId: session.id,
+                seq: 1,
+                content: { t: "encrypted", c: "rollback-message-ciphertext" },
+            },
+        });
+
+        await db.usageReport.create({
+            data: {
+                key: `synthetic-usage-${randomUUID()}`,
+                accountId: ownerAccount.id,
+                sessionId: session.id,
+                data: { tokens: { total: 42 }, cost: { total: 0.01 } },
+            },
+        });
+
+        await db.accessKey.create({
+            data: {
+                accountId: ownerAccount.id,
+                machineId: machine.id,
+                sessionId: session.id,
+                data: "synthetic-access-key-ciphertext",
+                dataVersion: 1,
+            },
+        });
+
+        await db.sessionShare.create({
+            data: {
+                sessionId: session.id,
+                sharedByUserId: ownerAccount.id,
+                sharedWithUserId: sharedAccount.id,
+                accessLevel: "view",
+            },
+        });
+
+        const draftAddress = { kind: "session" as const, sessionId: session.id };
+        const ownerDraftMutation = await mutateSessionDraft({
+            accountId: ownerAccount.id,
+            address: draftAddress,
+            expectedRevision: "absent",
+            content: { t: "encrypted", c: "owner-draft-ciphertext" },
+        });
+        expect(ownerDraftMutation).toMatchObject({ status: "updated", record: { revision: 0 } });
+
+        const sharedDraftMutation = await mutateSessionDraft({
+            accountId: sharedAccount.id,
+            address: draftAddress,
+            expectedRevision: "absent",
+            content: { t: "encrypted", c: "shared-draft-ciphertext" },
+        });
+        expect(sharedDraftMutation).toMatchObject({ status: "updated", record: { revision: 0 } });
+
+        // Seed a pre-existing session AccountChange row for the owner so rollback covers both
+        // updating an existing AccountChange (owner) and creating a new AccountChange (shared recipient).
+        await inTx((tx) => markAccountChanged(tx, {
+            accountId: ownerAccount.id,
+            kind: "session",
+            entityId: session.id,
+        }));
+
+        const detail = await fetch(`${origin}/v2/sessions/${session.id}`, {
+            headers: { authorization: `Bearer ${ownerToken}` },
+        });
+        expect(detail.status).toBe(200);
+        const detailBody = (await detail.json()) as { session: V2SessionSnapshot };
+        const deleteQuery = buildConditionalDeleteQuery(detailBody.session, message.updatedAt.getTime());
+
+        const draftKey = sessionDraftPhysicalKey(draftAddress);
+        expect(draftKey).toBeTruthy();
+        const draftChangeEntityId = `${SESSION_DRAFT_ACCOUNT_CHANGE_ENTITY_PREFIX}${canonicalSessionDraftAddressV1(draftAddress)}`;
+
+        const beforeSession = await db.session.findUniqueOrThrow({ where: { id: session.id } });
+        const beforeMessages = await db.sessionMessage.findMany({ where: { sessionId: session.id }, orderBy: { seq: "asc" } });
+        const beforeUsageReports = await db.usageReport.findMany({ where: { sessionId: session.id }, orderBy: { id: "asc" } });
+        const beforeAccessKeys = await db.accessKey.findMany({ where: { sessionId: session.id }, orderBy: { id: "asc" } });
+        const beforeShares = await db.sessionShare.findMany({ where: { sessionId: session.id }, orderBy: { id: "asc" } });
+        const beforeOwnerDraftRow = await db.userKVStore.findUniqueOrThrow({
+            where: { accountId_key: { accountId: ownerAccount.id, key: draftKey! } },
+        });
+        const beforeSharedDraftRow = await db.userKVStore.findUniqueOrThrow({
+            where: { accountId_key: { accountId: sharedAccount.id, key: draftKey! } },
+        });
+        const beforeOwnerAccount = await db.account.findUniqueOrThrow({
+            where: { id: ownerAccount.id },
+            select: { seq: true },
+        });
+        const beforeSharedAccount = await db.account.findUniqueOrThrow({
+            where: { id: sharedAccount.id },
+            select: { seq: true },
+        });
+        const beforeOwnerChanges = await db.accountChange.findMany({
+            where: { accountId: ownerAccount.id },
+            orderBy: [{ cursor: "asc" }, { kind: "asc" }, { entityId: "asc" }],
+        });
+        const beforeSharedChanges = await db.accountChange.findMany({
+            where: { accountId: sharedAccount.id },
+            orderBy: [{ cursor: "asc" }, { kind: "asc" }, { entityId: "asc" }],
+        });
+
+        const triggerName = `hap_brk_late_abort_${randomUUID().replace(/-/g, "")}`;
+        const emitUpdateSpy = vi.spyOn(eventRouter, "emitUpdate");
+        const emitEphemeralSpy = vi.spyOn(eventRouter, "emitEphemeral");
+
+        try {
+            // Fire only after transactional account-change writes, draft tombstones, and child deletes
+            // (SessionMessage, UsageReport, AccessKey) have executed inside the active SQLite transaction.
+            // Mutating Session here forces deleteSessionTree's final guarded session.deleteMany to return
+            // count === 0 and throw SessionDeleteConditionLostError, exercising real SQLite rollback.
+            await db.$executeRawUnsafe(`
+                CREATE TRIGGER "${triggerName}"
+                AFTER DELETE ON "AccessKey"
+                WHEN OLD."sessionId" = '${escapeSqlLiteral(session.id)}'
+                  AND NOT EXISTS (SELECT 1 FROM "SessionMessage" WHERE "sessionId" = OLD."sessionId")
+                  AND NOT EXISTS (SELECT 1 FROM "UsageReport" WHERE "sessionId" = OLD."sessionId")
+                  AND NOT EXISTS (SELECT 1 FROM "AccessKey" WHERE "sessionId" = OLD."sessionId")
+                  AND EXISTS (
+                    SELECT 1 FROM "UserKVStore"
+                    WHERE "accountId" = '${escapeSqlLiteral(ownerAccount.id)}'
+                      AND "key" = '${escapeSqlLiteral(draftKey!)}'
+                      AND "value" IS NULL
+                      AND "version" = ${beforeOwnerDraftRow.version + 1}
+                  )
+                  AND EXISTS (
+                    SELECT 1 FROM "UserKVStore"
+                    WHERE "accountId" = '${escapeSqlLiteral(sharedAccount.id)}'
+                      AND "key" = '${escapeSqlLiteral(draftKey!)}'
+                      AND "value" IS NULL
+                      AND "version" = ${beforeSharedDraftRow.version + 1}
+                  )
+                  AND EXISTS (
+                    SELECT 1 FROM "Account"
+                    WHERE "id" = '${escapeSqlLiteral(ownerAccount.id)}'
+                      AND "seq" = ${beforeOwnerAccount.seq + 2}
+                  )
+                  AND EXISTS (
+                    SELECT 1 FROM "Account"
+                    WHERE "id" = '${escapeSqlLiteral(sharedAccount.id)}'
+                      AND "seq" = ${beforeSharedAccount.seq + 2}
+                  )
+                  AND EXISTS (
+                    SELECT 1 FROM "AccountChange"
+                    WHERE "accountId" = '${escapeSqlLiteral(ownerAccount.id)}'
+                      AND "kind" = 'session'
+                      AND "entityId" = OLD."sessionId"
+                      AND "cursor" > ${beforeOwnerAccount.seq}
+                  )
+                  AND EXISTS (
+                    SELECT 1 FROM "AccountChange"
+                    WHERE "accountId" = '${escapeSqlLiteral(sharedAccount.id)}'
+                      AND "kind" = 'session'
+                      AND "entityId" = OLD."sessionId"
+                      AND "cursor" > ${beforeSharedAccount.seq}
+                  )
+                  AND EXISTS (
+                    SELECT 1 FROM "AccountChange"
+                    WHERE "accountId" = '${escapeSqlLiteral(ownerAccount.id)}'
+                      AND "kind" = 'account'
+                      AND "entityId" = '${escapeSqlLiteral(draftChangeEntityId)}'
+                      AND "cursor" > ${beforeOwnerAccount.seq}
+                  )
+                  AND EXISTS (
+                    SELECT 1 FROM "AccountChange"
+                    WHERE "accountId" = '${escapeSqlLiteral(sharedAccount.id)}'
+                      AND "kind" = 'account'
+                      AND "entityId" = '${escapeSqlLiteral(draftChangeEntityId)}'
+                      AND "cursor" > ${beforeSharedAccount.seq}
+                  )
+                BEGIN
+                  UPDATE "Session"
+                  SET "active" = 1, "seq" = "seq" + 1
+                  WHERE "id" = OLD."sessionId";
+                END;
+            `);
+
+            const abortedResponse = await fetch(
+                `${origin}/v1/sessions/${session.id}/conditional-delete?${deleteQuery}`,
+                {
+                    method: "DELETE",
+                    headers: { authorization: `Bearer ${ownerToken}` },
+                },
+            );
+            expect(abortedResponse.status).toBe(409);
+            expect(await abortedResponse.json()).toEqual({
+                error: "Session delete precondition failed",
+                code: "session-delete-precondition-failed",
+            });
+
+            expect(emitUpdateSpy).not.toHaveBeenCalled();
+            expect(emitEphemeralSpy).not.toHaveBeenCalled();
+
+            expect(await db.session.findUnique({ where: { id: session.id } })).toEqual(beforeSession);
+            expect(await db.sessionMessage.findMany({ where: { sessionId: session.id }, orderBy: { seq: "asc" } })).toEqual(beforeMessages);
+            expect(await db.usageReport.findMany({ where: { sessionId: session.id }, orderBy: { id: "asc" } })).toEqual(beforeUsageReports);
+            expect(await db.accessKey.findMany({ where: { sessionId: session.id }, orderBy: { id: "asc" } })).toEqual(beforeAccessKeys);
+            expect(await db.sessionShare.findMany({ where: { sessionId: session.id }, orderBy: { id: "asc" } })).toEqual(beforeShares);
+
+            expect(await db.userKVStore.findUnique({
+                where: { accountId_key: { accountId: ownerAccount.id, key: draftKey! } },
+            })).toEqual(beforeOwnerDraftRow);
+            expect(await db.userKVStore.findUnique({
+                where: { accountId_key: { accountId: sharedAccount.id, key: draftKey! } },
+            })).toEqual(beforeSharedDraftRow);
+            expect(await readSessionDraft({ accountId: ownerAccount.id, address: draftAddress })).toMatchObject({
+                status: "present",
+                record: { revision: 0, content: { t: "encrypted", c: "owner-draft-ciphertext" } },
+            });
+            expect(await readSessionDraft({ accountId: sharedAccount.id, address: draftAddress })).toMatchObject({
+                status: "present",
+                record: { revision: 0, content: { t: "encrypted", c: "shared-draft-ciphertext" } },
+            });
+
+            expect(await db.account.findUniqueOrThrow({
+                where: { id: ownerAccount.id },
+                select: { seq: true },
+            })).toEqual(beforeOwnerAccount);
+            expect(await db.account.findUniqueOrThrow({
+                where: { id: sharedAccount.id },
+                select: { seq: true },
+            })).toEqual(beforeSharedAccount);
+            expect(await db.accountChange.findMany({
+                where: { accountId: ownerAccount.id },
+                orderBy: [{ cursor: "asc" }, { kind: "asc" }, { entityId: "asc" }],
+            })).toEqual(beforeOwnerChanges);
+            expect(await db.accountChange.findMany({
+                where: { accountId: sharedAccount.id },
+                orderBy: [{ cursor: "asc" }, { kind: "asc" }, { entityId: "asc" }],
+            })).toEqual(beforeSharedChanges);
+
+            // Positive control: removing only the late-abort trigger lets the exact same conditional
+            // DELETE commit, proving the prior 409 was not a preflight mismatch and that notification
+            // spies observe real post-commit emissions.
+            await db.$executeRawUnsafe(`DROP TRIGGER IF EXISTS "${triggerName}"`);
+
+            const committedResponse = await fetch(
+                `${origin}/v1/sessions/${session.id}/conditional-delete?${deleteQuery}`,
+                {
+                    method: "DELETE",
+                    headers: { authorization: `Bearer ${ownerToken}` },
+                },
+            );
+            expect(committedResponse.status).toBe(200);
+            expect(await committedResponse.json()).toEqual({ success: true, conditional: true });
+
+            expect(await db.session.findUnique({ where: { id: session.id } })).toBeNull();
+            expect(await db.sessionMessage.findMany({ where: { sessionId: session.id } })).toHaveLength(0);
+            expect(await db.usageReport.findMany({ where: { sessionId: session.id } })).toHaveLength(0);
+            expect(await db.accessKey.findMany({ where: { sessionId: session.id } })).toHaveLength(0);
+            expect(await db.sessionShare.findMany({ where: { sessionId: session.id } })).toHaveLength(0);
+            expect(await db.userKVStore.findUnique({
+                where: { accountId_key: { accountId: ownerAccount.id, key: draftKey! } },
+            })).toMatchObject({ value: null, version: beforeOwnerDraftRow.version + 1 });
+            expect(await db.userKVStore.findUnique({
+                where: { accountId_key: { accountId: sharedAccount.id, key: draftKey! } },
+            })).toMatchObject({ value: null, version: beforeSharedDraftRow.version + 1 });
+            expect(await db.account.findUniqueOrThrow({
+                where: { id: ownerAccount.id },
+                select: { seq: true },
+            })).toEqual({ seq: beforeOwnerAccount.seq + 2 });
+            expect(await db.account.findUniqueOrThrow({
+                where: { id: sharedAccount.id },
+                select: { seq: true },
+            })).toEqual({ seq: beforeSharedAccount.seq + 2 });
+
+            expect(emitUpdateSpy).toHaveBeenCalledTimes(2);
+            expect(emitUpdateSpy).toHaveBeenCalledWith(expect.objectContaining({
+                userId: ownerAccount.id,
+                payload: expect.objectContaining({
+                    body: expect.objectContaining({ t: "delete-session", sid: session.id }),
+                }),
+            }));
+            expect(emitUpdateSpy).toHaveBeenCalledWith(expect.objectContaining({
+                userId: sharedAccount.id,
+                payload: expect.objectContaining({
+                    body: expect.objectContaining({ t: "delete-session", sid: session.id }),
+                }),
+            }));
+
+            expect(emitEphemeralSpy).toHaveBeenCalledTimes(2);
+            expect(emitEphemeralSpy).toHaveBeenCalledWith(expect.objectContaining({
+                userId: ownerAccount.id,
+                payload: expect.objectContaining({
+                    type: SESSION_DRAFT_SOCKET_EVENT,
+                    status: "deleted",
+                    revision: beforeOwnerDraftRow.version + 1,
+                }),
+            }));
+            expect(emitEphemeralSpy).toHaveBeenCalledWith(expect.objectContaining({
+                userId: sharedAccount.id,
+                payload: expect.objectContaining({
+                    type: SESSION_DRAFT_SOCKET_EVENT,
+                    status: "deleted",
+                    revision: beforeSharedDraftRow.version + 1,
+                }),
+            }));
+        } finally {
+            await db.$executeRawUnsafe(`DROP TRIGGER IF EXISTS "${triggerName}"`);
+            emitUpdateSpy.mockRestore();
+            emitEphemeralSpy.mockRestore();
+        }
     });
 
     it("fails closed with 400 on incomplete conditional parameters and 404 for non-owners", async () => {
