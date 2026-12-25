@@ -325,11 +325,14 @@ sessions the relay cannot inspect the event, so the UI classifies the decrypted 
      already-stored rows in the transcript.
 
 The read-only protocol replay used nine deferral and control payloads at ten
-immutable source revisions. The browser replay used two scenarios across seven
-web bundles (`ui-web-v0.2.11`, `ui-web-v0.2.27`, `ui-web-v0.2.29`, `63c4d8ce`,
-`9f26d5b3`, `4659bcde`, and `45a0e1a4`) on an isolated loopback relay in Chromium.
-The native-reader, encrypted-session, and relay dispositions come from the shared
-parser and source paths. Production was used only to read component identities.
+immutable source revisions. The Chromium replay served synthetic plain sessions
+over loopback. It covered three released web bundles (`ui-web-v0.2.11`,
+`ui-web-v0.2.27`, and `ui-web-v0.2.29`), an unpatched `hap-7cc` replay build, and
+three builds with patches recreating the reader behavior at `63c4d8ce`, `9f26d5b3`,
+and `4659bcde`. The protocol replay and original source establish the dispositions
+at those three revisions. The native-reader, encrypted-session, and relay
+dispositions come from the shared parser and source paths. Production was used
+only to read component identities.
 
 ### Browser request headers and CORS
 
