@@ -194,7 +194,7 @@ export const markSessionInactive = vi.fn();
 vi.mock("@/app/presence/sessionCache", () => ({
     activityCache: { markSessionInactive },
 }));
-vi.mock("@/app/session/sessionDelete", () => ({ sessionDelete: vi.fn(async () => true) }));
+vi.mock("@/app/session/sessionDelete", () => ({ sessionDelete: vi.fn(async () => true), sessionDeleteConditional: vi.fn(async () => "deleted") }));
 export const markAccountChanged = vi.fn(async () => 1);
 vi.mock("@/app/changes/markAccountChanged", () => ({ markAccountChanged }));
 vi.mock("@/app/share/types", () => ({ PROFILE_SELECT: {}, toShareUserProfile: vi.fn() }));

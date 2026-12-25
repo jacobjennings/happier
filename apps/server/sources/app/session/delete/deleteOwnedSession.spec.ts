@@ -172,4 +172,81 @@ describe('deleteOwnedSession', () => {
         );
         expect(emitUpdate).not.toHaveBeenCalled();
     });
+
+    it('distinguishes precondition_failed from not_found when an owned session no longer matches the guard', async () => {
+        findFirst
+            .mockResolvedValueOnce(null)
+            .mockResolvedValueOnce({ id: 's1' });
+
+        const { deleteOwnedSessionWithResult } = await import('./deleteOwnedSession');
+        const result = await deleteOwnedSessionWithResult({
+            sessionId: 's1',
+            ownerAccountId: 'owner',
+            reason: 'retention_policy',
+            sessionWhereGuard: { active: false, seq: 2 },
+        });
+
+        expect(result).toBe('precondition_failed');
+        expect(deleteSession).not.toHaveBeenCalled();
+        expect(emitUpdate).not.toHaveBeenCalled();
+    });
+
+    it('returns not_found when the session does not exist or is not owned even with a guard', async () => {
+        findFirst
+            .mockResolvedValueOnce(null)
+            .mockResolvedValueOnce(null);
+
+        const { deleteOwnedSessionWithResult } = await import('./deleteOwnedSession');
+        const result = await deleteOwnedSessionWithResult({
+            sessionId: 's1',
+            ownerAccountId: 'other-user',
+            reason: 'retention_policy',
+            sessionWhereGuard: { active: false, seq: 2 },
+        });
+
+        expect(result).toBe('not_found');
+        expect(deleteSession).not.toHaveBeenCalled();
+    });
+
+    it('returns precondition_failed when the owned session is observed active in memory', async () => {
+        findFirst.mockResolvedValueOnce({
+            id: 's1',
+            accountId: 'owner',
+            shares: [],
+        });
+
+        const { deleteOwnedSessionWithResult } = await import('./deleteOwnedSession');
+        const result = await deleteOwnedSessionWithResult({
+            sessionId: 's1',
+            ownerAccountId: 'owner',
+            reason: 'retention_policy',
+            sessionWhereGuard: { active: false, seq: 2 },
+            isObservedActive: () => true,
+        });
+
+        expect(result).toBe('precondition_failed');
+        expect(markAccountChanged).not.toHaveBeenCalled();
+        expect(deleteSession).not.toHaveBeenCalled();
+        expect(emitUpdate).not.toHaveBeenCalled();
+    });
+
+    it('returns precondition_failed when the guarded deleteMany loses the race', async () => {
+        findFirst.mockResolvedValueOnce({
+            id: 's1',
+            accountId: 'owner',
+            shares: [],
+        });
+        deleteSession.mockResolvedValueOnce({ count: 0 });
+
+        const { deleteOwnedSessionWithResult } = await import('./deleteOwnedSession');
+        const result = await deleteOwnedSessionWithResult({
+            sessionId: 's1',
+            ownerAccountId: 'owner',
+            reason: 'retention_policy',
+            sessionWhereGuard: { active: false, seq: 2 },
+        });
+
+        expect(result).toBe('precondition_failed');
+        expect(emitUpdate).not.toHaveBeenCalled();
+    });
 });

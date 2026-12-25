@@ -17,14 +17,17 @@ export async function deleteSessionTree(
         actorAccountId: string;
         reason: 'user_request' | 'retention_policy';
         sessionDeleteWhere?: Record<string, unknown>;
+        sessionMessageDeleteGuard?: Record<string, unknown>;
     },
 ): Promise<{
     deletedMessages: number;
     deletedReports: number;
     deletedAccessKeys: number;
 }> {
+    // Leave any newer messages visible to the final session predicate so a
+    // lost condition rolls back removal of the other messages and children.
     const deletedMessages = await tx.sessionMessage.deleteMany({
-        where: { sessionId: params.sessionId },
+        where: { ...params.sessionMessageDeleteGuard, sessionId: params.sessionId },
     });
 
     const deletedReports = await tx.usageReport.deleteMany({

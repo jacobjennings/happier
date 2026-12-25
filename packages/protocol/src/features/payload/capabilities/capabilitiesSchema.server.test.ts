@@ -5,18 +5,22 @@ import { BUILT_IN_PET_IDS_V1, PET_SYNC_SUPPORTED_MEDIA_TYPES_V1 } from '../../..
 import { CapabilitiesSchema } from './capabilitiesSchema.js';
 
 describe('CapabilitiesSchema (server capabilities)', () => {
-  it('parses independent Runtime Activity and Pending-input session capabilities', () => {
+  it('parses independent Runtime Activity, Pending-input, and conditional delete session capabilities', () => {
     const parsed = CapabilitiesSchema.parse({
       session: {
         runtimeActivity: { protocolVersion: 2 },
         pendingInput: {
           protocolVersion: 2,
         },
+        conditionalDelete: {
+          protocolVersion: 1,
+        },
       },
     });
 
     expect(parsed.session.runtimeActivity).toEqual({ protocolVersion: 2 });
     expect(parsed.session.pendingInput).toEqual({ protocolVersion: 2 });
+    expect(parsed.session.conditionalDelete).toEqual({ protocolVersion: 1 });
     expect(CapabilitiesSchema.safeParse({
       server: {
         runtimeActivity: { protocolVersion: 2 },
