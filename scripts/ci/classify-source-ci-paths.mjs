@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { collectInternalWorkspaceDependencyNames } from '../../apps/stack/scripts/utils/proc/workspace_dependencies.mjs';
 import { buildReleaseNotesBundle } from '../pipeline/release/release-notes/project-release-notes.mjs';
 import { DEFAULT_RELEASE_CI_LANES, verifyCanonicalCiEvidence } from '../pipeline/release/verify-existing-ci.mjs';
+import { readSourceCiChangedPaths } from './read-source-ci-changed-paths.mjs';
 
 const GIT_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
 const NULL_SHA = '0000000000000000000000000000000000000000';
@@ -177,7 +178,7 @@ function isCommitSha(value) {
  */
 export function compileSourceCiGlob(pattern) {
   const normalized = normalizeRepoPath(pattern);
-  if (normalized === '**') return /^.+$/u;
+  if (normalized === '**') return /^.+$/su;
   let source = '^';
   for (let index = 0; index < normalized.length; index += 1) {
     if (normalized.startsWith('**/', index)) {
@@ -202,7 +203,7 @@ export function compileSourceCiGlob(pattern) {
     else source += ch;
   }
   source += '$';
-  return new RegExp(source, 'u');
+  return new RegExp(source, 'su');
 }
 
 /** @param {string} filePath @param {string} pattern */
@@ -254,10 +255,8 @@ export function classifySourceCiPaths(changedPaths, filters = SOURCE_CI_PATH_FIL
  *   sourceSha?: string;
  *   sourceBranch?: string;
  *   defaultBranch?: string;
- *   prNumber?: string;
  *   prBaseSha?: string;
  *   prHeadSha?: string;
- *   repository?: string;
  * }} input
  */
 export function resolveChangedSourcePaths(input) {
@@ -291,36 +290,37 @@ export function resolveChangedSourcePaths(input) {
   const sourceSha = String(input.sourceSha ?? '').trim();
   const sourceBranch = String(input.sourceBranch ?? '').trim();
   const defaultBranch = String(input.defaultBranch ?? '').trim();
-  const prNumber = String(input.prNumber ?? '').trim();
   const prBaseSha = String(input.prBaseSha ?? '').trim();
   const prHeadSha = String(input.prHeadSha ?? '').trim();
-  const repository = String(input.repository ?? '').trim();
-  const headRef = isCommitSha(sourceSha) && hasCommit(sourceSha) ? sourceSha : 'HEAD';
 
   if (eventName === 'push') {
+    if (!isCommitSha(sourceSha) || !hasCommit(sourceSha)) {
+      throw new Error(`Cannot resolve source CI push head: ${sourceSha || '(missing)'}`);
+    }
     if (isCommitSha(baseSha) && baseSha !== NULL_SHA) {
       if (!hasCommit(baseSha)) {
-        runGit(['fetch', '--no-tags', '--depth=1', 'origin', baseSha]);
+        const fetched = runGit(['fetch', '--no-tags', 'origin', baseSha]);
+        if (fetched.status !== 0 || !hasCommit(baseSha)) {
+          throw new Error(`Cannot resolve source CI push base ${baseSha}: ${fetched.error?.message || fetched.stderr.trim() || 'commit unavailable'}`);
+        }
       }
-      if (hasCommit(baseSha)) {
-        return {
-          paths: parseNullPaths(gitOrThrow(['diff', '--no-renames', '--name-only', '-z', `${baseSha}..${headRef}`], 'diff')),
-          comparison: `${baseSha}..${headRef}`,
-        };
-      }
-      process.stderr.write(`Base commit ${baseSha} is unavailable locally; failing closed to all tracked files.\n`);
-      return allTrackedFiles('missing-push-base');
+      const comparison = `${baseSha}..${sourceSha}`;
+      return { paths: parseNullPaths(gitOrThrow(['diff', '--no-renames', '--name-only', '-z', comparison], 'diff')), comparison };
     }
-    if (baseSha === NULL_SHA && defaultBranch && sourceBranch && sourceBranch !== defaultBranch) {
+    if (baseSha !== NULL_SHA) {
+      throw new Error(`Cannot resolve source CI push base: ${baseSha || '(missing)'}`);
+    }
+    if (defaultBranch && sourceBranch && sourceBranch !== defaultBranch) {
       const remoteDefault = `refs/remotes/origin/${defaultBranch}`;
-      if (hasCommit(remoteDefault) && hasMergeBase(remoteDefault, headRef)) {
+      if (hasCommit(remoteDefault) && hasMergeBase(remoteDefault, sourceSha)) {
+        const comparison = `${remoteDefault}...${sourceSha}`;
         return {
-          paths: parseNullPaths(gitOrThrow(['diff', '--no-renames', '--name-only', '-z', `${remoteDefault}...${headRef}`], 'diff')),
-          comparison: `${remoteDefault}...${headRef}`,
+          paths: parseNullPaths(gitOrThrow(['diff', '--no-renames', '--name-only', '-z', comparison], 'diff')),
+          comparison,
         };
       }
     }
-    return allTrackedFiles(baseSha === NULL_SHA ? 'initial-branch-push' : 'missing-push-base');
+    return allTrackedFiles('initial-branch-push');
   }
 
   if (eventName === 'pull_request') {
@@ -336,30 +336,7 @@ export function resolveChangedSourcePaths(input) {
         comparison: 'HEAD^1...HEAD^2',
       };
     }
-    if (repository && /^[0-9]+$/u.test(prNumber)) {
-      const listing = spawnSync(
-        'gh',
-        ['api', '--paginate', '--slurp', `repos/${repository}/pulls/${prNumber}/files`],
-        { cwd: input.repoRoot, encoding: 'utf8', maxBuffer: GIT_MAX_BUFFER_BYTES },
-      );
-      if (!listing.error && listing.status === 0) {
-        const pages = JSON.parse(listing.stdout);
-        /** @type {string[]} */
-        const apiPaths = [];
-        for (const page of Array.isArray(pages) ? pages : []) {
-          for (const entry of Array.isArray(page) ? page : []) {
-            if (typeof entry?.filename === 'string' && entry.filename) apiPaths.push(normalizeRepoPath(entry.filename));
-            if (typeof entry?.previous_filename === 'string' && entry.previous_filename) apiPaths.push(normalizeRepoPath(entry.previous_filename));
-          }
-        }
-        return {
-          paths: [...new Set(apiPaths)].sort(),
-          comparison: `pr-api:#${prNumber}`,
-        };
-      }
-    }
-    process.stderr.write('PR base/head commits are unavailable; failing closed to all tracked files.\n');
-    return allTrackedFiles('missing-pr-range');
+    throw new Error('Cannot resolve source CI pull request changes from its base/head or checked-out merge parents');
   }
 
   if (hasCommit('HEAD^1')) {
@@ -545,16 +522,6 @@ async function loadWorkspaceManifests(repoRoot) {
   }));
 }
 
-/** @param {string | undefined} raw @param {string} label */
-function parsePathList(raw, label) {
-  if (!raw) return [];
-  const value = JSON.parse(raw);
-  if (!Array.isArray(value) || value.some((path) => typeof path !== 'string')) {
-    throw new Error(`${label} must be a JSON array of paths`);
-  }
-  return value;
-}
-
 export async function main(argv = process.argv.slice(2), env = process.env) {
   const { values } = parseArgs({
     args: argv,
@@ -563,7 +530,6 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       'notes-only': { type: 'boolean', default: false },
       'resolve-changes': { type: 'boolean', default: false },
       'changed-paths-out': { type: 'string', default: '' },
-      'changed-paths-file': { type: 'string', default: '' },
     },
     allowPositionals: false,
   });
@@ -585,10 +551,8 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       sourceSha: String(env.CI_SOURCE_SHA ?? env.GITHUB_SHA ?? ''),
       sourceBranch: String(env.CI_SOURCE_BRANCH ?? env.GITHUB_REF_NAME ?? ''),
       defaultBranch: String(env.CI_DEFAULT_BRANCH ?? ''),
-      prNumber: String(env.CI_PR_NUMBER ?? ''),
       prBaseSha: String(env.CI_PR_BASE_SHA ?? ''),
       prHeadSha: String(env.CI_PR_HEAD_SHA ?? ''),
-      repository: String(env.GITHUB_REPOSITORY ?? ''),
     });
     const classified = classifySourceCiPaths(resolved.paths);
     const changedPathsOut = String(values['changed-paths-out'] || env.CHANGED_PATHS_OUT || '').trim();
@@ -614,26 +578,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     return { ...classified, comparison: resolved.comparison, changedPathsFile: changedPathsOut };
   }
 
-  const changedPathsFile = String(values['changed-paths-file'] || env.CHANGED_PATHS_FILE || '').trim();
-  /** @type {string[]} */
-  let changedPaths;
-  /** @type {string[]} */
-  let documentationPaths;
-  /** @type {string[]} */
-  let classifiedPaths;
-  if (changedPathsFile) {
-    changedPaths = parsePathList(await readFile(changedPathsFile, 'utf8'), 'CHANGED_PATHS_FILE');
-    const classified = classifySourceCiPaths(changedPaths);
-    changedPaths = classified.changedPaths;
-    documentationPaths = classified.documentationPaths;
-    classifiedPaths = classified.classifiedPaths;
-  } else {
-    changedPaths = parsePathList(env.CHANGED_PATHS_JSON, 'CHANGED_PATHS_JSON');
-    documentationPaths = parsePathList(env.DOCUMENTATION_PATHS_JSON, 'DOCUMENTATION_PATHS_JSON');
-    classifiedPaths = Object.entries(env)
-      .filter(([key]) => key.startsWith('CLASSIFIED_PATHS_'))
-      .flatMap(([key, raw]) => parsePathList(raw, key));
-  }
+  const { changedPaths, documentationPaths, classifiedPaths } = classifySourceCiPaths(readSourceCiChangedPaths(env.CHANGED_PATHS_FILE));
   const unmatchedPaths = findUnmatchedSourcePaths({ changedPaths, classifiedPaths, documentationPaths });
   const workspaceImpacts = resolveWorkspaceSourceImpacts({
     changedPaths,
@@ -656,8 +601,6 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     `cli=${workspaceImpacts.cli}`,
     `stack=${workspaceImpacts.stack}`,
     `shared_packages=${workspaceImpacts.sharedPackages}`,
-    `unmatched_count=${failClosedPaths.length}`,
-    `unmatched_paths=${JSON.stringify(failClosedPaths.slice(0, MAX_UNMATCHED_OUTPUT_PATHS))}`,
     '',
   ].join('\n');
   if (githubOutput) await appendFile(githubOutput, output, 'utf8');

@@ -273,13 +273,11 @@ jobs:
         id: changes
         if: ${{ !inputs.select_jobs_explicitly }}
         env:
-          GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           CI_BASE_SHA: ${{ github.event.before }}
           CI_SOURCE_SHA: ${{ github.sha }}
           CI_SOURCE_BRANCH: ${{ github.ref_name }}
           CI_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          CI_PR_NUMBER: ${{ github.event.pull_request.number }}
           CI_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           CI_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: >-
@@ -293,7 +291,7 @@ jobs:
         if: ${{ !inputs.select_jobs_explicitly }}
         env:
           CHANGED_PATHS_FILE: ${{ steps.changes.outputs.changed_paths_file }}
-        run: node scripts/ci/classify-source-ci-paths.mjs --changed-paths-file "$CHANGED_PATHS_FILE" --github-output "$GITHUB_OUTPUT"
+        run: node scripts/ci/classify-source-ci-paths.mjs --github-output "$GITHUB_OUTPUT"
 
       - name: Validate notes and version metadata against the exact checked baseline
         id: notes

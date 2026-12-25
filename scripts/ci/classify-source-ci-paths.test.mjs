@@ -319,13 +319,25 @@ test('non-default branch pushes compare before..sha and transfer large changed-p
   assert.equal(changesOutputs.ui, 'false');
   assert.equal(changesOutputs.changed_paths_file, changedPathsFile);
 
-  const largePaths = Array.from({ length: 4000 }, (_, index) => `docs/bulk/doc-${index}.md`);
+  const largePaths = Array.from({ length: 800 }, (_, index) => `docs/bulk/doc-${index}-${'x'.repeat(160)}.md`);
+  for (const path of largePaths) writeFileSync(join(root, path), '# Bulk documentation\n');
+  git('add', 'docs/bulk');
+  git('commit', '-m', 'large documentation update on main');
+  const largeHeadSha = git('rev-parse', 'HEAD');
+  const largeDiff = spawnSync(process.execPath, [scriptPath, '--resolve-changes', '--changed-paths-out', changedPathsFile], {
+    cwd: root,
+    encoding: 'utf8',
+    env: { ...process.env, EVENT_NAME: 'push', CI_BASE_SHA: beforeSha, CI_SOURCE_SHA: largeHeadSha },
+  });
+  assert.equal(largeDiff.status, 0, largeDiff.stderr);
+  const changedPathsJson = readFileSync(changedPathsFile, 'utf8');
+  assert.ok(Buffer.byteLength(changedPathsJson) > 128 * 1024);
   largePaths.push('apps/cli/src/recover.ts');
-  writeFileSync(changedPathsFile, JSON.stringify(largePaths), 'utf8');
+  assert.deepEqual(JSON.parse(changedPathsJson), largePaths.sort());
   const unmatchedCli = spawnSync(
     process.execPath,
-    [scriptPath, '--changed-paths-file', changedPathsFile, '--github-output', unmatchedOut],
-    { cwd: root, encoding: 'utf8', env: { ...process.env } },
+    [scriptPath, '--github-output', unmatchedOut],
+    { cwd: root, encoding: 'utf8', env: { ...process.env, CHANGED_PATHS_FILE: changedPathsFile } },
   );
   assert.equal(unmatchedCli.status, 0, unmatchedCli.stderr);
   const unmatchedOutputs = Object.fromEntries(readFileSync(unmatchedOut, 'utf8').trim().split('\n').map((line) => line.split('=')));
@@ -333,4 +345,13 @@ test('non-default branch pushes compare before..sha and transfer large changed-p
   assert.equal(unmatchedOutputs.cli, 'true');
   assert.equal(unmatchedOutputs.ui, 'false');
   assert.equal(classifySourceCiPaths(largePaths).filterBooleans.cli, true);
+
+  const unavailableBase = spawnSync(process.execPath, [scriptPath, '--resolve-changes', '--changed-paths-out', changedPathsFile], {
+    cwd: root,
+    encoding: 'utf8',
+    env: { ...process.env, EVENT_NAME: 'push', CI_BASE_SHA: '1'.repeat(40), CI_SOURCE_SHA: largeHeadSha },
+  });
+  assert.notEqual(unavailableBase.status, 0);
+  assert.match(unavailableBase.stderr, /Cannot resolve source CI push base/);
+  assert.equal(readFileSync(changedPathsFile, 'utf8'), changedPathsJson);
 });

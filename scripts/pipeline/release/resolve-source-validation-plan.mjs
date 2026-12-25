@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { releaseTargets } from './component-registry.mjs';
+import { readSourceCiChangedPaths } from '../../ci/read-source-ci-changed-paths.mjs';
 
 /** @param {unknown} value */
 const enabled = (value) => value === true || value === 'true';
@@ -72,23 +73,12 @@ export function resolveSourceValidationPlanFromEnvironment(env) {
   });
 }
 
-/** @param {Record<string, string | undefined>} env */
-export function readPreReleaseChangedPaths(env) {
-  const filePath = String(env.CHANGED_PATHS_FILE ?? '').trim();
-  const raw = filePath ? fs.readFileSync(filePath, 'utf8') : (env.CHANGED_PATHS_JSON || '[]');
-  const parsed = JSON.parse(raw);
-  if (!Array.isArray(parsed) || parsed.some((path) => typeof path !== 'string')) {
-    throw new Error(`${filePath ? 'CHANGED_PATHS_FILE' : 'CHANGED_PATHS_JSON'} must contain a JSON array of paths`);
-  }
-  return parsed;
-}
-
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   try {
     const result = resolveSourceValidationPlanFromEnvironment(process.env);
     const output = process.argv.includes('--pre-release-checks') ? resolvePreReleaseCheckPlan({
       eventName: process.env.EVENT_NAME ?? '',
-      changedPaths: readPreReleaseChangedPaths(process.env),
+      changedPaths: readSourceCiChangedPaths(process.env.CHANGED_PATHS_FILE),
     }) : {
       run_mysql: String(result.runMysql),
       run_platform: String(result.runPlatform),
