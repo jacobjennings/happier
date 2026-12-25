@@ -7528,7 +7528,6 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             requestRestartSignal: async (signalParams) => {
               const trigger = signalParams.restartDiagnostic?.trigger ?? 'refresh_triggered_restart';
               const sessionId = signalParams.sessionId ?? signalParams.tracked.happySessionId ?? '';
-              const interruptedOriginId = signalParams.tracked.activeTurnId ?? null;
               // O3: switch-attempt trace at the credential-refresh/reconnect restart decision
               // point. The restart is gated (deferral policy below) and re-verifies resume
               // reachability at respawn; this trace records the trigger + ids + deferral state.
@@ -7568,14 +7567,14 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 onSignalFailureLogMessage: '[DAEMON RUN] Failed to restart connected-service credential-refreshed session',
                 awaitCompletion: true,
               });
-              if (restart.signaled && restart.continuationOwner && restart.interruptedLiveTurn) {
+              if (restart.signaled && restart.interruptedTurn) {
                 const parsedServiceId = ConnectedServiceIdSchema.safeParse(signalParams.target.serviceId);
                 await continueAfterForcedAuthUpdateRestart({
                   sessionId,
                   previousPid: signalParams.tracked.pid,
                   trigger,
                   interruptedLiveTurn: true,
-                  interruptedOriginId,
+                  interruptedOriginId: restart.interruptedTurn.originId,
                   completion: restart.completion,
                   resolveResumePromptMode: () => resolveContinuationResumePromptMode({
                     credentials,

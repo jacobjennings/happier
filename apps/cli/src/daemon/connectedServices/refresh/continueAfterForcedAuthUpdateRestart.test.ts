@@ -40,7 +40,9 @@ describe('continueAfterForcedAuthUpdateRestart (refresh & reconnect deferral + f
     const pidToTrackedSession = new Map<number, TrackedSession>([[tracked.pid, tracked]]);
     const restartRequestedPids = new Set<number>();
     const completionWaiters = createRestartCompletionWaiters({ timeoutMs: 30_000 });
-    const requestSignal = vi.fn(async () => ({ status: 'requested' as const }));
+    const requestSignal = vi.fn(async ({ shouldSignal }: Readonly<{ shouldSignal: () => boolean | Promise<boolean> }>) => ({
+      status: await shouldSignal() ? 'requested' as const : 'skipped_stale_owner' as const,
+    }));
     const sendMessage = vi.fn(async (input: Readonly<{ localId?: string }>) => ({
       ok: true as const,
       sessionId: tracked.happySessionId!,
@@ -75,13 +77,13 @@ describe('continueAfterForcedAuthUpdateRestart (refresh & reconnect deferral + f
         isProcessSafeToSignal: async () => true,
         logDebug: () => {},
       });
-      if (restart.signaled && restart.continuationOwner && restart.interruptedLiveTurn) {
+      if (restart.signaled && restart.interruptedTurn) {
         await continueAfterForcedAuthUpdateRestart({
           sessionId: tracked.happySessionId!,
           previousPid: tracked.pid,
           trigger,
           interruptedLiveTurn: true,
-          interruptedOriginId: tracked.activeTurnId ?? null,
+          interruptedOriginId: restart.interruptedTurn.originId,
           completion: restart.completion,
           resolveResumePromptMode: async () => 'standard',
           readCustomResumePrompt: () => null,
@@ -112,8 +114,8 @@ describe('continueAfterForcedAuthUpdateRestart (refresh & reconnect deferral + f
     const [res1, res2] = await Promise.all([first, second]);
     expect(res1.signaled).toBe(true);
     expect(res2.signaled).toBe(true);
-    expect(res1.interruptedLiveTurn).toBeUndefined();
-    expect(res2.interruptedLiveTurn).toBeUndefined();
+    expect(res1.interruptedTurn).toBeUndefined();
+    expect(res2.interruptedTurn).toBeUndefined();
     expect(sendMessage).not.toHaveBeenCalled();
   });
 
@@ -127,7 +129,9 @@ describe('continueAfterForcedAuthUpdateRestart (refresh & reconnect deferral + f
     const pidToTrackedSession = new Map<number, TrackedSession>([[tracked.pid, tracked]]);
     const restartRequestedPids = new Set<number>();
     const completionWaiters = createRestartCompletionWaiters({ timeoutMs: 30_000 });
-    const requestSignal = vi.fn(async () => ({ status: 'requested' as const }));
+    const requestSignal = vi.fn(async ({ shouldSignal }: Readonly<{ shouldSignal: () => boolean | Promise<boolean> }>) => ({
+      status: await shouldSignal() ? 'requested' as const : 'skipped_stale_owner' as const,
+    }));
     const sendMessage = vi.fn(async (input: Readonly<{ localId?: string }>) => ({
       ok: true as const,
       sessionId: tracked.happySessionId!,
@@ -142,7 +146,6 @@ describe('continueAfterForcedAuthUpdateRestart (refresh & reconnect deferral + f
     queue.recordTurnLifecycleEvent({ sessionId: tracked.happySessionId!, event: 'prompt_or_steer' });
 
     const runForcedRestart = async (trigger: 'refresh_triggered_restart' | 'reconnect_propagation') => {
-      const interruptedOriginId = tracked.activeTurnId ?? null;
       const restart = await requestPlannedRunnerRestart({
         sessionId: tracked.happySessionId!,
         tracked,
@@ -163,13 +166,13 @@ describe('continueAfterForcedAuthUpdateRestart (refresh & reconnect deferral + f
         isProcessSafeToSignal: async () => true,
         logDebug: () => {},
       });
-      if (restart.signaled && restart.continuationOwner && restart.interruptedLiveTurn) {
+      if (restart.signaled && restart.interruptedTurn) {
         await continueAfterForcedAuthUpdateRestart({
           sessionId: tracked.happySessionId!,
           previousPid: tracked.pid,
           trigger,
           interruptedLiveTurn: true,
-          interruptedOriginId,
+          interruptedOriginId: restart.interruptedTurn.originId,
           completion: restart.completion,
           resolveResumePromptMode: async () => 'standard',
           readCustomResumePrompt: () => null,
@@ -181,6 +184,9 @@ describe('continueAfterForcedAuthUpdateRestart (refresh & reconnect deferral + f
 
     const primary = runForcedRestart('refresh_triggered_restart');
     const coalesced = runForcedRestart('reconnect_propagation');
+
+    // The daemon may receive the exact turn identity after prompt admission and restart deferral.
+    tracked.activeTurnId = 'session-turn:working-2';
 
     // Explicit forced timeout expires while the turn is still in flight.
     await vi.advanceTimersByTimeAsync(10_000);
@@ -200,14 +206,9 @@ describe('continueAfterForcedAuthUpdateRestart (refresh & reconnect deferral + f
     const [primaryResult, coalescedResult] = await Promise.all([primary, coalesced]);
     expect(primaryResult).toMatchObject({
       signaled: true,
-      interruptedLiveTurn: true,
-      continuationOwner: true,
+      interruptedTurn: { originId: 'session-turn:working-2' },
     });
-    expect(coalescedResult).toMatchObject({
-      signaled: true,
-      interruptedLiveTurn: true,
-      continuationOwner: false,
-    });
+    expect(coalescedResult).toEqual({ signaled: true, completion: { ok: true, next: { pid: 725999 } } });
 
     expect(sendMessage).toHaveBeenCalledTimes(1);
     expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({

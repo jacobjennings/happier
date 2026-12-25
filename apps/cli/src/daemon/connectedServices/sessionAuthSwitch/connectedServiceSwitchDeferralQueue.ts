@@ -370,7 +370,11 @@ export function createConnectedServiceSwitchDeferralQueue(
       return await deferred.promise;
     }
 
-    if (isSameConnectedServiceSwitchTarget(pending.target, target)) {
+    const manualOverridesBackground = input.source === 'manual'
+      && pending.source === 'automatic'
+      && pending.deferralTimeoutMs === null
+      && !pending.executing;
+    if (isSameConnectedServiceSwitchTarget(pending.target, target) && !manualOverridesBackground) {
       pending.requests.push(deferred.request);
       return await deferred.promise;
     }

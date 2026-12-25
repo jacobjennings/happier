@@ -373,6 +373,37 @@ describe('connectedServiceSwitchDeferralQueue', () => {
     }));
   });
 
+  it('lets a manual switch replace a same-target background restart waiting without a timeout', async () => {
+    const queue = createConnectedServiceSwitchDeferralQueue({ timeoutMs: 60_000, disableDeferral: false });
+    const switchTarget = target();
+    const sessionId = 'sess_1';
+    const runBackground = vi.fn(async () => 'background');
+    const runManual = vi.fn(async () => 'manual');
+    queue.recordTurnLifecycleEvent({ sessionId, event: 'task_started' });
+
+    const background = queue.requestSwitch({
+      sessionId,
+      policy: 'defer_until_turn_boundary',
+      source: 'automatic',
+      target: switchTarget,
+      deferralTimeoutMs: null,
+      runSwitch: runBackground,
+    });
+    const superseded = expect(background).rejects.toMatchObject({ code: 'switch_cancelled' });
+    const manual = queue.requestSwitch({
+      sessionId,
+      policy: 'defer_until_turn_boundary',
+      source: 'manual',
+      target: switchTarget,
+      runSwitch: runManual,
+    });
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(manual).resolves.toBe('manual');
+    await superseded;
+    expect(runBackground).not.toHaveBeenCalled();
+  });
+
   it('treats turn cancellation as a real boundary completion instead of a cancelled switch', async () => {
     const emitSessionEvent = vi.fn();
     const runSwitch = vi.fn(async () => {});

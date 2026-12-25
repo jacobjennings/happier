@@ -2054,6 +2054,19 @@ can supply ownership evidence when process inventory is incomplete, but cannot
 override recorded foreign-home or foreign-scope facts. The child-environment
 builder publishes the resolved home even when the daemon inherited no home override.
 
+### Connected-service credential refresh and runner restarts (development)
+
+When a credential refresh or reconnect requires a runner restart, the daemon
+waits for the active turn to complete or be cancelled. Manual connected-service
+switches keep their own deferral timeout. A runner can restart immediately when
+its session is idle.
+
+Setting `HAPPIER_CONNECTED_SERVICES_REFRESH_TURN_DEFERRAL_TIMEOUT_MS` in the
+daemon environment enables a bounded wait for background restarts. If that
+timeout interrupts a turn and the runner successfully resumes the same session,
+the daemon follows the configured continuation prompt policy. The pending input
+queue gives newer user input priority.
+
 ### Connected-service quota refresh outcomes (development)
 
 Quota automation starts only after account settings are ready and Provider Account
