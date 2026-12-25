@@ -53,6 +53,8 @@ import type {
   Session,
 } from '../domains/state/storageTypes';
 import type { DecryptedArtifact } from '../domains/artifacts/artifactTypes';
+import { isArtifactInventoryReady, type ArtifactInventorySelection } from '../domains/artifacts/artifactInventory';
+import { listInboxArtifactBodyHydrationRequests } from '../domains/artifacts/inboxArtifacts';
 import {
   collectOpenApprovalSessionReferences,
   listApprovalArtifactIdsNeedingHydrationForSession,
@@ -3342,8 +3344,49 @@ export function useInboxApprovalBodyHydration(
   }, [requests]);
 }
 
-export function useArtifactsLoaded(): boolean {
-  return getStorage()((state) => state.isDataReady && state.artifactsLoaded);
+/** One demand owner shared by always-mounted summary chrome and the full Inbox model. */
+export function useInboxArtifactBodyHydration(
+  artifacts: readonly DecryptedArtifact[] | Readonly<Record<string, DecryptedArtifact>>,
+  fallbackServerId: string | null | undefined,
+  accountId: string | null | undefined,
+): Readonly<{ pending: boolean; failed: boolean; retry: () => void }> {
+  const requests = React.useMemo(
+    () => listInboxArtifactBodyHydrationRequests(Array.isArray(artifacts) ? artifacts : Object.values(artifacts), fallbackServerId, accountId),
+    [artifacts, fallbackServerId, accountId],
+  );
+  const key = JSON.stringify(requests);
+  const requestsRef = React.useRef(requests);
+  requestsRef.current = requests;
+  const [retryVersion, retry] = React.useReducer((value: number) => value + 1, 0);
+  const [attempt, setAttempt] = React.useState<Readonly<{ key: string; pending: boolean; failed: boolean }> | null>(null);
+  React.useEffect(() => {
+    if (requestsRef.current.length === 0) return;
+    setAttempt(previous => previous?.key === key ? { key, pending: true, failed: false } : previous);
+    let current = true;
+    const artifactIdsByServerId = new Map<string, string[]>();
+    for (const request of requestsRef.current) {
+      const ids = artifactIdsByServerId.get(request.serverId) ?? [];
+      ids.push(request.artifactId);
+      artifactIdsByServerId.set(request.serverId, ids);
+    }
+    void Promise.all([...artifactIdsByServerId].map(([serverId, artifactIds]) =>
+      sync.hydrateSessionApprovalArtifacts(serverId, artifactIds))).then(() => {
+        if (current) setAttempt({ key, pending: false, failed: false });
+      }, error => {
+        log.log(`Inbox artifact hydration failed: ${error instanceof Error ? error.name : 'unknown'}`);
+        if (current) setAttempt({ key, pending: false, failed: true });
+      });
+    return () => { current = false; };
+  }, [key, retryVersion]);
+  return {
+    pending: requests.length > 0 && (attempt?.key !== key || attempt.pending),
+    failed: requests.length > 0 && attempt?.key === key && attempt.failed,
+    retry,
+  };
+}
+
+export function useArtifactsLoaded(selection?: ArtifactInventorySelection): boolean {
+  return getStorage()((state) => state.isDataReady && isArtifactInventoryReady(state, selection));
 }
 
 function collectOpenApprovalSessionReferenceListFromArtifacts(

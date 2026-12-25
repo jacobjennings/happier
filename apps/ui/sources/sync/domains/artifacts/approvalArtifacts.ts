@@ -15,6 +15,12 @@ export type OpenApprovalArtifactForSession = Readonly<{
     approval: ApprovalRequest;
 }>;
 
+export function isBuiltInOpenApprovalArtifactForSession(
+    entry: OpenApprovalArtifactForSession,
+): entry is OpenApprovalArtifactForSession {
+    return entry.artifact.header?.kind === APPROVAL_ARTIFACT_KINDS_V1.builtIn;
+}
+
 export type OpenApprovalSessionReference = Readonly<
     | { kind: 'exact'; address: SessionAddress }
     | { kind: 'legacy_unscoped'; sessionId: string }

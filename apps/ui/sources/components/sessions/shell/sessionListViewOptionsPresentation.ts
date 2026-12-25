@@ -22,6 +22,7 @@ export type SessionListViewOptionDescriptor = Readonly<{
 }>;
 
 type SessionListViewOptionsSettings = SessionListLayoutSettings & Readonly<{
+    sessionListAttentionPlacementV1?: unknown;
     sessionListAttentionPromotionModeV1?: unknown;
     sessionListWorkingPlacementModeV1?: unknown;
     sessionFolderViewModeV1?: unknown;
@@ -105,7 +106,7 @@ export function resolveSessionListViewOptionsPresentation(
             ? 'grouping:inactive:project'
             : 'grouping:inactive:date',
         selectedAttentionPlacement: normalizeSessionListAttentionPlacementMode(
-            settings.sessionListAttentionPromotionModeV1,
+            settings.sessionListAttentionPromotionModeV1 ?? settings.sessionListAttentionPlacementV1,
         ),
         attentionItems: attentionItems(),
         selectedWorkingPlacement: normalizeSessionListWorkingPlacementMode(
@@ -138,6 +139,24 @@ export function resolveSessionListViewOptionsPresentation(
             },
         ] satisfies ReadonlyArray<SessionListViewOptionDescriptor>,
     };
+}
+
+/** The leading mark's choices for the Session list View menu. */
+export function resolveSessionListIdentityItems(): readonly SessionListViewOptionDescriptor[] {
+    return [
+        { id: 'identity:agentLogo', title: t('settingsSession.sessionList.identityDisplayAgentLogoTitle') },
+        { id: 'identity:avatar', title: t('settingsSession.sessionList.identityDisplayAvatarTitle') },
+        { id: 'identity:none', title: t('settingsSession.sessionList.identityDisplayNoneTitle') },
+    ];
+}
+
+/** Row density, from the roomiest to the most compact. */
+export function resolveSessionListDensityItems(): readonly SessionListViewOptionDescriptor[] {
+    return [
+        { id: 'density:detailed', title: t('settingsAppearance.sessionListDensity.detailed') },
+        { id: 'density:cozy', title: t('settingsAppearance.sessionListDensity.cozy') },
+        { id: 'density:narrow', title: t('settingsAppearance.sessionListDensity.narrow') },
+    ];
 }
 
 export { resolveSessionListViewOptionSelectionDelta } from '@happier-dev/protocol/actions/settings/accountSettingChoiceReducers';

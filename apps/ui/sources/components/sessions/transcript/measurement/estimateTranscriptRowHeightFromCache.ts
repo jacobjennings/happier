@@ -1,4 +1,3 @@
-import { HAPPIER_TYPE_SCALE } from '@happier-dev/plugin-ui/presentation/typeScale';
 import { isAutomatedPendingMessage, readAutomatedMessageSource } from '@/sync/domains/messages/automatedMessage';
 import {
     paintsPendingMessageActionRow,

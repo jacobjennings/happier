@@ -7,6 +7,12 @@ exec_in_jobs_slice() {
     *'/happier-jobs.slice/'*) exec "$@" ;;
   esac
   jobs_slice_current_nice=$(ps -o ni= -p "$$") || return
+  jobs_slice_current_nice=$(printf '%s' "$jobs_slice_current_nice" | tr -d '[:space:]')
+  # Non-timesharing scheduling classes (such as SCHED_IDLE) report '-' for nice.
+  # Inherit the caller's scheduling policy rather than failing bash arithmetic.
+  case "${jobs_slice_current_nice#-}" in
+    ''|*[!0-9]*) exec "$@" ;;
+  esac
   jobs_slice_current_nice=$((jobs_slice_current_nice))
   jobs_slice_nice=$jobs_slice_current_nice
   if [ "$jobs_slice_nice" -lt 10 ]; then jobs_slice_nice=10; fi

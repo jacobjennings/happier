@@ -49,6 +49,8 @@ async function main() {
   let result;
   try {
     if (!skipBuild) {
+      const pluginUiInventoryPath = String(process.env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY ?? '').trim()
+        || join(repoRoot, 'apps', 'ui', '.expo', 'hstack', 'plugin-ui-inputs', 'inventory.js');
       // Metro resolves authored workspace exports. Prepare the source plugin-UI
       // byte inventory through the canonical UI owner before exporting.
       await execOrThrow(process.execPath, ['apps/ui/scripts/ensureWorkspacePackagesBuilt.mjs'], {
@@ -57,6 +59,7 @@ async function main() {
           ...process.env,
           CI: process.env.CI ?? '1',
           EXPO_UNSTABLE_WEB_MODAL: '1',
+          HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: pluginUiInventoryPath,
         },
       });
 
@@ -70,6 +73,7 @@ async function main() {
             ...process.env,
             CI: process.env.CI ?? '1',
             EXPO_UNSTABLE_WEB_MODAL: '1',
+            HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: pluginUiInventoryPath,
           },
         },
       );

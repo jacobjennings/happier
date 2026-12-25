@@ -1194,7 +1194,9 @@ const enhanceMiddleware = config.server.enhanceMiddleware;
 config.server.enhanceMiddleware = (middleware, metroServer) => {
   protectMetroDependencyConsumption(metroServer, config.projectRoot);
   const enhanced = enhanceMiddleware ? enhanceMiddleware(middleware, metroServer) : middleware;
-  if (privatePluginUiInventory) {
+  // Expo disables Metro watching in CI, including finite source exports.
+  // Their inventory is already prepared and must not start a live producer.
+  if (privatePluginUiInventory && !parseBooleanEnv('CI', false)) {
     const refresh = import(require('node:url').pathToFileURL(path.join(__dirname, 'scripts/ensureWorkspacePackagesBuilt.mjs')).href)
       .then(({ watchUiSourcePluginInventory }) => watchUiSourcePluginInventory({ metroServer, metroConfig: config, uiPackageDir: __dirname }));
     void refresh.catch(error => console.error('[plugin-ui] source inventory watcher failed:', error));

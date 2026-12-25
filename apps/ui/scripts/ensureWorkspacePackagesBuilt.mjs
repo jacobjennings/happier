@@ -1,6 +1,9 @@
+import { execFile as execFileCallback } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { dirname, extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mkdir, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
+import { promisify } from 'node:util';
 import { WORKSPACE_BUILD_MODE_ENV, resolveWorkspaceBuildMode } from '../../../scripts/workspaces/workspaceChildBuildEnv.mjs';
 import { buildHostedHtmlGuestBootstrap } from '../../../packages/plugin-sdk/scripts/buildHostedHtmlGuestBootstrap.mjs';
 
@@ -18,6 +21,7 @@ import {
   retainBundledPluginUiArtifactsInventory,
 } from './generateBundledPluginUiArtifacts.mjs';
 
+const execFile = promisify(execFileCallback);
 const uiDir = dirname(dirname(fileURLToPath(import.meta.url)));
 
 function isWithin(root, path) {
@@ -235,6 +239,10 @@ export async function ensureUiWorkspacePackagesBuilt({
     packageRoot: resolve(repoRoot, 'packages/plugin-sdk'),
     outputFile: resolve(uiPackageDir, 'sources/components/plugins/hostedWeb/guestBootstrap.generated.ts'),
   });
+  const embeddedFeaturePolicyScript = resolve(repoRoot, 'packages/protocol/scripts/generate-embedded-feature-policies.mjs');
+  if (existsSync(embeddedFeaturePolicyScript)) {
+    await execFile(process.execPath, [embeddedFeaturePolicyScript], { cwd: repoRoot, env });
+  }
   if (source) {
     if (publicationMode !== 'live') throw new Error('Source Expo preparation cannot publish package artifacts');
     // Source worker compilation owns freshness and retained outputs separately

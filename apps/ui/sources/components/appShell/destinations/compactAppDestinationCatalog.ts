@@ -40,6 +40,7 @@ import {
 import { useOptionalBotsRosterRuntime } from '@/components/sessions/bots/BotsRosterRuntime';
 import { BOTS_GLYPH } from '@/components/sessions/bots/botsGlyph';
 import type { IconName } from '@/components/ui/icons/Icon';
+import type { DocumentTabTitleSource } from '@/components/ui/navigation/DocumentTabStrip';
 import {
     resolveRightSidebarTabs,
 } from '@/components/appShell/rightSidebar/rightSidebarTabRegistry';
@@ -1411,4 +1412,61 @@ export function useDestinationInstanceTitles(
         });
         return titles;
     }, [catalog, entries, storedTitles, missingTitles, settingsTitles, workspaceRefs, sessionEntries, sessionTitles, discussionEntries, discussionTitles, workspace?.destinationTitles]);
+}
+
+/**
+ * Per-key reactive title sources over {@link useDestinationInstanceTitles}. Each tab key retains
+ * one stable {@link DocumentTabTitleSource} whose listeners fire only when that key's title changes.
+ */
+export function useDestinationInstanceTitleSources(
+    catalog: readonly CompactAppDestination[],
+    entries: readonly DestinationInstanceTitleEntry[],
+): ReadonlyMap<string, DocumentTabTitleSource> {
+    const titles = useDestinationInstanceTitles(catalog, entries);
+    const recordsRef = React.useRef(new Map<string, {
+        title: string | null;
+        listeners: Set<() => void>;
+        source: DocumentTabTitleSource;
+    }>());
+    const changedListenersRef = React.useRef<Array<() => void>>([]);
+    const sources = React.useMemo(() => {
+        const next = new Map<string, DocumentTabTitleSource>();
+        const toNotify: Array<() => void> = [];
+        for (const entry of entries) {
+            const title = titles.get(entry.key) ?? null;
+            let record = recordsRef.current.get(entry.key);
+            if (!record) {
+                const listeners = new Set<() => void>();
+                const created = {
+                    title,
+                    listeners,
+                    source: {
+                        getSnapshot: () => created.title,
+                        subscribe: (listener: () => void) => {
+                            listeners.add(listener);
+                            return () => { listeners.delete(listener); };
+                        },
+                    },
+                };
+                recordsRef.current.set(entry.key, created);
+                record = created;
+            } else if (record.title !== title) {
+                record.title = title;
+                for (const listener of record.listeners) toNotify.push(listener);
+            }
+            next.set(entry.key, record.source);
+        }
+        for (const key of [...recordsRef.current.keys()]) {
+            if (!next.has(key)) recordsRef.current.delete(key);
+        }
+        changedListenersRef.current = toNotify;
+        return next;
+    }, [entries, titles]);
+    React.useLayoutEffect(() => {
+        const pending = changedListenersRef.current;
+        if (pending.length === 0) return;
+        changedListenersRef.current = [];
+        for (const listener of pending) listener();
+    }, [sources]);
+    return sources;
 }

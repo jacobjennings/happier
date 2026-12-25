@@ -3,6 +3,7 @@ import type { SessionListScopeV1 } from '@happier-dev/protocol';
 
 import { t } from '@/text';
 import type { SelectionListFilter } from '@/components/ui/selectionList';
+import { buildCollectionConditionEditorLabels } from '@/components/ui/lists/collection/CollectionConditionEditor';
 import type { SessionOrganizationProjection } from '@/sync/domains/session/organization/types';
 
 import {
@@ -11,6 +12,7 @@ import {
 } from './sessionListFilterTagOptions';
 import { SessionListFilterEditorControl } from './SessionListFilterEditorControl';
 import type { SessionListFilterEditorProps } from './SessionListFilterEditor';
+import type { SessionListConditionCopy } from './sessionListConditionFields';
 import type { SessionListViewFilterController } from './useSessionListViewFilterController';
 import { registerSessionListScopeActionOwner } from '@/sync/ops/actions/scopeActionFamily';
 
@@ -37,6 +39,46 @@ export function buildSessionListFilterAudienceOptions(
         kind: 'outside_teams' as const,
         label: qualifySessionListFilterOptionLabel({ label: outsideTeamsLabel, serverId: home.serverId, homeOptions }),
     }));
+}
+
+/** Condition-editor copy shared across Sessions filter surfaces. */
+export function buildSessionListConditionLabels(): SessionListConditionCopy {
+    const { count, ...editor } = buildCollectionConditionEditorLabels();
+    return {
+        ...editor,
+        resultCount: count,
+        waitingOnYou: t('sessionsList.filtersNeedsMeOnlyDescription'),
+        onlyCoordinators: t('sessionsList.filtersOnlyCoordinators'),
+        inactiveHidden: t('sessionsList.filtersInactiveHide'),
+        inactiveShown: t('sessionsList.filtersInactiveShow'),
+        groups: {
+            work: t('sessionsList.filtersShowSessions'),
+            people: t('sessionsList.filtersSharedWith'),
+            kind: t('sessionsList.filtersShow'),
+        },
+        fields: {
+            scope: t('sessionsList.filtersScope'),
+            projects: t('sessionsList.filtersProject'),
+            statuses: t('sessionsList.filtersStatus'),
+            attention: t('sessionsList.filtersScopeNeedsMe'),
+            tagIds: t('sessionsList.filtersTags'),
+            startedBy: t('sessionsList.filtersStartedBy'),
+            audiences: t('sessionsList.filtersSharedWith'),
+            homeServerIds: t('sessionsList.filtersHomes'),
+            show: t('sessionsList.filtersShowBothSummary'),
+            coordinator: t('sessionsList.filtersCoordinatorsChip'),
+            includeInactive: t('sessionsList.filtersInactive'),
+            source: t('sessionsList.filtersSource'),
+            underSessionId: 'Under',
+            bot: 'Bot',
+            machines: 'Machine',
+            agents: 'Agent',
+            owners: 'Owner',
+            sections: 'Section',
+            branches: 'Branch',
+            updated: 'Updated',
+        },
+    };
 }
 
 /** The editor's copy: one set for every surface that edits a Sessions filter. */
@@ -98,6 +140,7 @@ export function buildSessionListFilterEditorLabels(): SessionListFilterEditorPro
         archived: t('sessionsList.filtersArchived'),
         moreTags: (count: number) => t('sessionsList.filtersMoreTags', { count }),
         resultCount: (count: number) => t('sessionsList.filtersResultCount', { count }),
+        conditions: buildSessionListConditionLabels(),
     };
 }
 

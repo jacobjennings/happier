@@ -45,6 +45,18 @@ export function useLocalSettings(): LocalSettings {
   return getStorage()(useShallow((state) => state.localSettings));
 }
 
-export function useLocalSetting<K extends keyof LocalSettings>(name: K): LocalSettings[K] {
-  return getStorage()(useShallow((state) => state.localSettings[name]));
+export function useLocalSetting<K extends keyof LocalSettings>(name: K, select?: undefined): LocalSettings[K];
+export function useLocalSetting<K extends keyof LocalSettings, T>(name: K, select: (value: LocalSettings[K]) => T): T;
+export function useLocalSetting<K extends keyof LocalSettings, T>(
+  name: K,
+  select?: (value: LocalSettings[K]) => T,
+): LocalSettings[K] | T {
+  const read = React.useCallback(
+    (state: StorageState) => {
+      const value = state.localSettings[name];
+      return select ? select(value) : value;
+    },
+    [name, select],
+  );
+  return getStorage()(useShallow(read));
 }

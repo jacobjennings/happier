@@ -1,4 +1,5 @@
-import { getPreferredLanguage } from '@/text';
+import * as React from 'react';
+import { getPreferredLanguage, usePreferredLanguage } from '@/text';
 
 import type { PluginUiProjectionModel } from './projection';
 
@@ -162,4 +163,17 @@ export function createPluginLocalizedTextResolver(params: Readonly<{
         value,
         locale,
     });
+}
+
+/** Bind once at each visible presentation owner, subscribing to the preferred language. */
+export function usePluginLocalizedTextResolver(params: Readonly<{
+    projection: PluginUiProjectionModel | null | undefined;
+    locale?: string | null;
+}>): PluginLocalizedTextResolver {
+    const preferredLanguage = usePreferredLanguage();
+    const locale = params.locale?.trim() || preferredLanguage;
+    return React.useMemo(
+        () => createPluginLocalizedTextResolver({ projection: params.projection, locale }),
+        [params.projection, locale],
+    );
 }
