@@ -34,6 +34,9 @@ async function runWithDeferral(input: Readonly<{
     source: input.deferral.source,
     policy: input.deferral.policy,
     target: input.deferral.target,
+    ...(input.deferral.deferralTimeoutMs !== undefined
+      ? { deferralTimeoutMs: input.deferral.deferralTimeoutMs }
+      : {}),
     runSwitch: input.runSwitch,
   });
 }
@@ -53,6 +56,7 @@ class PlannedRunnerRestartExecution {
   constructor(readonly outcome: Readonly<{
     intent: PlannedRunnerRestartIntent;
     signaled: boolean;
+    interruptedLiveTurn?: boolean;
     completionPromise: Promise<RestartSessionRunnerCompletion> | null;
     notSignaledReason?: PlannedRunnerRestartNotSignaledReason;
     activityDisabledReason?: SessionRunnerRestartDisabledReason;
@@ -85,11 +89,14 @@ export async function requestPlannedRunnerRestart(input: Readonly<{
   logWarn?: (message: string, payload?: unknown) => void;
 }>): Promise<Readonly<{
   signaled: boolean;
+  interruptedLiveTurn?: boolean;
+  continuationOwner?: boolean;
   completion?: RestartSessionRunnerCompletion;
   notSignaledReason?: PlannedRunnerRestartNotSignaledReason;
   activityDisabledReason?: SessionRunnerRestartDisabledReason;
 }>> {
   let signaled = false;
+  let interruptedLiveTurn = false;
   let completionWaiter: RestartCompletionWaiter | null = null;
   let completionPromise: Promise<RestartSessionRunnerCompletion> | null = null;
   let ownsReservation = false;
@@ -109,7 +116,12 @@ export async function requestPlannedRunnerRestart(input: Readonly<{
   let activityDisabledReason: SessionRunnerRestartDisabledReason | undefined;
   const isProcessSafeToSignal = input.isProcessSafeToSignal ?? isPidSafeHappySessionProcess;
   const captureExecution = () => new PlannedRunnerRestartExecution({
-    intent, signaled, completionPromise, notSignaledReason, activityDisabledReason,
+    intent,
+    signaled,
+    ...(interruptedLiveTurn ? { interruptedLiveTurn } : {}),
+    completionPromise,
+    notSignaledReason,
+    activityDisabledReason,
   });
   let selectedExecution: unknown;
   try {
@@ -230,6 +242,10 @@ export async function requestPlannedRunnerRestart(input: Readonly<{
         if (signalResult.status === 'process_already_missing' && !missingProcessObserved) {
           input.observeProcessMissing?.(input.tracked);
         }
+        if (input.deferral.kind === 'connected_service_switch') {
+          const turnState = input.deferral.turnDeferralQueue.getTurnLifecycleState?.(input.sessionId);
+          interruptedLiveTurn = Boolean(turnState?.forcedSwitchInterruptedLiveTurn || turnState?.inFlight);
+        }
         signaled = true;
         try {
           input.onRestartSignaled?.();
@@ -272,15 +288,27 @@ export async function requestPlannedRunnerRestart(input: Readonly<{
   }
   const selected = selectedExecution.outcome;
   signaled = selected.signaled;
+  interruptedLiveTurn = selected.interruptedLiveTurn === true;
   completionPromise = selected.completionPromise;
   notSignaledReason = selected.notSignaledReason;
   activityDisabledReason = selected.activityDisabledReason;
   if (signaled && (input.awaitCompletion || !ownsReservation) && completionPromise) {
     const completion = await completionPromise;
     if (isRestartCancelledBeforeSignal(completion)) return { signaled: false, notSignaledReason: 'duplicate_restart' };
-    return { signaled: true, completion };
+    return {
+      signaled: true,
+      ...(interruptedLiveTurn ? { interruptedLiveTurn: true } : {}),
+      continuationOwner: ownsReservation,
+      completion,
+    };
   }
-  if (signaled || !notSignaledReason) return { signaled };
+  if (signaled || !notSignaledReason) {
+    return {
+      signaled,
+      ...(interruptedLiveTurn ? { interruptedLiveTurn: true } : {}),
+      ...(signaled ? { continuationOwner: ownsReservation } : {}),
+    };
+  }
   return {
     signaled,
     notSignaledReason,

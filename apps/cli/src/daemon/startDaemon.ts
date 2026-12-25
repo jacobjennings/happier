@@ -496,9 +496,11 @@ import {
 import { hydrateInactiveUsageLimitRecoveryFromSessionMetadata } from './connectedServices/usageLimitRecovery/hydrateInactiveUsageLimitRecoveryFromSessionMetadata';
 import {
   createConnectedServiceContinuationHandler,
+  createConnectedServiceContinuationMessageDispatcher,
   type RuntimeAuthRecoveryContinuationAdmission,
   type ConnectedServiceContinuationInterruption,
 } from './connectedServices/continuation/createConnectedServiceContinuationMessageDispatcher';
+import { continueAfterForcedAuthUpdateRestart } from './connectedServices/refresh/continueAfterForcedAuthUpdateRestart';
 import { createConnectedServiceContinuationApplicationCorrelation } from './connectedServices/continuation/connectedServiceContinuationApplicationCorrelation';
 import { listMatchingRuntimeAuthRecoveryIntents } from './connectedServices/runtimeAuth/matchRuntimeAuthRecoveryIntent';
 import {
@@ -5146,17 +5148,19 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           source: 'manual' | 'automatic';
           policy: 'defer_until_turn_boundary' | 'defer_until_idle';
           target: ConnectedServiceSwitchTarget;
+          deferralTimeoutMs?: number | null;
           restartSignalDelayMs: number;
           restartDiagnostic: ConnectedServiceDaemonRestartDiagnosticInput;
           transcriptEventOwner: ConnectedServiceRestartRequestedTranscriptEventOwner;
           onSignalFailureLogMessage: string;
           awaitPreviousRunnerRetirement?: boolean;
-        }>): Promise<Readonly<{ signaled: boolean }>> => {
+          awaitCompletion?: boolean;
+        }>) => {
           // K5:gated_restart connected-service restarts route through the generic planned runner
           // restart primitive, preserving deferral, stale-owner checks, PID reservation, and respawn.
           const restart = await requestPlannedRunnerRestart({
             completionWaiters: sessionRunnerRestartCompletionWaiters,
-            awaitCompletion: input.awaitPreviousRunnerRetirement,
+            awaitCompletion: input.awaitPreviousRunnerRetirement || input.awaitCompletion,
             observeRunnerRetirement: observePlannedRunnerRetirement,
             sessionId: input.sessionId,
             tracked: input.tracked,
@@ -5166,6 +5170,9 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               source: input.source,
               policy: input.policy,
               target: input.target,
+              ...(input.deferralTimeoutMs !== undefined
+                ? { deferralTimeoutMs: input.deferralTimeoutMs }
+                : {}),
               turnDeferralQueue: connectedServiceTurnDeferralQueue,
             },
             restartRequestedPids: connectedServicesRestartRequestedPids,
@@ -7494,6 +7501,15 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_RESTART_ENABLED,
         true,
       );
+      const rawRefreshTurnDeferralTimeoutMs = String(
+        process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_TURN_DEFERRAL_TIMEOUT_MS ?? '',
+      ).trim();
+      const refreshTurnDeferralTimeoutMs = rawRefreshTurnDeferralTimeoutMs.length > 0
+        ? resolvePositiveIntEnv(rawRefreshTurnDeferralTimeoutMs, 60_000, { min: 1_000, max: 60 * 60_000 })
+        : null;
+      const forcedAuthUpdateRestartContinuationDispatcher = createConnectedServiceContinuationMessageDispatcher({
+        credentials,
+      });
       const restartAfterAuthUpdated = createConnectedServicesAuthUpdatedRestartHandler({
             pidToTrackedSession,
             restartEnabled: restartOnAuthUpdate,
@@ -7510,24 +7526,29 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             // instead of the raw SIGTERM primitive. The handler still owns the
             // eligibility/blocking decision; this adapter only enforces deferral.
             requestRestartSignal: async (signalParams) => {
+              const trigger = signalParams.restartDiagnostic?.trigger ?? 'refresh_triggered_restart';
+              const sessionId = signalParams.sessionId ?? signalParams.tracked.happySessionId ?? '';
+              const interruptedOriginId = signalParams.tracked.activeTurnId ?? null;
               // O3: switch-attempt trace at the credential-refresh/reconnect restart decision
               // point. The restart is gated (deferral policy below) and re-verifies resume
               // reachability at respawn; this trace records the trigger + ids + deferral state.
               logger.debug('[DAEMON RUN] Connected-service refresh restart attempt', {
-                trigger: signalParams.restartDiagnostic?.trigger ?? 'refresh_triggered_restart',
+                trigger,
                 decision: 'gated_refresh_restart',
                 sessionId: signalParams.sessionId,
                 serviceId: signalParams.target.serviceId,
                 groupId: signalParams.target.groupId,
                 generation: signalParams.target.generation,
                 deferralPolicy: 'defer_until_turn_boundary',
+                deferralTimeoutMs: refreshTurnDeferralTimeoutMs,
                 routedThroughGatedPrimitive: true,
               });
-              // K5:gated_restart refresh/reconnect restart deferred until turn boundary,
-              // reachability re-verified at respawn (no raw mid-turn SIGTERM). The shared planned
-              // restart owner alone admits requests, reserves the pid, and observes retirement.
-              return await requestConnectedServiceRestartWithDeferral({
-                sessionId: signalParams.sessionId ?? signalParams.tracked.happySessionId ?? '',
+              // K5:gated_restart refresh/reconnect restart deferred until a true turn boundary by
+              // default (no forced mid-turn abort at 60s). When a forced restart is configured or
+              // deferral is bypassed mid-turn, await respawn completion and enqueue a single
+              // deterministic continuation prompt without duplicating the original prompt.
+              const restart = await requestConnectedServiceRestartWithDeferral({
+                sessionId,
                 tracked: signalParams.tracked,
                 source: 'automatic',
                 policy: 'defer_until_turn_boundary',
@@ -7537,6 +7558,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   groupId: signalParams.target.groupId,
                   generation: signalParams.target.generation,
                 }),
+                deferralTimeoutMs: refreshTurnDeferralTimeoutMs,
                 restartSignalDelayMs: signalParams.delayMs,
                 restartDiagnostic: signalParams.restartDiagnostic ?? {
                   trigger: 'refresh_triggered_restart',
@@ -7544,7 +7566,32 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 },
                 transcriptEventOwner: 'restart_signal',
                 onSignalFailureLogMessage: '[DAEMON RUN] Failed to restart connected-service credential-refreshed session',
+                awaitCompletion: true,
               });
+              if (restart.signaled && restart.continuationOwner && restart.interruptedLiveTurn) {
+                const parsedServiceId = ConnectedServiceIdSchema.safeParse(signalParams.target.serviceId);
+                await continueAfterForcedAuthUpdateRestart({
+                  sessionId,
+                  previousPid: signalParams.tracked.pid,
+                  trigger,
+                  interruptedLiveTurn: true,
+                  interruptedOriginId,
+                  completion: restart.completion,
+                  resolveResumePromptMode: () => resolveContinuationResumePromptMode({
+                    credentials,
+                    ...(parsedServiceId.success ? { serviceId: parsedServiceId.data } : {}),
+                    groupId: signalParams.target.groupId || null,
+                  }),
+                  readCustomResumePrompt: () => readContinuationCustomResumePrompt(
+                    getActiveAccountSettingsSnapshot()?.settings ?? null,
+                  ),
+                  enqueueContinuation: (continuationInput) =>
+                    forcedAuthUpdateRestartContinuationDispatcher.enqueueInterruptedOriginContinuation(continuationInput),
+                  logDebug: (message, payload) => logger.debug(message, payload),
+                  logWarn: (message, payload) => logger.warn(message, payload),
+                }).catch(() => undefined);
+              }
+              return { signaled: restart.signaled };
             },
             resolveProcessGroupPid: resolveConnectedServiceRestartProcessGroupPid,
             restartSignalDelayMs: resolvePositiveIntEnv(

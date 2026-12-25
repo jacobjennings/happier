@@ -69,8 +69,13 @@ export type PlannedRunnerRestartDeferralQueue = Readonly<{
     policy: PlannedRunnerRestartPolicy;
     source: PlannedRunnerRestartSource;
     target: ConnectedServiceSwitchTarget;
+    deferralTimeoutMs?: number | null;
     runSwitch: () => Promise<unknown>;
   }>) => Promise<unknown>;
+  getTurnLifecycleState?: (sessionId: string) => Readonly<{
+    inFlight: boolean;
+    forcedSwitchInterruptedLiveTurn: boolean;
+  }>;
 }>;
 
 export type PlannedRunnerRestartDeferral =
@@ -80,6 +85,7 @@ export type PlannedRunnerRestartDeferral =
     source: PlannedRunnerRestartSource;
     policy: PlannedRunnerRestartPolicy;
     target: ConnectedServiceSwitchTarget;
+    deferralTimeoutMs?: number | null;
     turnDeferralQueue: PlannedRunnerRestartDeferralQueue;
   }>;
 

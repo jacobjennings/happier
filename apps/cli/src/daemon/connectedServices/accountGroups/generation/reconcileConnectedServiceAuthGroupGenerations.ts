@@ -69,6 +69,7 @@ type ConnectedServiceDirectCredentialRevisionRuntimeScope = Readonly<{
   sessionId: string;
   serviceId: ConnectedServiceId;
   profileId: string;
+  activeCredentialRevision: ConnectedServiceCredentialRevisionV1 | null;
   isCurrent: () => boolean;
 }>;
 
@@ -165,7 +166,18 @@ async function listCurrentConnectedServiceDirectCredentialScopes(params: Readonl
     if (!sessionId) continue;
     for (const selection of parseConnectedServiceBindingSelections(target.connectedServicesBindingsRaw)) {
       if (selection.kind !== 'profile') continue;
-      add({ sessionId, serviceId: selection.serviceId, profileId: selection.profileId, isCurrent });
+      const activeBinding = target.activeBindings.find((binding) => (
+        binding.groupId === null
+        && binding.serviceId === selection.serviceId
+        && binding.profileId === selection.profileId
+      ));
+      add({
+        sessionId,
+        serviceId: selection.serviceId,
+        profileId: selection.profileId,
+        activeCredentialRevision: activeBinding?.credentialRevision ?? null,
+        isCurrent,
+      });
     }
   }
   return [...byScope.values()].sort((left, right) => (
@@ -209,6 +221,14 @@ export async function reconcileConnectedServiceDirectCredentialRevisions(params:
     if (!scope.isCurrent()) continue;
     const projected = boundaries.get(`${scope.serviceId}\0${scope.profileId}`);
     if (!projected) continue;
+    if (
+      projected.boundary.status === 'present'
+      && projected.boundary.revisionSemantics === 'revisioned'
+      && scope.activeCredentialRevision !== null
+      && scope.activeCredentialRevision === projected.boundary.credentialRevision
+    ) {
+      continue;
+    }
     const bindingKey = `${scope.serviceId}\0${scope.profileId}`;
     const previous = liveBindings.get(bindingKey);
     liveBindings.set(bindingKey, {

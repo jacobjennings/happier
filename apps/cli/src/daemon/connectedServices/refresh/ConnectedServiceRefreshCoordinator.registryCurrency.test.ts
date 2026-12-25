@@ -450,4 +450,125 @@ describe('ConnectedServiceRefreshCoordinator runtime-registry currency', () => {
     expect(adoptCredentialRevision).not.toHaveBeenCalled();
     expect(activeRevision(runtimeRegistry, { kind: 'session', pid: 505 }, 'openai-codex')).toBe(sourceRevision);
   });
+
+  it('skips targets already at the projected credentialRevision during reconnect_propagation', async () => {
+    const now = 4_000_000;
+    const credentials: Credentials = {
+      token: 'happy-token',
+      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(6) },
+    };
+    const record: ConnectedServiceCredentialRecordV1 = buildConnectedServiceCredentialRecord({
+      now,
+      serviceId: 'openai-codex',
+      profileId: 'work',
+      kind: 'oauth',
+      expiresAt: now + 3_600_000,
+      oauth: {
+        accessToken: 'refreshed-access',
+        refreshToken: 'refreshed-refresh',
+        idToken: null,
+        scope: null,
+        tokenType: null,
+        providerAccountId: 'account-work',
+        providerEmail: null,
+      },
+    });
+    const api = {
+      getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
+      getConnectedServiceCredentialPlain: vi.fn(async () => ({
+        revisionSemantics: 'revisioned' as const,
+        credentialRevision: refreshedRevision,
+        content: { t: 'plain' as const, v: record },
+      })),
+      getConnectedServiceCredentialSealed: vi.fn(async () => null),
+      updateConnectedServiceCredentialHealth: vi.fn(async () => ({ success: true as const })),
+    } as unknown as ApiClient;
+    const runtimeRegistry = new ConnectedServiceRuntimeRegistry();
+    runtimeRegistry.registerTarget({
+      pid: 601,
+      agentId: 'codex',
+      sessionId: 'already-at-refreshed-revision',
+      materializationKey: 'already-at-refreshed-revision',
+      connectedServicesBindingsRaw: {
+        v: 1,
+        bindingsByServiceId: {
+          'openai-codex': { source: 'connected', selection: 'profile', profileId: 'work' },
+        },
+      },
+      connectedServiceSelectionsEnv: selectionEnv([{
+        kind: 'profile',
+        serviceId: 'openai-codex',
+        profileId: 'work',
+        credentialRevision: refreshedRevision,
+      }]),
+    });
+    runtimeRegistry.registerTarget({
+      pid: 602,
+      agentId: 'codex',
+      sessionId: 'stale-revision-session',
+      materializationKey: 'stale-revision-session',
+      connectedServicesBindingsRaw: {
+        v: 1,
+        bindingsByServiceId: {
+          'openai-codex': { source: 'connected', selection: 'profile', profileId: 'work' },
+        },
+      },
+      connectedServiceSelectionsEnv: selectionEnv([{
+        kind: 'profile',
+        serviceId: 'openai-codex',
+        profileId: 'work',
+        credentialRevision: sourceRevision,
+      }]),
+    });
+
+    const onAuthUpdated = vi.fn(async ({ affectedTargets }: Readonly<{ affectedTargets: ReadonlyArray<Readonly<{ runtimeIdentityKey: string }>> }>) => ({
+      appliedRuntimeIdentityKeys: new Set(affectedTargets.map((target) => target.runtimeIdentityKey)),
+    }));
+    const coordinator = new ConnectedServiceRefreshCoordinator({
+      api,
+      credentials,
+      machineIdProvider: () => 'current-daemon',
+      activeServerDir: '/tmp/happier-registry-currency-reconnect-server',
+      baseDir: '/tmp/happier-registry-currency-reconnect',
+      refreshWindowMs: 60_000,
+      refreshLeaseMs: 30_000,
+      now: () => now,
+      runtimeRegistry,
+      onAuthUpdated,
+    });
+
+    await coordinator.handleExternalCredentialUpdate({
+      serviceId: 'openai-codex',
+      profileId: 'work',
+      executionAuthority: 'passive_projection',
+      credentialBoundary: {
+        status: 'present',
+        revisionSemantics: 'revisioned',
+        credentialRevision: refreshedRevision,
+      },
+    });
+
+    // Only the stale target (PID 602) is notified; PID 601 already holds refreshedRevision.
+    expect(onAuthUpdated).toHaveBeenCalledOnce();
+    expect(onAuthUpdated).toHaveBeenCalledWith(expect.objectContaining({
+      trigger: 'reconnect_propagation',
+      credentialRevision: refreshedRevision,
+      affectedTargets: [expect.objectContaining({ pid: 602 })],
+    }));
+    expect(activeRevision(runtimeRegistry, { kind: 'session', pid: 602 }, 'openai-codex')).toBe(refreshedRevision);
+
+    // A second reconnect_propagation for the same revision is now a complete no-op.
+    onAuthUpdated.mockClear();
+    await coordinator.handleExternalCredentialUpdate({
+      serviceId: 'openai-codex',
+      profileId: 'work',
+      executionAuthority: 'passive_projection',
+      credentialBoundary: {
+        status: 'present',
+        revisionSemantics: 'revisioned',
+        credentialRevision: refreshedRevision,
+      },
+    });
+    expect(onAuthUpdated).not.toHaveBeenCalled();
+  });
 });

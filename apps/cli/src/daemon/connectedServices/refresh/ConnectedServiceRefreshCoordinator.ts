@@ -739,15 +739,28 @@ export class ConnectedServiceRefreshCoordinator {
       });
       return;
     }
-    const affectedTargets = await this.rematerializeTargetsForBinding(binding);
+    const boundaryRevision = input.credentialBoundary.revisionSemantics === 'revisioned'
+      ? input.credentialBoundary.credentialRevision
+      : null;
+    const affectedTargets = await this.rematerializeTargetsForBinding(binding, {
+      skipTargetsAlreadyAtCredentialRevision: boundaryRevision,
+    });
     if (affectedTargets.length === 0) return;
-    await this.params.onAuthUpdated?.({
+    const application = await this.params.onAuthUpdated?.({
       binding,
       affectedTargets,
       credentialRevision: input.credentialBoundary.credentialRevision,
       mutation: 'replaced',
       trigger: 'reconnect_propagation',
     });
+    if (boundaryRevision && application && application.appliedRuntimeIdentityKeys.size > 0) {
+      this.runtimeRegistry.adoptCredentialRevisionForProfile({
+        serviceId: binding.serviceId,
+        profileId: binding.profileId,
+        credentialRevision: boundaryRevision,
+        runtimeIdentityKeys: application.appliedRuntimeIdentityKeys,
+      });
+    }
   }
 
   private async distributeRefreshedBinding(
@@ -1642,8 +1655,11 @@ export class ConnectedServiceRefreshCoordinator {
     };
   }
 
-  private async rematerializeTargetsForBinding(binding: BoundProfile): Promise<ReadonlyArray<SpawnTarget>> {
-    return (await this.rematerializeTargetsForBindingDetailed(binding)).rematerializedTargets;
+  private async rematerializeTargetsForBinding(
+    binding: BoundProfile,
+    options: Readonly<{ skipTargetsAlreadyAtCredentialRevision?: ConnectedServiceCredentialRevisionV1 | null }> = {},
+  ): Promise<ReadonlyArray<SpawnTarget>> {
+    return (await this.rematerializeTargetsForBindingDetailed(binding, options)).rematerializedTargets;
   }
 
   private async rematerializeTargetsForBindingAfterRefresh(binding: BoundProfile): Promise<RematerializedTargetsResult> {
@@ -1694,10 +1710,24 @@ export class ConnectedServiceRefreshCoordinator {
     }
   }
 
-  private async rematerializeTargetsForBindingDetailed(binding: BoundProfile): Promise<RematerializedTargetsResult> {
-    const affected = this.runtimeRegistry.listRefreshTargets().filter((target) =>
-      target.bindings.some((b) => b.serviceId === binding.serviceId && b.profileId === binding.profileId),
-    );
+  private async rematerializeTargetsForBindingDetailed(
+    binding: BoundProfile,
+    options: Readonly<{ skipTargetsAlreadyAtCredentialRevision?: ConnectedServiceCredentialRevisionV1 | null }> = {},
+  ): Promise<RematerializedTargetsResult> {
+    const skipRevision = options.skipTargetsAlreadyAtCredentialRevision ?? null;
+    const affected = this.runtimeRegistry.listRefreshTargets().filter((target) => {
+      if (!target.bindings.some((b) => b.serviceId === binding.serviceId && b.profileId === binding.profileId)) {
+        return false;
+      }
+      if (skipRevision !== null && target.activeBindings.some((active) => (
+        active.serviceId === binding.serviceId
+        && active.profileId === binding.profileId
+        && active.credentialRevision === skipRevision
+      ))) {
+        return false;
+      }
+      return true;
+    });
     const rematerialized: SpawnTarget[] = [];
     const failed: RematerializedTargetFailure[] = [];
     const canonicalGroupStateReads = new Map<

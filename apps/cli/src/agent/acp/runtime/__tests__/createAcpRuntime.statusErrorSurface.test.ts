@@ -870,4 +870,109 @@ describe('createAcpRuntime (status error surfacing)', () => {
       id: mutations[0]?.providerTurnId,
     }));
   });
+
+  it('suppresses late teardown status:error events during and immediately after runtime.cancel without fabricating provider_status_error', async () => {
+    const backend = createFakeAcpRuntimeBackend({ sessionId: 'sess_cancel_race' });
+    const sent: ACPMessageData[] = [];
+    const mutations: SessionTurnMutationV1[] = [];
+    let nextTurnId = 0;
+    const sessionTurnLifecycle = createSessionTurnLifecycle({
+      sessionId: 'happy-session-cancel-race',
+      createId: () => `turn-${++nextTurnId}`,
+      now: () => 123,
+      enqueueSessionTurn: async (mutation) => {
+        mutations.push(mutation);
+      },
+    });
+    const session = {
+      ...createBasicSessionClientWithOverrides({
+        sendAgentMessage: (_provider, body) => {
+          sent.push(body);
+        },
+      }),
+      sessionTurnLifecycle,
+    };
+
+    const runtime = createAcpRuntime({
+      provider: 'antigravity',
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+    });
+
+    await runtime.startOrLoad({});
+    runtime.beginTurn();
+    backend.emit({ type: 'status', status: 'running' } satisfies AgentMessage);
+
+    // Cancel the active turn, then emit a late ACP teardown status:error (the +1ms race after
+    // retireCurrentTurn resets turnState to an idle object).
+    await runtime.cancel();
+    backend.emit({ type: 'status', status: 'error', detail: 'Agent process exited during cancel' } satisfies AgentMessage);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(sent.filter((msg) => msg.type === 'turn_failed')).toEqual([]);
+    expect(sent.filter((msg) => msg.type === 'turn_cancelled')).toHaveLength(1);
+    expect(mutations.filter((mutation) => mutation.action === 'fail')).toEqual([]);
+
+    // Once a subsequent turn starts, genuine status:error events surface normally again.
+    runtime.beginTurn();
+    backend.emit({ type: 'status', status: 'error', detail: 'Real provider error on next turn' } satisfies AgentMessage);
+    await expect.poll(() => sent.some((msg) => msg.type === 'turn_failed')).toBe(true);
+  });
+
+  it('suppresses status:error emitted by the ACP child after process-group termination starts before runtime.cancel completes', async () => {
+    const backend = createFakeAcpRuntimeBackend({ sessionId: 'sess_term_race' });
+    const sent: ACPMessageData[] = [];
+    const mutations: SessionTurnMutationV1[] = [];
+    let nextTurnId = 0;
+    let runtimeTerminationStarted = false;
+    const sessionTurnLifecycle = createSessionTurnLifecycle({
+      sessionId: 'happy-session-term-race',
+      createId: () => `turn-${++nextTurnId}`,
+      now: () => 456,
+      enqueueSessionTurn: async (mutation) => {
+        mutations.push(mutation);
+      },
+    });
+    const session = {
+      ...createBasicSessionClientWithOverrides({
+        sendAgentMessage: (_provider, body) => {
+          sent.push(body);
+        },
+        hasRuntimeTerminationStarted: () => runtimeTerminationStarted,
+      }),
+      sessionTurnLifecycle,
+    };
+
+    const runtime = createAcpRuntime({
+      provider: 'agy',
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+    });
+
+    await runtime.startOrLoad({});
+    runtime.beginTurn();
+    backend.emit({ type: 'status', status: 'running' } satisfies AgentMessage);
+
+    // Process-group SIGTERM sets runtimeTerminationStarted synchronously in onTerminationRequested
+    // while the child ACP server concurrently emits status:error before onTerminate reaches cancel().
+    runtimeTerminationStarted = true;
+    backend.emit({ type: 'status', status: 'error', detail: 'Provider reported an error' } satisfies AgentMessage);
+    await runtime.cancel();
+    await Promise.resolve();
+
+    expect(sent.filter((msg) => msg.type === 'turn_failed')).toEqual([]);
+    expect(sent.filter((msg) => msg.type === 'turn_cancelled')).toHaveLength(1);
+    expect(mutations.filter((mutation) => mutation.action === 'fail')).toEqual([]);
+  });
 });

@@ -29,6 +29,14 @@ type ConnectedServiceSwitchRequest = Readonly<{
   policy: ConnectedServiceSwitchDeferralPolicy;
   source: ConnectedServiceSwitchSource;
   target: ConnectedServiceSwitchTarget;
+  /**
+   * Optional per-request deferral wait timeout:
+   * - `undefined`: use the queue's default `timeoutMs` (forced-boundary escape hatch)
+   * - `null`: wait for a true turn boundary (`assistant_message_end` / `turn_cancelled`) without
+   *   forcing a mid-turn abort after a fixed timer (still bounded by session termination / daemon shutdown)
+   * - positive number: explicit bounded deferral wait in ms
+   */
+  deferralTimeoutMs?: number | null;
   runSwitch: () => Promise<unknown>;
 }>;
 
@@ -49,6 +57,7 @@ type PendingSwitch = {
   policy: ConnectedServiceSwitchDeferralPolicy;
   source: ConnectedServiceSwitchSource;
   target: ConnectedServiceSwitchTarget;
+  deferralTimeoutMs: number | null;
   runSwitch: () => Promise<unknown>;
   requestedAtMs: number;
   timer: ReturnType<typeof setTimeout> | null;
@@ -279,8 +288,15 @@ export function createConnectedServiceSwitchDeferralQueue(
     settlePending(pending, 'reject', error);
   };
 
+  const resolveRequestDeferralTimeoutMs = (override: number | null | undefined): number | null => {
+    if (override === undefined) return timeoutMs;
+    if (override === null) return null;
+    return Number.isFinite(override) ? Math.max(1_000, Math.trunc(override)) : timeoutMs;
+  };
+
   const schedulePendingTimeout = (pending: PendingSwitch): void => {
     clearPendingTimer(pending);
+    if (pending.deferralTimeoutMs === null) return;
     pending.timer = setTimeout(() => {
       // Lane F deferral-timeout escape hatch: the turn boundary never arrived within the timeout, so
       // the deferred switch is forced. Close the turn cleanly at a forced boundary FIRST so the
@@ -298,7 +314,7 @@ export function createConnectedServiceSwitchDeferralQueue(
         state.forcedSwitchInterruptedLiveTurn = true;
       }
       void executePendingSwitch(pending, 'aborted_after_timeout');
-    }, timeoutMs);
+    }, pending.deferralTimeoutMs);
   };
 
   const shouldRunImmediately = (input: ConnectedServiceSwitchRequest): boolean => {
@@ -315,9 +331,18 @@ export function createConnectedServiceSwitchDeferralQueue(
     if (!sessionId) return;
     const target = normalizeTarget(input.target);
     if (shouldRunImmediately(input)) {
+      if (params.disableDeferral) {
+        const state = turnStateBySessionId.get(sessionId);
+        if (state?.inFlight === true) {
+          state.inFlight = false;
+          state.lastEvent = 'turn_cancelled';
+          state.forcedSwitchInterruptedLiveTurn = true;
+        }
+      }
       return await input.runSwitch();
     }
 
+    const requestDeferralTimeoutMs = resolveRequestDeferralTimeoutMs(input.deferralTimeoutMs);
     const deferred = createDeferredPromise();
     const pending = pendingBySessionId.get(sessionId);
     if (!pending) {
@@ -326,6 +351,7 @@ export function createConnectedServiceSwitchDeferralQueue(
         policy: input.policy,
         source: input.source,
         target,
+        deferralTimeoutMs: requestDeferralTimeoutMs,
         runSwitch: input.runSwitch,
         requestedAtMs: nowMs(),
         timer: null,
@@ -339,7 +365,7 @@ export function createConnectedServiceSwitchDeferralQueue(
         type: 'connected_service_account_switch_deferred',
         policy: input.policy,
         awaitingBoundary: input.policy === 'defer_until_turn_boundary',
-        timeoutMs,
+        timeoutMs: requestDeferralTimeoutMs ?? 0,
       });
       return await deferred.promise;
     }
@@ -364,7 +390,7 @@ export function createConnectedServiceSwitchDeferralQueue(
     emit(sessionId, {
       type: 'connected_service_account_switch_deferral_superseded',
       policy: input.policy,
-      timeoutMs,
+      timeoutMs: requestDeferralTimeoutMs ?? 0,
     });
     rejectSupersededPending(pending);
 
@@ -373,6 +399,7 @@ export function createConnectedServiceSwitchDeferralQueue(
       policy: input.policy,
       source: input.source,
       target,
+      deferralTimeoutMs: requestDeferralTimeoutMs,
       runSwitch: input.runSwitch,
       requestedAtMs: nowMs(),
       timer: null,

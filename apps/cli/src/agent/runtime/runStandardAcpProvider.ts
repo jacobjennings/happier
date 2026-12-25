@@ -646,12 +646,21 @@ export async function runStandardAcpProvider(
     return cleanupPromise;
   };
 
-  const handleAbort = (): Promise<void> => {
+  const isTurnActive = (): boolean => {
+    if (typeof runtime.isTurnInFlight === 'function') {
+      return runtime.isTurnInFlight() || session.sessionTurnLifecycle?.hasActiveTurn() === true;
+    }
+    return session.sessionTurnLifecycle ? session.sessionTurnLifecycle.hasActiveTurn() : true;
+  };
+
+  const runAbortOperation = (options: Readonly<{ emitTurnAbortedMarker: boolean }>): Promise<void> => {
     if (explicitAbortPromise) return explicitAbortPromise;
     const operation = (async () => {
       logger.debug(`${config.uiLogPrefix} Abort requested`);
       await permissionHandler.abortPendingRequestsAndFlush('Aborted by user');
-      session.sendAgentMessage(config.agentMessageType, { type: 'turn_aborted', id: randomUUID() });
+      if (options.emitTurnAbortedMarker) {
+        session.sendAgentMessage(config.agentMessageType, { type: 'turn_aborted', id: randomUUID() });
+      }
       abortController.abort();
       try {
         await runtime.cancel();
@@ -668,6 +677,15 @@ export async function runStandardAcpProvider(
     void operation.then(clearExplicitAbort, clearExplicitAbort);
     return operation;
   };
+
+  const handleAbort = (): Promise<void> => {
+    if (explicitAbortPromise) return explicitAbortPromise;
+    if (!isTurnActive()) {
+      logger.debug(`${config.uiLogPrefix} Abort requested with no active turn; ignoring stale abort`);
+      return Promise.resolve();
+    }
+    return runAbortOperation({ emitTurnAbortedMarker: true });
+  };
   abortRequestedCallback = handleAbort;
 
   const terminationHandlers = registerRunnerTerminationHandlers({
@@ -680,7 +698,15 @@ export async function runStandardAcpProvider(
     },
     onTerminate: async () => {
       shouldExit = true;
-      await handleAbort();
+      if (explicitAbortPromise || isTurnActive()) {
+        // Cancel only when a turn is actually active; let runtime.cancel() emit the canonical
+        // turn-scoped cancellation marker without adding an extraneous random-UUID turn_aborted.
+        await runAbortOperation({ emitTurnAbortedMarker: false });
+      } else {
+        // Idle runner termination (e.g. routine credential-refresh replacement) must never
+        // fabricate a misleading turn_aborted record in the transcript.
+        abortController.abort();
+      }
       // A terminated runtime leaves the Session inactive, never archived: archiving is a
       // user-intent action owned by setSessionArchivedState. cleanupOnce closes the API
       // session so the Session projection becomes inactive and stays resumable.

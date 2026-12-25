@@ -38,5 +38,6 @@ export type AcpRuntimeSessionClient = AcpReplayHistorySessionClient & Readonly<{
     opts?: { localId?: string; meta?: Record<string, unknown> },
   ) => void;
   getMetadataSnapshot?: () => Metadata | null;
+  hasRuntimeTerminationStarted?: () => boolean;
   sessionTurnLifecycle?: SessionTurnLifecycle & Pick<SessionTurnLifecycleController, 'observeProviderTurnEvent'>;
 }>;

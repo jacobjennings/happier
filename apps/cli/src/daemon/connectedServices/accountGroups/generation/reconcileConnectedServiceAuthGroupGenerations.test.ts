@@ -305,6 +305,95 @@ describe('reconcileConnectedServiceAuthGroupGenerations', () => {
     expect(result).toEqual({ acknowledgeable: true, appliedBindingCount: 1 });
   });
 
+  it('skips direct-credential targets whose activeBindings already match the projected credentialRevision', async () => {
+    const applyLiveCredentialBoundary = vi.fn(async () => {});
+    const result = await reconcileConnectedServiceDirectCredentialRevisions({
+      credentialBoundaries: [{
+        serviceId: 'antigravity',
+        profileId: 'default',
+        boundary: {
+          status: 'present',
+          revisionSemantics: 'revisioned',
+          credentialRevision,
+        },
+      }],
+      listRuntimeTargets: () => [
+        {
+          sessionId: 'already-current',
+          activeBindings: [{
+            serviceId: 'antigravity',
+            profileId: 'default',
+            groupId: null,
+            generation: null,
+            credentialRevision,
+          }],
+          connectedServicesBindingsRaw: {
+            v: 1,
+            bindingsByServiceId: {
+              antigravity: { source: 'connected', selection: 'profile', profileId: 'default' },
+            },
+          },
+        },
+        {
+          sessionId: 'stale-target',
+          activeBindings: [{
+            serviceId: 'antigravity',
+            profileId: 'default',
+            groupId: null,
+            generation: null,
+            credentialRevision: 'csr_oldoldoldoldoldoldoldold',
+          }],
+          connectedServicesBindingsRaw: {
+            v: 1,
+            bindingsByServiceId: {
+              antigravity: { source: 'connected', selection: 'profile', profileId: 'default' },
+            },
+          },
+        },
+      ],
+      applyLiveCredentialBoundary,
+      executionAuthority: 'passive_projection',
+    });
+
+    expect(applyLiveCredentialBoundary).toHaveBeenCalledOnce();
+    expect(result).toEqual({ acknowledgeable: true, appliedBindingCount: 1 });
+
+    // When all direct targets already match the revision, zero live effects are dispatched.
+    applyLiveCredentialBoundary.mockClear();
+    const skipped = await reconcileConnectedServiceDirectCredentialRevisions({
+      credentialBoundaries: [{
+        serviceId: 'antigravity',
+        profileId: 'default',
+        boundary: {
+          status: 'present',
+          revisionSemantics: 'revisioned',
+          credentialRevision,
+        },
+      }],
+      listRuntimeTargets: () => [{
+        sessionId: 'already-current',
+        activeBindings: [{
+          serviceId: 'antigravity',
+          profileId: 'default',
+          groupId: null,
+          generation: null,
+          credentialRevision,
+        }],
+        connectedServicesBindingsRaw: {
+          v: 1,
+          bindingsByServiceId: {
+            antigravity: { source: 'connected', selection: 'profile', profileId: 'default' },
+          },
+        },
+      }],
+      applyLiveCredentialBoundary,
+      executionAuthority: 'passive_projection',
+    });
+
+    expect(applyLiveCredentialBoundary).not.toHaveBeenCalled();
+    expect(skipped).toEqual({ acknowledgeable: true, appliedBindingCount: 0 });
+  });
+
   it('does not apply or count a direct binding replaced immediately before the live effect', async () => {
     let currentChecks = 0;
     const target: ConnectedServiceGenerationRuntimeTarget = {

@@ -333,6 +333,44 @@ describe('connectedServiceSwitchDeferralQueue', () => {
     });
 
     expect(runSwitch).toHaveBeenCalledTimes(1);
+    expect(queue.isTurnInFlight('sess_1')).toBe(false);
+    expect(queue.getTurnLifecycleState('sess_1').forcedSwitchInterruptedLiveTurn).toBe(true);
+  });
+
+  it('waits past the default 60s timeout for a true turn boundary when deferralTimeoutMs is null', async () => {
+    const emitSessionEvent = vi.fn();
+    const runSwitch = vi.fn(async () => {});
+    const queue = createConnectedServiceSwitchDeferralQueue({
+      timeoutMs: 60_000,
+      disableDeferral: false,
+      emitSessionEvent,
+    });
+
+    queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', event: 'prompt_or_steer' });
+    const pending = queue.requestSwitch({
+      sessionId: 'sess_1',
+      policy: 'defer_until_turn_boundary',
+      source: 'automatic',
+      target: target({ serviceId: 'antigravity', profileId: 'default' }),
+      deferralTimeoutMs: null,
+      runSwitch,
+    });
+
+    vi.advanceTimersByTime(600_000);
+    await Promise.resolve();
+    expect(runSwitch).not.toHaveBeenCalled();
+    expect(queue.isTurnInFlight('sess_1')).toBe(true);
+    expect(queue.getTurnLifecycleState('sess_1').forcedSwitchInterruptedLiveTurn).toBe(false);
+
+    queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', event: 'assistant_message_end' });
+    await pending;
+
+    expect(runSwitch).toHaveBeenCalledTimes(1);
+    expect(queue.getTurnLifecycleState('sess_1').forcedSwitchInterruptedLiveTurn).toBe(false);
+    expect(emitSessionEvent).toHaveBeenCalledWith('sess_1', expect.objectContaining({
+      type: 'connected_service_account_switch_deferral_completed',
+      reason: 'completed_at_boundary',
+    }));
   });
 
   it('treats turn cancellation as a real boundary completion instead of a cancelled switch', async () => {

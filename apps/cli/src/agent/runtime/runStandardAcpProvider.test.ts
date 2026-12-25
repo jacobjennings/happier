@@ -1678,4 +1678,84 @@ describe('runStandardAcpProvider', () => {
     expect(harness.config.declaredSessionLoadSupport).toBeUndefined();
     expect(observedFailClosed).toBe(false);
   });
+
+  it('does not emit misleading turn_aborted or turn_failed when terminated while idle', async () => {
+    const harness = createHarness();
+    harness.opts.startedBy = 'daemon';
+    const sentMessages: unknown[] = [];
+    harness.session.sendAgentMessage = vi.fn((_provider: unknown, body: unknown) => {
+      sentMessages.push(body);
+    });
+    const backend = createFakeAcpRuntimeBackend({ sessionId: 'idle-term-session' });
+    const cancelSpy = vi.spyOn(backend, 'cancel');
+    harness.config.createRuntime = (params: Parameters<StandardAcpProviderConfig['createRuntime']>[0]) =>
+      createTestAcpRuntime({
+        provider: 'qwen',
+        directory: params.directory,
+        session: params.session,
+        messageBuffer: params.messageBuffer,
+        mcpServers: {},
+        permissionHandler: params.permissionHandler,
+        onThinkingChange: params.setThinking,
+        ensureBackend: async () => backend,
+      });
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    harness.deps.runPermissionModePromptLoopFn = async (params: { runtime: { startOrLoad: (opts: Record<string, unknown>) => Promise<void> } }) => {
+      await params.runtime.startOrLoad({});
+      expect(harness.metrics.killHandler).toBeTypeOf('function');
+      await harness.metrics.killHandler?.();
+    };
+
+    try {
+      await runStandardAcpProvider(harness.opts, harness.config, harness.deps);
+    } finally {
+      exitSpy.mockRestore();
+    }
+
+    expect(cancelSpy).not.toHaveBeenCalled();
+    expect(sentMessages).not.toContainEqual(expect.objectContaining({ type: 'turn_aborted' }));
+    expect(sentMessages).not.toContainEqual(expect.objectContaining({ type: 'turn_failed' }));
+  });
+
+  it('uses canonical runtime cancellation without an extraneous random-UUID turn_aborted when terminated mid-turn', async () => {
+    const harness = createHarness();
+    harness.opts.startedBy = 'daemon';
+    const sentMessages: Array<Record<string, unknown>> = [];
+    harness.session.sendAgentMessage = vi.fn((_provider: unknown, body: Record<string, unknown>) => {
+      sentMessages.push(body);
+    });
+    const backend = createFakeAcpRuntimeBackend({ sessionId: 'active-term-session' });
+    const cancelSpy = vi.spyOn(backend, 'cancel');
+    harness.config.createRuntime = (params: Parameters<StandardAcpProviderConfig['createRuntime']>[0]) =>
+      createTestAcpRuntime({
+        provider: 'qwen',
+        directory: params.directory,
+        session: params.session,
+        messageBuffer: params.messageBuffer,
+        mcpServers: {},
+        permissionHandler: params.permissionHandler,
+        onThinkingChange: params.setThinking,
+        ensureBackend: async () => backend,
+      });
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    harness.deps.runPermissionModePromptLoopFn = async (params: {
+      runtime: { startOrLoad: (opts: Record<string, unknown>) => Promise<void>; beginTurn: () => void };
+    }) => {
+      await params.runtime.startOrLoad({});
+      params.runtime.beginTurn();
+      expect(harness.metrics.killHandler).toBeTypeOf('function');
+      await harness.metrics.killHandler?.();
+    };
+
+    try {
+      await runStandardAcpProvider(harness.opts, harness.config, harness.deps);
+    } finally {
+      exitSpy.mockRestore();
+    }
+
+    expect(cancelSpy).toHaveBeenCalledOnce();
+    const abortedMarkers = sentMessages.filter((body) => body.type === 'turn_aborted');
+    expect(abortedMarkers).toHaveLength(1);
+    expect(sentMessages).not.toContainEqual(expect.objectContaining({ type: 'turn_failed' }));
+  });
 });

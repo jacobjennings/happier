@@ -643,6 +643,7 @@ export function createAcpRuntime(params: {
   let postStartDrainController: AbortController | null = null;
   let completedStartOrLoadIntentKey: string | null = null;
   let resetInProgress = false;
+  let suppressIdleStatusErrorsUntilNextTurn = false;
   let resetFlight: Promise<void> | null = null;
   let runtimeGeneration = 0;
   const assertRuntimeGeneration = (expectedGeneration: number): void => {
@@ -1595,6 +1596,7 @@ export function createAcpRuntime(params: {
       if (handleProviderSessionInfoMessage(msg)) return;
       if (msg.type === 'status') {
         if (msg.status === 'running' && !turnState.turnInFlight && !turnState.currentTurnId) {
+          suppressIdleStatusErrorsUntilNextTurn = false;
           ensureCurrentTurnId();
           params.onThinkingChange(true);
           params.session.keepAlive(true, 'remote');
@@ -1618,8 +1620,22 @@ export function createAcpRuntime(params: {
         }
 
         if (msg.status === 'error') {
-          const statusErrorTurn = captureTerminalTurn();
           const turn = turnState;
+          if (
+            resetInProgress
+            || params.session.hasRuntimeTerminationStarted?.() === true
+            || (!turn.turnInFlight && !turn.currentTurnId && suppressIdleStatusErrorsUntilNextTurn)
+          ) {
+            params.onThinkingChange(false);
+            params.session.keepAlive(false, 'remote');
+            return;
+          }
+          if (turn.turnAborted && turn.pendingTurnOutcome?.kind === 'aborted') {
+            params.onThinkingChange(false);
+            params.session.keepAlive(false, 'remote');
+            return;
+          }
+          const statusErrorTurn = captureTerminalTurn();
           const failureError = msg.error ?? msg.detail;
           const shouldSurfaceFailure = !turn.turnAborted && !isTurnCancellationError(failureError);
           turn.turnAborted = true;
@@ -2481,6 +2497,7 @@ export function createAcpRuntime(params: {
     },
 
     beginTurn(): void {
+      suppressIdleStatusErrorsUntilNextTurn = false;
       // A host prompt may steer a provider-started run. Preserve its canonical turn
       // identity, transcript and media rather than opening a competing task lifecycle.
       const adoptingTurn = !turnState.turnInFlight && turnState.currentTurnId !== null && !turnState.turnAborted;
@@ -2504,6 +2521,7 @@ export function createAcpRuntime(params: {
 
     async cancel(): Promise<void> {
       if (!sessionId) return;
+      suppressIdleStatusErrorsUntilNextTurn = true;
       const providerSessionId = sessionId;
       const turn = turnState;
       turn.turnAborted = true;
@@ -2525,6 +2543,7 @@ export function createAcpRuntime(params: {
       if (resetFlight) return await resetFlight;
       const operation = (async (): Promise<void> => {
         resetInProgress = true;
+        suppressIdleStatusErrorsUntilNextTurn = true;
         const startupFlight = startOrLoadFlight?.promise ?? null;
         const deferredDrainFlight = postStartPendingDrainFlight;
         runtimeGeneration += 1;
