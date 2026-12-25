@@ -15357,6 +15357,7 @@ settingsSession: {
         connectedServiceSwitchDeferralCompleted: 'Kontowechsel bereit',
         connectedServiceSwitchDeferralInterruptedAfterTimeout: 'Kontowechsel hat den Turn nach Zeitüberschreitung unterbrochen',
         connectedServiceSwitchDeferralTimedOut: 'Zeitlimit für Kontowechsel erreicht',
+        connectedServiceSwitchDeferralSkipped: 'Kontowechsel übersprungen',
         connectedServiceSwitchDeferralCancelled: 'Kontowechsel abgebrochen',
         connectedServiceSwitchDeferralSuperseded: 'Kontowechsel durch einen neueren ersetzt',
         agentStateSharingDegraded: 'Teilen des Agent-Zustands teilweise angewendet',

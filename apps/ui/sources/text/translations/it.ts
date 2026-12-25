@@ -15610,6 +15610,7 @@ settingsSession: {
     connectedServiceSwitchDeferralCompleted: 'Cambio account pronto',
     connectedServiceSwitchDeferralInterruptedAfterTimeout: 'Il cambio account ha interrotto il turno dopo il timeout',
     connectedServiceSwitchDeferralTimedOut: 'Limite di tempo del cambio account raggiunto',
+    connectedServiceSwitchDeferralSkipped: 'Cambio account ignorato',
     connectedServiceSwitchDeferralCancelled: 'Cambio account annullato',
     connectedServiceSwitchDeferralSuperseded: 'Cambio account sostituito da uno più recente',
     agentStateSharingDegraded: 'Condivisione stato provider applicata parzialmente',

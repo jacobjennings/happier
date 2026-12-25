@@ -49,6 +49,62 @@ describe('normalizeRawMessage connected-service-account-switch-deferral-complete
                 outcome: 'cancelled',
             },
         });
+
+        const skippedAfterTimeout = normalizeRawMessage(
+            'msg-deferral-skipped-timeout',
+            'connected-service-account-switch-deferral-completed:defer_until_turn_boundary:aborted_after_timeout:skipped',
+            1002,
+            {
+                role: 'agent',
+                content: {
+                    type: 'event',
+                    id: 'connected-service-account-switch-deferral-completed:defer_until_turn_boundary:aborted_after_timeout:skipped',
+                    data: {
+                        type: 'connected-service-account-switch-deferral-completed',
+                        policy: 'defer_until_turn_boundary',
+                        reason: 'aborted_after_timeout',
+                        outcome: 'skipped',
+                    },
+                },
+            },
+        );
+        expect(skippedAfterTimeout).toMatchObject({
+            role: 'event',
+            content: {
+                type: 'connected-service-account-switch-deferral-completed',
+                policy: 'defer_until_turn_boundary',
+                reason: 'aborted_after_timeout',
+                outcome: 'skipped',
+            },
+        });
+
+        const skippedAtBoundary = normalizeRawMessage(
+            'msg-deferral-skipped-boundary',
+            'connected-service-account-switch-deferral-completed:defer_until_turn_boundary:completed_at_boundary:skipped',
+            1003,
+            {
+                role: 'agent',
+                content: {
+                    type: 'event',
+                    id: 'connected-service-account-switch-deferral-completed:defer_until_turn_boundary:completed_at_boundary:skipped',
+                    data: {
+                        type: 'connected-service-account-switch-deferral-completed',
+                        policy: 'defer_until_turn_boundary',
+                        reason: 'completed_at_boundary',
+                        outcome: 'skipped',
+                    },
+                },
+            },
+        );
+        expect(skippedAtBoundary).toMatchObject({
+            role: 'event',
+            content: {
+                type: 'connected-service-account-switch-deferral-completed',
+                policy: 'defer_until_turn_boundary',
+                reason: 'completed_at_boundary',
+                outcome: 'skipped',
+            },
+        });
     });
 
     it('keeps historical timeout records with omitted outcome readable without inventing an outcome', () => {
@@ -102,6 +158,32 @@ describe('normalizeRawMessage connected-service-account-switch-deferral-complete
                 policy: 'defer_until_turn_boundary',
                 reason: 'aborted_after_timeout',
                 outcome: 'proceeded',
+            },
+        });
+
+        const acpSkipped = normalizeRawMessage('msg-deferral-acp-skipped', null, 1004, {
+            role: 'agent',
+            content: {
+                type: 'acp',
+                agentId: 'codex',
+                data: {
+                    type: 'event',
+                    data: {
+                        type: 'connected-service-account-switch-deferral-completed',
+                        policy: 'defer_until_turn_boundary',
+                        reason: 'aborted_after_timeout',
+                        outcome: 'skipped',
+                    },
+                },
+            },
+        });
+        expect(acpSkipped).toMatchObject({
+            role: 'event',
+            content: {
+                type: 'connected-service-account-switch-deferral-completed',
+                policy: 'defer_until_turn_boundary',
+                reason: 'aborted_after_timeout',
+                outcome: 'skipped',
             },
         });
     });

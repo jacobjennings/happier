@@ -12302,6 +12302,7 @@ settingsSession: {
         connectedServiceSwitchDeferralCompleted: '帳戶切換已就緒',
         connectedServiceSwitchDeferralInterruptedAfterTimeout: '等待逾時後已中斷目前回合以繼續切換帳戶',
         connectedServiceSwitchDeferralTimedOut: '帳戶切換已達到逾時時間',
+        connectedServiceSwitchDeferralSkipped: '已略過帳戶切換',
         connectedServiceSwitchDeferralCancelled: '帳戶切換已取消',
         connectedServiceSwitchDeferralSuperseded: '帳戶切換已被更新的切換取代',
         agentStateSharingDegraded: '提供者狀態共用已部分套用',

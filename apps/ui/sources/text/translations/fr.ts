@@ -15112,6 +15112,7 @@ settingsSession: {
     connectedServiceSwitchDeferralCompleted: 'Changement de compte prêt',
     connectedServiceSwitchDeferralInterruptedAfterTimeout: 'Le changement de compte a interrompu le tour après expiration du délai',
     connectedServiceSwitchDeferralTimedOut: 'Délai du changement de compte atteint',
+    connectedServiceSwitchDeferralSkipped: 'Changement de compte ignoré',
     connectedServiceSwitchDeferralCancelled: 'Changement de compte annulé',
     connectedServiceSwitchDeferralSuperseded: 'Changement de compte remplacé par un plus récent',
     agentStateSharingDegraded: 'Partage de l’état de l’agent partiellement appliqué',

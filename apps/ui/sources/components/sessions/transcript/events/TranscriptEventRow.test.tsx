@@ -759,6 +759,62 @@ describe('TranscriptEventRow', () => {
         expect(historicalIdleTimeout.findByType('Icon').props.name).toBe('info');
         expect(JSON.stringify(historicalIdleTimeout.tree.toJSON())).toContain(t('message.connectedServiceSwitchDeferralTimedOut'));
 
+        for (const skippedCase of [
+            {
+                id: 'connected-service-account-switch-deferral-completed:defer_until_turn_boundary:aborted_after_timeout:skipped',
+                policy: 'defer_until_turn_boundary',
+                reason: 'aborted_after_timeout',
+                outcome: 'skipped',
+            },
+            {
+                id: 'connected-service-account-switch-deferral-completed:defer_until_turn_boundary:completed_at_boundary:skipped',
+                policy: 'defer_until_turn_boundary',
+                reason: 'completed_at_boundary',
+                outcome: 'skipped',
+            },
+        ] as const) {
+            const skipped = await renderPersistedDeferralCompleted(skippedCase.id, {
+                policy: skippedCase.policy,
+                reason: skippedCase.reason,
+                outcome: skippedCase.outcome,
+            });
+            const skippedSerialized = JSON.stringify(skipped.tree.toJSON());
+            expect(skipped.findByProps({ testID: 'transcript-event-connected-service-account-switch-deferral-completed' })).toBeTruthy();
+            expect(skipped.findByType('Icon').props.name).toBe('info');
+            expect(skippedSerialized).toContain(t('message.connectedServiceSwitchDeferralSkipped'));
+            expect(skippedSerialized).not.toContain(t('message.connectedServiceSwitchDeferralInterruptedAfterTimeout'));
+            expect(skippedSerialized).not.toContain(t('message.connectedServiceSwitchDeferralTimedOut'));
+            expect(skippedSerialized).not.toContain(t('message.connectedServiceSwitchDeferralCancelled'));
+            expect(skippedSerialized).not.toContain(t('message.connectedServiceSwitchDeferralCompleted'));
+        }
+
+        const acpSkippedNormalized = normalizeRawMessage('evt-deferral-acp-skipped', null, 1_700_000_000_001, {
+            role: 'agent',
+            content: {
+                type: 'acp',
+                agentId: 'codex',
+                data: {
+                    type: 'event',
+                    data: {
+                        type: 'connected-service-account-switch-deferral-completed',
+                        policy: 'defer_until_turn_boundary',
+                        reason: 'aborted_after_timeout',
+                        outcome: 'skipped',
+                    },
+                },
+            },
+        });
+        expect(acpSkippedNormalized?.role).toBe('event');
+        if (!acpSkippedNormalized || acpSkippedNormalized.role !== 'event') {
+            throw new Error('expected normalized ACP skipped deferral event');
+        }
+        const acpSkipped = await renderScreen(<TranscriptEventRow event={acpSkippedNormalized.content} />);
+        const acpSkippedSerialized = JSON.stringify(acpSkipped.tree.toJSON());
+        expect(acpSkipped.findByType('Icon').props.name).toBe('info');
+        expect(acpSkippedSerialized).toContain(t('message.connectedServiceSwitchDeferralSkipped'));
+        expect(acpSkippedSerialized).not.toContain(t('message.connectedServiceSwitchDeferralInterruptedAfterTimeout'));
+        expect(acpSkippedSerialized).not.toContain(t('message.connectedServiceSwitchDeferralCancelled'));
+
         const cancelledAfterTimeout = await renderPersistedDeferralCompleted('evt-deferral-cancelled-timeout', {
             policy: 'defer_until_turn_boundary',
             reason: 'aborted_after_timeout',
@@ -766,6 +822,7 @@ describe('TranscriptEventRow', () => {
         });
         expect(cancelledAfterTimeout.findByType('Icon').props.name).toBe('x-circle');
         expect(JSON.stringify(cancelledAfterTimeout.tree.toJSON())).toContain(t('message.connectedServiceSwitchDeferralCancelled'));
+        expect(JSON.stringify(cancelledAfterTimeout.tree.toJSON())).not.toContain(t('message.connectedServiceSwitchDeferralSkipped'));
 
         for (const reason of ['switch_cancelled', 'session_terminated', 'daemon_shutdown'] as const) {
             const explicitCancellation = await renderPersistedDeferralCompleted(`evt-deferral-${reason}`, {
