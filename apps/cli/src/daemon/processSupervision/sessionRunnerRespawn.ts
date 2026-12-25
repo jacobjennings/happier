@@ -7,6 +7,7 @@
 
 import type { SpawnSessionOptions } from '@/rpc/handlers/registerSessionHandlers';
 import type { TrackedSession } from '@/daemon/types';
+import type { ChildExit } from '@/daemon/sessions/onChildExited';
 import {
   SPAWN_SESSION_ERROR_CODES,
   isConnectedServiceResumeUnreachableSpawnErrorDetail,
@@ -15,10 +16,8 @@ import {
 import { RestartController } from '@/subprocess/supervision/restartController';
 import type { StopRequest, TerminationEvent } from '@/subprocess/supervision/types';
 
-export type DaemonChildExit = Readonly<{ reason: string; code: number | null; signal: string | null; source?: string }>;
-
 type RespawnTrigger =
-  | Readonly<{ kind: 'exit'; pid: number; exit: DaemonChildExit }>
+  | Readonly<{ kind: 'exit'; pid: number; exit: Readonly<ChildExit> }>
   | Readonly<{ kind: 'spawn_failure' }>;
 
 export type SessionRunnerRespawnManager = Readonly<{
@@ -26,7 +25,7 @@ export type SessionRunnerRespawnManager = Readonly<{
   clearStopRequested: (sessionId: string) => void;
   handleUnexpectedExit: (
     trackedSession: TrackedSession,
-    exit: DaemonChildExit,
+    exit: Readonly<ChildExit>,
     options?: Readonly<{ forceRestart?: boolean }>,
   ) => void;
 }>;
@@ -82,7 +81,7 @@ function isResumeUnreachableSpawnResult(result: unknown): boolean {
   return isConnectedServiceResumeUnreachableSpawnErrorDetail(value.errorDetail);
 }
 
-function toTerminationEvent(exit: DaemonChildExit): TerminationEvent {
+function toTerminationEvent(exit: Readonly<ChildExit>): TerminationEvent {
   if (typeof exit.signal === 'string' && exit.signal.trim().length > 0) {
     return { type: 'signaled', signal: exit.signal as NodeJS.Signals };
   }
@@ -168,12 +167,7 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
   const stopRequestedBySessionId = new Map<string, StopRequest>();
   const stateBySessionId = new Map<
     string,
-    {
-      controller: RestartController;
-      timer: NodeJS.Timeout | null;
-      intended: boolean;
-      intendedPreviousPid: number | null;
-    }
+    { controller: RestartController; timer: NodeJS.Timeout | null; intended: boolean }
   >();
 
   const getOrCreateController = (sessionId: string): RestartController => {
@@ -198,7 +192,7 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
     const stopRequest = stopRequestedBySessionId.get(sessionId);
     if (stopRequest) controller.markStopRequested(stopRequest);
 
-    stateBySessionId.set(sessionId, { controller, timer: null, intended: false, intendedPreviousPid: null });
+    stateBySessionId.set(sessionId, { controller, timer: null, intended: false });
     return controller;
   };
 
@@ -240,7 +234,6 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
     if (existing.controller.hasRecentIntendedRestarts()) {
       existing.controller.resetCrashBudget();
       existing.intended = false;
-      existing.intendedPreviousPid = null;
       existing.timer = null;
       return;
     }
@@ -430,25 +423,12 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
         existing.controller.clearStopRequested();
       }
     },
-    handleUnexpectedExit: (trackedSession: TrackedSession, exit: DaemonChildExit, options) => {
+    handleUnexpectedExit: (trackedSession: TrackedSession, exit: Readonly<ChildExit>, options) => {
+      if (!params.enabled && options?.forceRestart !== true) return;
       if (trackedSession.startedBy !== 'daemon') return;
       const sessionId = normalizeSessionId(trackedSession.happySessionId);
       if (!sessionId) return;
       const forceRestart = options?.forceRestart === true;
-      const existingState = stateBySessionId.get(sessionId);
-      // When an intended connected-service restart spawns a replacement runner that exits before
-      // webhook, spawnSession defers retry to this staged exit callback even when generic crash
-      // respawn is disabled; preserve the outgoing PID so restart intent and waiters settle cleanly.
-      const continuingIntendedCycle =
-        !forceRestart
-        && existingState?.intended === true
-        && trackedSession.pid !== existingState.intendedPreviousPid;
-      if (!params.enabled && !forceRestart && !continuingIntendedCycle) return;
-      const previousPid = forceRestart
-        ? trackedSession.pid
-        : (continuingIntendedCycle
-            ? (existingState?.intendedPreviousPid ?? trackedSession.pid)
-            : trackedSession.pid);
       if (forceRestart) {
         // A connected-service-initiated forced restart explicitly supersedes any prior stop request
         // (e.g. a stop request before an explicit connected-service restart). Without this, the forced kill's respawn is
@@ -463,9 +443,8 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
 
       const spawnOptions = trackedSession.spawnOptions;
       if (!spawnOptions || typeof (spawnOptions as any).directory !== 'string' || !String((spawnOptions as any).directory).trim()) {
-        if (forceRestart || continuingIntendedCycle) {
-          endRespawnCycle(sessionId);
-          params.onRespawnTerminal?.({ sessionId, previousPid, reason: 'missing_spawn_options' });
+        if (forceRestart) {
+          params.onRespawnTerminal?.({ sessionId, previousPid: trackedSession.pid, reason: 'missing_spawn_options' });
         }
         return;
       }
@@ -477,10 +456,7 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
         // the initial relaunch plus any retries — runs on the intended budget, never the generic
         // crash counter (RR-2).
         const state = stateBySessionId.get(sessionId);
-        if (state) {
-          state.intended = true;
-          state.intendedPreviousPid = trackedSession.pid;
-        }
+        if (state) state.intended = true;
       }
       const event = forceRestart ? connectedServiceRestartRequestedTerminationEvent : toTerminationEvent(exit);
       const decision = decideRestartForCycle(sessionId, controller, event);
@@ -491,7 +467,7 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
         endRespawnCycle(sessionId);
         params.onRespawnTerminal?.({
           sessionId,
-          previousPid,
+          previousPid: trackedSession.pid,
           reason: 'no_restart',
           detail: decision.reason,
         });
@@ -505,7 +481,7 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
         forceRestart ? 0 : decision.delayMs,
         decision.attempt,
         event,
-        previousPid,
+        trackedSession.pid,
         { kind: 'exit', pid: trackedSession.pid, exit },
       );
     },

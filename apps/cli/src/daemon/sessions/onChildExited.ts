@@ -70,7 +70,7 @@ export function createOnChildExited(params: Readonly<{
   pidToTrackedSession: Map<number, TrackedSession>;
   spawnResourceCleanupByPid: Map<number, () => void>;
   sessionAttachCleanupByPid: Map<number, () => Promise<void>>;
-  getApiMachineForSessions: () => ApiMachineClient | null;
+  getApiMachineForSessions: () => Pick<ApiMachineClient, 'enqueueDaemonTerminalExactTurnEnd'> | null;
   onUnexpectedExit?: (trackedSession: TrackedSession, exit: ChildExit) => void;
   isExitUnexpectedOverride?: (trackedSession: TrackedSession, exit: ChildExit) => boolean | null | undefined;
   onPidPromoted?: (input: Readonly<{ fromPid: number; toPid: number; trackedSession: TrackedSession }>) => void;

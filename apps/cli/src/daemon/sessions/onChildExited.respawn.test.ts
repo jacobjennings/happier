@@ -1,7 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
-
 import type { SpawnSessionOptions } from '@/rpc/handlers/registerSessionHandlers';
 import { createSessionRunnerRespawnManager } from '../processSupervision/sessionRunnerRespawn';
 import { createOnChildExited, type ChildExit } from './onChildExited';
@@ -148,39 +146,48 @@ describe('createOnChildExited', () => {
     expect(onUnexpectedExit).toHaveBeenCalledTimes(1);
   });
 
-  it('retains marker and tracking after transient staging failure so the same daemon can retry', async () => {
+  it('retains marker and tracking when overlapping observations hit a transient staging failure', async () => {
     const pid = 124;
-    const tracked = {
+    const tracked: TrackedSession = {
       pid,
       startedBy: 'daemon',
       happySessionId: 'session-retry-stage',
       activeTurnId: 'turn-retry-stage',
     };
-    const pidToTrackedSession = new Map<number, any>([[pid, tracked]]);
-    const stageObservedExitFn = vi.fn()
+    const pidToTrackedSession = new Map([[pid, tracked]]);
+    const enqueueExactTurnEnd = vi.fn()
       .mockRejectedValueOnce(new Error('transient persistence failure'))
-      .mockResolvedValueOnce({ status: 'staged' as const, markerPid: pid });
+      .mockResolvedValueOnce(undefined);
     const removeSessionMarkerFn = vi.fn(async () => {});
+    const onUnexpectedExit = vi.fn();
     const onChildExited = createOnChildExited({
       pidToTrackedSession,
       spawnResourceCleanupByPid: new Map(),
       sessionAttachCleanupByPid: new Map(),
-      getApiMachineForSessions: () => ({
-        enqueueDaemonTerminalExactTurnEnd: vi.fn(async () => {}),
-      }) as any,
-      stageObservedExitFn,
+      getApiMachineForSessions: () => ({ enqueueDaemonTerminalExactTurnEnd: enqueueExactTurnEnd }),
       removeSessionMarkerFn,
+      onUnexpectedExit,
     });
 
-    await expect(onChildExited(pid, { reason: 'process-missing', code: null, signal: null }))
-      .rejects.toThrow('transient persistence failure');
-    expect(pidToTrackedSession.has(pid)).toBe(true);
+    const exit: ChildExit = { reason: 'process-exited', code: null, signal: 'SIGKILL', source: 'child_exit' };
+    const failures = await Promise.allSettled([
+      onChildExited(pid, { reason: 'process-missing', code: null, signal: null, source: 'connected_service_restart_esrch' }),
+      onChildExited(pid, exit),
+    ]);
+    expect(failures).toEqual([
+      { status: 'rejected', reason: new Error('transient persistence failure') },
+      { status: 'rejected', reason: new Error('transient persistence failure') },
+    ]);
+    expect(enqueueExactTurnEnd).toHaveBeenCalledTimes(1);
+    expect(pidToTrackedSession.get(pid)).toBe(tracked);
     expect(removeSessionMarkerFn).not.toHaveBeenCalled();
+    expect(onUnexpectedExit).not.toHaveBeenCalled();
 
-    await expect(onChildExited(pid, { reason: 'process-missing', code: null, signal: null }))
-      .resolves.toBeUndefined();
+    await onChildExited(pid, exit);
     expect(pidToTrackedSession.has(pid)).toBe(false);
-    expect(stageObservedExitFn).toHaveBeenCalledTimes(2);
+    expect(enqueueExactTurnEnd).toHaveBeenCalledTimes(2);
+    expect(removeSessionMarkerFn).toHaveBeenCalledWith(pid);
+    expect(onUnexpectedExit).toHaveBeenCalledTimes(1);
   });
 
   it('retains exact-turn tracking when daemon terminal custody is temporarily unavailable', async () => {
@@ -819,15 +826,16 @@ describe('createOnChildExited', () => {
         const sessionId = 'session-overlap-dedupe';
         const outgoingPid = 1139712;
         const replacementPid = 1153902;
-        const spawnOptions = {
+        const spawnOptions: SpawnSessionOptions = {
           directory: '/tmp/hap-pf6',
           backendTarget: { kind: 'builtInAgent', agentId: 'antigravity' },
           resume: 'vendor-resume-1',
-        } as unknown as SpawnSessionOptions;
+        };
         const tracked: TrackedSession = {
           pid: outgoingPid,
           startedBy: 'daemon',
           happySessionId: sessionId,
+          activeTurnId: 'turn-overlap-dedupe',
           spawnOptions,
         };
         const pidToTrackedSession = new Map<number, TrackedSession>([[outgoingPid, tracked]]);
@@ -864,24 +872,19 @@ describe('createOnChildExited', () => {
           logWarn: () => {},
         });
 
-        let releaseStage!: () => void;
-        const stageObservedExitFn = vi.fn(
-          () =>
-            new Promise<{ status: 'staged'; markerPid: number }>((resolve) => {
-              releaseStage = () => resolve({ status: 'staged', markerPid: outgoingPid });
-            }),
-        );
+        let releaseStaging!: () => void;
+        const pendingStaging = new Promise<void>((resolve) => { releaseStaging = resolve; });
+        const enqueueExactTurnEnd = vi.fn(() => pendingStaging);
         const removeSessionMarkerFn = vi.fn(async () => {});
+        const updateSessionMarkerActiveTurnFn = vi.fn(async () => true);
 
         const onChildExited = createOnChildExited({
           pidToTrackedSession,
           spawnResourceCleanupByPid: new Map(),
           sessionAttachCleanupByPid: new Map(),
-          getApiMachineForSessions: () => ({
-            enqueueDaemonTerminalExactTurnEnd: vi.fn(async () => {}),
-          }) as any,
-          stageObservedExitFn,
+          getApiMachineForSessions: () => ({ enqueueDaemonTerminalExactTurnEnd: enqueueExactTurnEnd }),
           removeSessionMarkerFn,
+          updateSessionMarkerActiveTurnFn,
           shouldPreserveSessionMarkerOnExit: ({ pid }) => connectedServicesRestartRequestedPids.has(pid),
           isExitUnexpectedOverride: (entry) => (connectedServicesRestartRequestedPids.has(entry.pid) ? true : null),
           onUnexpectedExit: (entry, exit) => {
@@ -895,16 +898,21 @@ describe('createOnChildExited', () => {
         const secondRetirement = onChildExited(outgoingPid, secondExit);
         await Promise.resolve();
 
-        expect(stageObservedExitFn).toHaveBeenCalledTimes(1);
+        expect(enqueueExactTurnEnd).toHaveBeenCalledTimes(1);
         expect(pidToTrackedSession.has(outgoingPid)).toBe(true);
         expect(spawnSession).not.toHaveBeenCalled();
 
-        releaseStage();
+        releaseStaging();
         await Promise.all([firstRetirement, secondRetirement]);
 
         expect(pidToTrackedSession.has(outgoingPid)).toBe(false);
-        expect(stageObservedExitFn).toHaveBeenCalledTimes(1);
+        expect(enqueueExactTurnEnd).toHaveBeenCalledTimes(1);
         expect(removeSessionMarkerFn).not.toHaveBeenCalled();
+        expect(updateSessionMarkerActiveTurnFn).toHaveBeenCalledExactlyOnceWith({
+          pid: outgoingPid,
+          sessionId,
+          activeTurnId: null,
+        });
 
         await vi.advanceTimersByTimeAsync(0);
 
@@ -936,7 +944,7 @@ describe('createOnChildExited', () => {
         // A late follow-up observation for the already-retired PID must remain a no-op.
         await onChildExited(outgoingPid, secondExit);
         await vi.advanceTimersByTimeAsync(100);
-        expect(stageObservedExitFn).toHaveBeenCalledTimes(1);
+        expect(enqueueExactTurnEnd).toHaveBeenCalledTimes(1);
         expect(spawnSession).toHaveBeenCalledTimes(1);
       } finally {
         vi.useRealTimers();
@@ -951,11 +959,11 @@ describe('createOnChildExited', () => {
       const outgoingPid = 1001;
       const replacementPid = 2002;
       const recoveredPid = 3003;
-      const spawnOptions = {
+      const spawnOptions: SpawnSessionOptions = {
         directory: '/tmp/hap-pf6',
         backendTarget: { kind: 'builtInAgent', agentId: 'antigravity' },
         resume: 'vendor-resume-2',
-      } as unknown as SpawnSessionOptions;
+      };
       const trackedOutgoing: TrackedSession = {
         pid: outgoingPid,
         startedBy: 'daemon',
@@ -999,24 +1007,11 @@ describe('createOnChildExited', () => {
         logWarn: () => {},
       });
 
-      let releaseOutgoingStage!: () => void;
-      const stageObservedExitFn = vi.fn(({ trackedSession }: Readonly<{ trackedSession: TrackedSession }>) => {
-        if (trackedSession.pid === outgoingPid) {
-          return new Promise<{ status: 'staged'; markerPid: number }>((resolve) => {
-            releaseOutgoingStage = () => resolve({ status: 'staged', markerPid: outgoingPid });
-          });
-        }
-        return Promise.resolve({ status: 'staged' as const, markerPid: trackedSession.pid });
-      });
-
       const onChildExited = createOnChildExited({
         pidToTrackedSession,
         spawnResourceCleanupByPid: new Map(),
         sessionAttachCleanupByPid: new Map(),
-        getApiMachineForSessions: () => ({
-          enqueueDaemonTerminalExactTurnEnd: vi.fn(async () => {}),
-        }) as any,
-        stageObservedExitFn: stageObservedExitFn as any,
+        getApiMachineForSessions: () => null,
         removeSessionMarkerFn: vi.fn(async () => {}),
         shouldPreserveSessionMarkerOnExit: ({ pid }) => connectedServicesRestartRequestedPids.has(pid),
         isExitUnexpectedOverride: (entry) => (connectedServicesRestartRequestedPids.has(entry.pid) ? true : null),
@@ -1027,21 +1022,12 @@ describe('createOnChildExited', () => {
         },
       });
 
-      const esrchRetirement = onChildExited(outgoingPid, {
+      await onChildExited(outgoingPid, {
         reason: 'process-missing',
         code: null,
         signal: null,
         source: 'connected_service_restart_esrch',
       });
-      const childExitRetirement = onChildExited(outgoingPid, {
-        reason: 'process-exited',
-        code: null,
-        signal: 'SIGKILL',
-        source: 'child_exit',
-      });
-      await Promise.resolve();
-      releaseOutgoingStage();
-      await Promise.all([esrchRetirement, childExitRetirement]);
 
       await vi.advanceTimersByTimeAsync(0);
       expect(spawnSession).toHaveBeenCalledTimes(1);
@@ -1088,233 +1074,5 @@ describe('createOnChildExited', () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it('retries a replacement that exits before webhook during an intended restart even when generic respawn is disabled', async () => {
-    vi.useFakeTimers();
-    try {
-      const sessionId = 'session-replacement-prewebhook-retry';
-      const outgoingPid = 1011;
-      const failedReplacementPid = 2022;
-      const recoveredPid = 3033;
-      const spawnOptions = {
-        directory: '/tmp/hap-pf6',
-        backendTarget: { kind: 'builtInAgent', agentId: 'antigravity' },
-        resume: 'vendor-resume-3',
-      } as unknown as SpawnSessionOptions;
-      const pidToTrackedSession = new Map<number, TrackedSession>([
-        [
-          outgoingPid,
-          {
-            pid: outgoingPid,
-            startedBy: 'daemon',
-            happySessionId: sessionId,
-            spawnOptions,
-          },
-        ],
-      ]);
-      const connectedServicesRestartRequestedPids = new Set<number>([outgoingPid]);
-      const respawnDebugLogs: Array<{ message: string; payload?: unknown }> = [];
-      const onRespawnSuccess = vi.fn(({ previousPid }: Readonly<{ sessionId: string; previousPid: number; result: unknown }>) => {
-        connectedServicesRestartRequestedPids.delete(previousPid);
-      });
-      let spawnCount = 0;
-
-      const spawnSession = vi.fn(async (_opts: SpawnSessionOptions) => {
-        spawnCount += 1;
-        if (spawnCount === 1) {
-          pidToTrackedSession.set(failedReplacementPid, {
-            pid: failedReplacementPid,
-            startedBy: 'daemon',
-            happySessionId: sessionId,
-            spawnOptions,
-          });
-          return {
-            type: 'error' as const,
-            errorCode: SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK,
-            errorMessage: 'Child process exited before session startup was finalized',
-          };
-        }
-        pidToTrackedSession.set(recoveredPid, {
-          pid: recoveredPid,
-          startedBy: 'daemon',
-          happySessionId: sessionId,
-          spawnOptions,
-        });
-        return { type: 'success' as const, sessionId };
-      });
-
-      const respawnManager = createSessionRunnerRespawnManager({
-        enabled: false,
-        maxRestarts: 2,
-        maxIntendedRestarts: 3,
-        baseDelayMs: 50,
-        maxDelayMs: 50,
-        jitterMs: 0,
-        isSessionAlreadyRunning: async (id) =>
-          Array.from(pidToTrackedSession.values()).some((entry) => entry.happySessionId === id),
-        spawnSession,
-        onRespawnSuccess,
-        random: () => 0,
-        logDebug: (message, payload) => {
-          respawnDebugLogs.push({ message, payload });
-        },
-        logWarn: () => {},
-      });
-
-      const onChildExited = createOnChildExited({
-        pidToTrackedSession,
-        spawnResourceCleanupByPid: new Map(),
-        sessionAttachCleanupByPid: new Map(),
-        getApiMachineForSessions: () => ({
-          enqueueDaemonTerminalExactTurnEnd: vi.fn(async () => {}),
-        }) as any,
-        stageObservedExitFn: vi.fn(async ({ trackedSession }: Readonly<{ trackedSession: TrackedSession }>) => ({
-          status: 'staged' as const,
-          markerPid: trackedSession.pid,
-        })) as any,
-        removeSessionMarkerFn: vi.fn(async () => {}),
-        shouldPreserveSessionMarkerOnExit: ({ pid }) => connectedServicesRestartRequestedPids.has(pid),
-        isExitUnexpectedOverride: (entry) => (connectedServicesRestartRequestedPids.has(entry.pid) ? true : null),
-        onUnexpectedExit: (entry, exit) => {
-          respawnManager.handleUnexpectedExit(entry, exit, {
-            forceRestart: connectedServicesRestartRequestedPids.has(entry.pid),
-          });
-        },
-      });
-
-      await Promise.all([
-        onChildExited(outgoingPid, {
-          reason: 'process-missing',
-          code: null,
-          signal: null,
-          source: 'connected_service_restart_esrch',
-        }),
-        onChildExited(outgoingPid, {
-          reason: 'process-exited',
-          code: null,
-          signal: 'SIGKILL',
-          source: 'child_exit',
-        }),
-      ]);
-
-      await vi.advanceTimersByTimeAsync(0);
-      expect(spawnSession).toHaveBeenCalledTimes(1);
-      expect(onRespawnSuccess).not.toHaveBeenCalled();
-
-      // The replacement runner exits before webhook; its staged retirement must schedule retry attempt 2.
-      await onChildExited(failedReplacementPid, {
-        reason: 'process-exited',
-        code: null,
-        signal: 'SIGKILL',
-        source: 'child_exit',
-      });
-      expect(pidToTrackedSession.has(failedReplacementPid)).toBe(false);
-
-      await vi.advanceTimersByTimeAsync(50);
-      expect(spawnSession).toHaveBeenCalledTimes(2);
-      expect(pidToTrackedSession.has(recoveredPid)).toBe(true);
-      expect(onRespawnSuccess).toHaveBeenCalledTimes(1);
-      expect(onRespawnSuccess).toHaveBeenCalledWith(expect.objectContaining({
-        sessionId,
-        previousPid: outgoingPid,
-      }));
-      expect(connectedServicesRestartRequestedPids.has(outgoingPid)).toBe(false);
-
-      const spawnAttempts = respawnDebugLogs.filter((entry) =>
-        entry.message.includes('[DAEMON RUN] Respawning runner for session'),
-      );
-      expect(spawnAttempts).toHaveLength(2);
-      expect(spawnAttempts[0]?.payload).toEqual(expect.objectContaining({
-        attempt: 1,
-        respawnKind: 'connected_service_intended_restart',
-        previousPid: outgoingPid,
-        triggerPid: outgoingPid,
-        triggerExit: expect.objectContaining({
-          reason: 'process-missing',
-          source: 'connected_service_restart_esrch',
-        }),
-      }));
-      expect(spawnAttempts[1]?.payload).toEqual(expect.objectContaining({
-        attempt: 2,
-        respawnKind: 'respawn_retry',
-        previousPid: outgoingPid,
-        triggerPid: failedReplacementPid,
-        triggerExit: expect.objectContaining({
-          reason: 'process-exited',
-          signal: 'SIGKILL',
-          source: 'child_exit',
-        }),
-      }));
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('keeps retirement retryable when overlapping exit observations hit a transient staging failure', async () => {
-    const pid = 1099;
-    const tracked: TrackedSession = {
-      pid,
-      startedBy: 'daemon',
-      happySessionId: 'session-overlap-transient-stage',
-      activeTurnId: 'turn-overlap-transient-stage',
-    };
-    const pidToTrackedSession = new Map<number, TrackedSession>([[pid, tracked]]);
-    let rejectFirstStage!: (error: Error) => void;
-    const stageObservedExitFn = vi.fn()
-      .mockImplementationOnce(
-        () =>
-          new Promise<{ status: 'staged'; markerPid: number }>((_resolve, reject) => {
-            rejectFirstStage = reject;
-          }),
-      )
-      .mockResolvedValueOnce({ status: 'staged' as const, markerPid: pid });
-    const onUnexpectedExit = vi.fn();
-
-    const onChildExited = createOnChildExited({
-      pidToTrackedSession,
-      spawnResourceCleanupByPid: new Map(),
-      sessionAttachCleanupByPid: new Map(),
-      getApiMachineForSessions: () => ({
-        enqueueDaemonTerminalExactTurnEnd: vi.fn(async () => {}),
-      }) as any,
-      stageObservedExitFn,
-      removeSessionMarkerFn: vi.fn(async () => {}),
-      onUnexpectedExit,
-    });
-
-    const first = onChildExited(pid, {
-      reason: 'process-missing',
-      code: null,
-      signal: null,
-      source: 'connected_service_restart_esrch',
-    });
-    const second = onChildExited(pid, {
-      reason: 'process-exited',
-      code: null,
-      signal: 'SIGKILL',
-      source: 'child_exit',
-    });
-    await Promise.resolve();
-    expect(stageObservedExitFn).toHaveBeenCalledTimes(1);
-
-    rejectFirstStage(new Error('transient persistence failure'));
-    await expect(first).rejects.toThrow('transient persistence failure');
-    await expect(second).rejects.toThrow('transient persistence failure');
-
-    expect(pidToTrackedSession.has(pid)).toBe(true);
-    expect(onUnexpectedExit).not.toHaveBeenCalled();
-
-    await expect(
-      onChildExited(pid, {
-        reason: 'process-exited',
-        code: null,
-        signal: 'SIGKILL',
-        source: 'child_exit',
-      }),
-    ).resolves.toBeUndefined();
-    expect(stageObservedExitFn).toHaveBeenCalledTimes(2);
-    expect(onUnexpectedExit).toHaveBeenCalledTimes(1);
-    expect(pidToTrackedSession.has(pid)).toBe(false);
   });
 });

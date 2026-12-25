@@ -7,6 +7,7 @@ import {
   combinePermissionModeQueuedPrompts,
   type PermissionModeQueuedPrompt,
 } from '@/agent/runtime/permission/permissionModeQueuedPrompt';
+import type { ReplaySeedV1 } from '@/agent/runtime/replaySeed/replaySeedV1';
 import type { Metadata } from '@/api/types';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -15,15 +16,7 @@ import { formatProviderPromptErrorMessage } from './formatProviderPromptErrorMes
 import { runPermissionModePromptLoop } from './runPermissionModePromptLoop';
 
 type PromptLoopMetadata = Metadata & {
-  replaySeedV1?: {
-    v: 1;
-    seedText: string;
-    sourceSessionId: string;
-    sourceCutoffSeqInclusive: number;
-    createdAtMs: number;
-    appliedToLocalId?: string;
-    appliedAtMs?: number;
-  };
+  replaySeedV1?: ReplaySeedV1;
 };
 
 function createModeQueue() {
@@ -133,80 +126,6 @@ describe('runPermissionModePromptLoop missing native session startup recovery', 
     );
     expect(sendPrompt).toHaveBeenNthCalledWith(2, 'follow-up turn');
     expect(session.__getMetadata()?.replaySeedV1?.appliedToLocalId).toBe('local-recover-1');
-  });
-
-  it('falls back to the in-memory recovery seed when replaySeedV1 metadata persistence fails and applies it once', async () => {
-    const missingNativeId = '411c371a-ce3c-4bc8-9855-668a583599dc';
-    const session = createMutableApiSessionClientFixture<PromptLoopMetadata>({
-      overrides: {
-        updateMetadata: vi.fn(async () => {
-          throw new Error('metadata store temporarily unavailable');
-        }),
-      },
-    });
-    session.__setMetadata(createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 }));
-
-    const queue = createModeQueue();
-    queue.push({ text: 'first prompt', localId: 'local-mem-1' }, { permissionMode: 'default' });
-
-    const startOrLoad = vi.fn(async (opts: { resumeId?: string; importHistory?: boolean }) => {
-      if (opts.resumeId) {
-        throw createStoredMissingNativeSessionError(opts.resumeId);
-      }
-    });
-    const sendPrompt = vi.fn(async () => {});
-
-    let shouldExit = false;
-    let readyCount = 0;
-    await runPermissionModePromptLoop({
-      providerName: 'Antigravity',
-      agentMessageType: 'agy',
-      explicitPermissionMode: undefined,
-      session,
-      messageQueue: queue,
-      permissionHandler: { setPermissionMode: vi.fn(), reset: vi.fn() } as any,
-      runtime: {
-        beginTurn: vi.fn(),
-        startOrLoad,
-        sendPrompt,
-        flushTurn: vi.fn(),
-        reset: vi.fn(async () => {}),
-        getSessionId: vi.fn(() => 'fresh-native-id'),
-        shouldResumeAfterPermissionModeChange: vi.fn(() => true),
-      },
-      createOverrideSynchronizer: () => ({ syncFromMetadata: () => {}, flushPendingAfterStart: async () => true }),
-      messageBuffer: new MessageBuffer(),
-      shouldExit: () => shouldExit,
-      getAbortSignal: () => new AbortController().signal,
-      keepAlive: () => {},
-      setThinking: () => {},
-      sendReady: () => {
-        readyCount += 1;
-        if (readyCount === 1) {
-          queue.push({ text: 'second prompt', localId: 'local-mem-2' }, { permissionMode: 'default' });
-          return;
-        }
-        shouldExit = true;
-      },
-      currentPermissionModeUpdatedAt: 0,
-      setCurrentPermissionMode: () => {},
-      setCurrentPermissionModeUpdatedAt: () => {},
-      initialResumeId: missingNativeId,
-      failClosedOnResumeFailure: true,
-      recoverMissingNativeSession: async () => ({
-        status: 'ready',
-        recoverySeedText: '<native_session_recovery>In-memory seed</native_session_recovery>',
-        promptPrefix: '<native_session_recovery>In-memory seed</native_session_recovery>',
-        sourceCutoffSeqInclusive: 8,
-      }),
-      formatPromptErrorMessage: formatProviderPromptErrorMessage,
-    });
-
-    expect(sendPrompt).toHaveBeenNthCalledWith(
-      1,
-      '<native_session_recovery>In-memory seed</native_session_recovery>\n\nfirst prompt',
-    );
-    expect(sendPrompt).toHaveBeenNthCalledWith(2, 'second prompt');
   });
 
   it('surfaces runtime failure via failTurn and fails closed when missing-native-session recovery is unavailable', async () => {

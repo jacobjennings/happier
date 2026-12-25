@@ -143,7 +143,7 @@ import { resolveSessionRuntimeSnapshot } from './sessions/runtimeSnapshot/resolv
 import { resolveRespawnSessionRuntimeSnapshot } from './sessions/runtimeSnapshot/resolveRespawnSessionRuntimeSnapshot';
 import { buildInactiveUsageLimitResumeSpawnOptions } from './sessions/runtimeSnapshot/buildInactiveUsageLimitResumeSpawnOptions';
 import { buildHandoffSessionMetadataFromTrackedSession } from './sessions/buildHandoffSessionMetadataFromTrackedSession';
-import { createOnChildExited } from './sessions/onChildExited';
+import { createOnChildExited, type ChildExit } from './sessions/onChildExited';
 import { publishOrphanedStartupSessionEnds } from './sessions/publishOrphanedStartupSessionEnds';
 import {
   resolveDisconnectedTerminalHostResumeGate,
@@ -5686,7 +5686,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             }
           },
             });
-        const onChildExited = async (pid: number, exit: { reason: string; code: number | null; signal: string | null; source?: string }) => {
+        const onChildExited = async (pid: number, exit: ChildExit) => {
           const trackedBeforeExit = pidToTrackedSession.get(pid) ?? null;
           const wasConnectedServicesRestartRequested = connectedServicesRestartRequestedPids.has(pid);
           await onChildExitedBase(pid, exit);

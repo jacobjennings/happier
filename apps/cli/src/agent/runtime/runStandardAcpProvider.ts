@@ -85,6 +85,7 @@ type RuntimeForLoop = {
   flushTurn: () => void | ProviderTurnCompletionResult | Promise<void | ProviderTurnCompletionResult>;
   reset: () => Promise<void>;
   getSessionId: () => string | null;
+  hasPendingNativeSessionRecovery?: () => boolean;
   cancel: () => Promise<void>;
   setSessionMode: (modeId: string) => Promise<void>;
   clearSessionModeOverride?: () => Promise<void>;
