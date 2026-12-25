@@ -2063,8 +2063,13 @@ its session is idle.
 
 When the daemon knows the active turn ID, a completion or cancellation for a
 different turn leaves the restart deferred. A failed local marker write does
-not change that live turn identity. Runners that omit the turn ID still report
-their boundaries through the same lifecycle handler.
+not change that live turn identity. When a runner omits exact server-committed
+`turnId` on the server-write failure path, it still carries its runner-local
+turn identity in the existing `activeTurnId` field of the strict turn-lifecycle
+request body so the daemon correlates delayed typed and ID-less terminals
+without persisting uncommitted server turn custody or breaking released older
+daemons. Supported older runners that omit both `turnId` and `activeTurnId`
+still release deferred restarts once on their genuine boundaries.
 
 Setting `HAPPIER_CONNECTED_SERVICES_REFRESH_TURN_DEFERRAL_TIMEOUT_MS` in the
 daemon environment enables a bounded wait for background restarts. If that

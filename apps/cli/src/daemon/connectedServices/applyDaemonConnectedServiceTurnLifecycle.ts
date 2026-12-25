@@ -18,7 +18,8 @@ export type ApplyDaemonConnectedServiceTurnLifecycleResult = Readonly<{
  * Canonical daemon boundary coordinating exact marker-backed turn custody with the in-memory
  * connected-service deferral queue:
  * - Turn starts are visible to restart gates before the awaited marker write and retain their
- *   in-memory turn identity even if marker persistence fails or returns false.
+ *   in-memory turn identity even if marker persistence fails or returns false, or when a runner
+ *   omits exact server-committed `turnId` and supplies runner-local `activeTurnId` correlation.
  * - Terminal events are settled against the accepted turn identity once marker persistence
  *   settles (including on marker-write rejection/throw so an active turn cannot wedge deferral),
  *   while stale terminal events from another turn leave the active turn and deferred restarts intact.
@@ -29,15 +30,24 @@ export async function applyDaemonConnectedServiceTurnLifecycle(input: Readonly<{
   sessionId: string;
   event: ConnectedServiceTurnLifecycleEvent;
   turnId?: string;
+  activeTurnId?: string | null;
+  hasRequestedAction?: boolean;
   updateSessionMarkerActiveTurn?: typeof updateSessionMarkerActiveTurn;
 }>): Promise<ApplyDaemonConnectedServiceTurnLifecycleResult> {
   const isTurnStart = input.event === 'prompt_or_steer' || input.event === 'task_started';
   const matchingSessions = Array.from(input.trackedSessions).filter((session) => session.happySessionId === input.sessionId);
   const trackedActiveTurnId = matchingSessions.length === 1 ? matchingSessions[0]?.activeTurnId : undefined;
+  const hasRunnerFallbackCorrelationId =
+    !input.turnId
+    && input.hasRequestedAction !== true
+    && typeof input.activeTurnId === 'string'
+    && input.activeTurnId.trim().length > 0;
   const lifecycleEvent = {
     sessionId: input.sessionId,
     event: input.event,
     ...(input.turnId ? { turnId: input.turnId } : {}),
+    ...(input.activeTurnId !== undefined ? { runnerActiveTurnId: input.activeTurnId } : {}),
+    ...(isTurnStart && hasRunnerFallbackCorrelationId ? { runnerCorrelatesFallbackBoundaries: true } : {}),
     ...(trackedActiveTurnId ? { trackedActiveTurnId } : {}),
   };
   const terminal = isTurnStart ? null : input.turnDeferralQueue.inspectTerminalTurn(lifecycleEvent);

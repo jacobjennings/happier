@@ -58,6 +58,9 @@ type CreateSessionTurnLifecycleParams = Readonly<{
         // terminal status lets daemon consumers distinguish completion from failure.
         terminalStatus?: 'completed' | 'failed',
         turnId?: string,
+        // Runner-local turn identity for the emitting turn so daemon deferral can still
+        // correlate boundaries when server mutation persistence fails and `turnId` is omitted.
+        localTurnId?: string,
     ) => void;
 }>;
 
@@ -145,23 +148,29 @@ export function createSessionTurnLifecycle(
         event: 'prompt_or_steer' | 'task_started' | 'assistant_message_end' | 'turn_cancelled',
         terminalStatus?: 'completed' | 'failed',
         turnId?: string,
+        localTurnId?: string,
     ): void {
         try {
-            params.onTurnLifecycleEvent?.(event, terminalStatus, turnId);
+            params.onTurnLifecycleEvent?.(event, terminalStatus, turnId, localTurnId);
         } catch {
             // Turn lifecycle observer callbacks are best-effort only.
         }
     }
 
-    function emitTerminalTurnLifecycleEvent(status: SessionTurnTerminalStatus, turnId?: string): void {
+    function emitTerminalTurnLifecycleEvent(
+        status: SessionTurnTerminalStatus,
+        turnId?: string,
+        localTurnId?: string,
+    ): void {
         if (status === 'cancelled') {
-            emitTurnLifecycleEvent('turn_cancelled', undefined, turnId);
+            emitTurnLifecycleEvent('turn_cancelled', undefined, turnId, localTurnId);
             return;
         }
         emitTurnLifecycleEvent(
             'assistant_message_end',
             status === 'failed' ? 'failed' : 'completed',
             turnId,
+            localTurnId,
         );
     }
 
@@ -171,10 +180,10 @@ export function createSessionTurnLifecycle(
     ): Promise<void> {
         return result.pendingWrite.then(
             () => {
-                emitTurnLifecycleEvent(event, undefined, result.turn.turnId);
+                emitTurnLifecycleEvent(event, undefined, result.turn.turnId, result.turn.turnId);
             },
             (error) => {
-                emitTurnLifecycleEvent(event);
+                emitTurnLifecycleEvent(event, undefined, undefined, result.turn.turnId);
                 throw error;
             },
         );
@@ -212,6 +221,7 @@ export function createSessionTurnLifecycle(
             emitTerminalTurnLifecycleEvent(
                 status,
                 terminalWriteAccepted ? result.turn.turnId : undefined,
+                result.turn.turnId,
             );
         }
 
@@ -567,12 +577,17 @@ export function createSessionTurnLifecycle(
                         emitTerminalTurnLifecycleEvent(
                             terminalResult.turn.terminalStatus ?? 'completed',
                             terminalResult.turn.turnId,
+                            terminalResult.turn.turnId,
                         );
                     }
                 },
                 (error) => {
                     if (terminalResult.turn) {
-                        emitTerminalTurnLifecycleEvent(terminalResult.turn.terminalStatus ?? 'completed');
+                        emitTerminalTurnLifecycleEvent(
+                            terminalResult.turn.terminalStatus ?? 'completed',
+                            undefined,
+                            terminalResult.turn.turnId,
+                        );
                     }
                     throw error;
                 },

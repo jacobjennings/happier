@@ -1287,13 +1287,19 @@ export class ApiSessionClient extends EventEmitter {
                 const recovery = this.usageLimitRecoveryRuntime;
                 if (recovery) void recovery.observeFailure(issue).catch(recovery.reportError);
             },
-            onTurnLifecycleEvent: (event, terminalStatus, turnId) => {
+            onTurnLifecycleEvent: (event, terminalStatus, turnId, localTurnId) => {
                 if (event !== 'assistant_message_end' || terminalStatus !== 'failed') {
                     const recovery = this.usageLimitRecoveryRuntime;
                     if (recovery) void recovery.observeSupersession().catch(recovery.reportError);
                 }
                 this.observeTurnLifecycleForPendingDrain(event, terminalStatus);
-                void this.notifyDaemonConnectedServiceTurnLifecycle(event, terminalStatus, turnId);
+                void this.notifyDaemonConnectedServiceTurnLifecycle(
+                    event,
+                    terminalStatus,
+                    turnId,
+                    undefined,
+                    localTurnId,
+                );
             },
         });
         void this.usageLimitRecoveryRuntime.restore().catch(this.usageLimitRecoveryRuntime.reportError);
@@ -4728,6 +4734,7 @@ export class ApiSessionClient extends EventEmitter {
         terminalStatus?: 'completed' | 'failed',
         turnId?: string,
         requestedAction?: PendingRequestedActionV1,
+        localTurnId?: string,
     ): Promise<ConnectedServiceTurnLifecycleResult | null> {
         if (!this.startedByDaemonProcess) return null;
         let lifecycleResult: ConnectedServiceTurnLifecycleResult | null = null;
@@ -4745,7 +4752,9 @@ export class ApiSessionClient extends EventEmitter {
                             // immediately before the predecessor daemon boundary.
                             activeTurnId: this.sessionTurnLifecycle.getActiveTurnId(),
                         }
-                        : {}),
+                        : !turnId && localTurnId
+                            ? { activeTurnId: localTurnId }
+                            : {}),
                 });
                 const parsedResult = ConnectedServiceTurnLifecycleResultSchema.safeParse(result);
                 if (parsedResult.success) {
