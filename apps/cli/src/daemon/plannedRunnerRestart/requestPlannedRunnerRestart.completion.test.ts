@@ -719,4 +719,212 @@ describe('requestPlannedRunnerRestart completion lifecycle', () => {
       outcome: 'proceeded',
     }));
   });
+
+  it('preserves retirement and respawn recovery without claiming a forced interruption when the runner disappears between PID validation and OS signal', async () => {
+    vi.useFakeTimers();
+    const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+    const dummyCredentials: Credentials = {
+      token: 'happy-token',
+      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
+    };
+
+    const runScenario = async (mode: 'missing_before_signal' | 'delivered_live_signal') => {
+      kill.mockReset();
+      const emitSessionEvent = vi.fn();
+      const diagnosticStatuses: string[] = [];
+      const sendMessage = vi.fn(async (input: Readonly<{ localId?: string }>) => ({
+        ok: true as const,
+        sessionId: 'sess-1',
+        localId: input.localId ?? 'local-1',
+        waited: false,
+      }));
+      const dispatcher = createConnectedServiceContinuationMessageDispatcher({
+        credentials: dummyCredentials,
+        sendMessage,
+      });
+      const queue = createConnectedServiceSwitchDeferralQueue({
+        timeoutMs: 1_000,
+        disableDeferral: false,
+        emitSessionEvent,
+      });
+      const tracked = trackedSession();
+      const turnId = `turn-${mode}`;
+      tracked.activeTurnId = turnId;
+      const pidToTrackedSession = new Map<number, TrackedSession>([[tracked.pid, tracked]]);
+      const restartRequestedPids = new Set<number>();
+      const completionWaiters = createRestartCompletionWaiters({ timeoutMs: 60_000 });
+      const observeProcessMissing = vi.fn();
+      const observeRunnerRetirement = vi.fn();
+      const onRestartSignaled = vi.fn();
+      let acceptedSignalCancellation = false;
+
+      if (mode === 'missing_before_signal') {
+        kill.mockImplementation(() => {
+          throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
+        });
+      } else {
+        kill.mockImplementationOnce(() => {
+          acceptedSignalCancellation = queue.recordTurnLifecycleEvent({
+            sessionId: 'sess-1',
+            turnId,
+            event: 'turn_cancelled',
+          });
+          return true;
+        });
+      }
+
+      queue.recordTurnLifecycleEvent({ sessionId: 'sess-1', turnId, event: 'task_started' });
+
+      const requestOne = async (trigger: 'reconnect_propagation' | 'refresh_triggered_restart') => {
+        const restart = await requestPlannedRunnerRestart({
+          sessionId: 'sess-1',
+          tracked,
+          reason: 'connected_service_switch',
+          deferral: {
+            kind: 'connected_service_switch',
+            source: 'automatic',
+            policy: 'defer_until_turn_boundary',
+            target: { serviceId: 'antigravity', profileId: 'default', groupId: 'default', generation: 1 },
+            deferralTimeoutMs: 1_000,
+            turnDeferralQueue: queue,
+          },
+          completionWaiters,
+          awaitCompletion: true,
+          restartRequestedPids,
+          pidToTrackedSession,
+          observeProcessMissing,
+          observeRunnerRetirement,
+          onRestartSignaled,
+          isProcessSafeToSignal: async () => true,
+          requestSignal: ({ runnerPid, shouldSignal, onSignalFailure, onProcessAlreadyMissing }) =>
+            requestConnectedServiceSessionRestartSignal({
+              pid: runnerPid,
+              processGroupPid: runnerPid,
+              delayMs: 250,
+              shouldSignal,
+              onSignalFailure,
+              onProcessAlreadyMissing,
+              restartDiagnostic: {
+                trigger,
+                sessionId: 'sess-1',
+                serviceId: 'antigravity',
+                profileId: 'default',
+                groupId: 'default',
+                generation: 1,
+                reason: trigger,
+              },
+              recordRestartDiagnostic: (record) => {
+                diagnosticStatuses.push(record.status);
+              },
+            }),
+          logDebug: () => {},
+        });
+        if (restart.signaled && restart.interruptedTurn) {
+          await continueAfterForcedAuthUpdateRestart({
+            sessionId: 'sess-1',
+            previousPid: tracked.pid,
+            trigger,
+            interruptedLiveTurn: true,
+            interruptedOriginId: restart.interruptedTurn.originId,
+            completion: restart.completion,
+            resolveResumePromptMode: async () => 'standard',
+            readCustomResumePrompt: () => null,
+            enqueueContinuation: (params) => dispatcher.enqueueInterruptedOriginContinuation(params),
+          });
+        }
+        return restart;
+      };
+
+      const primary = requestOne('reconnect_propagation');
+      const coalesced = requestOne('refresh_triggered_restart');
+
+      // Wait timer expires at 1_000ms; signal attempt fires at 1_250ms.
+      await vi.advanceTimersByTimeAsync(1_250);
+      if (mode === 'delivered_live_signal') expect(acceptedSignalCancellation).toBe(true);
+
+      const reservationPreservedBeforeRespawn = restartRequestedPids.has(tracked.pid);
+      const stateBeforeRespawn = queue.getTurnLifecycleState('sess-1');
+
+      queue.cancelSession('sess-1', 'session_restarting');
+      completionWaiters.settle('sess-1', tracked.pid, { ok: true, next: { pid: tracked.pid + 1 } });
+
+      const [primaryResult, coalescedResult] = await Promise.all([primary, coalesced]);
+      return {
+        primaryResult,
+        coalescedResult,
+        reservationPreservedBeforeRespawn,
+        stateBeforeRespawn,
+        emitSessionEvent,
+        diagnosticStatuses,
+        killCalls: [...kill.mock.calls],
+        observeProcessMissingCalls: observeProcessMissing.mock.calls.length,
+        observeRunnerRetirementCalls: observeRunnerRetirement.mock.calls.length,
+        onRestartSignaledCalls: onRestartSignaled.mock.calls.length,
+        sendMessageCalls: sendMessage.mock.calls.length,
+      };
+    };
+
+    // 1. Runner disappears between identity probe and OS signal (ESRCH on both -pgid and pid)
+    const missing = await runScenario('missing_before_signal');
+    expect(missing.killCalls).toEqual([
+      [-4242, 'SIGTERM'],
+      [4242, 'SIGTERM'],
+    ]);
+    expect(missing.diagnosticStatuses).toEqual(['requested', 'process_already_missing']);
+    expect(missing.reservationPreservedBeforeRespawn).toBe(true);
+    expect(missing.observeProcessMissingCalls).toBe(1);
+    expect(missing.observeRunnerRetirementCalls).toBe(1);
+    expect(missing.onRestartSignaledCalls).toBe(1);
+    expect(missing.stateBeforeRespawn).toMatchObject({
+      inFlight: false,
+      forcedSwitchInterruptedLiveTurn: false,
+    });
+    expect(missing.primaryResult).toEqual({
+      signaled: true,
+      completion: { ok: true, next: { pid: 4243 } },
+    });
+    expect(missing.coalescedResult).toEqual({
+      signaled: true,
+      completion: { ok: true, next: { pid: 4243 } },
+    });
+    expect(missing.sendMessageCalls).toBe(0);
+    expect(missing.emitSessionEvent).toHaveBeenCalledWith('sess-1', expect.objectContaining({
+      type: 'connected_service_account_switch_deferral_completed',
+      reason: 'completed_at_boundary',
+      outcome: 'proceeded',
+    }));
+    expect(missing.emitSessionEvent).not.toHaveBeenCalledWith('sess-1', expect.objectContaining({
+      type: 'connected_service_account_switch_deferral_completed',
+      reason: 'aborted_after_timeout',
+    }));
+
+    // 2. Delivered live-turn signal still reports one forced interruption and one continuation
+    const delivered = await runScenario('delivered_live_signal');
+    expect(delivered.killCalls).toEqual([[-4242, 'SIGTERM']]);
+    expect(delivered.diagnosticStatuses).toEqual(['requested']);
+    expect(delivered.reservationPreservedBeforeRespawn).toBe(true);
+    expect(delivered.observeProcessMissingCalls).toBe(0);
+    expect(delivered.observeRunnerRetirementCalls).toBe(1);
+    expect(delivered.onRestartSignaledCalls).toBe(1);
+    expect(delivered.stateBeforeRespawn).toMatchObject({
+      inFlight: false,
+      lastEvent: 'turn_cancelled',
+      forcedSwitchInterruptedLiveTurn: true,
+    });
+    expect(delivered.primaryResult).toEqual({
+      signaled: true,
+      interruptedTurn: { originId: 'turn-delivered_live_signal' },
+      completion: { ok: true, next: { pid: 4243 } },
+    });
+    expect(delivered.coalescedResult).toEqual({
+      signaled: true,
+      completion: { ok: true, next: { pid: 4243 } },
+    });
+    expect(delivered.sendMessageCalls).toBe(1);
+    expect(delivered.emitSessionEvent).toHaveBeenCalledWith('sess-1', expect.objectContaining({
+      type: 'connected_service_account_switch_deferral_completed',
+      reason: 'aborted_after_timeout',
+      outcome: 'proceeded',
+    }));
+  });
 });
