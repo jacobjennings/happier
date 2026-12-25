@@ -5,6 +5,7 @@ import { resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
 import { conditionalArchiveSession } from '@/session/transport/http/sessionsHttp';
 
 import { archiveSessionOnceInactive } from './archiveSessionOnceInactive';
+import { type LocalFileFence, verifyLocalFileFence } from './localFileFence';
 import { requestSessionStop } from './requestSessionStop';
 import { isSessionActiveArchiveError, setSessionArchivedStateById } from './sessionArchivedStateById';
 
@@ -87,6 +88,8 @@ export type SetSessionConditionalArchivedStateResult =
     expectedSeq: number;
     wasActive: boolean;
     alreadyArchived: boolean;
+    localFenceVerified?: true;
+    localFenceDigest?: string;
   }>
   | Readonly<{
     ok: false;
@@ -97,18 +100,22 @@ export type SetSessionConditionalArchivedStateResult =
       | 'unsupported'
       | 'conditional_archive_unsupported'
       | 'session_archive_precondition_failed'
+      | 'local_fence_unverifiable'
       | 'session_active'
       | 'session_stop_unconfirmed';
     candidates?: string[];
     currentSeq?: number;
     sessionId?: string;
     archivedAt?: number;
+    reason?: 'local_activity_changed';
+    detail?: string;
   }>;
 
 export async function setSessionConditionalArchivedState(params: Readonly<{
   credentials: Credentials;
   idOrPrefix: string;
   expectedSeq: number;
+  localFileFence?: LocalFileFence;
 }>): Promise<SetSessionConditionalArchivedStateResult> {
   const resolved = await resolveSessionIdOrPrefix({
     credentials: params.credentials,
@@ -120,6 +127,25 @@ export async function setSessionConditionalArchivedState(params: Readonly<{
       code: resolved.code,
       ...(resolved.candidates ? { candidates: resolved.candidates } : {}),
     };
+  }
+
+  if (params.localFileFence) {
+    const localFenceCheck = verifyLocalFileFence(params.localFileFence);
+    if (localFenceCheck.status === 'changed') {
+      return {
+        ok: false,
+        code: 'session_archive_precondition_failed',
+        reason: 'local_activity_changed',
+        detail: localFenceCheck.detail,
+      };
+    }
+    if (localFenceCheck.status === 'unverifiable') {
+      return {
+        ok: false,
+        code: 'local_fence_unverifiable',
+        detail: localFenceCheck.detail,
+      };
+    }
   }
 
   // Fence and retire on the server BEFORE stopping any live runner process.
@@ -172,5 +198,11 @@ export async function setSessionConditionalArchivedState(params: Readonly<{
     expectedSeq: params.expectedSeq,
     wasActive: archiveResult.wasActive,
     alreadyArchived: archiveResult.alreadyArchived,
+    ...(params.localFileFence
+      ? {
+          localFenceVerified: true as const,
+          localFenceDigest: params.localFileFence.digest,
+        }
+      : {}),
   };
 }

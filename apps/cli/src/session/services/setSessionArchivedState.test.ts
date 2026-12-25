@@ -1,4 +1,11 @@
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { parseLocalFileFence } from './localFileFence';
 
 const {
   resolveSessionIdOrPrefixMock,
@@ -288,5 +295,157 @@ describe('setSessionArchivedState', () => {
       sessionId: 'sess-1',
       archivedAt: 3000,
     });
+  });
+
+  it('rejects conditional archive without calling server or stop when localFileFence changed', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-cond-fence-'));
+    try {
+      const dbPath = path.join(dir, 'own.db');
+      const walPath = `${dbPath}-wal`;
+      fs.writeFileSync(dbPath, 'step-1');
+      const stat = fs.statSync(dbPath, { bigint: true });
+      const raw = JSON.stringify({
+        database: dbPath,
+        files: [
+          {
+            ctimeNs: stat.ctimeNs.toString(),
+            dev: stat.dev.toString(),
+            exists: true,
+            headTailSha256: createHash('sha256').update('step-1').digest('hex'),
+            ino: stat.ino.toString(),
+            mtimeNs: stat.mtimeNs.toString(),
+            path: dbPath,
+            size: stat.size.toString(),
+          },
+          { exists: false, path: walPath },
+        ],
+        kind: 'agy-conversation',
+      });
+      const fence = parseLocalFileFence(raw)!;
+
+      // Simulate a local Antigravity WAL write after the final local sample.
+      fs.writeFileSync(walPath, 'step-2-uncheckpointed');
+
+      const { setSessionConditionalArchivedState } = await import('./setSessionArchivedState');
+      const outcome = await setSessionConditionalArchivedState({
+        credentials,
+        idOrPrefix: 'sess-1',
+        expectedSeq: 1,
+        localFileFence: fence,
+      });
+
+      expect(outcome).toMatchObject({
+        ok: false,
+        code: 'session_archive_precondition_failed',
+        reason: 'local_activity_changed',
+      });
+      expect(conditionalArchiveSessionMock).not.toHaveBeenCalled();
+      expect(requestSessionStopMock).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('commits conditional archive and reports localFenceVerified when localFileFence matches', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-cond-fence-ok-'));
+    try {
+      const dbPath = path.join(dir, 'own.db');
+      const walPath = `${dbPath}-wal`;
+      fs.writeFileSync(dbPath, 'step-1');
+      const stat = fs.statSync(dbPath, { bigint: true });
+      const raw = JSON.stringify({
+        database: dbPath,
+        files: [
+          {
+            ctimeNs: stat.ctimeNs.toString(),
+            dev: stat.dev.toString(),
+            exists: true,
+            headTailSha256: createHash('sha256').update('step-1').digest('hex'),
+            ino: stat.ino.toString(),
+            mtimeNs: stat.mtimeNs.toString(),
+            path: dbPath,
+            size: stat.size.toString(),
+          },
+          { exists: false, path: walPath },
+        ],
+        kind: 'agy-conversation',
+      });
+      const fence = parseLocalFileFence(raw)!;
+
+      conditionalArchiveSessionMock.mockResolvedValue({
+        ok: true,
+        archivedAt: 4000,
+        wasActive: true,
+        alreadyArchived: false,
+      });
+      requestSessionStopMock.mockResolvedValue({
+        ok: true,
+        sessionId: 'sess-1',
+        stopped: true,
+      });
+
+      const { setSessionConditionalArchivedState } = await import('./setSessionArchivedState');
+      await expect(setSessionConditionalArchivedState({
+        credentials,
+        idOrPrefix: 'sess-1',
+        expectedSeq: 1,
+        localFileFence: fence,
+      })).resolves.toEqual({
+        ok: true,
+        sessionId: 'sess-1',
+        archivedAt: 4000,
+        expectedSeq: 1,
+        wasActive: true,
+        alreadyArchived: false,
+        localFenceVerified: true,
+        localFenceDigest: fence.digest,
+      });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('returns local_fence_unverifiable without calling server when fenced database is missing', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-cond-fence-missing-'));
+    try {
+      const dbPath = path.join(dir, 'own.db');
+      fs.writeFileSync(dbPath, 'step-1');
+      const stat = fs.statSync(dbPath, { bigint: true });
+      const raw = JSON.stringify({
+        database: dbPath,
+        files: [
+          {
+            ctimeNs: stat.ctimeNs.toString(),
+            dev: stat.dev.toString(),
+            exists: true,
+            headTailSha256: createHash('sha256').update('step-1').digest('hex'),
+            ino: stat.ino.toString(),
+            mtimeNs: stat.mtimeNs.toString(),
+            path: dbPath,
+            size: stat.size.toString(),
+          },
+        ],
+        kind: 'agy-conversation',
+      });
+      const fence = parseLocalFileFence(raw)!;
+      fs.unlinkSync(dbPath);
+
+      const { setSessionConditionalArchivedState } = await import('./setSessionArchivedState');
+      const outcome = await setSessionConditionalArchivedState({
+        credentials,
+        idOrPrefix: 'sess-1',
+        expectedSeq: 1,
+        localFileFence: fence,
+      });
+
+      expect(outcome).toMatchObject({
+        ok: false,
+        code: 'local_fence_unverifiable',
+      });
+      expect(conditionalArchiveSessionMock).not.toHaveBeenCalled();
+      expect(requestSessionStopMock).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
