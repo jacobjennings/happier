@@ -239,6 +239,7 @@ export type ConnectedServiceSwitchDeferralQueue = Readonly<{
   recordTurnLifecycleEvent: (input: TurnIdentityInput & { event: ConnectedServiceTurnLifecycleEvent }) => boolean;
   isTurnInFlight: (sessionId: string) => boolean;
   getActiveTurnId: (sessionId: string) => string | null;
+  getTurnLifecycleSequence: (sessionId: string) => number;
   getTurnLifecycleState: (sessionId: string) => Readonly<{
     inFlight: boolean;
     lastEvent: ConnectedServiceTurnLifecycleEvent | null;
@@ -256,6 +257,13 @@ export function createConnectedServiceSwitchDeferralQueue(
   const nowMs = params.nowMs ?? Date.now;
   const turnStateBySessionId = new Map<string, SessionTurnState>();
   const pendingBySessionId = new Map<string, PendingSwitch>();
+  let nextTurnLifecycleSequence = 0;
+  const lastTurnLifecycleSequenceBySessionId = new Map<string, number>();
+
+  const advanceTurnLifecycleSequence = (sessionId: string): void => {
+    nextTurnLifecycleSequence += 1;
+    lastTurnLifecycleSequenceBySessionId.set(sessionId, nextTurnLifecycleSequence);
+  };
 
   const emit = (sessionId: string, event: unknown): void => {
     params.emitSessionEvent?.(sessionId, event);
@@ -685,7 +693,14 @@ export function createConnectedServiceSwitchDeferralQueue(
         }
         return true;
       }
+      const continuesInFlightTurnStart = input.event === 'task_started'
+        && state.inFlight
+        && state.lastEvent === 'prompt_or_steer'
+        && (incomingTurnId === null || previousActiveTurnId === null || incomingTurnId === previousActiveTurnId);
       state.version += 1;
+      if (!continuesInFlightTurnStart) {
+        advanceTurnLifecycleSequence(sessionId);
+      }
       state.activeTurnId = activeTurnId;
       state.activeTurnRequiresCorrelation = fallbackTurnId !== null || continuesCorrelatedTurn;
       state.inFlight = true;
@@ -706,6 +721,7 @@ export function createConnectedServiceSwitchDeferralQueue(
     const terminal = inspectTerminalTurn(input);
     if (!terminal.accepted) return false;
     state.version += 1;
+    advanceTurnLifecycleSequence(sessionId);
     state.lastClosedTurnId = incomingTurnId ?? terminal.activeTurnId ?? state.lastClosedTurnId;
     state.lastEvent = input.event;
     state.inFlight = false;
@@ -743,6 +759,12 @@ export function createConnectedServiceSwitchDeferralQueue(
     return turnStateBySessionId.get(normalizedSessionId)?.activeTurnId ?? null;
   };
 
+  const getTurnLifecycleSequence = (sessionId: string): number => {
+    const normalizedSessionId = String(sessionId ?? '').trim();
+    if (!normalizedSessionId) return 0;
+    return lastTurnLifecycleSequenceBySessionId.get(normalizedSessionId) ?? 0;
+  };
+
   const getTurnLifecycleState = (sessionId: string): Readonly<{
     inFlight: boolean;
     lastEvent: ConnectedServiceTurnLifecycleEvent | null;
@@ -771,6 +793,9 @@ export function createConnectedServiceSwitchDeferralQueue(
     const normalizedSessionId = String(sessionId ?? '').trim();
     if (!normalizedSessionId) return;
     turnStateBySessionId.delete(normalizedSessionId);
+    if (reason === 'session_terminated') {
+      lastTurnLifecycleSequenceBySessionId.delete(normalizedSessionId);
+    }
     const pending = pendingBySessionId.get(normalizedSessionId);
     if (!pending) return;
     if (reason === 'session_restarting') {
@@ -791,6 +816,7 @@ export function createConnectedServiceSwitchDeferralQueue(
   const cancelAll = (reason: 'daemon_shutdown'): void => {
     const pendingEntries = [...pendingBySessionId.values()];
     turnStateBySessionId.clear();
+    lastTurnLifecycleSequenceBySessionId.clear();
     for (const pending of pendingEntries) {
       rejectPending(pending, reason);
     }
@@ -802,6 +828,7 @@ export function createConnectedServiceSwitchDeferralQueue(
     recordTurnLifecycleEvent,
     isTurnInFlight,
     getActiveTurnId,
+    getTurnLifecycleSequence,
     getTurnLifecycleState,
     cancelSession,
     cancelAll,

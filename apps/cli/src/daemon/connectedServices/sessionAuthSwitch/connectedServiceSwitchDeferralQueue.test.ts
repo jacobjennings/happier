@@ -957,4 +957,43 @@ describe('connectedServiceSwitchDeferralQueue', () => {
     expect(queue.isTurnInFlight('sess_1')).toBe(true);
     expect(queue.getActiveTurnId('sess_1')).toBe('turn-newer');
   });
+
+  it('advances turn lifecycle sequence on turn boundaries and new turns while preserving it across same-turn start and session_restarting', () => {
+    const queue = createConnectedServiceSwitchDeferralQueue({
+      timeoutMs: 60_000,
+      disableDeferral: false,
+    });
+
+    expect(queue.getTurnLifecycleSequence('sess_1')).toBe(0);
+
+    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', turnId: 'turn-a', event: 'prompt_or_steer' })).toBe(true);
+    const seqStartA = queue.getTurnLifecycleSequence('sess_1');
+    expect(seqStartA).toBeGreaterThan(0);
+
+    // Same-turn task_started does not create a superseding turn sequence.
+    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', turnId: 'turn-a', event: 'task_started' })).toBe(true);
+    expect(queue.getTurnLifecycleSequence('sess_1')).toBe(seqStartA);
+
+    // Accepted terminal advances the sequence.
+    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', turnId: 'turn-a', event: 'assistant_message_end' })).toBe(true);
+    const seqEndA = queue.getTurnLifecycleSequence('sess_1');
+    expect(seqEndA).toBeGreaterThan(seqStartA);
+
+    // A restart at the clean boundary keeps the accepted sequence intact until a newer turn starts.
+    queue.cancelSession('sess_1', 'session_restarting');
+    expect(queue.getTurnLifecycleSequence('sess_1')).toBe(seqEndA);
+
+    // Starting turn B advances the sequence so delayed turn-A recovery can see supersession.
+    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', turnId: 'turn-b', event: 'task_started' })).toBe(true);
+    const seqStartB = queue.getTurnLifecycleSequence('sess_1');
+    expect(seqStartB).toBeGreaterThan(seqEndA);
+
+    // Rejected stale terminal does not advance the sequence.
+    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', turnId: 'turn-a', event: 'assistant_message_end' })).toBe(false);
+    expect(queue.getTurnLifecycleSequence('sess_1')).toBe(seqStartB);
+
+    // Session termination resets tracked sequence state.
+    queue.cancelSession('sess_1', 'session_terminated');
+    expect(queue.getTurnLifecycleSequence('sess_1')).toBe(0);
+  });
 });
