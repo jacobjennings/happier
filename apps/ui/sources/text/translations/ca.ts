@@ -10316,6 +10316,7 @@ settingsSession: {
         connectedServiceSwitchDeferredIdle: 'Canvi de compte ajornat fins que la sessió estigui inactiva',
         connectedServiceSwitchDeferralCompleted: 'Canvi de compte a punt',
         connectedServiceSwitchDeferralInterruptedAfterTimeout: 'El canvi de compte ha interromput el torn després del temps d’espera',
+        connectedServiceSwitchDeferralTimedOut: 'S’ha assolit el temps d’espera del canvi de compte',
         connectedServiceSwitchDeferralCancelled: 'Canvi de compte cancel·lat',
         connectedServiceSwitchDeferralSuperseded: 'Canvi de compte substituït per un de més recent',
         providerStateSharingDegraded: 'Compartició d\'estat del proveïdor aplicada parcialment',

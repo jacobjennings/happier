@@ -476,9 +476,23 @@ describe('TranscriptRawRecordV1Schema', () => {
     });
     expect(completed.success).toBe(true);
 
+    const historicalTimeout = TranscriptRawRecordV1Schema.safeParse({
+      role: 'agent',
+      content: {
+        type: 'event',
+        id: 'event-switch-deferral-historical-timeout',
+        data: {
+          type: 'connected-service-account-switch-deferral-completed',
+          policy: 'defer_until_turn_boundary',
+          reason: 'aborted_after_timeout',
+        },
+      },
+    });
+    expect(historicalTimeout.success).toBe(true);
+
     expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'completed_at_boundary' })).toBe('completed');
     expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'completed_at_boundary', outcome: 'proceeded' })).toBe('completed');
-    expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'aborted_after_timeout' })).toBe('interrupted_after_timeout');
+    expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'aborted_after_timeout' })).toBe('timed_out');
     expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'aborted_after_timeout', outcome: 'proceeded' })).toBe('interrupted_after_timeout');
     expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'aborted_after_timeout', outcome: 'cancelled' })).toBe('cancelled');
     expect(resolveConnectedServiceSwitchDeferralCompletionKind({ reason: 'switch_cancelled' })).toBe('cancelled');
