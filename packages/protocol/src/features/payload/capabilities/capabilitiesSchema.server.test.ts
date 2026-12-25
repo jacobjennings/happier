@@ -15,17 +15,44 @@ describe('CapabilitiesSchema (server capabilities)', () => {
         conditionalDelete: {
           protocolVersion: 1,
         },
+        conditionalDeleteTranscriptSnapshot: {
+          protocolVersion: 1,
+        },
       },
     });
 
     expect(parsed.session.runtimeActivity).toEqual({ protocolVersion: 2 });
     expect(parsed.session.pendingInput).toEqual({ protocolVersion: 2 });
     expect(parsed.session.conditionalDelete).toEqual({ protocolVersion: 1 });
+    expect(parsed.session.conditionalDeleteTranscriptSnapshot).toEqual({ protocolVersion: 1 });
     expect(CapabilitiesSchema.safeParse({
       server: {
         runtimeActivity: { protocolVersion: 2 },
       },
     }).success).toBe(false);
+  });
+
+  it('keeps conditional delete transcript snapshot capabilities parseable for older strict conditionalDelete shapes', () => {
+    const OldSessionCapabilitiesSchema = z.object({
+      session: z.object({
+        conditionalDelete: z.object({
+          protocolVersion: z.number().int().positive(),
+        }).strict().optional(),
+      }).optional(),
+    });
+
+    const parsed = OldSessionCapabilitiesSchema.parse({
+      session: {
+        conditionalDelete: { protocolVersion: 1 },
+        conditionalDeleteTranscriptSnapshot: { protocolVersion: 1 },
+      },
+    });
+
+    expect(parsed).toEqual({
+      session: {
+        conditionalDelete: { protocolVersion: 1 },
+      },
+    });
   });
 
   it('parses server identity capabilities outside the strict server capability object', () => {
