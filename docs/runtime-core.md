@@ -495,6 +495,17 @@ event still settles pending restarts even if clearing the disk marker fails.
 While the runner is still idle, a retry for that same terminal can repair the
 marker without releasing deferral again. Requester source cutover still waits
 for recorded marker custody.
+When a connected-service deferral timeout fires, the queue provisionally closes
+the active turn while retaining its exact turn identity until signal admission.
+If a matching real terminal event arrives before signal admission commits the
+forced boundary, the switch completes as `completed_at_boundary` without
+recording a forced live-turn interruption, whether the restart proceeds or is
+skipped; if the forced switch is skipped, fails, or times out before any real
+lifecycle event arrives, the live-turn snapshot is restored and deferral
+completion records an explicit `outcome` (`proceeded`, `skipped`, or
+`cancelled`). Once signal admission commits a forced boundary for a live turn,
+post-admission `turn_cancelled` and `session_restarting` events preserve the
+interruption witness for recovery continuation.
 Busy restart results identify the activity source in their existing diagnostics.
 An unavailable child-activity observation refuses replacement with a partial
 failure, rather than claiming that a turn is in progress.
