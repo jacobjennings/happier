@@ -10,7 +10,7 @@ import type {
 
 import type { TrackedSession } from '@/daemon/types';
 import type {
-  ConnectedServiceSwitchDeferralCompletionOutcome,
+  ConnectedServiceSwitchDeferralCompletionResolution,
   ConnectedServiceSwitchExecutionContext,
   ConnectedServiceSwitchTarget,
 } from '@/daemon/connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
@@ -75,13 +75,13 @@ export type PlannedRunnerRestartDeferralQueue = Readonly<{
     target: ConnectedServiceSwitchTarget;
     deferralTimeoutMs?: number | null;
     runSwitch: (context?: ConnectedServiceSwitchExecutionContext) => Promise<unknown>;
-    resolveCompletionOutcome?: (result: unknown) => ConnectedServiceSwitchDeferralCompletionOutcome;
+    resolveCompletionOutcome?: (result: unknown) => ConnectedServiceSwitchDeferralCompletionResolution;
   }>) => Promise<unknown>;
   getTurnLifecycleState?: (sessionId: string) => Readonly<{
     inFlight: boolean;
     forcedSwitchInterruptedLiveTurn: boolean;
   }>;
-  getActiveTurnId?: (sessionId: string) => string | null;
+  getActiveTurnId: (sessionId: string) => string | null;
 }>;
 
 export type PlannedRunnerRestartDeferral =

@@ -46,6 +46,8 @@ import {
   createAcpSessionIdentityBinding,
   AcpSessionIdentityBindingError,
   validateAcpOpenedSessionIdentity,
+  type AcpBoundSessionIdentity,
+  type AcpOpenedSession,
   type AcpSessionIdentityPublication,
   type AcpSessionOpenIntent,
 } from '@/agent/acp/runtime/sessionIdentityBinding';
@@ -56,6 +58,7 @@ import {
 } from '@/agent/acp/errors/acpNativeSessionNotFound';
 import {
   persistMissingNativeSessionRecoverySeedToMetadata,
+  retireMissingNativeSessionRecoverySeedInMetadata,
   type RecoverMissingNativeSessionFn,
 } from '@/agent/acp/runtime/recoverMissingNativeSession';
 import { resolveSessionConfigOptionOverridesFromMetadataSnapshot } from '@/agent/runtime/sessionConfigOptionOverrideSync';
@@ -2526,13 +2529,25 @@ export function createAcpRuntime(params: {
   const persistRecoverySeed = async (seed: Readonly<{
     recoverySeedText: string;
     sourceCutoffSeqInclusive: number;
-  }>): Promise<void> => {
+  }>): Promise<boolean> => {
     const happierSessionId = params.happierSessionId ?? (params.session as { sessionId?: string }).sessionId;
-    if (!happierSessionId) return;
-    await persistMissingNativeSessionRecoverySeedToMetadata({
+    if (!happierSessionId) {
+      logger.warnFile(`[${params.provider}] Cannot persist missing-native-session recovery seed without a Happier session id`);
+      return false;
+    }
+    return await persistMissingNativeSessionRecoverySeedToMetadata({
       session: { sessionId: happierSessionId, updateMetadata: params.session.updateMetadata.bind(params.session) },
       recoverySeedText: seed.recoverySeedText,
       sourceCutoffSeqInclusive: seed.sourceCutoffSeqInclusive,
+    });
+  };
+
+  const retireRecoverySeed = async (localId?: string | null): Promise<boolean> => {
+    const happierSessionId = params.happierSessionId ?? (params.session as { sessionId?: string }).sessionId;
+    if (!happierSessionId) return false;
+    return await retireMissingNativeSessionRecoverySeedInMetadata({
+      session: { sessionId: happierSessionId, updateMetadata: params.session.updateMetadata.bind(params.session) },
+      localId: localId ?? null,
     });
   };
 
@@ -2577,12 +2592,13 @@ export function createAcpRuntime(params: {
         kind: 'fresh_session';
         sessionId: string;
         prompt: string;
-        recoverySeedText: string;
-        sourceCutoffSeqInclusive: number;
+        persistedRecoverySeed: boolean;
       }>
     | Readonly<{ kind: 'failed'; error: unknown }>
   > => {
     const { previousSessionId, prompt, localId, triggerError, turn, assertRecoveryCurrent } = recoveryParams;
+    assertRecoveryCurrent();
+    const recoveryGeneration = runtimeGeneration;
     turn.allowMissingNativeSessionRecovery = false;
     missingNativeSessionRecoveryInProgress = true;
     try {
@@ -2673,28 +2689,49 @@ export function createAcpRuntime(params: {
       sessionId = null;
       turn.responseCompletion = null;
 
-      const opened = await identityBinding.open({
-        intent: { kind: 'create' },
-        openSession: async (identityContext) => {
-          const freshBackend = await ensureBackend();
-          assertRecoveryCurrent();
-          identityContext.assertCurrent();
-          const sessionOpenSignal = params.getSessionOpenAbortSignal?.();
-          const sessionOpenOptions = sessionOpenSignal ? { signal: sessionOpenSignal } : undefined;
-          return await freshBackend.startSession(undefined, sessionOpenOptions);
-        },
-      });
-      assertRecoveryCurrent();
-      sessionId = opened.identity.vendorSessionId;
-      completedStartOrLoadIntentKey = 'create';
-      flushPendingProviderSessionInfo();
-      recoveryControlsPending = true;
+      let persistedRecoverySeed = false;
+      let opened: Readonly<{ identity: AcpBoundSessionIdentity; result: AcpOpenedSession }>;
       try {
-        await restoreRecoveryControls(assertRecoveryCurrent);
-      } catch (error) {
-        await persistRecoverySeed(recoveryContext);
-        throw error;
+        opened = await identityBinding.open({
+          intent: { kind: 'create' },
+          openSession: async (identityContext) => {
+            const freshBackend = await ensureBackend();
+            assertRecoveryCurrent();
+            identityContext.assertCurrent();
+            const sessionOpenSignal = params.getSessionOpenAbortSignal?.();
+            const sessionOpenOptions = sessionOpenSignal ? { signal: sessionOpenSignal } : undefined;
+            const started = await freshBackend.startSession(undefined, sessionOpenOptions);
+            assertRecoveryCurrent();
+            identityContext.assertCurrent();
+            validateAcpOpenedSessionIdentity({ kind: 'create' }, started.sessionId);
+            // Persist the same-session recovery seed strictly before identityBinding
+            // publishes the fresh vendorSessionId so a process exit between identity
+            // publication and prompt acceptance never strands an unseeded fresh session.
+            if (recoveryContext.recoverySeedText.trim().length > 0) {
+              const persisted = await persistRecoverySeed(recoveryContext);
+              if (!persisted) {
+                throw new Error('Failed to persist missing-native-session recovery seed before publishing fresh native session identity');
+              }
+              persistedRecoverySeed = true;
+            }
+            assertRecoveryCurrent();
+            identityContext.assertCurrent();
+            return started;
+          },
+        });
+      } catch (openError) {
+        await disposeBackendForInTurnRecovery();
+        await identityBinding.reset();
+        throw openError;
       }
+      if (runtimeGeneration === recoveryGeneration && !isRuntimeRetiring()) {
+        sessionId = opened.identity.vendorSessionId;
+        completedStartOrLoadIntentKey = 'create';
+        flushPendingProviderSessionInfo();
+        recoveryControlsPending = true;
+      }
+      assertRecoveryCurrent();
+      await restoreRecoveryControls(assertRecoveryCurrent);
       logger.infoFile(`[${params.provider}] Restored missing stored native session with a fresh native session`, {
         previousNativeSessionId: previousSessionId,
         nextNativeSessionId: opened.identity.vendorSessionId,
@@ -2710,8 +2747,7 @@ export function createAcpRuntime(params: {
         kind: 'fresh_session',
         sessionId: opened.identity.vendorSessionId,
         prompt: recoveredPrompt,
-        recoverySeedText: recoveryContext.recoverySeedText,
-        sourceCutoffSeqInclusive: recoveryContext.sourceCutoffSeqInclusive,
+        persistedRecoverySeed,
       };
     } catch (error) {
       assertRecoveryCurrent();
@@ -2736,6 +2772,14 @@ export function createAcpRuntime(params: {
 
     let didNotifySubmitted = false;
     let didNotifyAccepted = false;
+    let pendingRecoverySeedRetirement: (() => Promise<void>) | null = null;
+    let recoverySeedRetirement: Promise<void> | null = null;
+    const triggerRecoverySeedRetirementOnce = (): void => {
+      const retire = pendingRecoverySeedRetirement;
+      if (!retire) return;
+      pendingRecoverySeedRetirement = null;
+      recoverySeedRetirement = retire();
+    };
     const notifySubmittedOnce = async (): Promise<void> => {
       if (didNotifySubmitted) return;
       didNotifySubmitted = true;
@@ -2744,6 +2788,7 @@ export function createAcpRuntime(params: {
     const notifyAcceptedOnce = (): void => {
       if (didNotifyAccepted) return;
       didNotifyAccepted = true;
+      triggerRecoverySeedRetirementOnce();
       callbacks.onProviderPromptAccepted?.();
     };
 
@@ -2861,19 +2906,23 @@ export function createAcpRuntime(params: {
         );
       }
 
-      try {
-        await dispatchPromptOnce(recovered.prompt, recovered.sessionId, assertDispatchNotCancelled);
-      } catch (redispatchError) {
-        // If a newly opened fresh native session rejected before accepting the
-        // recovery-prefixed prompt, persist the recovery seed so the next turn
-        // still carries the session context and reporting obligations.
-        if (recovered.kind === 'fresh_session' && !didNotifyAccepted) {
-          await persistRecoverySeed(recovered);
-        }
-        throw redispatchError;
+      if (recovered.kind === 'fresh_session' && recovered.persistedRecoverySeed) {
+        pendingRecoverySeedRetirement = async () => {
+          await retireRecoverySeed(localId ?? null);
+        };
       }
+      await dispatchPromptOnce(recovered.prompt, recovered.sessionId, assertDispatchNotCancelled);
+      // Legacy backends without ACP prompt-submission evidence confirm acceptance by
+      // returning normally from dispatchPromptOnce; retire the pre-persisted seed now.
+      triggerRecoverySeedRetirementOnce();
     } finally {
-      activeHostPromptDispatchCount = Math.max(0, activeHostPromptDispatchCount - 1);
+      try {
+        if (recoverySeedRetirement) {
+          await recoverySeedRetirement;
+        }
+      } finally {
+        activeHostPromptDispatchCount = Math.max(0, activeHostPromptDispatchCount - 1);
+      }
     }
   };
 

@@ -320,7 +320,10 @@ describe('applyDaemonConnectedServiceTurnLifecycle ordering with planned runner 
     await terminalPromise;
   });
 
-  it('still records one interruption and one continuation on a genuine live-turn signal after same-turn task_started while rejecting stale terminals', async () => {
+  it.each([
+    { kind: 'identified', turnId: 'turn-live-1' },
+    { kind: 'legacy ID-less', turnId: undefined },
+  ])('records one interruption and continuation for an $kind live turn while rejecting stale terminals', async ({ turnId }) => {
     vi.useFakeTimers();
     const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
     const emitSessionEvent = vi.fn();
@@ -339,18 +342,27 @@ describe('applyDaemonConnectedServiceTurnLifecycle ordering with planned runner 
       disableDeferral: false,
       emitSessionEvent,
     });
-    const tracked = createTrackedSession();
+    const tracked = createTrackedSession({ activeTurnId: 'turn-stale-0' });
     const pidToTrackedSession = new Map<number, TrackedSession>([[tracked.pid, tracked]]);
     const restartRequestedPids = new Set<number>();
     const completionWaiters = createRestartCompletionWaiters({ timeoutMs: 60_000 });
-    const updateSessionMarkerActiveTurn = vi.fn(async () => true);
+    // Keep the persisted origin stale through the genuine live-turn signal.
+    const updateSessionMarkerActiveTurn = vi.fn(async () => false);
 
     await applyDaemonConnectedServiceTurnLifecycle({
       trackedSessions: [tracked],
       turnDeferralQueue: queue,
       sessionId: 'sess-1',
+      event: 'assistant_message_end',
+      turnId: 'turn-stale-0',
+      updateSessionMarkerActiveTurn,
+    });
+    await applyDaemonConnectedServiceTurnLifecycle({
+      trackedSessions: [tracked],
+      turnDeferralQueue: queue,
+      sessionId: 'sess-1',
       event: 'prompt_or_steer',
-      turnId: 'turn-live-1',
+      ...(turnId ? { turnId } : {}),
       updateSessionMarkerActiveTurn,
     });
 
@@ -358,7 +370,7 @@ describe('applyDaemonConnectedServiceTurnLifecycle ordering with planned runner 
     kill.mockImplementationOnce(() => {
       signalCancellationAccepted = queue.recordTurnLifecycleEvent({
         sessionId: 'sess-1',
-        turnId: 'turn-live-1',
+        ...(turnId ? { turnId } : {}),
         event: 'turn_cancelled',
       });
       return true;
@@ -419,7 +431,7 @@ describe('applyDaemonConnectedServiceTurnLifecycle ordering with planned runner 
       turnDeferralQueue: queue,
       sessionId: 'sess-1',
       event: 'task_started',
-      turnId: 'turn-live-1',
+      ...(turnId ? { turnId } : {}),
       updateSessionMarkerActiveTurn,
     });
 
@@ -433,10 +445,11 @@ describe('applyDaemonConnectedServiceTurnLifecycle ordering with planned runner 
       turnId: 'turn-stale-0',
       updateSessionMarkerActiveTurn,
     })).resolves.toEqual({
-      trackedTurnResult: { status: 'ignored_turn_mismatch', activeTurnId: 'turn-live-1' },
+      trackedTurnResult: { status: 'ignored_turn_mismatch', activeTurnId: turnId ?? null },
       deferralAccepted: false,
     });
     expect(updateSessionMarkerActiveTurn).not.toHaveBeenCalled();
+    expect(tracked.activeTurnId).toBe('turn-stale-0');
 
     // Signal admission commits the genuine interruption and signals the runner.
     await vi.advanceTimersByTimeAsync(500);
@@ -454,7 +467,7 @@ describe('applyDaemonConnectedServiceTurnLifecycle ordering with planned runner 
     const restartResult = await restartPromise;
     expect(restartResult).toEqual({
       signaled: true,
-      interruptedTurn: { originId: 'turn-live-1' },
+      interruptedTurn: { originId: turnId ?? null },
       completion: { ok: true, next: { pid: tracked.pid + 1 } },
     });
     expect(sendMessage).toHaveBeenCalledTimes(1);

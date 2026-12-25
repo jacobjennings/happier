@@ -1,7 +1,7 @@
 import type { TrackedSession } from '@/daemon/types';
 import {
   ConnectedServiceSwitchDeferralConflictError,
-  type ConnectedServiceSwitchDeferralCompletionOutcome,
+  type ConnectedServiceSwitchDeferralCompletionResolution,
   type ConnectedServiceSwitchExecutionContext,
 } from '@/daemon/connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
 import { isPidSafeHappySessionProcess } from '@/daemon/pidSafety';
@@ -29,7 +29,7 @@ async function runWithDeferral(input: Readonly<{
   sessionId: string;
   deferral: PlannedRunnerRestartDeferral;
   runSwitch: (context?: ConnectedServiceSwitchExecutionContext) => Promise<unknown>;
-  resolveCompletionOutcome?: (result: unknown) => ConnectedServiceSwitchDeferralCompletionOutcome;
+  resolveCompletionOutcome?: (result: unknown) => ConnectedServiceSwitchDeferralCompletionResolution;
 }>): Promise<unknown> {
   if (input.deferral.kind === 'none') {
     return await input.runSwitch();
@@ -64,6 +64,7 @@ class PlannedRunnerRestartExecution {
   constructor(readonly outcome: Readonly<{
     intent: PlannedRunnerRestartIntent;
     signaled: boolean;
+    signalStatus?: PlannedRunnerRestartSignalResult['status'];
     interruptedTurn?: Readonly<{ originId: string | null }>;
     completionPromise: Promise<RestartSessionRunnerCompletion> | null;
     notSignaledReason?: PlannedRunnerRestartNotSignaledReason;
@@ -103,6 +104,7 @@ export async function requestPlannedRunnerRestart(input: Readonly<{
   activityDisabledReason?: SessionRunnerRestartDisabledReason;
 }>> {
   let signaled = false;
+  let signalStatus: PlannedRunnerRestartSignalResult['status'] | undefined;
   let interruptedTurn: Readonly<{ originId: string | null }> | undefined;
   let completionWaiter: RestartCompletionWaiter | null = null;
   let completionPromise: Promise<RestartSessionRunnerCompletion> | null = null;
@@ -125,6 +127,7 @@ export async function requestPlannedRunnerRestart(input: Readonly<{
   const captureExecution = () => new PlannedRunnerRestartExecution({
     intent,
     signaled,
+    ...(signalStatus ? { signalStatus } : {}),
     ...(interruptedTurn ? { interruptedTurn } : {}),
     completionPromise,
     notSignaledReason,
@@ -213,8 +216,7 @@ export async function requestPlannedRunnerRestart(input: Readonly<{
             if (input.deferral.kind === 'connected_service_switch') {
               const turnState = input.deferral.turnDeferralQueue.getTurnLifecycleState?.(input.sessionId);
               if (turnState?.forcedSwitchInterruptedLiveTurn || turnState?.inFlight) {
-                const activeTurnId = input.deferral.turnDeferralQueue.getActiveTurnId?.(input.sessionId) ?? null;
-                interruptedTurn = { originId: activeTurnId ?? input.tracked.activeTurnId ?? null };
+                interruptedTurn = { originId: input.deferral.turnDeferralQueue.getActiveTurnId(input.sessionId) };
                 deferralContext?.commitForcedBoundary();
               }
             }
@@ -231,6 +233,7 @@ export async function requestPlannedRunnerRestart(input: Readonly<{
             input.observeProcessMissing?.(input.tracked);
           },
         });
+        signalStatus = signalResult.status;
 
         if (signalResult.status === 'skipped_stale_owner' && !notSignaledReason) {
           notSignaledReason = 'stale_owner';
@@ -280,11 +283,14 @@ export async function requestPlannedRunnerRestart(input: Readonly<{
         }
         return captureExecution();
       },
-      resolveCompletionOutcome: (result) => (
-        result instanceof PlannedRunnerRestartExecution && !result.outcome.signaled
-          ? 'skipped'
-          : 'proceeded'
-      ),
+      resolveCompletionOutcome: (result) => {
+        if (!(result instanceof PlannedRunnerRestartExecution)) return 'proceeded';
+        if (!result.outcome.signaled) return 'skipped';
+        if (result.outcome.signalStatus === 'process_already_missing') {
+          return { outcome: 'proceeded', interruptedLiveTurn: false };
+        }
+        return 'proceeded';
+      },
       deferral: input.deferral,
     });
   } catch (error) {

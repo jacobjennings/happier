@@ -2082,7 +2082,10 @@ the deferral timeout when the event records `outcome: 'proceeded'`. If the
 active turn completes before signal admission, the daemon clears the provisional
 interruption marker and reports the actual turn boundary: a proceeding restart
 records `completed_at_boundary` with no continuation replay, and a skipped
-signal leaves the turn closed without an interruption marker. If a deferred
+signal leaves the turn closed without an interruption marker. If the runner
+disappears between PID validation and the OS signal (`process_already_missing`),
+the daemon preserves the respawn reservation and missing-process recovery
+without recording a forced interruption or replaying a continuation. If a deferred
 restart skips its signal after the wait ends (for example because the target
 became stale, unsafe, duplicate, or blocked), the transcript records the switch
 as skipped rather than claiming a turn interruption. Explicit switch

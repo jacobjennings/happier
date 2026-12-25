@@ -6,6 +6,7 @@ import {
   boundInitialTaskInstructions,
   buildMissingNativeSessionRecoveryContext,
   persistMissingNativeSessionRecoverySeedToMetadata,
+  retireMissingNativeSessionRecoverySeedInMetadata,
 } from '../recoverMissingNativeSession';
 
 const TEST_CREDENTIALS: Credentials = {
@@ -186,5 +187,65 @@ describe('recoverMissingNativeSession', () => {
         createdAtMs: 1_700_000_000_000,
       },
     });
+  });
+
+  it('retires replaySeedV1 idempotently on acceptance and returns false without throwing if metadata write fails', async () => {
+    let metadata = createTestMetadata({
+      path: '/tmp/workspace',
+      replaySeedV1: {
+        v: 1,
+        seedText: '<native_session_recovery>seed</native_session_recovery>',
+        sourceSessionId: 'sess-retire',
+        sourceCutoffSeqInclusive: 9,
+        createdAtMs: 1_700_000_000_000,
+      },
+    } as any);
+
+    const retired = await retireMissingNativeSessionRecoverySeedInMetadata({
+      session: {
+        sessionId: 'sess-retire',
+        updateMetadata: async (updater) => {
+          metadata = updater(metadata);
+        },
+      },
+      localId: 'local-10',
+      nowMs: 1_700_000_000_500,
+    });
+    expect(retired).toBe(true);
+    expect((metadata as any).replaySeedV1).toEqual({
+      v: 1,
+      seedText: '',
+      sourceSessionId: 'sess-retire',
+      sourceCutoffSeqInclusive: 9,
+      createdAtMs: 1_700_000_000_000,
+      appliedToLocalId: 'local-10',
+      appliedAtMs: 1_700_000_000_500,
+    });
+
+    // Second retirement is an idempotent no-op preserving the original acceptance stamp.
+    const retiredAgain = await retireMissingNativeSessionRecoverySeedInMetadata({
+      session: {
+        sessionId: 'sess-retire',
+        updateMetadata: async (updater) => {
+          metadata = updater(metadata);
+        },
+      },
+      localId: 'local-11',
+      nowMs: 1_700_000_000_999,
+    });
+    expect(retiredAgain).toBe(true);
+    expect((metadata as any).replaySeedV1.appliedToLocalId).toBe('local-10');
+    expect((metadata as any).replaySeedV1.appliedAtMs).toBe(1_700_000_000_500);
+
+    const failed = await retireMissingNativeSessionRecoverySeedInMetadata({
+      session: {
+        sessionId: 'sess-retire',
+        updateMetadata: async () => {
+          throw new Error('metadata store unavailable');
+        },
+      },
+      localId: 'local-12',
+    });
+    expect(failed).toBe(false);
   });
 });
