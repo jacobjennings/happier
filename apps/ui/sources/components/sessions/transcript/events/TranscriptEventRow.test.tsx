@@ -702,29 +702,79 @@ describe('TranscriptEventRow', () => {
         expect(JSON.stringify(deferred.tree.toJSON())).not.toContain('Unknown event');
     });
 
-    it('O1: renders connected-service-account-switch-deferral-completed events without falling back to Unknown event', async () => {
-        const completed = await renderScreen(
-            <TranscriptEventRow
-                event={{
-                    type: 'connected-service-account-switch-deferral-completed',
-                    policy: 'defer_until_turn_boundary',
-                    reason: 'turn_boundary_reached',
-                }}
-            />,
-        );
-        expect(completed.findByProps({ testID: 'transcript-event-connected-service-account-switch-deferral-completed' })).toBeTruthy();
-        expect(JSON.stringify(completed.tree.toJSON())).not.toContain('Unknown event');
+    it('O1: renders persisted connected-service-account-switch-deferral-completed outcomes truthfully through normalizeRawMessage', async () => {
+        const renderPersistedDeferralCompleted = async (
+            id: string,
+            data: Readonly<{ policy?: string; reason: string; outcome?: string }>,
+        ) => {
+            const normalized = normalizeRawMessage(id, null, 1_700_000_000_000, {
+                role: 'agent',
+                content: {
+                    type: 'event',
+                    id,
+                    data: {
+                        type: 'connected-service-account-switch-deferral-completed',
+                        ...data,
+                    },
+                },
+            });
+            expect(normalized?.role).toBe('event');
+            if (!normalized || normalized.role !== 'event') {
+                throw new Error('expected normalized event message');
+            }
+            return await renderScreen(<TranscriptEventRow event={normalized.content} />);
+        };
 
-        const cancelled = await renderScreen(
-            <TranscriptEventRow
-                event={{
-                    type: 'connected-service-account-switch-deferral-completed',
-                    reason: 'aborted_after_timeout',
-                }}
-            />,
-        );
-        expect(cancelled.findByProps({ testID: 'transcript-event-connected-service-account-switch-deferral-completed' })).toBeTruthy();
-        expect(JSON.stringify(cancelled.tree.toJSON())).not.toContain('Unknown event');
+        const completed = await renderPersistedDeferralCompleted('evt-deferral-completed', {
+            policy: 'defer_until_turn_boundary',
+            reason: 'completed_at_boundary',
+        });
+        expect(completed.findByProps({ testID: 'transcript-event-connected-service-account-switch-deferral-completed' })).toBeTruthy();
+        expect(completed.findByType('Icon').props.name).toBe('check-circle');
+        expect(JSON.stringify(completed.tree.toJSON())).toContain(t('message.connectedServiceSwitchDeferralCompleted'));
+
+        const proceededAfterTimeout = await renderPersistedDeferralCompleted('evt-deferral-proceeded', {
+            policy: 'defer_until_turn_boundary',
+            reason: 'aborted_after_timeout',
+            outcome: 'proceeded',
+        });
+        expect(proceededAfterTimeout.findByProps({ testID: 'transcript-event-connected-service-account-switch-deferral-completed' })).toBeTruthy();
+        expect(proceededAfterTimeout.findByType('Icon').props.name).toBe('info');
+        expect(JSON.stringify(proceededAfterTimeout.tree.toJSON())).toContain(t('message.connectedServiceSwitchDeferralInterruptedAfterTimeout'));
+        expect(JSON.stringify(proceededAfterTimeout.tree.toJSON())).not.toContain(t('message.connectedServiceSwitchDeferralCancelled'));
+
+        const historicalBoundaryTimeout = await renderPersistedDeferralCompleted('evt-deferral-historical-boundary', {
+            policy: 'defer_until_turn_boundary',
+            reason: 'aborted_after_timeout',
+        });
+        expect(historicalBoundaryTimeout.findByType('Icon').props.name).toBe('info');
+        expect(JSON.stringify(historicalBoundaryTimeout.tree.toJSON())).toContain(t('message.connectedServiceSwitchDeferralTimedOut'));
+        expect(JSON.stringify(historicalBoundaryTimeout.tree.toJSON())).not.toContain(t('message.connectedServiceSwitchDeferralInterruptedAfterTimeout'));
+        expect(JSON.stringify(historicalBoundaryTimeout.tree.toJSON())).not.toContain(t('message.connectedServiceSwitchDeferralCancelled'));
+
+        const historicalIdleTimeout = await renderPersistedDeferralCompleted('evt-deferral-historical-idle', {
+            policy: 'defer_until_idle',
+            reason: 'aborted_after_timeout',
+        });
+        expect(historicalIdleTimeout.findByType('Icon').props.name).toBe('info');
+        expect(JSON.stringify(historicalIdleTimeout.tree.toJSON())).toContain(t('message.connectedServiceSwitchDeferralTimedOut'));
+
+        const cancelledAfterTimeout = await renderPersistedDeferralCompleted('evt-deferral-cancelled-timeout', {
+            policy: 'defer_until_turn_boundary',
+            reason: 'aborted_after_timeout',
+            outcome: 'cancelled',
+        });
+        expect(cancelledAfterTimeout.findByType('Icon').props.name).toBe('x-circle');
+        expect(JSON.stringify(cancelledAfterTimeout.tree.toJSON())).toContain(t('message.connectedServiceSwitchDeferralCancelled'));
+
+        for (const reason of ['switch_cancelled', 'session_terminated', 'daemon_shutdown'] as const) {
+            const explicitCancellation = await renderPersistedDeferralCompleted(`evt-deferral-${reason}`, {
+                policy: 'defer_until_turn_boundary',
+                reason,
+            });
+            expect(explicitCancellation.findByType('Icon').props.name).toBe('x-circle');
+            expect(JSON.stringify(explicitCancellation.tree.toJSON())).toContain(t('message.connectedServiceSwitchDeferralCancelled'));
+        }
     });
 
     it('O1: renders connected-service-account-switch-deferral-superseded events without falling back to Unknown event', async () => {

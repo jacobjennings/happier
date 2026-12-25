@@ -411,6 +411,51 @@ export function isConnectedServiceRuntimeAuthRecoveryCancellation(reason: string
   return !reason || reason === 'usage_limit_recovery_cancelled' || reason === 'runtime_auth_recovery_cancelled';
 }
 
+export const ConnectedServiceAccountSwitchDeferralCompletionOutcomeSchema = lazyZodSchema(() => z.enum([
+  'proceeded',
+  'cancelled',
+]));
+
+export type ConnectedServiceAccountSwitchDeferralCompletionOutcome =
+  z.infer<typeof ConnectedServiceAccountSwitchDeferralCompletionOutcomeSchema>;
+
+export type ConnectedServiceSwitchDeferralCompletionKind =
+  | 'completed'
+  | 'interrupted_after_timeout'
+  | 'timed_out'
+  | 'cancelled';
+
+/**
+ * Classifies a connected-service switch deferral completion event for truthful presentation.
+ *
+ * `aborted_after_timeout` carries `outcome: 'proceeded'` when the deferral wait timer expired
+ * and the switch callback resolved (`'interrupted_after_timeout'`), and `outcome: 'cancelled'`
+ * when switch execution exceeded its deadline and rejected (`'cancelled'`).
+ * Historical writers emitted `aborted_after_timeout` without `outcome` for both branches, so
+ * omitted or unrecognized `outcome` resolves to the neutral `'timed_out'` kind without claiming
+ * a turn interruption or switch cancellation.
+ */
+export function resolveConnectedServiceSwitchDeferralCompletionKind(
+  event: Readonly<{
+    reason: string;
+    outcome?: string | null;
+  }>,
+): ConnectedServiceSwitchDeferralCompletionKind {
+  if (
+    event.reason === 'switch_cancelled'
+    || event.reason === 'session_terminated'
+    || event.reason === 'daemon_shutdown'
+  ) {
+    return 'cancelled';
+  }
+  if (event.reason === 'aborted_after_timeout') {
+    if (event.outcome === 'proceeded') return 'interrupted_after_timeout';
+    if (event.outcome === 'cancelled') return 'cancelled';
+    return 'timed_out';
+  }
+  return 'completed';
+}
+
 const CONNECTED_SERVICE_SWITCH_ATTEMPT_V2_FIELDS = [
   'attemptedContinuityMode',
   'outcomeAction',
@@ -762,6 +807,7 @@ const AgentEventSchema = lazyZodSchema(() => z.pipe(z.discriminatedUnion('type',
       type: z.literal('connected-service-account-switch-deferral-completed'),
       policy: z.optional(z.string()),
       reason: z.string(),
+      outcome: z.optional(z.string()),
     }),
   z.looseObject({
       type: z.literal('connected-service-account-switch-deferral-superseded'),

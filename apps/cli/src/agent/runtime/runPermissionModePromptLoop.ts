@@ -1892,7 +1892,13 @@ export async function runPermissionModePromptLoop(opts: {
           error: preTurnFailure,
         });
       }
-      if (
+      if (opts.shouldExit()) {
+        // Runner shutdown / planned restart sets shouldExit before runtime disposal finishes.
+        // Do not surface teardown-race errors (including non-abort retirement rejections) or emit
+        // a trailing ready event while retiring.
+        shouldSendReady = false;
+        suppressFlushTurnFailure = true;
+      } else if (
         strictInitialResumePending
         && !(error instanceof StrictInitialResumeError)
         && !isAbortLikeError(error)
@@ -1909,13 +1915,11 @@ export async function runPermissionModePromptLoop(opts: {
         shouldSendReady = false;
         suppressFlushTurnFailure = true;
         throw new StrictInitialResumeError('Strict initial resume failed', error);
-      }
-      if (error instanceof StrictInitialResumeError) {
+      } else if (error instanceof StrictInitialResumeError) {
         shouldSendReady = false;
         suppressFlushTurnFailure = true;
         throw error;
-      }
-      if (!isAbortLikeError(error) && !isRuntimeTurnFailureAlreadySurfaced(error)) {
+      } else if (!isAbortLikeError(error) && !isRuntimeTurnFailureAlreadySurfaced(error)) {
         await opts.onPromptFailure?.(error);
         handledPreTurnFailure = !beganTurn;
       }
@@ -1939,20 +1943,25 @@ export async function runPermissionModePromptLoop(opts: {
               if (isAbortLikeError(completionError)) {
                 throw completionError;
               }
-              if (await reportStrictInitialResumeFailure(completionError)) {
+              if (opts.shouldExit()) {
                 shouldSendReady = false;
                 suppressFlushTurnFailure = true;
-                throw new StrictInitialResumeError('Strict initial resume failed', completionError);
-              }
-              // A generic completion failure is loop-local. It cannot prove a
-              // requested native identity mismatched, so it must not erase the
-              // native-return record or turn into a strict identity failure.
-              strictInitialResumePending = false;
-              if (!isRuntimeTurnFailureAlreadySurfaced(completionError)) {
-                await publishPromptLoopAgentMessage(opts, {
-                  type: 'message',
-                  message: opts.formatPromptErrorMessage(completionError),
-                });
+              } else {
+                if (await reportStrictInitialResumeFailure(completionError)) {
+                  shouldSendReady = false;
+                  suppressFlushTurnFailure = true;
+                  throw new StrictInitialResumeError('Strict initial resume failed', completionError);
+                }
+                // A generic completion failure is loop-local. It cannot prove a
+                // requested native identity mismatched, so it must not erase the
+                // native-return record or turn into a strict identity failure.
+                strictInitialResumePending = false;
+                if (!isRuntimeTurnFailureAlreadySurfaced(completionError)) {
+                  await publishPromptLoopAgentMessage(opts, {
+                    type: 'message',
+                    message: opts.formatPromptErrorMessage(completionError),
+                  });
+                }
               }
             }
           }

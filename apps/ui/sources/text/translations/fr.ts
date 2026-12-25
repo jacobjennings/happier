@@ -15110,6 +15110,8 @@ settingsSession: {
     connectedServiceSwitchDeferred: 'Changement de compte reporté à la fin du tour',
     connectedServiceSwitchDeferredIdle: 'Changement de compte reporté jusqu’à ce que la session soit inactive',
     connectedServiceSwitchDeferralCompleted: 'Changement de compte prêt',
+    connectedServiceSwitchDeferralInterruptedAfterTimeout: 'Le changement de compte a interrompu le tour après expiration du délai',
+    connectedServiceSwitchDeferralTimedOut: 'Délai du changement de compte atteint',
     connectedServiceSwitchDeferralCancelled: 'Changement de compte annulé',
     connectedServiceSwitchDeferralSuperseded: 'Changement de compte remplacé par un plus récent',
     agentStateSharingDegraded: 'Partage de l’état de l’agent partiellement appliqué',

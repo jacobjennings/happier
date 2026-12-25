@@ -1737,4 +1737,80 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
 
     expect(runtime.sendTurnPrompt).not.toHaveBeenCalled();
   });
+
+  it('suppresses non-abort prompt failure reporting and ready emission when retiring during shutdown', async () => {
+    let retiring = false;
+    const onPromptFailure = vi.fn();
+    const runtime = createRuntime();
+    runtime.sendTurnPrompt.mockImplementation(async () => {
+      retiring = true;
+      throw new Error('Native Agent runtime delivery was retired before dispatch');
+    });
+
+    const result = await runSingleSpecialCommand({
+      text: 'continue working',
+      localId: 'local-retiring-prompt',
+      runtime,
+      onPromptFailure,
+      exitWhen: () => retiring,
+    });
+
+    expect(onPromptFailure).not.toHaveBeenCalled();
+    expect(result.enqueueAgentMessageCommitted).not.toHaveBeenCalled();
+    expect(result.readSendReadyCount()).toBe(0);
+  });
+
+  it('suppresses non-abort turn completion error messages and ready emission when retiring during shutdown', async () => {
+    let retiring = false;
+    const onPromptFailure = vi.fn();
+    const runtime = createRuntime();
+    runtime.waitForTurnCompletion.mockImplementation(async () => {
+      retiring = true;
+      throw new Error('Provider transport closed during retirement');
+    });
+
+    const result = await runSingleSpecialCommand({
+      text: 'finish turn',
+      localId: 'local-retiring-completion',
+      runtime,
+      onPromptFailure,
+      exitWhen: () => retiring,
+    });
+
+    expect(onPromptFailure).not.toHaveBeenCalled();
+    expect(result.enqueueAgentMessageCommitted).not.toHaveBeenCalled();
+    expect(result.readSendReadyCount()).toBe(0);
+  });
+
+  it('still reports non-abort prompt and completion failures when not retiring', async () => {
+    const onPromptFailure = vi.fn();
+    const promptFailRuntime = createRuntime();
+    promptFailRuntime.sendTurnPrompt.mockRejectedValueOnce(new Error('provider rejected prompt'));
+
+    const promptFailResult = await runSingleSpecialCommand({
+      text: 'normal prompt failure',
+      localId: 'local-non-retiring-prompt',
+      runtime: promptFailRuntime,
+      onPromptFailure,
+    });
+
+    expect(onPromptFailure).toHaveBeenCalledTimes(1);
+    expect(promptFailResult.readSendReadyCount()).toBe(1);
+
+    const completionFailRuntime = createRuntime();
+    completionFailRuntime.waitForTurnCompletion.mockRejectedValueOnce(new Error('provider turn failed'));
+
+    const completionFailResult = await runSingleSpecialCommand({
+      text: 'normal completion failure',
+      localId: 'local-non-retiring-completion',
+      runtime: completionFailRuntime,
+    });
+
+    expect(completionFailResult.enqueueAgentMessageCommitted).toHaveBeenCalledWith(
+      'qwen',
+      { type: 'message', message: 'Error: Error: provider turn failed' },
+      expect.any(Object),
+    );
+    expect(completionFailResult.readSendReadyCount()).toBe(1);
+  });
 });

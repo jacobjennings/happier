@@ -3198,6 +3198,8 @@ export {
   type SessionMediaOriginV1,
 } from './sessions/messages/sessionMediaV1.js';
 export {
+  ConnectedServiceAccountSwitchDeferralCompletionOutcomeSchema,
+  resolveConnectedServiceSwitchDeferralCompletionKind,
   ConnectedServiceRuntimeAuthRecoveryTranscriptStatusV1Schema,
   ConnectedServiceSwitchAttemptedContinuityModeV1Schema,
   ConnectedServiceSwitchAttemptOutcomeActionV1Schema,
@@ -3219,6 +3221,8 @@ export {
   buildAgentEventLocalId,
   createTranscriptRawRecordV1Schema,
   type SessionMessageAttentionImpact,
+  type ConnectedServiceAccountSwitchDeferralCompletionOutcome,
+  type ConnectedServiceSwitchDeferralCompletionKind,
   type ConnectedServiceRuntimeAuthRecoveryTranscriptStatusV1,
   type ConnectedServiceSwitchAttemptedContinuityModeV1,
   type ConnectedServiceSwitchAttemptOutcomeActionV1,

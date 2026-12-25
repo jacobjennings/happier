@@ -15355,6 +15355,8 @@ settingsSession: {
         connectedServiceSwitchDeferred: 'Kontowechsel bis zum Ende des Turns verschoben',
         connectedServiceSwitchDeferredIdle: 'Kontowechsel verschoben, bis die Session ruht',
         connectedServiceSwitchDeferralCompleted: 'Kontowechsel bereit',
+        connectedServiceSwitchDeferralInterruptedAfterTimeout: 'Kontowechsel hat den Turn nach Zeitüberschreitung unterbrochen',
+        connectedServiceSwitchDeferralTimedOut: 'Zeitlimit für Kontowechsel erreicht',
         connectedServiceSwitchDeferralCancelled: 'Kontowechsel abgebrochen',
         connectedServiceSwitchDeferralSuperseded: 'Kontowechsel durch einen neueren ersetzt',
         agentStateSharingDegraded: 'Teilen des Agent-Zustands teilweise angewendet',
