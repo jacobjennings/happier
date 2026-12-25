@@ -23,12 +23,14 @@ type UsageLimitRecoveryForProviderActivityProof = Readonly<{
     profileId?: string | null;
     groupId?: string | null;
     expectedRuntimeAuthRecoveryAttemptId?: string;
+    observedAtMs?: number;
   }>) => Promise<unknown>;
 }>;
 
 export type ConnectedServiceProviderActivityProofRecorder = (input: Readonly<{
   sessionId: string;
   recoveryIdentities?: readonly SessionContinuationRecoveryIdentityV1[];
+  observedAtMs?: number;
 }>) => Promise<void>;
 
 /**
@@ -71,6 +73,7 @@ export function createConnectedServiceProviderActivityProofRecorder(params: Read
     sessionId: string;
     recoveryIdentity: SessionContinuationRecoveryIdentityV1;
     serviceId: ReturnType<typeof ConnectedServiceIdSchema.parse>;
+    observedAtMs: number;
   }>): Promise<void> => {
     if (!params.runtimeAuthRecovery) return;
     const serviceId = input.serviceId;
@@ -104,7 +107,7 @@ export function createConnectedServiceProviderActivityProofRecorder(params: Read
         }),
         proofKind: 'provider_activity',
         expectedAttemptId: failureFingerprint!,
-        observedAtMs: params.nowMs?.() ?? Date.now(),
+        observedAtMs: input.observedAtMs,
       });
     }));
   };
@@ -112,6 +115,7 @@ export function createConnectedServiceProviderActivityProofRecorder(params: Read
   const recordScopedProviderActivity = async (input: Readonly<{
     sessionId: string;
     recoveryIdentity: SessionContinuationRecoveryIdentityV1;
+    explicitObservedAtMs?: number;
   }>): Promise<void> => {
     const recoveryIdentity = input.recoveryIdentity;
     const runtimeAuthRecoveryAttemptId = normalizeOptionalString(recoveryIdentity.failureFingerprint);
@@ -135,10 +139,12 @@ export function createConnectedServiceProviderActivityProofRecorder(params: Read
       );
       return;
     }
+    const runtimeAuthObservedAtMs = input.explicitObservedAtMs ?? params.nowMs?.() ?? Date.now();
     await clearMatchingRuntimeAuthIntents({
       sessionId: input.sessionId,
       recoveryIdentity,
       serviceId: serviceId.data,
+      observedAtMs: runtimeAuthObservedAtMs,
     }).catch((error) => {
       params.logDebug?.('[DAEMON RUN] Failed to clear runtime-auth recovery after connected-service provider activity (non-fatal)', error);
     });
@@ -149,6 +155,7 @@ export function createConnectedServiceProviderActivityProofRecorder(params: Read
       profileId: recoveryIdentity.profileId ?? null,
       groupId: recoveryIdentity.groupId ?? null,
       expectedRuntimeAuthRecoveryAttemptId: runtimeAuthRecoveryAttemptId,
+      ...(input.explicitObservedAtMs !== undefined ? { observedAtMs: input.explicitObservedAtMs } : {}),
     }).catch((error) => {
       params.logDebug?.('[DAEMON RUN] Failed to clear usage-limit recovery after connected-service provider activity (non-fatal)', error);
     });
@@ -157,10 +164,14 @@ export function createConnectedServiceProviderActivityProofRecorder(params: Read
   return async (input) => {
     const explicitIdentities = input.recoveryIdentities ?? [];
     if (explicitIdentities.length === 0) return;
+    const explicitObservedAtMs = typeof input.observedAtMs === 'number' && Number.isFinite(input.observedAtMs)
+      ? Math.max(0, Math.trunc(input.observedAtMs))
+      : undefined;
     for (const recoveryIdentity of explicitIdentities) {
       await recordScopedProviderActivity({
         sessionId: input.sessionId,
         recoveryIdentity,
+        explicitObservedAtMs,
       });
     }
   };

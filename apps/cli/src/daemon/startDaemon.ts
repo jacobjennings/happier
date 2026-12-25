@@ -137,7 +137,7 @@ import {
 import { HAPPIER_CLAUDE_ENDPOINT_STATE_ENV_KEY } from '@/backends/claude/endpointRecovery/claudeEndpointArtifacts';
 import { buildTerminalAttachmentMetadataFromHostHandle } from '@/agent/runtime/terminal/attachmentMetadata';
 import { adoptReportedHappySessionId, adoptReportedSessionRunnerIdentity, correlateTrackedSessionReport, createOnHappySessionWebhook } from './sessions/onHappySessionWebhook';
-import { applyDaemonConnectedServiceTurnLifecycle } from './connectedServices/applyDaemonConnectedServiceTurnLifecycle';
+import { applyDaemonConnectedServiceTurnLifecycleRecovery } from './connectedServices/applyDaemonConnectedServiceTurnLifecycleRecovery';
 import { connectedServiceTurnLifecycleContinue } from './connectedServices/connectedServiceTurnLifecycleContract';
 import { resolveSessionRuntimeSnapshot } from './sessions/runtimeSnapshot/resolveSessionRuntimeSnapshot';
 import { resolveRespawnSessionRuntimeSnapshot } from './sessions/runtimeSnapshot/resolveRespawnSessionRuntimeSnapshot';
@@ -300,7 +300,6 @@ import {
 import { createConnectedServiceAccountFetchers } from './connectedServices/quotas/createConnectedServiceQuotaFetchers';
 import {
   ConnectedServiceRuntimeRegistry,
-  type ConnectedServiceRuntimeBindingIdentity,
   type ConnectedServiceRuntimeTarget,
   type ConnectedServiceRuntimeTargetInput,
   type ConnectedServiceRuntimeTargetRegistration,
@@ -443,7 +442,6 @@ import {
   type SessionRunnerRestartDisabledReason,
   SessionTerminalMetadataSchema,
   writeProviderAccountUsageRecordIdToMetadata,
-  type SessionContinuationRecoveryIdentityV1,
   type SessionContinuationResumePromptModeV1,
   type SessionUsageLimitRecoveryV1,
 } from '@happier-dev/protocol';
@@ -505,10 +503,8 @@ import { createConnectedServiceContinuationApplicationCorrelation } from './conn
 import { listMatchingRuntimeAuthRecoveryIntents } from './connectedServices/runtimeAuth/matchRuntimeAuthRecoveryIntent';
 import {
   createConnectedServiceProviderActivityProofRecorder,
-  isProviderActivityTurnLifecycleEvent,
 } from './connectedServices/recovery/providerActivityProofRecorder';
 import { resolveEffectiveProviderStateMode } from './connectedServices/stateSharing/resolveEffectiveProviderStateMode';
-import { listProviderActivityRecoveryIdentitiesFromRuntimeBindings } from './connectedServices/continuation/continuationRecoveryIdentity';
 import {
   hasTrackedConnectedServiceGroupBinding,
   resolveTrackedConnectedServiceBindingsRaw,
@@ -1195,17 +1191,6 @@ export function doesRestartCompletionProvePreviousRunnerRetired(
     && PREVIOUS_RUNNER_RETIRED_RESPAWN_TERMINAL_REASONS.has(reason as SessionRunnerRespawnTerminalReason);
 }
 
-function resolveTrackedContinuationRecoveryIdentities(input: Readonly<{
-  sessionId: string;
-  runtimeBindings: ReadonlyArray<ConnectedServiceRuntimeBindingIdentity>;
-  recoveryIntents: ReadonlyArray<RuntimeAuthRecoveryIntent>;
-}>): readonly SessionContinuationRecoveryIdentityV1[] {
-  return listProviderActivityRecoveryIdentitiesFromRuntimeBindings(
-    input.runtimeBindings,
-    input.recoveryIntents,
-  );
-}
-
 export async function resolveSessionConnectedServiceSwitchContinuity(input: Readonly<{
   sessionId: string;
   agentId: CatalogAgentId;
@@ -1852,7 +1837,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           }>
         >();
       const clearMemberRuntimeStateWithPositiveEvidenceForTarget = async (
-        target: ConnectedServiceRuntimeTarget | null,
+        target: Pick<ConnectedServiceRuntimeTarget, 'activeBindings'> | null,
         evidence: ConnectedServiceAuthGroupPositiveEvidence,
       ): Promise<void> => {
         if (!target) return;
@@ -2872,8 +2857,11 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           });
         const clearConnectedServiceRecoveryAfterSupersession =
           createConnectedServiceRecoverySupersessionCleaner({
-            removeReportOutboxItemsForSession: async (sessionId) => {
-              await removeRuntimeAuthFailureReportOutboxItemsForSession({ sessionId });
+            removeReportOutboxItemsForSession: async (sessionId, options) => {
+              await removeRuntimeAuthFailureReportOutboxItemsForSession({
+                sessionId,
+                ...(options?.maxUpdatedAtMs !== undefined ? { maxUpdatedAtMs: options.maxUpdatedAtMs } : {}),
+              });
             },
             logDebug: (message, error) => logger.debug(message, error),
           });
@@ -7181,51 +7169,33 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         const lifecycleObservedAtMs = Date.now();
         // Both turn starts and accepted terminal events update the in-memory deferral queue before
         // the awaited marker write so restart signal admission observes the current turn boundary
-        // even while marker persistence is held, and before any slower recovery cleanup. Stale
-        // terminal events that do not match the active turn leave the deferral queue, marker, and
-        // downstream recovery state intact.
-        const { trackedTurnResult, deferralAccepted } = await applyDaemonConnectedServiceTurnLifecycle({
+        // even while marker persistence is held. Recovery proof, positive evidence, throttle
+        // clearing, and report-outbox supersession are bound to the event's original turn, attempt,
+        // bindings, and observation time inside the canonical turn-lifecycle recovery owner.
+        const { trackedTurnResult } = await applyDaemonConnectedServiceTurnLifecycleRecovery({
           trackedSessions: getCurrentChildren(),
           turnDeferralQueue: connectedServiceTurnDeferralQueue,
           sessionId: input.sessionId,
           event: input.event,
+          ...(input.terminalStatus ? { terminalStatus: input.terminalStatus } : {}),
           ...(input.turnId ? { turnId: input.turnId } : {}),
           ...(input.activeTurnId !== undefined ? { activeTurnId: input.activeTurnId } : {}),
           ...(input.requestedAction !== undefined ? { hasRequestedAction: true } : {}),
-        });
-        if (!deferralAccepted) {
-          return connectedServiceTurnLifecycleContinue(trackedTurnResult);
-        }
-        if (trackedTurnResult.status === 'recorded') {
-          await temporaryThrottleRecoveryScheduler.recordTurnLifecycle({ ...input, observedAtMs: lifecycleObservedAtMs });
-        }
-        // REV-1: failTurn emits `assistant_message_end` too — a FAILED turn (the
-        // usage-limit interruption itself) is not provider-activity proof and must
-        // not clear the recovery intents the failure report just armed.
-        if (isProviderActivityTurnLifecycleEvent(input.event, input.terminalStatus)) {
-          await recordConnectedServiceContinuationProviderActivity({
-            sessionId: input.sessionId,
-            recoveryIdentities: resolveTrackedContinuationRecoveryIdentities({
-              sessionId: input.sessionId,
-              runtimeBindings: connectedServiceRuntimeRegistry.getBySessionId(input.sessionId)?.activeBindings ?? [],
-              recoveryIntents: runtimeAuthRecoveryScheduler?.readForSession(input.sessionId) ?? [],
-            }),
-          });
-        }
-        if (input.event === 'assistant_message_end' && input.terminalStatus !== 'failed') {
-          await clearMemberRuntimeStateWithPositiveEvidenceForTarget(
-            connectedServiceRuntimeRegistry.getBySessionId(input.sessionId),
-            { kind: 'successful_turn', observedAtMs: Date.now() },
-          );
-        }
-        // Runtime-auth report-outbox supersession remains owned by its canonical cleaner.
-        await clearConnectedServiceRecoveryAfterSupersession({
-          sessionId: input.sessionId,
-          event: {
-            kind: 'turn_lifecycle',
-            event: input.event,
-            ...(input.terminalStatus ? { terminalStatus: input.terminalStatus } : {}),
+          observedAtMs: lifecycleObservedAtMs,
+          readRuntimeBindings: (sessionId) =>
+            connectedServiceRuntimeRegistry.getBySessionId(sessionId)?.activeBindings ?? [],
+          readRuntimeAuthRecoveryIntents: (sessionId) =>
+            runtimeAuthRecoveryScheduler?.readForSession(sessionId) ?? [],
+          readTemporaryThrottleIntent: (sessionId) =>
+            temporaryThrottleRecoveryScheduler.read(sessionId),
+          recordTemporaryThrottleTurnLifecycle: async (throttleInput) => {
+            await temporaryThrottleRecoveryScheduler.recordTurnLifecycle(throttleInput);
           },
+          recordProviderActivityProof: recordConnectedServiceContinuationProviderActivity,
+          clearMemberRuntimeStateWithPositiveEvidence: async ({ activeBindings, evidence }) => {
+            await clearMemberRuntimeStateWithPositiveEvidenceForTarget({ activeBindings }, evidence);
+          },
+          clearRecoveryAfterSupersession: clearConnectedServiceRecoveryAfterSupersession,
         });
         return connectedServiceTurnLifecycleContinue(trackedTurnResult);
       },

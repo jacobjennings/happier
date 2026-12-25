@@ -12,5 +12,11 @@ describe('createConnectedServiceRecoverySupersessionCleaner', () => {
 
     await cleaner({ sessionId: 'session-1', event: { kind: 'turn_lifecycle', event: 'turn_cancelled' } });
     expect(removeReportOutboxItemsForSession).toHaveBeenCalledWith('session-1');
+
+    await cleaner({
+      sessionId: 'session-2',
+      event: { kind: 'turn_lifecycle', event: 'turn_cancelled', observedAtMs: 12_345 },
+    });
+    expect(removeReportOutboxItemsForSession).toHaveBeenCalledWith('session-2', { maxUpdatedAtMs: 12_345 });
   });
 });

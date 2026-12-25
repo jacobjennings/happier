@@ -281,14 +281,19 @@ export async function removeRuntimeAuthFailureReportOutboxItem(input: Readonly<{
 export async function removeRuntimeAuthFailureReportOutboxItemsForSession(input: Readonly<{
   outboxDir?: string;
   sessionId: string;
+  maxUpdatedAtMs?: number;
 }>): Promise<void> {
   const sessionId = readBoundedString(input.sessionId);
   if (!sessionId) return;
+  const maxUpdatedAtMs = typeof input.maxUpdatedAtMs === 'number' && Number.isFinite(input.maxUpdatedAtMs)
+    ? Math.max(0, Math.trunc(input.maxUpdatedAtMs))
+    : null;
   const items = await readRuntimeAuthFailureReportOutboxItems({
     ...(input.outboxDir ? { outboxDir: input.outboxDir } : {}),
   });
   await Promise.all(items
-    .filter((item) => item.sessionId === sessionId)
+    .filter((item) => item.sessionId === sessionId
+      && (maxUpdatedAtMs === null || item.updatedAtMs <= maxUpdatedAtMs))
     .map(async (item) => {
       await removeRuntimeAuthFailureReportOutboxItem({
         ...(input.outboxDir ? { outboxDir: input.outboxDir } : {}),

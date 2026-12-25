@@ -5,11 +5,18 @@ export type RuntimeAuthFailureReportOutboxSupersessionEvent =
     // REV-1: how the turn terminated (only meaningful for `assistant_message_end`,
     // which failTurn/turn_failed markers emit too). Absent on legacy producers.
     terminalStatus?: 'completed' | 'failed';
+    /** Original daemon observation timestamp used to avoid clearing newer reports. */
+    observedAtMs?: number;
   }>
   | Readonly<{
     kind: 'manual_session_supersession';
     reason: 'stop' | 'switch' | 'restart' | 'newer_input';
+    observedAtMs?: number;
   }>;
+
+export type RemoveRuntimeAuthFailureReportOutboxItemsForSessionOptions = Readonly<{
+  maxUpdatedAtMs?: number;
+}>;
 
 export function shouldClearRuntimeAuthFailureReportOutboxForSupersession(
   event: RuntimeAuthFailureReportOutboxSupersessionEvent,
@@ -21,8 +28,18 @@ export function shouldClearRuntimeAuthFailureReportOutboxForSupersession(
 export async function clearRuntimeAuthFailureReportOutboxForSupersession(input: Readonly<{
   sessionId: string;
   event: RuntimeAuthFailureReportOutboxSupersessionEvent;
-  removeForSession: (sessionId: string) => Promise<void> | void;
+  removeForSession: (
+    sessionId: string,
+    options?: RemoveRuntimeAuthFailureReportOutboxItemsForSessionOptions,
+  ) => Promise<void> | void;
 }>): Promise<void> {
   if (!shouldClearRuntimeAuthFailureReportOutboxForSupersession(input.event)) return;
+  const observedAtMs = typeof input.event.observedAtMs === 'number' && Number.isFinite(input.event.observedAtMs)
+    ? Math.max(0, Math.trunc(input.event.observedAtMs))
+    : undefined;
+  if (observedAtMs !== undefined) {
+    await input.removeForSession(input.sessionId, { maxUpdatedAtMs: observedAtMs });
+    return;
+  }
   await input.removeForSession(input.sessionId);
 }

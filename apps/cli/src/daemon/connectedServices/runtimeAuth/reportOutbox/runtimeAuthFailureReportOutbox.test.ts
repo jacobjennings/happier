@@ -704,4 +704,46 @@ describe('runtimeAuthFailureReportOutbox', () => {
       await removeTempDir(outboxDir);
     }
   });
+
+  it('keeps newer session failure reports when maxUpdatedAtMs scopes removal to an earlier turn', async () => {
+    const outboxDir = await createTempDir('happier-runtime-auth-report-outbox-remove-cutoff-');
+    try {
+      await enqueueRuntimeAuthFailureReportOutboxItem({
+        outboxDir,
+        report: {
+          sessionId: 'sess_scoped',
+          switchesThisTurn: 1,
+          classification: {
+            ...classifiedFailure,
+            profileId: 'turn-a-profile',
+          },
+        },
+        nowMs: () => 1_700_000_000_000,
+      });
+      await enqueueRuntimeAuthFailureReportOutboxItem({
+        outboxDir,
+        report: {
+          sessionId: 'sess_scoped',
+          switchesThisTurn: 1,
+          classification: {
+            ...classifiedFailure,
+            profileId: 'turn-b-profile',
+          },
+        },
+        nowMs: () => 1_700_000_000_500,
+      });
+
+      await removeRuntimeAuthFailureReportOutboxItemsForSession({
+        outboxDir,
+        sessionId: 'sess_scoped',
+        maxUpdatedAtMs: 1_700_000_000_000,
+      });
+
+      const remaining = await readRuntimeAuthFailureReportOutboxItems({ outboxDir });
+      expect(remaining).toHaveLength(1);
+      expect(remaining[0].classification.profileId).toBe('turn-b-profile');
+    } finally {
+      await removeTempDir(outboxDir);
+    }
+  });
 });
