@@ -1,3 +1,7 @@
+import type { ConnectedServiceAccountSwitchDeferralCompletionOutcome } from '@happier-dev/protocol';
+
+export type ConnectedServiceSwitchDeferralCompletionOutcome = ConnectedServiceAccountSwitchDeferralCompletionOutcome;
+
 type ConnectedServiceSwitchDeferralPolicy =
   | 'defer_until_turn_boundary'
   | 'defer_until_idle';
@@ -10,11 +14,6 @@ type ConnectedServiceSwitchDeferralCompletionReason =
   | 'switch_cancelled'
   | 'session_terminated'
   | 'daemon_shutdown';
-
-export type ConnectedServiceSwitchDeferralCompletionOutcome =
-  | 'proceeded'
-  | 'cancelled'
-  | 'skipped';
 
 export type ConnectedServiceSwitchTarget = Readonly<{
   serviceId: string;

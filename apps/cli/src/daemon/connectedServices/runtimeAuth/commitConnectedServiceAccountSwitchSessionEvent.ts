@@ -1,4 +1,5 @@
 import {
+  ConnectedServiceAccountSwitchDeferralCompletionOutcomeSchema,
   ConnectedServiceIdSchema,
   ConnectedServiceUxDiagnosticV1Schema,
   ConnectedServiceSwitchAttemptedContinuityModeV1Schema,
@@ -214,17 +215,12 @@ function parseRuntimeSwitchDeferralCompletionEvent(value: unknown): ConnectedSer
       ? record.reason
       : null;
   if (!policy || !reason) return null;
-  const outcome =
-    record.outcome === 'proceeded'
-    || record.outcome === 'cancelled'
-    || record.outcome === 'skipped'
-      ? record.outcome
-      : undefined;
+  const outcome = ConnectedServiceAccountSwitchDeferralCompletionOutcomeSchema.safeParse(record.outcome);
   return {
     type: 'connected_service_account_switch_deferral_completed',
     policy,
     reason,
-    ...(outcome ? { outcome } : {}),
+    ...(outcome.success ? { outcome: outcome.data } : {}),
   };
 }
 
