@@ -1,5 +1,8 @@
 import type { TrackedSession } from '@/daemon/types';
-import { ConnectedServiceSwitchDeferralConflictError } from '@/daemon/connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
+import {
+  ConnectedServiceSwitchDeferralConflictError,
+  type ConnectedServiceSwitchDeferralCompletionOutcome,
+} from '@/daemon/connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
 import { isPidSafeHappySessionProcess } from '@/daemon/pidSafety';
 import { isTrackedSessionRunnerCurrent, resolveTrackedSessionRunnerSignalTarget } from '@/daemon/sessionRunnerProcessIdentity';
 import {
@@ -25,6 +28,7 @@ async function runWithDeferral(input: Readonly<{
   sessionId: string;
   deferral: PlannedRunnerRestartDeferral;
   runSwitch: () => Promise<unknown>;
+  resolveCompletionOutcome?: (result: unknown) => ConnectedServiceSwitchDeferralCompletionOutcome;
 }>): Promise<unknown> {
   if (input.deferral.kind === 'none') {
     return await input.runSwitch();
@@ -38,6 +42,9 @@ async function runWithDeferral(input: Readonly<{
       ? { deferralTimeoutMs: input.deferral.deferralTimeoutMs }
       : {}),
     runSwitch: input.runSwitch,
+    ...(input.resolveCompletionOutcome
+      ? { resolveCompletionOutcome: input.resolveCompletionOutcome }
+      : {}),
   });
 }
 
@@ -267,6 +274,11 @@ export async function requestPlannedRunnerRestart(input: Readonly<{
         }
         return captureExecution();
       },
+      resolveCompletionOutcome: (result) => (
+        result instanceof PlannedRunnerRestartExecution && !result.outcome.signaled
+          ? 'skipped'
+          : 'proceeded'
+      ),
       deferral: input.deferral,
     });
   } catch (error) {

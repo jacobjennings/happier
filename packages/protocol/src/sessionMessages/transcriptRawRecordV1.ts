@@ -396,6 +396,7 @@ const ConnectedServiceAccountSwitchDeferralCompletionReasonSchema = lazySchema((
 export const ConnectedServiceAccountSwitchDeferralCompletionOutcomeSchema = lazySchema(() => z.enum([
   'proceeded',
   'cancelled',
+  'skipped',
 ]));
 
 export type ConnectedServiceAccountSwitchDeferralCompletionOutcome =
@@ -404,6 +405,7 @@ export type ConnectedServiceAccountSwitchDeferralCompletionOutcome =
 export type ConnectedServiceSwitchDeferralCompletionKind =
   | 'completed'
   | 'interrupted_after_timeout'
+  | 'skipped'
   | 'cancelled';
 
 /**
@@ -411,6 +413,9 @@ export type ConnectedServiceSwitchDeferralCompletionKind =
  *
  * `aborted_after_timeout` is emitted when the deferral wait timer expires and the switch
  * proceeds by interrupting the active turn (`outcome: 'proceeded'`, or omitted on legacy writers).
+ * When the switch owner skips signaling or switching (for example, stale, unsafe, duplicate, or
+ * blocked targets), it emits `outcome: 'skipped'` so the transcript reports the switch as skipped
+ * rather than claiming a turn interruption or completed switch.
  * A hung switch execution that was rejected after its execution deadline carries
  * `outcome: 'cancelled'` and remains a genuine cancellation alongside `switch_cancelled`,
  * `session_terminated`, and `daemon_shutdown`.
@@ -425,11 +430,15 @@ export function resolveConnectedServiceSwitchDeferralCompletionKind(
     event.reason === 'switch_cancelled'
     || event.reason === 'session_terminated'
     || event.reason === 'daemon_shutdown'
+    || event.outcome === 'cancelled'
   ) {
     return 'cancelled';
   }
+  if (event.outcome === 'skipped') {
+    return 'skipped';
+  }
   if (event.reason === 'aborted_after_timeout') {
-    return event.outcome === 'cancelled' ? 'cancelled' : 'interrupted_after_timeout';
+    return 'interrupted_after_timeout';
   }
   return 'completed';
 }

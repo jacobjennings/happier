@@ -11046,6 +11046,7 @@ settingsSession: {
     connectedServiceSwitchDeferredIdle: "Cambio de cuenta aplazado hasta que la sesión esté inactiva",
     connectedServiceSwitchDeferralCompleted: "Cambio de cuenta listo",
     connectedServiceSwitchDeferralInterruptedAfterTimeout: "El cambio de cuenta interrumpió el turno tras agotar el tiempo de espera",
+    connectedServiceSwitchDeferralSkipped: "Cambio de cuenta omitido",
     connectedServiceSwitchDeferralCancelled: "Cambio de cuenta cancelado",
     connectedServiceSwitchDeferralSuperseded: "Cambio de cuenta reemplazado por uno más reciente",
     providerStateSharingDegraded: "Compartición de estado del proveedor aplicada parcialmente",

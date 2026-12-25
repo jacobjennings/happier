@@ -430,6 +430,9 @@ export const TranscriptEventRow = React.memo(function TranscriptEventRow(props: 
         } else if (completionKind === 'interrupted_after_timeout') {
             iconName = 'info';
             text = t('message.connectedServiceSwitchDeferralInterruptedAfterTimeout');
+        } else if (completionKind === 'skipped') {
+            iconName = 'info';
+            text = t('message.connectedServiceSwitchDeferralSkipped');
         } else {
             iconName = 'check-circle';
             text = t('message.connectedServiceSwitchDeferralCompleted');

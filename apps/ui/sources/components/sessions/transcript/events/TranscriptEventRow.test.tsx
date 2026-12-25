@@ -906,6 +906,28 @@ describe('TranscriptEventRow', () => {
             expect(forcedSerialized).not.toContain(t('message.connectedServiceSwitchDeferralCancelled'));
         }
 
+        for (const skippedEvent of [
+            {
+                type: 'connected-service-account-switch-deferral-completed' as const,
+                policy: 'defer_until_turn_boundary' as const,
+                reason: 'aborted_after_timeout' as const,
+                outcome: 'skipped' as const,
+            },
+            {
+                type: 'connected-service-account-switch-deferral-completed' as const,
+                policy: 'defer_until_turn_boundary' as const,
+                reason: 'completed_at_boundary' as const,
+                outcome: 'skipped' as const,
+            },
+        ]) {
+            const skippedScreen = await renderScreen(<TranscriptEventRow event={skippedEvent} />);
+            const skippedSerialized = JSON.stringify(skippedScreen.tree.toJSON());
+            expect(skippedSerialized).toContain(t('message.connectedServiceSwitchDeferralSkipped'));
+            expect(skippedSerialized).not.toContain(t('message.connectedServiceSwitchDeferralInterruptedAfterTimeout'));
+            expect(skippedSerialized).not.toContain(t('message.connectedServiceSwitchDeferralCompleted'));
+            expect(skippedSerialized).not.toContain(t('message.connectedServiceSwitchDeferralCancelled'));
+        }
+
         for (const cancelledEvent of [
             {
                 type: 'connected-service-account-switch-deferral-completed' as const,

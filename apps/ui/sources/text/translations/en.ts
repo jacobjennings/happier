@@ -10412,6 +10412,7 @@ settingsSession: {
         connectedServiceSwitchDeferredIdle: 'Account switch deferred until session is idle',
         connectedServiceSwitchDeferralCompleted: 'Account switch ready',
         connectedServiceSwitchDeferralInterruptedAfterTimeout: 'Account switch interrupted turn after timeout',
+        connectedServiceSwitchDeferralSkipped: 'Account switch skipped',
         connectedServiceSwitchDeferralCancelled: 'Account switch cancelled',
         connectedServiceSwitchDeferralSuperseded: 'Account switch replaced by a newer switch',
         providerStateSharingDegraded: 'Provider state sharing partially applied',

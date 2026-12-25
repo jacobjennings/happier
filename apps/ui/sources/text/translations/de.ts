@@ -10380,6 +10380,7 @@ settingsSession: {
         connectedServiceSwitchDeferredIdle: 'Kontowechsel verschoben, bis die Session ruht',
         connectedServiceSwitchDeferralCompleted: 'Kontowechsel bereit',
         connectedServiceSwitchDeferralInterruptedAfterTimeout: 'Kontowechsel hat den Turn nach Zeitüberschreitung unterbrochen',
+        connectedServiceSwitchDeferralSkipped: 'Kontowechsel übersprungen',
         connectedServiceSwitchDeferralCancelled: 'Kontowechsel abgebrochen',
         connectedServiceSwitchDeferralSuperseded: 'Kontowechsel durch einen neueren ersetzt',
         providerStateSharingDegraded: 'Teilen des Provider-Zustands teilweise angewendet',
