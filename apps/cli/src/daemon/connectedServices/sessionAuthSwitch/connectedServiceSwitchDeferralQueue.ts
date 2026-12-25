@@ -524,11 +524,10 @@ export function createConnectedServiceSwitchDeferralQueue(
       const previousActiveTurnId = state.lastEvent === null
         ? normalizeTurnId(input.trackedActiveTurnId)
         : state.inFlight ? state.activeTurnId : null;
-      const continuesCorrelatedTurn = previousActiveTurnId !== null
-        && state.activeTurnRequiresCorrelation
-        && (incomingTurnId === null || incomingTurnId === previousActiveTurnId);
+      const activeTurnId = incomingTurnId ?? previousActiveTurnId;
+      const continuesCorrelatedTurn = state.activeTurnRequiresCorrelation && activeTurnId === state.activeTurnId;
       state.version += 1;
-      state.activeTurnId = incomingTurnId ?? previousActiveTurnId;
+      state.activeTurnId = activeTurnId;
       state.activeTurnRequiresCorrelation = fallbackTurnId !== null || continuesCorrelatedTurn;
       state.inFlight = true;
       state.lastEvent = input.event;
