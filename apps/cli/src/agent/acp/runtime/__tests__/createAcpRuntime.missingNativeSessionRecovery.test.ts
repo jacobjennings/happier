@@ -61,6 +61,7 @@ type FixtureState = {
 
 const INITIAL_NATIVE_SESSION_ID = 'f8095a72-f928-4ae1-a042-c83e9527b4e8';
 const FRESH_NATIVE_SESSION_ID = '11111111-2222-4333-8444-555555555555';
+const SECOND_FRESH_NATIVE_SESSION_ID = '22222222-3333-4444-8555-666666666666';
 
 function createModeQueue() {
   return new MessageQueue2<{ permissionMode: PermissionMode; appendSystemPrompt?: string | null }, PermissionModeQueuedPrompt>(
@@ -96,6 +97,7 @@ function writeSyntheticAntigravityAcpFixture(params: Readonly<{
       const SCENARIO = ${JSON.stringify(params.scenario)};
       const INITIAL_SESSION_ID = ${JSON.stringify(INITIAL_NATIVE_SESSION_ID)};
       const FRESH_SESSION_ID = ${JSON.stringify(FRESH_NATIVE_SESSION_ID)};
+      const SECOND_FRESH_SESSION_ID = ${JSON.stringify(SECOND_FRESH_NATIVE_SESSION_ID)};
 
       function readState() {
         if (!existsSync(STATE_FILE)) {
@@ -190,7 +192,11 @@ function writeSyntheticAntigravityAcpFixture(params: Readonly<{
 
           if (method === 'session/new') {
             const nextState = updateState((s) => { s.newCalls += 1; });
-            const sessionId = nextState.newCalls === 1 ? INITIAL_SESSION_ID : FRESH_SESSION_ID;
+            const sessionId = nextState.newCalls === 1
+              ? INITIAL_SESSION_ID
+              : nextState.newCalls === 2
+                ? FRESH_SESSION_ID
+                : SECOND_FRESH_SESSION_ID;
             ok(id, { sessionId, ...buildSessionControlState() });
             continue;
           }
@@ -1071,6 +1077,358 @@ describe('createAcpRuntime missing native session recovery (synthetic Antigravit
         expect(persistedIdentities.map((id) => id.vendorSessionId)).toEqual([INITIAL_NATIVE_SESSION_ID]);
         expect(metadata.agySessionId).toBe(INITIAL_NATIVE_SESSION_ID);
         expect(metadata.replaySeedV1).toBeUndefined();
+      } finally {
+        await runtime.reset();
+      }
+    });
+  }, 20_000);
+
+  it.each(['seed_write', 'identity_publish'] as const)(
+    'recovers on a later explicit same-mode prompt without CLI restart after a one-shot %s failure during in-turn recovery',
+    async (failureMode) => {
+      await withTempDir(`happier-agy-in-turn-transient-${failureMode}-`, async (dir) => {
+        const stateFile = join(dir, 'state.json');
+        const scriptPath = writeSyntheticAntigravityAcpFixture({
+          dir,
+          stateFile,
+          scenario: 'evicted_live_stored_missing_fresh_succeeds',
+        });
+
+        const sharedSessionId = `happier-session-in-turn-retry-${failureMode}`;
+        let persistedMetadata: RestartRecoveryMetadata = createTestMetadata({
+          permissionMode: 'default',
+          permissionModeUpdatedAt: 0,
+          acpSessionModeOverrideV1: { v: 1, updatedAt: 100, modeId: 'code' },
+          modelOverrideV1: { v: 1, updatedAt: 100, modelId: 'gemini-2.5-flash' },
+          acpConfigOptionOverridesV1: {
+            v: 1,
+            updatedAt: 100,
+            overrides: {
+              effort: { updatedAt: 100, value: 'high' },
+            },
+          },
+        });
+
+        let remainingSeedWriteFailures = failureMode === 'seed_write' ? 1 : 0;
+        let remainingIdentityPublishFailures = failureMode === 'identity_publish' ? 1 : 0;
+        const metadataWriteLog: string[] = [];
+
+        const session = createMutableApiSessionClientFixture<RestartRecoveryMetadata>({
+          overrides: {
+            sessionId: sharedSessionId,
+            getMetadataSnapshot: () => persistedMetadata,
+            updateMetadata: async (updater: (current: Metadata) => Metadata) => {
+              const prev = persistedMetadata;
+              const next = updater(persistedMetadata) as RestartRecoveryMetadata;
+              const isLiveSeedWrite = next.replaySeedV1 !== prev.replaySeedV1 && Boolean(next.replaySeedV1?.seedText);
+              const isFreshIdentityWrite =
+                next.agySessionId !== prev.agySessionId
+                && Boolean(next.agySessionId)
+                && next.agySessionId !== INITIAL_NATIVE_SESSION_ID;
+
+              if (isLiveSeedWrite && remainingSeedWriteFailures > 0) {
+                remainingSeedWriteFailures -= 1;
+                metadataWriteLog.push('replaySeedV1:failed');
+                throw new Error('transient metadata store failure while writing replaySeedV1');
+              }
+              if (isFreshIdentityWrite && remainingIdentityPublishFailures > 0) {
+                remainingIdentityPublishFailures -= 1;
+                metadataWriteLog.push(`agySessionId:failed:${next.agySessionId}`);
+                throw new Error('transient metadata store failure while publishing fresh agySessionId');
+              }
+
+              persistedMetadata = next;
+              if (isLiveSeedWrite) {
+                metadataWriteLog.push('replaySeedV1:live');
+              } else if (next.replaySeedV1 !== prev.replaySeedV1 && next.replaySeedV1?.appliedToLocalId) {
+                metadataWriteLog.push(`replaySeedV1:retired:${next.replaySeedV1.appliedToLocalId}`);
+              }
+              if (next.agySessionId !== prev.agySessionId && next.agySessionId) {
+                metadataWriteLog.push(`agySessionId:${next.agySessionId}`);
+              }
+            },
+          },
+        });
+
+        const recoverySeedText = [
+          `<native_session_recovery>Restored ${INITIAL_NATIVE_SESSION_ID}</native_session_recovery>`,
+          '<initial_task_instructions>\nReport with bd comment hap-pfy and end with REVIEW_READY.\n</initial_task_instructions>',
+        ].join('\n\n');
+
+        const recoverMissingNativeSession: RecoverMissingNativeSessionFn = async (request) => ({
+          status: 'ready',
+          recoverySeedText,
+          promptPrefix: request.includeFreshSessionSystemPrompt === true
+            ? `SYSTEM_INSTRUCTIONS\n\n${recoverySeedText}`
+            : recoverySeedText,
+          sourceCutoffSeqInclusive: 19,
+        });
+
+        const publisher = createVendorResumeIdMetadataPublisher({
+          agentId: 'agy',
+          getMetadataSnapshot: () => session.getMetadataSnapshot(),
+          updateMetadata: (updater) => session.updateMetadata(updater),
+        });
+
+        const runtime = createAcpRuntime({
+          provider: 'agy',
+          directory: dir,
+          happierSessionId: sharedSessionId,
+          session,
+          messageBuffer: new MessageBuffer(),
+          mcpServers: {},
+          permissionHandler: createApprovedPermissionHandler(),
+          onThinkingChange: () => {},
+          recoverMissingNativeSession,
+          sessionIdentity: {
+            kind: 'persist-bound',
+            persistBound: publisher.persistBound,
+          },
+          ensureBackend: async () => new AcpBackend({
+            agentName: 'agy',
+            missingLiveSessionPromptRejectedBeforeEffect: true,
+            cwd: dir,
+            command: process.execPath,
+            args: [scriptPath],
+            transportHandler: createAcpTestTransportHandler({ agentName: 'agy', idleTimeoutMs: 5 }),
+          }),
+        });
+
+        const queue = createModeQueue();
+        enqueuePrompt(queue, 'prompt during transient metadata outage', 'local-transient-1');
+
+        let shouldExit = false;
+        let readyCount = 0;
+        const failureSnapshot: {
+          metadata: RestartRecoveryMetadata | null;
+          runtimeSessionId: string | null | undefined;
+        } = {
+          metadata: null,
+          runtimeSessionId: undefined,
+        };
+        const outcomes: SessionProviderInputOutcome[] = [];
+
+        try {
+          await runPermissionModePromptLoop({
+            providerName: 'Antigravity',
+            providerId: 'agy',
+            agentMessageType: 'agy',
+            explicitPermissionMode: undefined,
+            session,
+            providerInputOutcomeObserver: (outcome) => { outcomes.push(outcome); },
+            messageQueue: queue,
+            permissionHandler: new ProviderEnforcedPermissionHandler(session, { logPrefix: '[agy fixture]' }),
+            runtime,
+            createOverrideSynchronizer: (isStarted) => createRuntimeOverrideSynchronizers({
+              session,
+              runtime,
+              isStarted,
+            }),
+            messageBuffer: new MessageBuffer(),
+            shouldExit: () => shouldExit,
+            getAbortSignal: () => new AbortController().signal,
+            keepAlive: () => {},
+            setThinking: () => {},
+            sendReady: () => {
+              readyCount += 1;
+              if (readyCount === 1) {
+                failureSnapshot.metadata = { ...persistedMetadata };
+                failureSnapshot.runtimeSessionId = runtime.getSessionId();
+                enqueuePrompt(queue, 'continue after transient metadata failure', 'local-transient-2');
+                return;
+              }
+              if (readyCount === 2) {
+                enqueuePrompt(queue, 'follow-up after same-process recovery', 'local-transient-3');
+                return;
+              }
+              shouldExit = true;
+            },
+            currentPermissionModeUpdatedAt: 0,
+            setCurrentPermissionMode: () => {},
+            setCurrentPermissionModeUpdatedAt: () => {},
+            failClosedOnResumeFailure: true,
+            recoverMissingNativeSession,
+            resolveFreshSessionSystemPrompt: async () => 'SYSTEM_INSTRUCTIONS',
+            formatPromptErrorMessage: formatProviderPromptErrorMessage,
+          });
+        } finally {
+          await runtime.reset();
+        }
+
+        // Fail-closed after the transient failure: doomed fresh identity was never published.
+        expect(failureSnapshot.runtimeSessionId).toBeNull();
+        expect(failureSnapshot.metadata?.agySessionId).toBe(INITIAL_NATIVE_SESSION_ID);
+        if (failureMode === 'seed_write') {
+          expect(failureSnapshot.metadata?.replaySeedV1).toBeUndefined();
+        } else {
+          expect(failureSnapshot.metadata?.replaySeedV1?.seedText).toContain('Report with bd comment hap-pfy');
+        }
+        expect(metadataWriteLog).not.toContain(`agySessionId:${FRESH_NATIVE_SESSION_ID}`);
+
+        // Fresh identity published on the later explicit prompt strictly after durable replaySeedV1.
+        const publishedFreshIdx = metadataWriteLog.indexOf(`agySessionId:${SECOND_FRESH_NATIVE_SESSION_ID}`);
+        const lastLiveSeedBeforePublish = metadataWriteLog.lastIndexOf('replaySeedV1:live', publishedFreshIdx);
+        expect(publishedFreshIdx).toBeGreaterThan(0);
+        expect(lastLiveSeedBeforePublish).toBeGreaterThanOrEqual(0);
+        expect(publishedFreshIdx).toBeGreaterThan(lastLiveSeedBeforePublish);
+
+        // Failed Prompt 1 was rejected before effect and never automatically redelivered.
+        expect(outcomes).toEqual([
+          { kind: 'rejected_before_effect', localId: 'local-transient-1', reason: 'provider_rejected_before_acceptance' },
+          expect.objectContaining({ kind: 'accepted', localId: 'local-transient-2' }),
+          expect.objectContaining({ kind: 'accepted', localId: 'local-transient-3' }),
+        ]);
+
+        const finalState = readFixtureState(stateFile);
+        expect(finalState.newCalls).toBe(3);
+        expect(finalState.loadCalls).toEqual([
+          { sessionId: INITIAL_NATIVE_SESSION_ID },
+          { sessionId: INITIAL_NATIVE_SESSION_ID },
+        ]);
+        expect(finalState.promptCalls).toHaveLength(3);
+        expect(finalState.promptCalls[0]?.sessionId).toBe(INITIAL_NATIVE_SESSION_ID);
+        expect(finalState.promptCalls[0]?.text.endsWith('prompt during transient metadata outage')).toBe(true);
+        expect(finalState.promptCalls[1]?.sessionId).toBe(SECOND_FRESH_NATIVE_SESSION_ID);
+        expect(finalState.promptCalls[1]?.text).toContain('SYSTEM_INSTRUCTIONS');
+        expect(finalState.promptCalls[1]?.text.split('Report with bd comment hap-pfy').length - 1).toBe(1);
+        expect(finalState.promptCalls[1]?.text.endsWith('\n\ncontinue after transient metadata failure')).toBe(true);
+        expect(finalState.promptCalls[1]?.text).not.toContain('prompt during transient metadata outage');
+        expect(finalState.promptCalls[2]).toEqual(expect.objectContaining({
+          sessionId: SECOND_FRESH_NATIVE_SESSION_ID,
+          text: 'follow-up after same-process recovery',
+        }));
+
+        // Selected route controls (mode, model, effort config) restored on the replacement session without restart.
+        const recoveredSpawn = finalState.promptCalls[1]?.spawn;
+        expect(finalState.modeCalls.some((c) => c.spawn === recoveredSpawn && c.sessionId === SECOND_FRESH_NATIVE_SESSION_ID && c.modeId === 'code')).toBe(true);
+        expect(finalState.modelCalls.some((c) => c.spawn === recoveredSpawn && c.sessionId === SECOND_FRESH_NATIVE_SESSION_ID && c.modelId === 'gemini-2.5-flash')).toBe(true);
+        expect(finalState.configCalls.some((c) => c.spawn === recoveredSpawn && c.sessionId === SECOND_FRESH_NATIVE_SESSION_ID && c.configId === 'effort' && c.value === 'high')).toBe(true);
+
+        // Durable metadata ends on the replacement fresh session with replaySeedV1 retired for Prompt 2.
+        expect(persistedMetadata.agySessionId).toBe(SECOND_FRESH_NATIVE_SESSION_ID);
+        expect(persistedMetadata.replaySeedV1).toEqual(expect.objectContaining({
+          v: 1,
+          seedText: '',
+          appliedToLocalId: 'local-transient-2',
+        }));
+      });
+    },
+    30_000,
+  );
+
+  it('allows direct createAcpRuntime callers to recover on a later explicit prompt after a one-shot Step B seed persistence failure', async () => {
+    await withTempDir('happier-agy-direct-runtime-retry-', async (dir) => {
+      const stateFile = join(dir, 'state.json');
+      const scriptPath = writeSyntheticAntigravityAcpFixture({
+        dir,
+        stateFile,
+        scenario: 'evicted_live_stored_missing_fresh_succeeds',
+      });
+
+      let failSeedOnce = true;
+      let metadata: RestartRecoveryMetadata = createTestMetadata({
+        acpSessionModeOverrideV1: { v: 1, updatedAt: 100, modeId: 'code' },
+        modelOverrideV1: { v: 1, updatedAt: 100, modelId: 'gemini-2.5-flash' },
+        acpConfigOptionOverridesV1: {
+          v: 1,
+          updatedAt: 100,
+          overrides: {
+            effort: { updatedAt: 100, value: 'high' },
+          },
+        },
+      });
+      const session = createMutableApiSessionClientFixture<RestartRecoveryMetadata>({
+        overrides: {
+          getMetadataSnapshot: () => metadata,
+          updateMetadata: async (updater: (current: Metadata) => Metadata) => {
+            const candidate = updater(metadata) as RestartRecoveryMetadata;
+            if (candidate?.replaySeedV1?.seedText && failSeedOnce) {
+              failSeedOnce = false;
+              throw new Error('one-shot replaySeedV1 persistence failure');
+            }
+            metadata = candidate;
+          },
+        },
+      });
+      const publisher = createVendorResumeIdMetadataPublisher({
+        agentId: 'agy',
+        getMetadataSnapshot: () => session.getMetadataSnapshot(),
+        updateMetadata: (updater) => session.updateMetadata(updater),
+      });
+
+      const runtime = createAcpRuntime({
+        provider: 'agy',
+        directory: dir,
+        session,
+        messageBuffer: new MessageBuffer(),
+        mcpServers: {},
+        permissionHandler: createApprovedPermissionHandler(),
+        onThinkingChange: () => {},
+        recoverMissingNativeSession: async () => ({
+          status: 'ready',
+          recoverySeedText: '<native_session_recovery>Direct runtime recovery seed</native_session_recovery>',
+          promptPrefix: '<native_session_recovery>Direct runtime recovery seed</native_session_recovery>',
+          sourceCutoffSeqInclusive: 15,
+        }),
+        sessionIdentity: {
+          kind: 'persist-bound',
+          persistBound: publisher.persistBound,
+        },
+        ensureBackend: async () => new AcpBackend({
+          agentName: 'agy',
+          missingLiveSessionPromptRejectedBeforeEffect: true,
+          cwd: dir,
+          command: process.execPath,
+          args: [scriptPath],
+          transportHandler: createAcpTestTransportHandler({ agentName: 'agy', idleTimeoutMs: 5 }),
+        }),
+      });
+
+      try {
+        await runtime.startOrLoad({});
+        expect(metadata.agySessionId).toBe(INITIAL_NATIVE_SESSION_ID);
+
+        runtime.beginTurn();
+        await expect(runtime.sendPromptWithMeta({
+          text: 'first prompt fails closed',
+          localId: 'local-direct-1',
+        })).rejects.toSatisfy((error: unknown) =>
+          error instanceof ProviderPromptSubmissionRejectedBeforeEffectError
+          && error.reason === 'provider_rejected_before_acceptance',
+        );
+        await runtime.flushTurn();
+
+        expect(runtime.getSessionId()).toBeNull();
+        expect(metadata.agySessionId).toBe(INITIAL_NATIVE_SESSION_ID);
+        expect(metadata.replaySeedV1).toBeUndefined();
+
+        let accepted = false;
+        runtime.beginTurn();
+        await runtime.sendPromptWithMeta({
+          text: 'second explicit prompt recovers directly',
+          localId: 'local-direct-2',
+          onProviderPromptAccepted: () => { accepted = true; },
+        });
+        await runtime.flushTurn();
+
+        expect(accepted).toBe(true);
+        expect(runtime.getSessionId()).toBe(SECOND_FRESH_NATIVE_SESSION_ID);
+        expect(metadata.agySessionId).toBe(SECOND_FRESH_NATIVE_SESSION_ID);
+        expect(metadata.replaySeedV1).toEqual(expect.objectContaining({
+          v: 1,
+          seedText: '',
+          appliedToLocalId: 'local-direct-2',
+        }));
+
+        const finalState = readFixtureState(stateFile);
+        expect(finalState.promptCalls).toHaveLength(2);
+        expect(finalState.promptCalls[1]?.sessionId).toBe(SECOND_FRESH_NATIVE_SESSION_ID);
+        expect(finalState.promptCalls[1]?.text).toContain('Direct runtime recovery seed');
+        expect(finalState.promptCalls[1]?.text.endsWith('\n\nsecond explicit prompt recovers directly')).toBe(true);
+        const recoveredSpawn = finalState.promptCalls[1]?.spawn;
+        expect(finalState.modeCalls.some((c) => c.spawn === recoveredSpawn && c.sessionId === SECOND_FRESH_NATIVE_SESSION_ID && c.modeId === 'code')).toBe(true);
+        expect(finalState.modelCalls.some((c) => c.spawn === recoveredSpawn && c.sessionId === SECOND_FRESH_NATIVE_SESSION_ID && c.modelId === 'gemini-2.5-flash')).toBe(true);
+        expect(finalState.configCalls.some((c) => c.spawn === recoveredSpawn && c.sessionId === SECOND_FRESH_NATIVE_SESSION_ID && c.configId === 'effort' && c.value === 'high')).toBe(true);
       } finally {
         await runtime.reset();
       }

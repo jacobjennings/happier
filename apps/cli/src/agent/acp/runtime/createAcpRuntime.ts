@@ -661,6 +661,10 @@ export function createAcpRuntime(params: {
   let completedStartOrLoadIntentKey: string | null = null;
   let resetInProgress = false;
   let missingNativeSessionRecoveryInProgress = false;
+  let pendingMissingNativeSessionRecovery: Readonly<{
+    missingNativeSessionId: string;
+    triggerError: unknown;
+  }> | null = null;
   let recoveryControlsPending = false;
   let activeHostPromptDispatchCount = 0;
   let suppressIdleStatusErrorsUntilNextTurn = false;
@@ -2507,12 +2511,17 @@ export function createAcpRuntime(params: {
     await b.setSessionConfigOption(sessionId, resolvedConfigId, resolvedValue);
   };
 
-  const applyStartupConfigOptionOverrides = async (): Promise<void> => {
+  const applyStartupConfigOptionOverrides = async (required = false): Promise<void> => {
     const overrides = resolveSessionConfigOptionOverridesFromMetadataSnapshot({
       metadata: params.session.getMetadataSnapshot?.() ?? null,
     });
     for (const override of overrides) {
-      await applySessionConfigOptionControl(override.configId, override.valueId);
+      try {
+        await applySessionConfigOptionControl(override.configId, override.valueId);
+      } catch (error) {
+        if (required) throw error;
+        logger.debug(`[${params.provider}] Failed to apply startup config option override before pending drain (non-fatal)`, error);
+      }
     }
   };
 
@@ -2521,7 +2530,7 @@ export function createAcpRuntime(params: {
     assertCurrent();
     await applyStartupModelOverride(true);
     assertCurrent();
-    await applyStartupConfigOptionOverrides();
+    await applyStartupConfigOptionOverrides(true);
     assertCurrent();
     recoveryControlsPending = false;
   };
@@ -2630,6 +2639,7 @@ export function createAcpRuntime(params: {
             loaded.sessionId,
           );
           sessionId = validatedId;
+          pendingMissingNativeSessionRecovery = null;
           flushPendingProviderSessionInfo();
           recoveryControlsPending = true;
           await restoreRecoveryControls(assertRecoveryCurrent);
@@ -2722,11 +2732,22 @@ export function createAcpRuntime(params: {
       } catch (openError) {
         await disposeBackendForInTurnRecovery();
         await identityBinding.reset();
+        completedStartOrLoadIntentKey = null;
+        sessionId = null;
+        pendingProviderSessionInfo = null;
+        recoveryControlsPending = false;
+        if (runtimeGeneration === recoveryGeneration && !isRuntimeRetiring()) {
+          pendingMissingNativeSessionRecovery = {
+            missingNativeSessionId: previousSessionId,
+            triggerError: loadError,
+          };
+        }
         throw openError;
       }
       if (runtimeGeneration === recoveryGeneration && !isRuntimeRetiring()) {
         sessionId = opened.identity.vendorSessionId;
         completedStartOrLoadIntentKey = 'create';
+        pendingMissingNativeSessionRecovery = null;
         flushPendingProviderSessionInfo();
         recoveryControlsPending = true;
       }
@@ -2764,7 +2785,8 @@ export function createAcpRuntime(params: {
     localId?: string | null,
   ): Promise<void> => {
     const turn = turnState;
-    if (!sessionId) {
+    const pendingRecovery = !sessionId ? pendingMissingNativeSessionRecovery : null;
+    if (!sessionId && !pendingRecovery) {
       throw createRejectedBeforeProviderEffectError(
         new Error(`${params.provider} ACP session was not started`),
       );
@@ -2873,27 +2895,15 @@ export function createAcpRuntime(params: {
         throw new DOMException('ACP prompt recovery was cancelled', 'AbortError');
       }
     };
-    const activeSessionId = sessionId;
-    activeHostPromptDispatchCount += 1;
-    try {
-      await dispatchPromptOnce(prompt, activeSessionId);
-    } catch (error) {
-      const canRecover =
-        turn.allowMissingNativeSessionRecovery
-        && !didNotifyAccepted
-        && !turn.turnAborted
-        && !isRuntimeRetiring()
-        && !hasObservedModelOutputForTurn(turn)
-        && isPreEffectMissingNativeSessionError(error, activeSessionId);
-      if (!canRecover) {
-        throw error;
-      }
-
+    const executeInTurnRecovery = async (
+      previousSessionId: string,
+      triggerError: unknown,
+    ): Promise<void> => {
       const recovered = await recoverMissingNativeSessionInTurn({
-        previousSessionId: activeSessionId,
+        previousSessionId,
         prompt,
         localId,
-        triggerError: error,
+        triggerError,
         turn,
         assertRecoveryCurrent: assertDispatchNotCancelled,
       });
@@ -2915,6 +2925,42 @@ export function createAcpRuntime(params: {
       // Legacy backends without ACP prompt-submission evidence confirm acceptance by
       // returning normally from dispatchPromptOnce; retire the pre-persisted seed now.
       triggerRecoverySeedRetirementOnce();
+    };
+    const activeSessionId = sessionId;
+    activeHostPromptDispatchCount += 1;
+    try {
+      if (!activeSessionId) {
+        if (
+          !pendingRecovery
+          || !turn.allowMissingNativeSessionRecovery
+          || turn.turnAborted
+          || isRuntimeRetiring()
+        ) {
+          throw createRejectedBeforeProviderEffectError(
+            new Error(`${params.provider} ACP session was not started`),
+          );
+        }
+        await executeInTurnRecovery(
+          pendingRecovery.missingNativeSessionId,
+          pendingRecovery.triggerError,
+        );
+      } else {
+        try {
+          await dispatchPromptOnce(prompt, activeSessionId);
+        } catch (error) {
+          const canRecover =
+            turn.allowMissingNativeSessionRecovery
+            && !didNotifyAccepted
+            && !turn.turnAborted
+            && !isRuntimeRetiring()
+            && !hasObservedModelOutputForTurn(turn)
+            && isPreEffectMissingNativeSessionError(error, activeSessionId);
+          if (!canRecover) {
+            throw error;
+          }
+          await executeInTurnRecovery(activeSessionId, error);
+        }
+      }
     } finally {
       try {
         if (recoverySeedRetirement) {
@@ -2995,6 +3041,7 @@ export function createAcpRuntime(params: {
         startOrLoadFlight = null;
         postStartPendingDrainFlight = null;
         completedStartOrLoadIntentKey = null;
+        pendingMissingNativeSessionRecovery = null;
         recoveryControlsPending = false;
         sessionId = null;
         pendingProviderSessionInfo = null;
@@ -3096,6 +3143,7 @@ export function createAcpRuntime(params: {
         });
         assertRuntimeGeneration(operationGeneration);
         sessionId = opened.identity.vendorSessionId;
+        pendingMissingNativeSessionRecovery = null;
         flushPendingProviderSessionInfo();
 
         const replay = Array.isArray(opened.result.replay) ? opened.result.replay : null;
@@ -3114,6 +3162,8 @@ export function createAcpRuntime(params: {
         await applyStartupModeOverride();
         assertRuntimeGeneration(operationGeneration);
         await applyStartupModelOverride();
+        assertRuntimeGeneration(operationGeneration);
+        await applyStartupConfigOptionOverrides();
         assertRuntimeGeneration(operationGeneration);
         if (params.pendingQueue?.drainAfterStartOrLoad === true && opts.deferPendingDrain !== true) {
           const controller = new AbortController();

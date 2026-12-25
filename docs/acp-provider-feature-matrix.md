@@ -56,8 +56,12 @@ queued. Strict native returns still require the original native session. During
 an in-flight turn, the runtime saves the same-session `replaySeedV1` before
 publishing the fresh native session ID. It retires the seed after confirmed prompt
 acceptance. If the CLI exits before acceptance, the reporting context is
-available to the next eligible prompt on restart. Accepted or uncertain
-deliveries are ineligible for automatic replay.
+available to the next eligible prompt on restart. If seed persistence or fresh
+identity publication fails during in-turn recovery, the runtime fails closed
+without publishing an unseeded identity and returns the session lifecycle to a
+recoverable state so a later explicit prompt can continue on the same Happier
+session and route without a CLI restart. Accepted or uncertain deliveries are
+ineligible for automatic replay.
 
 ## Reading tool support
 
