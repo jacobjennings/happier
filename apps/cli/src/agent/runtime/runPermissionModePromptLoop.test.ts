@@ -2268,7 +2268,6 @@ describe('runPermissionModePromptLoop', () => {
     const session = createPromptLoopSession();
     const queue = createModeQueue();
     queue.push({ text: 'turn 1', localId: 'turn-1' }, { permissionMode: 'default' });
-    queue.push({ text: 'turn 2', localId: 'turn-2' }, { permissionMode: 'default' });
 
     let activeSessionId: string | null = null;
     let promptAttempt = 0;
@@ -2321,6 +2320,10 @@ describe('runPermissionModePromptLoop', () => {
       setThinking: () => {},
       sendReady: () => {
         readyCount += 1;
+        if (readyCount === 1) {
+          queue.push({ text: 'turn 2', localId: 'turn-2' }, { permissionMode: 'default' });
+          return;
+        }
         if (readyCount >= 2) shouldExit = true;
       },
       onAfterReset,
@@ -2337,6 +2340,8 @@ describe('runPermissionModePromptLoop', () => {
       importHistory: false,
     });
     expect(runtime.sendPrompt).toHaveBeenCalledTimes(2);
+    expect(runtime.sendPrompt).toHaveBeenNthCalledWith(1, 'turn 1');
+    expect(runtime.sendPrompt).toHaveBeenNthCalledWith(2, 'turn 2');
     expect(onAfterReset).toHaveBeenCalledTimes(1);
   });
 });
