@@ -276,15 +276,23 @@ export class ConnectedServiceGroupHomeCleanupScheduler {
   }
 
   async cleanupPendingDeletedGroupHomes(): Promise<ReadonlyArray<Readonly<{ cleaned: true; path: string }>>> {
+    const authorityByKey = new Map<string, Promise<ConnectedServiceGroupDeletionAuthority | null>>();
+    const readDeletionAuthority = (
+      target: DeletedGroupCleanupTarget,
+    ): Promise<ConnectedServiceGroupDeletionAuthority | null> => {
+      const key = targetKey(target);
+      let pending = authorityByKey.get(key);
+      if (!pending) {
+        pending = this.resolveDeletionAuthority(target);
+        authorityByKey.set(key, pending);
+      }
+      return pending;
+    };
     return await this.cleanupQueue.drainPending({
-      shouldDropPending: async (target) => {
-        const authority = await this.resolveDeletionAuthority(target);
-        return authority?.status === 'exists';
-      },
+      shouldDropPending: async (target) => (await readDeletionAuthority(target))?.status === 'exists',
       shouldKeepPending: async (target) => {
         if (this.hasLiveTarget(target)) return true;
-        const authority = await this.resolveDeletionAuthority(target);
-        return authority?.status === 'unknown';
+        return (await readDeletionAuthority(target))?.status === 'unknown';
       },
       toCleanedResult: (target) => ({ cleaned: true, path: target.path }),
     });

@@ -252,4 +252,79 @@ describe('ConnectedServiceMaterializedHomeCleanupScheduler', () => {
       await removeTempDir(baseDir);
     }
   });
+
+  it('prevents concurrent child-exit drain and periodic reconcile from cleaning the same pending materialized home twice', async () => {
+    const baseDir = await createTempDir('happier-connected-service-materialized-cleanup-concurrent-');
+    const nowMs = 100_000;
+    try {
+      const queuedHome = join(baseDir, 'csm_concurrent', 'claude');
+      await mkdir(queuedHome, { recursive: true });
+      await touchOld(queuedHome, nowMs, 60_000);
+
+      let live = true;
+      let releaseRetention!: () => void;
+      const retentionGate = new Promise<void>((resolve) => { releaseRetention = resolve; });
+      let resolveBothAtRetention!: () => void;
+      const bothAtRetention = new Promise<void>((resolve) => { resolveBothAtRetention = resolve; });
+      let holdRetention = false;
+      let blockedRetentionCallers = 0;
+      let credentialCleanups = 0;
+      let removeCalls = 0;
+      const scheduler = new ConnectedServiceMaterializedHomeCleanupScheduler({
+        baseDir,
+        nowMs: () => nowMs,
+        rootTtlMs: 10_000,
+        attemptsTtlMs: 10_000,
+        hasLiveTarget: () => live,
+        listRetainedIdentityIds: async () => {
+          if (holdRetention) {
+            blockedRetentionCallers += 1;
+            if (blockedRetentionCallers === 2) {
+              resolveBothAtRetention();
+            }
+            await retentionGate;
+          }
+          return new Set();
+        },
+        resolveCredentialLifecycleDescriptor: async (agentId) => ({
+          ...buildDefaultConnectedServiceCredentialLifecycleDescriptor(agentId),
+          credentialStorageCleanup: {
+            async deleteCredentialStorageForHomeRoot() {
+              credentialCleanups += 1;
+            },
+          },
+        }),
+        removePath: async () => {
+          removeCalls += 1;
+        },
+      });
+
+      // First reconcile sees a live runner and queues the stale home.
+      await expect(scheduler.reconcileMaterializedHomes()).resolves.toEqual([]);
+
+      // Runner exits; child-exit drain and a concurrent cleanup-loop drain/reconcile overlap.
+      live = false;
+      holdRetention = true;
+      const childExitDrain = scheduler.cleanupPendingMaterializedHomes();
+      const loopDrain = scheduler.cleanupPendingMaterializedHomes();
+      const loopReconcile = scheduler.reconcileMaterializedHomes();
+
+      await expect(loopDrain).resolves.toEqual([]);
+      await bothAtRetention;
+      expect(credentialCleanups).toBe(0);
+      expect(removeCalls).toBe(0);
+
+      releaseRetention();
+      await expect(childExitDrain).resolves.toEqual([
+        expect.objectContaining({ cleaned: true, kind: 'home', path: queuedHome }),
+      ]);
+      await expect(loopReconcile).resolves.toEqual([
+        expect.objectContaining({ cleaned: true, kind: 'home', path: queuedHome }),
+      ]);
+      expect(credentialCleanups).toBe(1);
+      expect(removeCalls).toBe(1);
+    } finally {
+      await removeTempDir(baseDir);
+    }
+  });
 });
