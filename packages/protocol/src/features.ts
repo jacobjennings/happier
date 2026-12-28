@@ -74,13 +74,16 @@ export {
   DEFAULT_SESSION_MESSAGES_CAPABILITIES,
   SESSION_CONDITIONAL_DELETE_PROTOCOL_VERSION,
   SESSION_CONDITIONAL_DELETE_TRANSCRIPT_SNAPSHOT_PROTOCOL_VERSION,
+  SESSION_CONDITIONAL_STOP_PROTOCOL_VERSION,
   SessionCapabilitiesSchema,
   SessionConditionalDeleteCapabilitiesSchema,
   SessionConditionalDeleteTranscriptSnapshotCapabilitiesSchema,
+  SessionConditionalStopCapabilitiesSchema,
   SessionMessagesCapabilitiesSchema,
   type SessionCapabilities,
   type SessionConditionalDeleteCapabilities,
   type SessionConditionalDeleteTranscriptSnapshotCapabilities,
+  type SessionConditionalStopCapabilities,
   type SessionMessagesCapabilities,
 } from './features/payload/capabilities/sessionCapabilities.js';
 export {

@@ -10,6 +10,7 @@ import { SESSION_CREATE_USAGE } from './create/parseSessionCreateSpawnOptions';
 import { cmdSessionSend, SESSION_SEND_USAGE } from './send';
 import { cmdSessionWait } from './wait';
 import { cmdSessionStop } from './stop';
+import { cmdSessionConditionalStop, SESSION_CONDITIONAL_STOP_USAGE } from './conditionalStop';
 import { cmdSessionArchive } from './archive';
 import { cmdSessionUnarchive } from './unarchive';
 import { cmdSessionSetTitle } from './setTitle';
@@ -48,6 +49,7 @@ function inferSessionKind(argv: readonly string[]): string {
   if (sub === 'send') return 'session_send';
   if (sub === 'wait') return 'session_wait';
   if (sub === 'stop') return 'session_stop';
+  if (sub === 'conditional-stop') return 'session_conditional_stop';
   if (sub === 'archive') return 'session_archive';
   if (sub === 'unarchive') return 'session_unarchive';
   if (sub === 'history') return 'session_history';
@@ -86,6 +88,7 @@ const SESSION_HELP_BY_COMMAND = {
   send: SESSION_SEND_USAGE,
   wait: 'happier session wait <session-id-or-prefix-or-tag> [--timeout <seconds>] [--json]',
   stop: 'happier session stop <session-id-or-prefix-or-tag> [--json]',
+  'conditional-stop': SESSION_CONDITIONAL_STOP_USAGE,
   history: 'happier session history <session-id-or-prefix-or-tag> [--limit N] [--format compact|raw] [--include-meta] [--include-structured-payload] [--json]',
   'set-title': 'happier session set-title <session-id-or-prefix-or-tag> <title> [--json]',
   'set-permission-mode': 'happier session set-permission-mode <session-id-or-prefix-or-tag> <mode> [--json]',
@@ -224,6 +227,9 @@ export async function handleSessionCommand(
         return;
       case 'stop':
         await cmdSessionStop(argv, { readCredentialsFn });
+        return;
+      case 'conditional-stop':
+        await cmdSessionConditionalStop(argv, { readCredentialsFn });
         return;
       case 'archive':
         await cmdSessionArchive(argv, { readCredentialsFn });

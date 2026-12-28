@@ -207,10 +207,13 @@ export const SessionSummarySchema = lazySchema(() => z.object({
   updatedAt: z.number().int().nonnegative(),
   active: z.boolean(),
   activeAt: z.number().int().nonnegative(),
+  seq: z.number().int().nonnegative().optional(),
   archivedAt: z.number().int().nonnegative().nullable().optional(),
   pendingOwnerCount: z.number().int().nonnegative().optional(),
   pendingCount: z.number().int().nonnegative().optional(),
   pendingBlockedCount: z.number().int().nonnegative().optional(),
+  pendingVersion: z.number().int().nonnegative().optional(),
+  publisherGeneration: z.number().int().nonnegative().safe().optional(),
   tag: z.string().optional(),
   title: z.string().min(1).optional(),
   path: z.string().optional(),
@@ -356,6 +359,7 @@ export const V2SessionRecordSchema = lazySchema(() => z
     // Detail-only proof; absence must not make blocked delivery appear idle.
     pendingBlockedNoEffectCount: z.number().int().min(0).safe().optional(),
     pendingVersion: z.number().int().min(0).optional(),
+    publisherGeneration: z.number().int().nonnegative().safe().optional(),
     dataEncryptionKey: z.string().nullable(),
     share: SessionShareSchema.nullable().optional(),
     latestTurnId: z.string().min(1).nullable().optional(),
@@ -769,6 +773,23 @@ export const SessionWaitEnvelopeSchema = lazySchema(() => SessionControlEnvelope
 export const SessionStopEnvelopeSchema = lazySchema(() => SessionControlEnvelopeSuccessSchema.extend({
   kind: z.literal('session_stop'),
   data: SessionStopResultSchema,
+}));
+
+export const SessionConditionalStopResultSchema = lazySchema(() => z.object({
+  sessionId: z.string().min(1),
+  stopped: z.boolean(),
+  expectedSeq: z.number().int().nonnegative(),
+  wasActive: z.boolean(),
+  alreadyInactive: z.boolean(),
+  pendingVersion: z.number().int().nonnegative().optional(),
+  publisherGeneration: z.number().int().nonnegative().safe().optional(),
+  stopOutcome: SessionStopOutcomeSchema.optional(),
+}).passthrough());
+export type SessionConditionalStopResult = z.infer<typeof SessionConditionalStopResultSchema>;
+
+export const SessionConditionalStopEnvelopeSchema = lazySchema(() => SessionControlEnvelopeSuccessSchema.extend({
+  kind: z.literal('session_conditional_stop'),
+  data: SessionConditionalStopResultSchema,
 }));
 
 export const SessionArchiveEnvelopeSchema = lazySchema(() => SessionControlEnvelopeSuccessSchema.extend({

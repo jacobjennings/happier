@@ -239,5 +239,18 @@ describe('CapabilitiesSchema (server capabilities)', () => {
     const parsed = CapabilitiesSchema.parse({});
 
     expect(parsed.session.messages.role).toBe(false);
+    expect(parsed.session.conditionalStop).toBeUndefined();
+  });
+
+  it('parses session conditionalStop capability when provided', () => {
+    const parsed = CapabilitiesSchema.parse({
+      session: {
+        conditionalStop: {
+          protocolVersion: 1,
+        },
+      },
+    });
+
+    expect(parsed.session.conditionalStop).toEqual({ protocolVersion: 1 });
   });
 });

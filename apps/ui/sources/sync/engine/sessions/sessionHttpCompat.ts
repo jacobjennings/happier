@@ -189,6 +189,7 @@ function coerceLegacySessionRecord(raw: unknown): V2SessionRecord | null {
     const rollbackEligibleTurnStarts = readRollbackEligibleTurnStarts(raw.rollbackEligibleTurnStarts);
     const runtimeActivityProjection = resolveSessionRuntimeActivityProjectionFields({}, raw);
     const pendingBlockedNoEffectCount = V2SessionRecordSchema.shape.pendingBlockedNoEffectCount.safeParse(raw.pendingBlockedNoEffectCount).data;
+    const publisherGeneration = V2SessionRecordSchema.shape.publisherGeneration.safeParse(raw.publisherGeneration).data;
 
     return {
         id,
@@ -239,6 +240,7 @@ function coerceLegacySessionRecord(raw: unknown): V2SessionRecord | null {
         pendingBlockedCount: readNumber(raw.pendingBlockedCount) ?? undefined,
         ...(pendingBlockedNoEffectCount !== undefined ? { pendingBlockedNoEffectCount } : {}),
         pendingVersion: readNumber(raw.pendingVersion) ?? undefined,
+        ...(publisherGeneration !== undefined ? { publisherGeneration } : {}),
         pendingActivationAuthorization: PendingActivationAuthorizationV1Schema.safeParse(raw.pendingActivationAuthorization).data,
         thinking: readOptionalBoolean(raw.thinking),
         thinkingAt: readNumber(raw.thinkingAt) ?? undefined,
