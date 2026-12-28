@@ -1714,6 +1714,7 @@ describe('runStandardAcpProvider', () => {
 
     expect(cancelSpy).not.toHaveBeenCalled();
     expect(sentMessages).not.toContainEqual(expect.objectContaining({ type: 'turn_aborted' }));
+    expect(sentMessages).not.toContainEqual(expect.objectContaining({ type: 'turn_cancelled' }));
     expect(sentMessages).not.toContainEqual(expect.objectContaining({ type: 'turn_failed' }));
   });
 
@@ -1754,8 +1755,10 @@ describe('runStandardAcpProvider', () => {
     }
 
     expect(cancelSpy).toHaveBeenCalledOnce();
-    const abortedMarkers = sentMessages.filter((body) => body.type === 'turn_aborted');
-    expect(abortedMarkers).toHaveLength(1);
+    const cancelledMarkers = sentMessages.filter((body) => body.type === 'turn_cancelled');
+    expect(cancelledMarkers).toHaveLength(1);
+    expect(cancelledMarkers[0]?.id).toEqual(expect.any(String));
+    expect(sentMessages).not.toContainEqual(expect.objectContaining({ type: 'turn_aborted' }));
     expect(sentMessages).not.toContainEqual(expect.objectContaining({ type: 'turn_failed' }));
   });
 });
