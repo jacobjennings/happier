@@ -28,6 +28,7 @@ import {
   type SessionSnapshotRefreshReasonInput,
 } from '@/api/session/sessionSnapshotRefreshReason';
 import { throwIfCliClientUpgradeRequired } from '@/api/clientCompatibility/cliClientCompatibility';
+import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 
 export type RawSessionRecord = V2SessionByIdResponse['session'];
 export type RawSessionListRow = V2SessionListResponse['sessions'][number];
@@ -526,4 +527,168 @@ export async function unarchiveSession(params: Readonly<{ token: string; session
     throw new Error('Unexpected unarchive response (archivedAt is not null)');
   }
   return { archivedAt: null };
+}
+
+
+export type ConditionalArchiveIdlePreconditionReason =
+  | 'seq_changed'
+  | 'pending_input_changed'
+  | 'active';
+
+export type ConditionalArchiveIdleSessionResult =
+  | Readonly<{
+    ok: true;
+    archivedAt: number;
+    expectedSeq: number;
+    pendingVersion: number;
+    wasActive: false;
+    alreadyArchived: boolean;
+  }>
+  | Readonly<{
+    ok: false;
+    code: 'session_archive_precondition_failed';
+    reason?: ConditionalArchiveIdlePreconditionReason;
+    currentSeq?: number;
+    pendingCount?: number;
+    pendingBlockedCount?: number;
+    pendingVersion?: number;
+  }>
+  | Readonly<{
+    ok: false;
+    code: 'session_not_found' | 'conditional_archive_idle_unsupported';
+  }>;
+
+function readNonNegativeSafeInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+function readConditionalArchiveIdleReason(value: unknown): ConditionalArchiveIdlePreconditionReason | undefined {
+  if (value === 'seq_changed' || value === 'pending_input_changed' || value === 'active') {
+    return value;
+  }
+  return undefined;
+}
+
+export async function conditionalArchiveIdleSession(params: Readonly<{
+  token: string;
+  sessionId: string;
+  expectedSeq: number;
+  expectedPendingVersion: number;
+}>): Promise<ConditionalArchiveIdleSessionResult> {
+  if (!Number.isSafeInteger(params.expectedSeq) || params.expectedSeq < 0) {
+    throw new Error(`Invalid expectedSeq: ${params.expectedSeq}`);
+  }
+  if (!Number.isSafeInteger(params.expectedPendingVersion) || params.expectedPendingVersion < 0) {
+    throw new Error(`Invalid expectedPendingVersion: ${params.expectedPendingVersion}`);
+  }
+
+  const serverUrl = resolveServerHttpBaseUrl();
+  const featuresSnapshot = await observeServerFeaturesSnapshot({
+    serverUrl,
+    token: params.token,
+    timeoutMs: 10_000,
+  });
+  if (featuresSnapshot.status === 'unsupported') {
+    return { ok: false, code: 'conditional_archive_idle_unsupported' };
+  }
+  if (featuresSnapshot.status === 'error') {
+    throw new Error(
+      `Failed to probe server features before conditional-archive-idle (${featuresSnapshot.reason}${
+        featuresSnapshot.httpStatus !== undefined ? `:${featuresSnapshot.httpStatus}` : ''
+      })`,
+    );
+  }
+  const capability = featuresSnapshot.features.capabilities.session?.conditionalArchiveIdle;
+  if (!capability || capability.protocolVersion < 1) {
+    return { ok: false, code: 'conditional_archive_idle_unsupported' };
+  }
+
+  const encodedSessionId = encodeSessionIdPathSegment(params.sessionId);
+  const response = await axios.post(
+    `${serverUrl}/v2/sessions/${encodedSessionId}/conditional-archive-idle`,
+    {
+      expectedSeq: params.expectedSeq,
+      expectedPendingVersion: params.expectedPendingVersion,
+    },
+    {
+      headers: {
+        Authorization: `Bearer ${params.token}`,
+        'Content-Type': 'application/json',
+      },
+      timeout: 10_000,
+      validateStatus: () => true,
+    },
+  );
+
+  if (isAuthenticationStatus(response.status)) {
+    throwAuthenticationStatusError(response.status);
+  }
+  if (response.status === 405 || response.status === 501) {
+    return { ok: false, code: 'conditional_archive_idle_unsupported' };
+  }
+  if (response.status === 404) {
+    const errorField = response.data && typeof response.data === 'object'
+      ? (response.data as { error?: unknown }).error
+      : undefined;
+    if (errorField === 'Session not found') {
+      return { ok: false, code: 'session_not_found' };
+    }
+    return { ok: false, code: 'conditional_archive_idle_unsupported' };
+  }
+  if (response.status === 409) {
+    const body = response.data && typeof response.data === 'object'
+      ? (response.data as Record<string, unknown>)
+      : {};
+    if (body.error === 'session-archive-precondition-failed') {
+      const reason = readConditionalArchiveIdleReason(body.reason);
+      const currentSeq = readNonNegativeSafeInt(body.seq);
+      const pendingCount = readNonNegativeSafeInt(body.pendingCount);
+      const pendingBlockedCount = readNonNegativeSafeInt(body.pendingBlockedCount);
+      const pendingVersion = readNonNegativeSafeInt(body.pendingVersion);
+      return {
+        ok: false,
+        code: 'session_archive_precondition_failed',
+        ...(reason !== undefined ? { reason } : {}),
+        ...(currentSeq !== undefined ? { currentSeq } : {}),
+        ...(pendingCount !== undefined ? { pendingCount } : {}),
+        ...(pendingBlockedCount !== undefined ? { pendingBlockedCount } : {}),
+        ...(pendingVersion !== undefined ? { pendingVersion } : {}),
+      };
+    }
+    throw new Error(`Unexpected 409 from /v2/sessions/${params.sessionId}/conditional-archive-idle`);
+  }
+  if (response.status !== 200) {
+    throw new Error(
+      `Unexpected status from /v2/sessions/${params.sessionId}/conditional-archive-idle: ${response.status}`,
+    );
+  }
+
+  const body = response.data && typeof response.data === 'object'
+    ? (response.data as Record<string, unknown>)
+    : null;
+  const archivedAt = readNonNegativeSafeInt(body?.archivedAt);
+  const expectedSeq = readNonNegativeSafeInt(body?.expectedSeq);
+  const pendingVersion = readNonNegativeSafeInt(body?.pendingVersion);
+  if (
+    !body
+    || body.success !== true
+    || body.conditional !== true
+    || body.idle !== true
+    || archivedAt === undefined
+    || expectedSeq !== params.expectedSeq
+    || pendingVersion !== params.expectedPendingVersion
+    || body.wasActive !== false
+    || typeof body.alreadyArchived !== 'boolean'
+  ) {
+    throw new Error(`Unexpected /v2/sessions/${params.sessionId}/conditional-archive-idle response shape`);
+  }
+
+  return {
+    ok: true,
+    archivedAt,
+    expectedSeq,
+    pendingVersion,
+    wasActive: false,
+    alreadyArchived: body.alreadyArchived,
+  };
 }

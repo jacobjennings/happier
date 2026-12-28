@@ -60,6 +60,33 @@ Auth flows:
   inactive or archived Session and unarchives it if needed. An undated load of
   an active, unarchived Session returns it unchanged.
 - `GET /v1/sessions/:sessionId/messages`
+- `POST /v2/sessions/:sessionId/conditional-archive-idle` (0.2 fork development)
+  - Requires a bearer token with session `admin` access (`403` otherwise; missing
+    sessions return `404`). Relays advertise support as
+    `capabilities.session.conditionalArchiveIdle.protocolVersion: 1` in
+    `GET /v1/features`.
+  - Accepts JSON body `{ expectedSeq, expectedPendingVersion }` (both
+    non-negative integers).
+  - Atomically requires an inactive session (`active === false` and not observed
+    active in presence cache), matching `seq` with no transcript message above
+    `expectedSeq`, matching `pendingVersion`, no pending activation request, and
+    no queued/blocked pending queue entries (`pendingCount === 0`,
+    `pendingBlockedCount === 0`, `pendingOwnerCount === 0`, and no
+    `SessionPendingMessage` row with `status = 'queued'`). Historically
+    `discarded` pending rows do not block archival when `pendingVersion` matches.
+  - On mismatch, returns HTTP `409` with
+    `{ error: "session-archive-precondition-failed", reason, seq, pendingCount, pendingBlockedCount, pendingVersion }`
+    where `reason` is `"seq_changed"`, `"active"`, or `"pending_input_changed"`.
+    The session remains unarchived and queued input remains intact.
+  - On success, returns HTTP `200` with
+    `{ success: true, conditional: true, idle: true, archivedAt, expectedSeq, pendingVersion, wasActive: false, alreadyArchived }`.
+    If the session is already archived while still inactive, matching `seq` and
+    `pendingVersion`, and empty-queued, the endpoint returns `alreadyArchived: true`
+    with the existing `archivedAt` idempotently (receipt-loss recovery).
+  - CLI entrypoint: `happier session conditional-archive-idle <id> --expected-seq <n> --expected-pending-version <n> [--json]`,
+    which probes `GET /v1/features` before any mutation, fails closed with
+    `conditional_archive_idle_unsupported` on older servers, and emits the
+    versioned `session_conditional_archive` envelope.
 - `DELETE /v1/sessions/:sessionId`
 - `GET /v1/sessions/:sessionId/conditional-delete/snapshot` (0.2 fork development)
   - Requires a bearer token for the session owner; missing or unowned sessions

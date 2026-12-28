@@ -26,16 +26,21 @@ const SessionProtocolCapabilitySchema = lazySchema(() => z.object({
   protocolVersion: z.number().int().positive(),
 }).strict());
 
+export const SESSION_CONDITIONAL_ARCHIVE_IDLE_PROTOCOL_VERSION = 1 as const;
 export const SESSION_CONDITIONAL_DELETE_PROTOCOL_VERSION = 1 as const;
 export const SESSION_CONDITIONAL_DELETE_TRANSCRIPT_SNAPSHOT_PROTOCOL_VERSION = 1 as const;
 
 export const SessionRuntimeActivityCapabilitiesSchema = SessionProtocolCapabilitySchema;
 export const SessionPendingInputCapabilitiesSchema = SessionProtocolCapabilitySchema;
+export const SessionConditionalArchiveIdleCapabilitiesSchema = SessionProtocolCapabilitySchema;
 export const SessionConditionalDeleteCapabilitiesSchema = SessionProtocolCapabilitySchema;
 export const SessionConditionalDeleteTranscriptSnapshotCapabilitiesSchema = SessionProtocolCapabilitySchema;
 
 export type SessionRuntimeActivityCapabilities = z.infer<typeof SessionRuntimeActivityCapabilitiesSchema>;
 export type SessionPendingInputCapabilities = z.infer<typeof SessionPendingInputCapabilitiesSchema>;
+export type SessionConditionalArchiveIdleCapabilities = z.infer<
+  typeof SessionConditionalArchiveIdleCapabilitiesSchema
+>;
 export type SessionConditionalDeleteCapabilities = z.infer<typeof SessionConditionalDeleteCapabilitiesSchema>;
 export type SessionConditionalDeleteTranscriptSnapshotCapabilities = z.infer<
   typeof SessionConditionalDeleteTranscriptSnapshotCapabilitiesSchema
@@ -50,6 +55,7 @@ export const SessionCapabilitiesSchema = lazySchema(() => z
     messages: SessionMessagesCapabilitiesSchema,
     runtimeActivity: SessionRuntimeActivityCapabilitiesSchema.optional(),
     pendingInput: SessionPendingInputCapabilitiesSchema.optional(),
+    conditionalArchiveIdle: SessionConditionalArchiveIdleCapabilitiesSchema.optional(),
     conditionalDelete: SessionConditionalDeleteCapabilitiesSchema.optional(),
     conditionalDeleteTranscriptSnapshot: SessionConditionalDeleteTranscriptSnapshotCapabilitiesSchema.optional(),
   })

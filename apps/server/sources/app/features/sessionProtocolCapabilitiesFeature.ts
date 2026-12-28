@@ -1,5 +1,6 @@
 import {
     CURRENT_PENDING_INPUT_PROTOCOL_VERSION,
+    SESSION_CONDITIONAL_ARCHIVE_IDLE_PROTOCOL_VERSION,
     SESSION_CONDITIONAL_DELETE_PROTOCOL_VERSION,
     SESSION_CONDITIONAL_DELETE_TRANSCRIPT_SNAPSHOT_PROTOCOL_VERSION,
     SESSION_SYNC_PROTOCOL_VERSION_RUNTIME_ACTIVITY,
@@ -16,6 +17,9 @@ export function resolveSessionProtocolCapabilitiesFeature(): FeaturesPayloadDelt
                 },
                 pendingInput: {
                     protocolVersion: CURRENT_PENDING_INPUT_PROTOCOL_VERSION,
+                },
+                conditionalArchiveIdle: {
+                    protocolVersion: SESSION_CONDITIONAL_ARCHIVE_IDLE_PROTOCOL_VERSION,
                 },
                 conditionalDelete: {
                     protocolVersion: SESSION_CONDITIONAL_DELETE_PROTOCOL_VERSION,

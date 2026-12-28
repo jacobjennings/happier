@@ -240,4 +240,18 @@ describe('CapabilitiesSchema (server capabilities)', () => {
 
     expect(parsed.session.messages.role).toBe(false);
   });
+
+  it('parses session conditionalArchiveIdle capability when provided and omits it by default', () => {
+    const withCapability = CapabilitiesSchema.parse({
+      session: {
+        conditionalArchiveIdle: {
+          protocolVersion: 1,
+        },
+      },
+    });
+    expect(withCapability.session.conditionalArchiveIdle).toEqual({ protocolVersion: 1 });
+
+    const withoutCapability = CapabilitiesSchema.parse({});
+    expect(withoutCapability.session.conditionalArchiveIdle).toBeUndefined();
+  });
 });
