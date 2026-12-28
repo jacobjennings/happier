@@ -28,10 +28,30 @@ export type ChildExit = {
   code: number | null;
   signal: string | null;
   stderrTail?: string | null;
+  source?: string;
 };
 
 function normalizeSessionId(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
+}
+
+function buildExitLogFields(
+  tracked: TrackedSession | undefined,
+  exit: ChildExit,
+): Readonly<{
+  sessionId: string | null;
+  reason: string;
+  code: number | null;
+  signal: string | null;
+  source?: string;
+}> {
+  return {
+    sessionId: tracked?.happySessionId ?? null,
+    reason: exit.reason,
+    code: exit.code,
+    signal: exit.signal,
+    ...(exit.source ? { source: exit.source } : {}),
+  };
 }
 
 function resolveTrackedMarkerOwnership(tracked: TrackedSession): Readonly<{
@@ -219,7 +239,10 @@ export function createOnChildExited(params: Readonly<{
         return;
       }
     }
-    logger.debug(`[DAEMON RUN] Removing exited process PID ${pid} from tracking`);
+    logger.debug(
+      `[DAEMON RUN] Removing exited process PID ${pid} from tracking`,
+      buildExitLogFields(tracked, exit),
+    );
     const runnerPid = tracked?.sessionRunnerPid;
     const override = tracked && isExitUnexpectedOverride ? isExitUnexpectedOverride(tracked, exit) : null;
     if (tracked && typeof runnerPid === 'number' && runnerPid !== pid && isPidPresent(runnerPid)) {
@@ -557,6 +580,10 @@ export function createOnChildExited(params: Readonly<{
 
     const existing = inFlightByTrackedSession.get(trackedSession);
     if (existing) {
+      logger.debug(
+        `[DAEMON RUN] Coalescing overlapping exit observation for PID ${pid}`,
+        buildExitLogFields(trackedSession, exit),
+      );
       await existing;
       if (exit.reason !== 'process-missing' && pidToTrackedSession.get(pid) === trackedSession) {
         await handleChildExit(pid, exit);

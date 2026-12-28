@@ -18766,7 +18766,14 @@ describe('startDaemonSessionControlRuntime', () => {
             await runtime.onChildExited(tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
             await vi.waitFor(() => expect(executeSpawnSessionRequest).toHaveBeenCalled());
             expect(logger.debug).toHaveBeenCalledWith(expect.stringContaining('Respawning runner for session sess-refresh-drain'),
-                { exit: { type: 'spawn_error', errorName: 'PlannedRunnerRestart', errorMessage: 'capability_selection_change' } });
+                expect.objectContaining({
+                    exit: { type: 'spawn_error', errorName: 'PlannedRunnerRestart', errorMessage: 'capability_selection_change' },
+                    attempt: 1,
+                    respawnKind: 'planned_runner_restart',
+                    previousPid: tracked.pid,
+                    triggerPid: tracked.pid,
+                    triggerExit: { reason: 'process-exited', code: null, signal: 'SIGTERM' },
+                }));
             await expect(refresh).resolves.toMatchObject({ ok: true, status: 'restarted' });
             expect(runtime.hasPendingRunnerRestarts()).toBe(false);
             expect(tracked.plannedRestartAdmission).toBeUndefined();

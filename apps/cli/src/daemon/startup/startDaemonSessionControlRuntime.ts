@@ -428,7 +428,7 @@ import { createLocalPageTitleEnricher } from '../local/services/inventory/pageTi
 import type { LocalServicePreviewRoutes } from '../local/services/preview/routes';
 import { createLocalServicePublicPreviewServerRoutes } from '../local/services/public/routes';
 import { resolveHostedWebStaticAssetLifecycleSource } from '../local/services/plugins/staticAssets/source';
-import { createOnChildExited } from '../sessions/onChildExited';
+import { createOnChildExited, type ChildExit } from '../sessions/onChildExited';
 import type { SkillStore } from '@/prompts/skills/store/skillStore';
 import type { SkillUsageRecorder } from '@/prompts/skills/store/skillUsage';
 import { resolveRecoveredSpawnNonceAdmission } from '../spawn/recoveredSpawnNonceAdmission';
@@ -1460,7 +1460,7 @@ export async function startDaemonSessionControlRuntime(
     }>;
     onChildExited: (
       pid: number,
-      exit: { reason: string; code: number | null; signal: string | null },
+      exit: ChildExit,
     ) => Promise<void>;
     onTrackedSessionHealthy: (tracked: TrackedSession) => Promise<void>;
     controlPort: number;
@@ -3101,7 +3101,7 @@ daemonWorkSignal: AbortSignal;
   });
   let onChildExited: (
     pid: number,
-    exit: { reason: string; code: number | null; signal: string | null },
+    exit: ChildExit,
   ) => Promise<void> = async () => {};
   let releaseExecutionRunAuthorityForRunnerExit: (
     input: Readonly<{
@@ -7796,9 +7796,20 @@ daemonWorkSignal: AbortSignal;
     }
   };
   observeConnectedServiceRestartProcessMissing = (tracked) => {
-    const exit = { reason: 'process-missing', code: null, signal: null };
+    if (params.pidToTrackedSession.get(tracked.pid) !== tracked) return;
+    const exit: ChildExit = {
+      reason: 'process-missing',
+      code: null,
+      signal: null,
+      source: 'connected_service_restart_esrch',
+    };
     try {
-      onChildExited(tracked.pid, exit);
+      void Promise.resolve(onChildExited(tracked.pid, exit)).catch((error) => {
+        logger.warn(
+          '[DAEMON RUN] Failed to observe connected-service restart process exit through child-exit path',
+          error,
+        );
+      });
       return;
     } catch (error) {
       logger.warn(
