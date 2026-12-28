@@ -28,6 +28,7 @@ import {
   type SessionSnapshotRefreshReasonInput,
 } from '@/api/session/sessionSnapshotRefreshReason';
 import { throwIfCliClientUpgradeRequired } from '@/api/clientCompatibility/cliClientCompatibility';
+import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 
 export type RawSessionRecord = V2SessionByIdResponse['session'];
 export type RawSessionListRow = V2SessionListResponse['sessions'][number];
@@ -526,4 +527,167 @@ export async function unarchiveSession(params: Readonly<{ token: string; session
     throw new Error('Unexpected unarchive response (archivedAt is not null)');
   }
   return { archivedAt: null };
+}
+
+export type ConditionalStopSessionResult =
+  | Readonly<{
+    ok: true;
+    seq: number;
+    pendingVersion: number;
+    wasActive: boolean;
+    alreadyInactive: boolean;
+  }>
+  | Readonly<{
+    ok: false;
+    code: 'session_stop_precondition_failed';
+    reason?: 'seq_changed' | 'pending_input_changed' | 'archived';
+    currentSeq?: number;
+    pendingCount?: number;
+    pendingBlockedCount?: number;
+    pendingVersion?: number;
+    archivedAt?: number;
+  }>
+  | Readonly<{
+    ok: false;
+    code: 'session_not_found' | 'conditional_stop_unsupported';
+  }>;
+
+export async function conditionalStopSession(params: Readonly<{
+  token: string;
+  sessionId: string;
+  expectedSeq: number;
+  expectedPendingVersion?: number;
+}>): Promise<ConditionalStopSessionResult> {
+  if (!Number.isSafeInteger(params.expectedSeq) || params.expectedSeq < 0) {
+    throw new Error(`Invalid expectedSeq: ${params.expectedSeq}`);
+  }
+  if (
+    params.expectedPendingVersion !== undefined
+    && (!Number.isSafeInteger(params.expectedPendingVersion) || params.expectedPendingVersion < 0)
+  ) {
+    throw new Error(`Invalid expectedPendingVersion: ${params.expectedPendingVersion}`);
+  }
+  const serverUrl = resolveServerHttpBaseUrl();
+  const featuresSnapshot = await fetchServerFeaturesSnapshot({
+    serverUrl,
+    token: params.token,
+    timeoutMs: 10_000,
+  });
+  if (featuresSnapshot.status === 'unsupported') {
+    return { ok: false, code: 'conditional_stop_unsupported' };
+  }
+  if (featuresSnapshot.status === 'error') {
+    throw new Error(
+      `Failed to probe server features before conditional stop (${featuresSnapshot.reason}${
+        featuresSnapshot.httpStatus !== undefined ? `:${featuresSnapshot.httpStatus}` : ''
+      })`,
+    );
+  }
+  const conditionalStopCapability = featuresSnapshot.features.capabilities.session?.conditionalStop;
+  if (!conditionalStopCapability || conditionalStopCapability.protocolVersion < 1) {
+    return { ok: false, code: 'conditional_stop_unsupported' };
+  }
+
+  const encodedSessionId = encodeSessionIdPathSegment(params.sessionId);
+  const response = await axios.post(
+    `${serverUrl}/v2/sessions/${encodedSessionId}/conditional-stop`,
+    {
+      expectedSeq: params.expectedSeq,
+      ...(params.expectedPendingVersion !== undefined
+        ? { expectedPendingVersion: params.expectedPendingVersion }
+        : {}),
+    },
+    {
+      headers: {
+        Authorization: `Bearer ${params.token}`,
+        'Content-Type': 'application/json',
+      },
+      timeout: 10_000,
+      validateStatus: () => true,
+    },
+  );
+
+  if (isAuthenticationStatus(response.status)) {
+    throwAuthenticationStatusError(response.status);
+  }
+  if (response.status === 405 || response.status === 501) {
+    return { ok: false, code: 'conditional_stop_unsupported' };
+  }
+  if (response.status === 404) {
+    const errorField = response.data && typeof response.data === 'object'
+      ? (response.data as { error?: unknown }).error
+      : undefined;
+    if (errorField === 'Session not found') {
+      return { ok: false, code: 'session_not_found' };
+    }
+    return { ok: false, code: 'conditional_stop_unsupported' };
+  }
+  if (response.status === 409) {
+    const body = response.data && typeof response.data === 'object'
+      ? (response.data as Record<string, unknown>)
+      : {};
+    if (body.error === 'session-stop-precondition-failed') {
+      const reason = body.reason === 'seq_changed'
+        || body.reason === 'pending_input_changed'
+        || body.reason === 'archived'
+        ? body.reason
+        : undefined;
+      const currentSeq = typeof body.seq === 'number' && Number.isSafeInteger(body.seq) && body.seq >= 0
+        ? body.seq
+        : undefined;
+      const pendingCount = typeof body.pendingCount === 'number' && Number.isSafeInteger(body.pendingCount) && body.pendingCount >= 0
+        ? body.pendingCount
+        : undefined;
+      const pendingBlockedCount = typeof body.pendingBlockedCount === 'number' && Number.isSafeInteger(body.pendingBlockedCount) && body.pendingBlockedCount >= 0
+        ? body.pendingBlockedCount
+        : undefined;
+      const pendingVersion = typeof body.pendingVersion === 'number' && Number.isSafeInteger(body.pendingVersion) && body.pendingVersion >= 0
+        ? body.pendingVersion
+        : undefined;
+      const archivedAt = typeof body.archivedAt === 'number' && Number.isFinite(body.archivedAt) && body.archivedAt >= 0
+        ? body.archivedAt
+        : undefined;
+      return {
+        ok: false,
+        code: 'session_stop_precondition_failed',
+        ...(reason !== undefined ? { reason } : {}),
+        ...(currentSeq !== undefined ? { currentSeq } : {}),
+        ...(pendingCount !== undefined ? { pendingCount } : {}),
+        ...(pendingBlockedCount !== undefined ? { pendingBlockedCount } : {}),
+        ...(pendingVersion !== undefined ? { pendingVersion } : {}),
+        ...(archivedAt !== undefined ? { archivedAt } : {}),
+      };
+    }
+    throw new Error(`Unexpected 409 from /v2/sessions/${params.sessionId}/conditional-stop`);
+  }
+  if (response.status !== 200) {
+    throw new Error(`Unexpected status from /v2/sessions/${params.sessionId}/conditional-stop: ${response.status}`);
+  }
+
+  const body = response.data && typeof response.data === 'object'
+    ? (response.data as Record<string, unknown>)
+    : null;
+  if (
+    !body
+    || body.success !== true
+    || body.conditional !== true
+    || typeof body.seq !== 'number'
+    || !Number.isSafeInteger(body.seq)
+    || body.seq !== params.expectedSeq
+    || typeof body.pendingVersion !== 'number'
+    || !Number.isSafeInteger(body.pendingVersion)
+    || body.pendingVersion < 0
+    || typeof body.wasActive !== 'boolean'
+    || typeof body.alreadyInactive !== 'boolean'
+  ) {
+    throw new Error(`Unexpected /v2/sessions/${params.sessionId}/conditional-stop response shape`);
+  }
+
+  return {
+    ok: true,
+    seq: body.seq,
+    pendingVersion: body.pendingVersion,
+    wasActive: body.wasActive,
+    alreadyInactive: body.alreadyInactive,
+  };
 }

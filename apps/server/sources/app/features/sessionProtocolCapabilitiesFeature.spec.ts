@@ -11,6 +11,7 @@ describe('session protocol capability payload', () => {
                     pendingInput: { protocolVersion: 2 },
                     conditionalDelete: { protocolVersion: 1 },
                     conditionalDeleteTranscriptSnapshot: { protocolVersion: 1 },
+                    conditionalStop: { protocolVersion: 1 },
                 },
             },
         });
