@@ -52,6 +52,9 @@ export function emitAcpToolResultPublication(
     result: publication.value,
     callId: publication.callId,
     ...(publication.isError !== undefined ? { isError: publication.isError } : {}),
+    ...(publication.snapshot.status === 'failed' && publication.snapshot.rawOutput !== undefined
+      ? { acpRawFailureOutput: publication.snapshot.rawOutput }
+      : {}),
   });
   emitSessionMediaExtractionResult({
     result: extractAcpMediaContentBlocks(publication.snapshot.rawOutput, {

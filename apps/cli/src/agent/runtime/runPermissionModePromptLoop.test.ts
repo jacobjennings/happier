@@ -2280,12 +2280,17 @@ describe('runPermissionModePromptLoop', () => {
       sendPrompt: vi.fn(async () => {
         promptAttempt += 1;
         if (promptAttempt === 1) {
-          activeSessionId = null;
-          throw new AcpTurnStallError({ agentName: 'agy', stallMs: 120, sawProviderEvents: false });
+          throw new Error('agy ACP runtime turn aborted', {
+            cause: new AcpTurnStallError({ agentName: 'agy', stallMs: 120, sawProviderEvents: false }),
+          });
         }
       }),
       failTurn: vi.fn(async () => true),
-      flushTurn: vi.fn(async () => {}),
+      flushTurn: vi.fn(async () => {
+        if (promptAttempt !== 1) return { assistantText: null };
+        activeSessionId = null;
+        return { assistantText: null, restartProviderSession: { resumeId: 'session-recovered-during-turn' } };
+      }),
       reset: vi.fn(async () => {
         activeSessionId = null;
       }),
@@ -2328,7 +2333,7 @@ describe('runPermissionModePromptLoop', () => {
     expect(runtime.startOrLoad).toHaveBeenCalledTimes(2);
     expect(runtime.startOrLoad).toHaveBeenNthCalledWith(1, {});
     expect(runtime.startOrLoad).toHaveBeenNthCalledWith(2, {
-      resumeId: 'session-fresh-1',
+      resumeId: 'session-recovered-during-turn',
       importHistory: false,
     });
     expect(runtime.sendPrompt).toHaveBeenCalledTimes(2);

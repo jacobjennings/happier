@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { buildUsageLimitIssueFingerprint, type SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
 import { AGENTS_CORE } from '@happier-dev/agents';
+import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
+import { createAgyAcpBackend } from '../acp/backend';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { createTestAcpRuntime } from '@/testkit/backends/acpRuntime';
 import { createFakeAcpRuntimeBackend } from '@/testkit/backends/acpRuntimeBackend';
@@ -33,7 +35,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); resetConnectedServic
 
 const diagnostic = 'Usage Limit Reached\n\nYou have reached your current quota for this period.';
 const flushedToolResultQuotaError =
-  'Agent execution terminated due to error: HTTP 429 Too Many Requests; ErrorInfo{reason:QUOTA_EXHAUSTED, domain:cloudcode-pa.googleapis.com, metadata:map[model:gemini-3-pro quotaResetDelay:2h15m30s quotaResetTimeStamp:2026-12-28T23:45:00Z]}';
+  'Agent execution terminated due to error. ("agent executor error: Error 429, Message: Individual quota reached., Status: RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/google.rpc.ErrorInfo domain:cloudcode-pa.googleapis.com metadata:map[model:gemini-4-neon-high quotaResetDelay:2h15m30s quotaResetTimeStamp:2026-12-28T23:45:00Z uiMessage:true] reason:QUOTA_EXHAUSTED]]")';
 
 describe('Antigravity ACP quota diagnostic admission', () => {
   it('settles the failed turn and reports its exact selected pool tuple to daemon recovery', async () => {
@@ -111,8 +113,6 @@ describe('Antigravity ACP quota diagnostic admission', () => {
     });
 
     const failure = classifyAgyToolResultTurnFailure({
-      toolName: 'run_command',
-      callId: 'call-1',
       result: flushedToolResultQuotaError,
       isError: true,
     });
@@ -121,9 +121,8 @@ describe('Antigravity ACP quota diagnostic admission', () => {
 
     // AcpBackend's projectToolCallUpdate wraps failed string rawOutput into { error, status: 'failed', _acp }.
     const wrappedFailure = classifyAgyToolResultTurnFailure({
-      toolName: 'execute',
-      callId: 'call-1-wrapped',
       result: { error: flushedToolResultQuotaError, status: 'failed', _acp: { kind: 'execute' } },
+      rawFailureOutput: { error: flushedToolResultQuotaError, stderr: flushedToolResultQuotaError },
       isError: true,
     });
     expect(wrappedFailure).toBeInstanceOf(Error);
@@ -131,20 +130,14 @@ describe('Antigravity ACP quota diagnostic admission', () => {
 
     // Completed tool results and shell tool outputs must never be classified as Antigravity quota failures.
     expect(classifyAgyToolResultTurnFailure({
-      toolName: 'run_command',
-      callId: 'call-2',
       result: flushedToolResultQuotaError,
       isError: false,
     })).toBeNull();
     expect(classifyAgyToolResultTurnFailure({
-      toolName: 'run_command',
-      callId: 'call-3',
       result: { exit_code: 1, combined_output: flushedToolResultQuotaError },
       isError: true,
     })).toBeNull();
     expect(classifyAgyToolResultTurnFailure({
-      toolName: 'bash',
-      callId: 'call-4',
       result: { stdout: flushedToolResultQuotaError, stderr: '' },
       isError: true,
     })).toBeNull();
@@ -170,8 +163,40 @@ describe('Antigravity ACP quota diagnostic admission', () => {
       return { ok: true, result: { status: 'recovery_superseded', reason: 'source_tuple_mismatch', serviceId: 'antigravity' } };
     });
 
-    const dispose = vi.fn(async () => {});
-    const backend = createFakeAcpRuntimeBackend({ dispose });
+    // Replay the redacted 1.5.0 flush shape recorded in jh-xm1mc and the
+    // same diagnostic quoted by a shell tool through the real ACP projection.
+    const script = writeAcpTestAgentScript({
+      dir: outboxRoot,
+      fileName: 'agy-quota-flush.cjs',
+      source: `
+        const readline = require('node:readline');
+        const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
+        readline.createInterface({ input: process.stdin }).on('line', line => {
+          const { id, method, params } = JSON.parse(line);
+          if (id === undefined) return;
+          if (method === 'initialize') {
+            send({ id, result: { protocolVersion: 1 } });
+          } else if (method === 'session/new') {
+            send({ id, result: { sessionId: 'agy-quota-native' } });
+          } else if (method === 'session/prompt') {
+            const error = ${JSON.stringify(flushedToolResultQuotaError)};
+            const rawOutput = params.prompt.some(block => block.text === 'shell')
+              ? { error, exitCode: 1, stdout: error }
+              : { error, errorMessage: error, stderr: error };
+            send({
+              method: 'session/update',
+              params: {
+                sessionId: params.sessionId,
+                update: { sessionUpdate: 'tool_call_update', toolCallId: String(id), kind: 'execute', status: 'failed', rawOutput },
+              },
+            });
+            send({ id, result: { stopReason: 'end_turn' } });
+          }
+        });
+      `,
+    });
+    const backend = createAgyAcpBackend({ cwd: outboxRoot, launch: { command: process.execPath, args: [script] } });
+    const dispose = vi.spyOn(backend, 'dispose');
     const runtime = createTestAcpRuntime({
       provider: 'agy',
       directory: '/tmp',
@@ -206,16 +231,14 @@ describe('Antigravity ACP quota diagnostic admission', () => {
       expect(runtime.getSessionId()).toBeTruthy();
 
       runtime.beginTurn();
-      backend.emit({ type: 'tool-call', toolName: 'run_command', args: { command: 'echo hi' }, callId: 'tool-429' });
-      backend.emit({
-        type: 'tool-result',
-        toolName: 'run_command',
-        callId: 'tool-429',
-        result: flushedToolResultQuotaError,
-        isError: true,
-      });
+      await runtime.sendPrompt('shell');
+      await runtime.flushTurn();
+      expect(sent).toContainEqual(expect.objectContaining({ type: 'task_complete' }));
+      expect(dispose).not.toHaveBeenCalled();
+      sent.length = 0;
 
-      const error = await runtime.sendPrompt('run check').then(() => null, (caught: unknown) => caught);
+      runtime.beginTurn();
+      const error = await runtime.sendPrompt('quota').then(() => null, (caught: unknown) => caught);
       expect(error).toBeInstanceOf(Error);
       expect(shouldRetireAcpBackendProcessOnFailure(error)).toBe(true);
       await runtime.failTurn(error);
@@ -247,9 +270,10 @@ describe('Antigravity ACP quota diagnostic admission', () => {
       await runtime.flushTurn();
     } finally {
       await runtime.reset();
+      await lifecycle.endSession();
       await rm(outboxRoot, { recursive: true, force: true });
     }
-  });
+  }, 20_000);
   it.each(['The diagnostic says: '+diagnostic, '```\n'+diagnostic+'\n```', '> '+diagnostic, 'Usage Limit Reached is a phrase we should handle.', 'I cannot help with that request.', diagnostic+' Here is how to fix the code.'])('ignores ordinary discussion or refusal: %s', text => {
     expect(classifyAgyAssistantTurnFailure({ text })).toBeNull();
   });

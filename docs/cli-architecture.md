@@ -265,10 +265,12 @@ age. Continued silence produces no further entry; a new provider event starts a
 new episode. Terminal turn states and session shutdown stop observation.
 `HAPPIER_TURN_STALL_WARN_MS` overrides the interval; `0` disables it.
 
-This development diagnostic changes no session status and performs no abort,
-restart, or other recovery. A healthy long tool call may also be silent. It does
-not detect idle-process CPU spins, establish the cause of a hang, or replace
-provider-specific terminal dialog recovery and task-activity tracking.
+The general diagnostic records silence while the turn continues. For Antigravity
+ACP, the same configured interval also bounds the wait for the first provider
+event after prompt dispatch. If that wait expires, Happier records an
+`acp_turn_stalled` failure and retires the ACP process. An event from the active
+provider turn ends this startup watch and allows subsequent pauses to recover
+normally.
 
 ## CLI entry flow
 

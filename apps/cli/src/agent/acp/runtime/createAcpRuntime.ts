@@ -542,7 +542,7 @@ export function createAcpRuntime(params: {
    */
   hooks?: {
     classifyAssistantTurnFailure?: (params: Readonly<{ text: string; lastMessageText: string; processEnv: NodeJS.ProcessEnv }>) => Error | null;
-    classifyToolResultTurnFailure?: (params: Readonly<{ toolName: string; callId: string; result: unknown; isError?: boolean; processEnv: NodeJS.ProcessEnv }>) => Error | null;
+    classifyToolResultTurnFailure?: (params: Readonly<{ result: unknown; rawFailureOutput?: unknown; isError?: boolean; processEnv: NodeJS.ProcessEnv }>) => Error | null;
     onTurnFailure?: (params: Readonly<{ error: unknown; issue?: SessionRuntimeIssueV1 | null; sessionId: string | null; session: AcpRuntimeSessionClient; processEnv: NodeJS.ProcessEnv }>) => Promise<void>;
     onBeginTurn?: () => void;
     onToolResult?: (params: { toolName: string; callId: string; result: unknown }) => void;
@@ -625,6 +625,7 @@ export function createAcpRuntime(params: {
     turnAborted: boolean;
     allowMissingNativeSessionRecovery: boolean;
     pendingToolResultFailure: Error | null;
+    restartProviderSession: ProviderTurnCompletionResult['restartProviderSession'];
     pendingTurnOutcome: AcpTurnOutcome | null;
     turnInFlight: boolean;
     currentTurnId: string | null;
@@ -643,6 +644,7 @@ export function createAcpRuntime(params: {
     turnAborted: false,
     allowMissingNativeSessionRecovery: true,
     pendingToolResultFailure: null,
+    restartProviderSession: undefined,
     pendingTurnOutcome: null,
     turnInFlight: false,
     currentTurnId: null,
@@ -930,10 +932,12 @@ export function createAcpRuntime(params: {
   const rememberTurnOutcome = (outcome: AcpTurnOutcome | void, turn: RuntimeTurnState = turnState): void => {
     // A response callback racing the abort acknowledgement cannot replace cancellation.
     if (turn.pendingTurnOutcome?.kind === 'aborted') return;
+    if (turn.pendingToolResultFailure && !turn.turnAborted && outcome?.kind !== 'aborted') {
+      throw turn.pendingToolResultFailure;
+    }
     if (turn.pendingTurnOutcome?.kind === 'failed') throw turn.pendingTurnOutcome.error;
     if (!turn.turnAborted && (!outcome || outcome.kind === 'completed' || outcome.kind === 'refused')) {
-      const failure = turn.pendingToolResultFailure
-        ?? params.hooks?.classifyAssistantTurnFailure?.({ text: turn.modelOutputState.segmentText, lastMessageText: turn.lastModelOutputText, processEnv: params.processEnv ?? process.env });
+      const failure = params.hooks?.classifyAssistantTurnFailure?.({ text: turn.modelOutputState.segmentText, lastMessageText: turn.lastModelOutputText, processEnv: params.processEnv ?? process.env });
       if (failure) throw failure;
     }
     if (!outcome) return;
@@ -1343,11 +1347,32 @@ export function createAcpRuntime(params: {
     }
   };
 
+  const detachAndDisposeBackendPreservingSession = async (): Promise<void> => {
+    runtimeMetadataPublicationGeneration += 1;
+    messageForwarder?.dispose();
+    messageForwarder = null;
+    stopObservingProviderTurnEvents?.();
+    stopObservingProviderTurnEvents = null;
+    const pendingCreation = backendPromise;
+    if (pendingCreation) {
+      await pendingCreation.catch(() => undefined);
+    }
+    const previousBackend = backend;
+    backend = null;
+    if (previousBackend) {
+      try {
+        await previousBackend.dispose({ preserveProviderSession: true });
+      } catch (error) {
+        logger.debug(`[${params.provider}] Failed to dispose backend while preserving native session (non-fatal)`, error);
+      }
+    }
+  };
+
   /** Dispose a poisoned or deadlocked backend process so subsequent turns cannot reuse it. */
-  const retireBackendProcessAfterFailure = async (): Promise<void> => {
+  const retireBackendProcessAfterFailure = async (turn: RuntimeTurnState): Promise<void> => {
+    turn.restartProviderSession = { resumeId: sessionId };
     suppressIdleStatusErrorsUntilNextTurn = true;
     runtimeGeneration += 1;
-    runtimeMetadataPublicationGeneration += 1;
     const identityReset = identityBinding.reset();
     completedStartOrLoadIntentKey = null;
     pendingMissingNativeSessionRecovery = null;
@@ -1356,23 +1381,7 @@ export function createAcpRuntime(params: {
     pendingProviderSessionInfo = null;
     stopPendingPump();
     publishInFlightSteerCapabilities(false);
-    messageForwarder?.dispose();
-    messageForwarder = null;
-    stopObservingProviderTurnEvents?.();
-    stopObservingProviderTurnEvents = null;
-
-    const backendCreation = backendPromise;
-    backendPromise = null;
-    if (backendCreation) await backendCreation.catch(() => undefined);
-    const currentBackend = backend;
-    backend = null;
-    if (currentBackend) {
-      try {
-        await currentBackend.dispose();
-      } catch (e) {
-        logger.debug(`[${params.provider}] Failed to dispose retired backend after turn failure (non-fatal)`, e);
-      }
-    }
+    await detachAndDisposeBackendPreservingSession();
     await identityReset;
   };
 
@@ -1410,7 +1419,11 @@ export function createAcpRuntime(params: {
       },
     );
 
-    const [markerId, issue] = await Promise.all([compatibilityMarkerId, issuePromise]);
+    const [markerId, issue] = await Promise.all([compatibilityMarkerId, issuePromise]).finally(async () => {
+      if (shouldRetireAcpBackendProcessOnFailure(detailRaw)) {
+        await retireBackendProcessAfterFailure(turn);
+      }
+    });
     let compatibilityMarkerSent = false;
     if (failedTurn.turnInFlight && markerId) {
       publishTerminalCompatibilityMarker({
@@ -1431,9 +1444,6 @@ export function createAcpRuntime(params: {
     if (!params.session.sessionTurnLifecycle && issue) notifyAcceptedTurnFailure(detailRaw, issue);
     clearToolCallCache();
     params.turnAssistantPreviewTracker?.reset();
-    if (shouldRetireAcpBackendProcessOnFailure(detailRaw)) {
-      await retireBackendProcessAfterFailure();
-    }
     return true;
   };
 
@@ -1580,7 +1590,10 @@ export function createAcpRuntime(params: {
     const turn = hostCallerTurn ?? turnState;
     hostCallerTurn = null;
     await flushCapturedTurn(turn);
-    return { assistantText: turn.modelOutputState.turnText || null };
+    return {
+      assistantText: turn.modelOutputState.turnText || null,
+      ...(turn.restartProviderSession ? { restartProviderSession: turn.restartProviderSession } : {}),
+    };
   };
 
   const publishRuntimeMetadataBestEffort = (
@@ -1723,7 +1736,7 @@ export function createAcpRuntime(params: {
             params.session.keepAlive(false, 'remote');
             return;
           }
-          const failureError = msg.error ?? msg.detail;
+          const failureError = turn.pendingToolResultFailure ?? msg.error ?? msg.detail;
           if (missingNativeSessionRecoveryInProgress) {
             return;
           }
@@ -1759,13 +1772,16 @@ export function createAcpRuntime(params: {
             } catch (error) {
               logger.debug(`[${params.provider}] Failed to flush streamed transcript after status:error`, error);
             }
-            const marker = await statusErrorSettlement;
-            if (marker) publishTerminalCompatibilityMarker(marker);
-            clearToolCallCache();
-            reportTurnMediaOverflow(turn);
-            params.turnAssistantPreviewTracker?.reset();
-            if (shouldRetireAcpBackendProcessOnFailure(failureError)) {
-              await retireBackendProcessAfterFailure();
+            try {
+              const marker = await statusErrorSettlement;
+              if (marker) publishTerminalCompatibilityMarker(marker);
+              clearToolCallCache();
+              reportTurnMediaOverflow(turn);
+              params.turnAssistantPreviewTracker?.reset();
+            } finally {
+              if (shouldRetireAcpBackendProcessOnFailure(failureError)) {
+                await retireBackendProcessAfterFailure(turn);
+              }
             }
           }).catch((error) => {
             logger.debug(`[${params.provider}] Failed to persist primary session runtime issue (non-fatal)`, error);
@@ -1889,9 +1905,8 @@ export function createAcpRuntime(params: {
             if (!turn.pendingToolResultFailure && params.hooks?.classifyToolResultTurnFailure) {
               try {
                 const failure = params.hooks.classifyToolResultTurnFailure({
-                  toolName: typeof originToolName === 'string' ? originToolName : '',
-                  callId,
                   result: msg.result,
+                  rawFailureOutput: msg.acpRawFailureOutput,
                   isError: msg.isError,
                   processEnv: params.processEnv ?? process.env,
                 });
@@ -2623,27 +2638,6 @@ export function createAcpRuntime(params: {
     || turn.accumulatedThinkingText.length > 0
     || turn.persistedSessionMediaItems.length > 0;
 
-  const disposeBackendForInTurnRecovery = async (): Promise<void> => {
-    runtimeMetadataPublicationGeneration += 1;
-    messageForwarder?.dispose();
-    messageForwarder = null;
-    stopObservingProviderTurnEvents?.();
-    stopObservingProviderTurnEvents = null;
-    const pendingCreation = backendPromise;
-    if (pendingCreation) {
-      await pendingCreation.catch(() => undefined);
-    }
-    const previousBackend = backend;
-    backend = null;
-    if (previousBackend) {
-      try {
-        await previousBackend.dispose({ preserveProviderSession: true });
-      } catch (error) {
-        logger.debug(`[${params.provider}] Failed to dispose backend during missing-native-session recovery (non-fatal)`, error);
-      }
-    }
-  };
-
   const recoverMissingNativeSessionInTurn = async (recoveryParams: Readonly<{
     previousSessionId: string;
     prompt: string;
@@ -2672,7 +2666,7 @@ export function createAcpRuntime(params: {
       if (!retryFreshSession) {
         // Step A: Reload the same saved native session on a fresh backend process using
         // the exact same approved provider route.
-        await disposeBackendForInTurnRecovery();
+        await detachAndDisposeBackendPreservingSession();
         assertRecoveryCurrent();
         turn.responseCompletion = null;
 
@@ -2747,7 +2741,7 @@ export function createAcpRuntime(params: {
         return { kind: 'failed', error: loadError };
       }
 
-      await disposeBackendForInTurnRecovery();
+      await detachAndDisposeBackendPreservingSession();
       assertRecoveryCurrent();
       await identityBinding.reset();
       assertRecoveryCurrent();
@@ -2786,7 +2780,7 @@ export function createAcpRuntime(params: {
           },
         });
       } catch (openError) {
-        await disposeBackendForInTurnRecovery();
+        await detachAndDisposeBackendPreservingSession();
         await identityBinding.reset();
         if (runtimeGeneration === recoveryGeneration && !isRuntimeRetiring()) {
           pendingProviderSessionInfo = null;
@@ -2940,7 +2934,7 @@ export function createAcpRuntime(params: {
           }
         }
       } catch (error) {
-        rethrowPromptError(error, turn);
+        rethrowAcpPromptSubmissionError(error, turn);
       }
     };
 

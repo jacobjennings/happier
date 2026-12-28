@@ -19,7 +19,6 @@ import { isAbortLikeError } from '@/agent/executionRuns/runtime/turnDelivery';
 import { configuration } from '@/configuration';
 import { isAgentNativeResumeIdentityMismatchError } from '@/session/agentTransition/agentNativeReturn';
 import { matchesExpectedNativeSessionId, readAcpNativeSessionNotFoundDetails } from '@/agent/acp/errors/acpNativeSessionNotFound';
-import { shouldRetireAcpBackendProcessOnFailure } from '@/agent/acp/errors/acpTurnStallError';
 import {
   persistMissingNativeSessionRecoverySeedToMetadata,
   type RecoverMissingNativeSessionFn,
@@ -553,8 +552,6 @@ export async function runPermissionModePromptLoop(opts: {
 
     let shouldSendReady = true;
     let suppressFlushTurnFailure = false;
-    let retireRuntimeAfterTurnFailure = false;
-    let sessionIdBeforePrompt: string | null = null;
     let didBeginRuntimeTurn = false;
     let readyTurnContext: ReadyNotificationTurnContext | undefined;
     let didAttemptProviderSend = false;
@@ -700,7 +697,6 @@ export async function runPermissionModePromptLoop(opts: {
           ? `${effectiveAppendSystemPrompt.trim()}\n\n${seedResolution.providerPrompt}`
           : seedResolution.providerPrompt;
 
-      sessionIdBeforePrompt = opts.runtime.getSessionId();
       const dispatchProviderPrompt = async () => {
         const modelState = readNewestSessionModelsMetadataStateV1(opts.session.getMetadataSnapshot());
         appliedModelIdForPrompt = (
@@ -766,9 +762,6 @@ export async function runPermissionModePromptLoop(opts: {
         if (!surfacedStructuredFailure) {
           opts.session.sendAgentMessage(opts.agentMessageType, { type: 'message', message: opts.formatPromptErrorMessage(error) });
         }
-        if (shouldRetireAcpBackendProcessOnFailure(error) || (wasStarted && !opts.runtime.getSessionId())) {
-          retireRuntimeAfterTurnFailure = true;
-        }
       }
       if (resetRuntimeAfterStartupFailure) {
         resetRuntimeAfterStartupFailure = false;
@@ -797,23 +790,14 @@ export async function runPermissionModePromptLoop(opts: {
               startSeqExclusive: readyTurnContext?.startSeqExclusive ?? null,
               turnResult,
             };
+            if (turnResult.restartProviderSession && !opts.session.hasRuntimeTerminationStarted?.()) {
+              const { resumeId } = turnResult.restartProviderSession;
+              wasStarted = false;
+              storedSessionIdForResume = resumeId ? { value: resumeId, origin: 'restart' } : null;
+              await opts.onAfterReset?.();
+            }
           }
         }
-      }
-      if (retireRuntimeAfterTurnFailure && !opts.shouldExit()) {
-        const resumeId = sessionIdBeforePrompt ?? opts.runtime.getSessionId();
-        wasStarted = false;
-        if (resumeId) {
-          storedSessionIdForResume = { value: resumeId, origin: 'restart' };
-        }
-        if (opts.runtime.getSessionId() !== null) {
-          try {
-            await opts.runtime.reset();
-          } catch {
-            // ignore cleanup failure
-          }
-        }
-        await opts.onAfterReset?.();
       }
       // Metadata updates can arrive while we're mid-turn.
       overrideSync.syncFromMetadata();

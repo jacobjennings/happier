@@ -326,7 +326,6 @@ import {
     createTranscriptMessageAppendMutation,
 } from './mutations/sessionMutationTypes';
 import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
-import { buildTurnStallNoticeSessionEvent, logTurnStallNotice } from '@/agent/runtime/session/turn/stallWatch';
 import { createSessionUsageLimitRecoveryRuntime } from '@/session/usageLimitRecoveryControls/createSessionUsageLimitRecoveryRuntime';
 import { observeAcpLifecycleMarker } from '@/agent/runtime/session/turn/lifecycleMarkerAdapter';
 import type { SessionTurnLifecycleControllerWithActiveTurnWitness } from '@/agent/runtime/session/turn/types';
@@ -1283,10 +1282,6 @@ export class ApiSessionClient extends EventEmitter {
                     }
                     publication.turnId = turnId;
                 }
-            },
-            onTurnStallNotice: (notice) => {
-                logTurnStallNotice(notice);
-                this.sendSessionEvent(buildTurnStallNoticeSessionEvent(notice));
             },
             onTurnFailure: (issue) => {
                 const recovery = this.usageLimitRecoveryRuntime;

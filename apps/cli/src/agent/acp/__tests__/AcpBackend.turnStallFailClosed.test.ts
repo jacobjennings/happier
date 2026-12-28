@@ -12,6 +12,7 @@ import { createTestAcpRuntime } from '@/testkit/backends/acpRuntime';
 import { createApprovedPermissionHandler } from '@/testkit/backends/permissionHandler';
 import { createBasicSessionClientWithOverrides } from '@/testkit/backends/sessionFixtures';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { createAgyAcpBackend } from '@/backends/agy/acp/backend';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 
 function writeDeadlockedAcpAgentScript(dir: string): string {
@@ -101,13 +102,10 @@ describe('AcpBackend fail-closed zero-event turn stall detection', () => {
   it('fails closed with a typed acp_turn_stalled issue and retires the deadlocked backend when zero provider events arrive', async () => {
     await withTempDir('happier-acp-zero-event-stall-', async (dir) => {
       const scriptPath = writeDeadlockedAcpAgentScript(dir);
-      const backend = new AcpBackend({
-        agentName: 'agy',
+      const backend = createAgyAcpBackend({
         cwd: dir,
-        command: process.execPath,
-        args: [scriptPath],
-        transportHandler: createAcpTestTransportHandler({ idleTimeoutMs: 10 }),
-        firstProviderEventStallTimeoutMs: 120,
+        launch: { command: process.execPath, args: [scriptPath] },
+        env: { HAPPIER_TURN_STALL_WARN_MS: '120' },
       });
       const disposeSpy = vi.spyOn(backend, 'dispose');
       const sent: unknown[] = [];

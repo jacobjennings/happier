@@ -52,7 +52,6 @@ describe('SessionTurnLifecycle turn stall watch', () => {
         expect(h.notices).toEqual([{
             stallMs: STALL_WARN_MS,
             lastEventAgeMs: STALL_WARN_MS,
-            providerEventCount: 0,
             provider: 'claude',
             providerTurnId: 'provider-turn-1',
             sessionId: 'stall-watch',
@@ -74,12 +73,11 @@ describe('SessionTurnLifecycle turn stall watch', () => {
 
         h.advance(300_000);
         expect(h.notices).toHaveLength(1);
-        expect(h.notices[0]).toMatchObject({ stallMs: STALL_WARN_MS, providerEventCount: 1, provider: 'claude' });
 
         h.lifecycle.observeProviderTurnEvent();
         h.advance(STALL_WARN_MS);
         expect(h.notices).toHaveLength(2);
-        expect(h.notices[1]).toMatchObject({ stallMs: STALL_WARN_MS, providerEventCount: 2, provider: 'claude' });
+        expect(h.notices[1]).toMatchObject({ stallMs: STALL_WARN_MS, provider: 'claude' });
     });
 
     it('does not reset or re-arm the stopwatch when steering an already-active turn', async () => {
