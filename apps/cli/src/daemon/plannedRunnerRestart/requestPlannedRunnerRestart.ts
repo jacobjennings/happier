@@ -70,6 +70,7 @@ class PlannedRunnerRestartExecution {
     tracked: TrackedSession;
     deferral: PlannedRunnerRestartDeferral;
     signaled: boolean;
+    signalStatus?: PlannedRunnerRestartSignalResult['status'];
     notSignaledReason?: PlannedRunnerRestartNotSignaledReason;
     completionPromise?: Promise<RestartSessionRunnerCompletion>;
   }>) {}
@@ -83,6 +84,7 @@ export async function requestPlannedRunnerRestart(
   completion?: RestartSessionRunnerCompletion;
 }>> {
   let signaled = false;
+  let signalStatus: PlannedRunnerRestartSignalResult['status'] | undefined;
   let notSignaledReason: PlannedRunnerRestartNotSignaledReason | undefined;
   const isProcessSafeToSignal = params.isProcessSafeToSignal ?? isPidSafeHappySessionProcess;
   const expectedPid = params.tracked.pid;
@@ -126,6 +128,7 @@ export async function requestPlannedRunnerRestart(
     tracked: params.tracked,
     deferral: params.deferral,
     signaled,
+    ...(signalStatus ? { signalStatus } : {}),
     ...(notSignaledReason ? { notSignaledReason } : {}),
     ...(completionState.promise ? { completionPromise: completionState.promise } : {}),
   });
@@ -284,6 +287,7 @@ export async function requestPlannedRunnerRestart(
           }
         },
       });
+      signalStatus = signalResult.status;
     } finally {
       try {
         if (signalResult.status === 'skipped_stale_owner') await releaseSignalAdmission?.();
@@ -344,11 +348,14 @@ export async function requestPlannedRunnerRestart(
         policy: params.deferral.policy,
         target: params.deferral.target,
         runSwitch,
-        resolveCompletionOutcome: (result) => (
-          result instanceof PlannedRunnerRestartExecution && !result.outcome.signaled
-            ? 'skipped'
-            : 'proceeded'
-        ),
+        resolveCompletionOutcome: (result) => {
+          if (!(result instanceof PlannedRunnerRestartExecution)) return 'proceeded';
+          if (!result.outcome.signaled) return 'skipped';
+          if (result.outcome.signalStatus === 'process_already_missing') {
+            return { outcome: 'proceeded', interruptedLiveTurn: false };
+          }
+          return 'proceeded';
+        },
       });
     }
   } catch (error) {

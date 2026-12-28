@@ -18,6 +18,18 @@ type ConnectedServiceSwitchDeferralCompletionReason =
 
 export type ConnectedServiceSwitchDeferralCompletionOutcome = ConnectedServiceAccountSwitchDeferralCompletionOutcome;
 
+export type ConnectedServiceSwitchDeferralCompletionResolution =
+    | ConnectedServiceSwitchDeferralCompletionOutcome
+    | Readonly<{
+        outcome: ConnectedServiceSwitchDeferralCompletionOutcome;
+        /**
+         * Set to `false` when a deferred switch/restart proceeds via recovery without physically
+         * interrupting a live turn (for example, the runner exited before SIGTERM could be delivered).
+         * Clears any provisional forced-interruption marker without resurrecting `inFlight`.
+         */
+        interruptedLiveTurn?: boolean;
+    }>;
+
 export type ConnectedServiceSwitchExecutionContext = Readonly<{
     /**
      * Marks a provisional forced-timeout boundary as committed at actual signal admission so a
@@ -60,7 +72,7 @@ type ConnectedServiceSwitchRequest = Readonly<{
         signal?: AbortSignal,
         context?: ConnectedServiceSwitchExecutionContext,
     ) => Promise<unknown>;
-    resolveCompletionOutcome?: (result: unknown) => ConnectedServiceSwitchDeferralCompletionOutcome;
+    resolveCompletionOutcome?: (result: unknown) => ConnectedServiceSwitchDeferralCompletionResolution;
 }>;
 
 type ConnectedServiceSwitchDeferralQueueParams = Readonly<{
@@ -84,7 +96,7 @@ type PendingSwitch = {
         signal?: AbortSignal,
         context?: ConnectedServiceSwitchExecutionContext,
     ) => Promise<unknown>;
-    resolveCompletionOutcome?: (result: unknown) => ConnectedServiceSwitchDeferralCompletionOutcome;
+    resolveCompletionOutcome?: (result: unknown) => ConnectedServiceSwitchDeferralCompletionResolution;
     executionCancellation: AbortController;
     requestedAtMs: number;
     timer: ReturnType<typeof setTimeout> | null;
@@ -172,6 +184,24 @@ export class ConnectedServiceSwitchDeferralConflictError extends Error {
 function normalizeTurnId(value: string | null | undefined): string | null {
     const normalized = typeof value === 'string' ? value.trim() : '';
     return normalized || null;
+}
+
+function normalizeCompletionResolution(
+    value: ConnectedServiceSwitchDeferralCompletionResolution | undefined,
+): Readonly<{
+    outcome: ConnectedServiceSwitchDeferralCompletionOutcome;
+    interruptedLiveTurn: boolean;
+}> {
+    if (typeof value === 'string') {
+        return { outcome: value, interruptedLiveTurn: value === 'proceeded' };
+    }
+    if (value && typeof value === 'object') {
+        return {
+            outcome: value.outcome,
+            interruptedLiveTurn: value.outcome === 'proceeded' && value.interruptedLiveTurn !== false,
+        };
+    }
+    return { outcome: 'proceeded', interruptedLiveTurn: true };
 }
 
 function normalizeTarget(target: ConnectedServiceSwitchTarget): ConnectedServiceSwitchTarget {
@@ -314,7 +344,8 @@ export function createConnectedServiceSwitchDeferralQueue(
         // continuation replay plan, which runs after this close and can no longer observe inFlight
         // (idle-session manual switches must NOT send continuation prompts; genuinely interrupted
         // ones must). If a real terminal event closes the turn before signal admission/commit, or
-        // if the switch skips or fails, this provisional marker is cleared.
+        // if the switch skips, fails, or recovers an already-exited runner without delivering a
+        // signal, this provisional marker is cleared.
         state.forcedSwitchInterruptedLiveTurn = true;
         state.provisionalForcedBoundary = boundary;
         state.forcedInterruptionOwner = boundary;
@@ -347,6 +378,25 @@ export function createConnectedServiceSwitchDeferralQueue(
             }
         }
         releaseProvisionalForcedBoundary(boundary, sessionId);
+    };
+
+    const settleForcedBoundaryWithoutInterruption = (
+        boundary: ProvisionalForcedBoundary | null | undefined,
+        sessionId: string,
+    ): void => {
+        if (!boundary) return;
+        boundary.completedAtBoundary = true;
+        releaseProvisionalForcedBoundary(boundary, sessionId);
+        if (turnStateBySessionId.get(sessionId) !== boundary.state) return;
+        // The runner was already missing before any signal could be delivered. Clear this switch's
+        // forced-interruption marker without resurrecting `inFlight` on an already-exited runner.
+        if (boundary.state.version === boundary.version) {
+            boundary.state.inFlight = false;
+        }
+        if (boundary.state.forcedInterruptionOwner === boundary) {
+            boundary.state.forcedSwitchInterruptedLiveTurn = boundary.previousForcedSwitchInterruptedLiveTurn;
+            boundary.state.forcedInterruptionOwner = boundary.previousForcedInterruptionOwner;
+        }
     };
 
     const createExecutionContext = (
@@ -473,22 +523,30 @@ export function createConnectedServiceSwitchDeferralQueue(
                 pending.executionCancellation.signal,
                 createExecutionContext(forcedBoundaryRestore, pending.sessionId),
             );
-            const outcome = pending.resolveCompletionOutcome?.(result) ?? 'proceeded';
-            if (pending.settled || (executionTimedOut && outcome !== 'proceeded')) {
-                if (outcome !== 'proceeded') {
+            const resolution = normalizeCompletionResolution(pending.resolveCompletionOutcome?.(result));
+            if (pending.settled || (executionTimedOut && resolution.outcome !== 'proceeded')) {
+                if (resolution.outcome !== 'proceeded') {
                     restoreForcedBoundaryIfUnchanged(forcedBoundaryRestore, pending.sessionId);
+                } else if (!resolution.interruptedLiveTurn) {
+                    settleForcedBoundaryWithoutInterruption(forcedBoundaryRestore, pending.sessionId);
                 }
                 return;
             }
             pending.selectedResult = result;
             pending.effectApplied = true;
-            if (outcome !== 'proceeded') {
+            if (resolution.outcome !== 'proceeded') {
                 restoreForcedBoundaryIfUnchanged(forcedBoundaryRestore, pending.sessionId);
+            } else if (!resolution.interruptedLiveTurn) {
+                settleForcedBoundaryWithoutInterruption(forcedBoundaryRestore, pending.sessionId);
             } else {
                 commitForcedBoundary(forcedBoundaryRestore, pending.sessionId);
             }
             const effectiveReason: ConnectedServiceSwitchDeferralCompletionReason = (
-                reason === 'aborted_after_timeout' && forcedBoundaryRestore?.completedAtBoundary
+                reason === 'aborted_after_timeout'
+                && (
+                    forcedBoundaryRestore?.completedAtBoundary
+                    || (resolution.outcome === 'proceeded' && !resolution.interruptedLiveTurn)
+                )
                     ? 'completed_at_boundary'
                     : reason
             );
@@ -496,7 +554,7 @@ export function createConnectedServiceSwitchDeferralQueue(
                 type: 'connected_service_account_switch_deferral_completed',
                 policy: pending.policy,
                 reason: effectiveReason,
-                outcome,
+                outcome: resolution.outcome,
             });
             await pending.admissionTail;
             settlePending(pending, 'resolve');
@@ -584,9 +642,11 @@ export function createConnectedServiceSwitchDeferralQueue(
                     undefined,
                     createExecutionContext(forcedBoundaryRestore, sessionId),
                 );
-                const outcome = input.resolveCompletionOutcome?.(result) ?? 'proceeded';
-                if (outcome !== 'proceeded') {
+                const resolution = normalizeCompletionResolution(input.resolveCompletionOutcome?.(result));
+                if (resolution.outcome !== 'proceeded') {
                     restoreForcedBoundaryIfUnchanged(forcedBoundaryRestore, sessionId);
+                } else if (!resolution.interruptedLiveTurn) {
+                    settleForcedBoundaryWithoutInterruption(forcedBoundaryRestore, sessionId);
                 } else {
                     commitForcedBoundary(forcedBoundaryRestore, sessionId);
                 }
