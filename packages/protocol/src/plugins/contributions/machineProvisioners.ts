@@ -218,6 +218,7 @@ export function validateMachineProvisionerContributionsV1(value: Readonly<{ mach
 const text = () => mini.string().check(mini.trim(), mini.minLength(1));
 const machineProvisionerCheckResult = lazyDefinition(() => mini.strictObject({
   available: mini.boolean(), code: mini.optional(text()),
+  nativeCause: mini.optional(MachineProvisionerNativeCauseV1Schema),
   status: mini.optional(PluginLocalizedStringV2Schema),
   prerequisites: mini.optional(mini.array(ManagedPrerequisiteV1Schema)),
   localResources: mini.optional(ManagedLocalResourceFactsV1Schema),
