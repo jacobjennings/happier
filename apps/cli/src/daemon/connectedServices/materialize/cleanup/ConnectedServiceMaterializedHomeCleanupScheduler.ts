@@ -12,6 +12,7 @@ import {
 } from './connectedServiceMaterializedHomeTargets';
 import {
   createPendingPathCleanupQueue,
+  type PendingPathCleanupDecision,
   type PendingPathCleanupRetryExhaustedEvent,
 } from '../../cleanup/PendingPathCleanupQueue';
 
@@ -122,24 +123,12 @@ export class ConnectedServiceMaterializedHomeCleanupScheduler {
     });
   }
 
-  private async scheduleCleanup(
+  private async decideCleanup(
     target: ConnectedServiceMaterializedCleanupTarget,
-  ): Promise<ConnectedServiceMaterializedHomeCleanupResult> {
-    if (this.hasLiveTarget(target)) {
-      this.cleanupQueue.setPending(targetKey(target), target);
-      return {
-        cleaned: false,
-        pending: true,
-        kind: target.kind,
-        path: target.path,
-      };
-    }
-    await this.cleanupQueue.removeNow(targetKey(target), target);
-    return {
-      cleaned: true,
-      kind: target.kind,
-      path: target.path,
-    };
+    readRetainedIdentityIds: () => Promise<ReadonlySet<string>>,
+  ): Promise<PendingPathCleanupDecision> {
+    if (target.kind === 'home' && (await readRetainedIdentityIds()).has(target.materializationIdentityId)) return 'drop';
+    return this.hasLiveTarget(target) ? 'keep' : 'remove';
   }
 
   /**
@@ -162,15 +151,16 @@ export class ConnectedServiceMaterializedHomeCleanupScheduler {
 
     for (const target of await listMaterializedHomeTargets(this.deps.baseDir)) {
       if (!isStale({ nowMs, mtimeMs: target.mtimeMs, ttlMs: this.rootTtlMs })) continue;
-      if ((await readRetainedIdentityIds()).has(target.materializationIdentityId)) continue;
-      const result = await this.scheduleCleanup(target);
-      if (result.cleaned) results.push(result);
+      const decision = await this.cleanupQueue.processTarget(targetKey(target), target, (candidate) =>
+        this.decideCleanup(candidate, readRetainedIdentityIds));
+      if (decision === 'remove') results.push({ cleaned: true, kind: target.kind, path: target.path });
     }
 
     for (const target of await listMaterializedAttemptTargets(this.deps.baseDir)) {
       if (!isStale({ nowMs, mtimeMs: target.mtimeMs, ttlMs: this.attemptsTtlMs })) continue;
-      const result = await this.scheduleCleanup(target);
-      if (result.cleaned) results.push(result);
+      const decision = await this.cleanupQueue.processTarget(targetKey(target), target, (candidate) =>
+        this.decideCleanup(candidate, readRetainedIdentityIds));
+      if (decision === 'remove') results.push({ cleaned: true, kind: target.kind, path: target.path });
     }
 
     return results;
@@ -183,9 +173,7 @@ export class ConnectedServiceMaterializedHomeCleanupScheduler {
   }>>> {
     const readRetainedIdentityIds = this.createRetainedIdentityIdsReader();
     return await this.cleanupQueue.drainPending({
-      shouldDropPending: async (target) => target.kind === 'home'
-        && (await readRetainedIdentityIds()).has(target.materializationIdentityId),
-      shouldKeepPending: (target) => this.hasLiveTarget(target),
+      decide: (target) => this.decideCleanup(target, readRetainedIdentityIds),
       toCleanedResult: (target) => ({
         cleaned: true,
         kind: target.kind,

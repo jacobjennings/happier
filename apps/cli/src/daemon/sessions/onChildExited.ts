@@ -81,6 +81,11 @@ export function createOnChildExited(params: Readonly<{
     exit: ChildExit;
     observedAt: number;
   }>) => Promise<void> | void;
+  onTrackedSessionRetired?: (input: Readonly<{
+    pid: number;
+    trackedSession: TrackedSession;
+    exit: ChildExit;
+  }>) => Promise<void> | void;
   removeSessionMarkerFn?: typeof removeSessionMarker;
   updateSessionMarkerActiveTurnFn?: typeof updateSessionMarkerActiveTurn;
   stageObservedExitFn?: typeof stageObservedExit;
@@ -95,6 +100,7 @@ export function createOnChildExited(params: Readonly<{
     onPidPromoted,
     shouldPreserveSessionMarkerOnExit,
     onFinalTrackedSessionExitStaged,
+    onTrackedSessionRetired,
     removeSessionMarkerFn = removeSessionMarker,
     updateSessionMarkerActiveTurnFn = updateSessionMarkerActiveTurn,
     stageObservedExitFn = stageObservedExit,
@@ -352,6 +358,21 @@ export function createOnChildExited(params: Readonly<{
           pid,
           elapsedMs: Date.now() - resourceCleanupStartedAtMs,
         });
+      }
+      if (tracked && onTrackedSessionRetired) {
+        try {
+          await onTrackedSessionRetired({
+            pid,
+            trackedSession: tracked,
+            exit,
+          });
+        } catch (error) {
+          logger.warn('[DAEMON RUN] Failed to run post-retirement handler', {
+            sessionId: tracked.happySessionId,
+            pid,
+            error,
+          });
+        }
       }
     };
 
