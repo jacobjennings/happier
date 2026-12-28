@@ -81,7 +81,7 @@ describe('createPendingPathCleanupQueue', () => {
         if (target.path === '/tmp/target-1') {
           await target1DropGate;
         }
-        return 'remove';
+        return 'remove' as const;
       },
       toCleanedResult: (target) => ({ cleaned: true as const, path: target.path }),
     });
