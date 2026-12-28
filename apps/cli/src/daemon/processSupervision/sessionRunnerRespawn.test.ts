@@ -1065,4 +1065,234 @@ describe('createSessionRunnerRespawnManager', () => {
       '[DAEMON RUN] Session sess-preflight-exhausted crashed; respawn suppressed (max_restarts_exceeded:1)',
     );
   });
+
+  it('retries a pre-webhook replacement failure on the intended budget with generic respawn disabled and settles the outgoing pid once', async () => {
+    vi.useFakeTimers();
+    const spawnSession = vi
+      .fn()
+      .mockResolvedValueOnce({
+        type: 'error' as const,
+        errorCode: SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK,
+        errorMessage: 'replacement exited before startup finalization',
+      })
+      .mockResolvedValueOnce({ type: 'success' as const, sessionId: 'sess-intended-pre-webhook' });
+    const onRespawnSuccess = vi.fn();
+    const onRespawnTerminal = vi.fn();
+
+    const manager = createSessionRunnerRespawnManager({
+      enabled: false,
+      maxRestarts: 0,
+      maxIntendedRestarts: 2,
+      baseDelayMs: 50,
+      maxDelayMs: 50,
+      jitterMs: 0,
+      isSessionAlreadyRunning: async () => false,
+      spawnSession: (opts) => spawnSession(opts),
+      onRespawnSuccess,
+      onRespawnTerminal,
+      random: () => 0,
+      logDebug: () => {},
+      logWarn: () => {},
+    });
+
+    const tracked = (pid: number): TrackedSession => ({
+      startedBy: 'daemon',
+      pid,
+      happySessionId: 'sess-intended-pre-webhook',
+      spawnOptions: { directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'claude' } } as any,
+    });
+
+    // Outgoing P1 exits under an intended restart; P2 fails before startup finalization.
+    manager.handleUnexpectedExit(tracked(101), { reason: 'process-exited', code: null, signal: 'SIGTERM' }, { forceRestart: true });
+    expect(manager.hasActiveIntendedRestart('sess-intended-pre-webhook')).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(spawnSession).toHaveBeenCalledTimes(1);
+    expect(onRespawnSuccess).not.toHaveBeenCalled();
+    expect(onRespawnTerminal).not.toHaveBeenCalled();
+    expect(manager.hasActiveIntendedRestart('sess-intended-pre-webhook')).toBe(true);
+
+    // Staged child-exit notification for P2 retries on the intended budget even with enabled: false.
+    manager.handleUnexpectedExit(tracked(202), { reason: 'process-exited', code: 1, signal: null });
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(spawnSession).toHaveBeenCalledTimes(2);
+    expect(onRespawnSuccess).toHaveBeenCalledTimes(1);
+    expect(onRespawnSuccess).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'sess-intended-pre-webhook',
+      previousPid: 101,
+    }));
+    expect(onRespawnTerminal).not.toHaveBeenCalled();
+    expect(manager.hasActiveIntendedRestart('sess-intended-pre-webhook')).toBe(false);
+
+    // Once P3 has finalized startup, a later crash with generic respawn disabled must not respawn.
+    manager.handleUnexpectedExit(tracked(303), { reason: 'process-exited', code: 1, signal: null });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(spawnSession).toHaveBeenCalledTimes(2);
+  });
+
+  it('bounds pre-webhook intended-restart retries by maxIntendedRestarts and settles the outgoing pid on exhaustion', async () => {
+    vi.useFakeTimers();
+    const spawnSession = vi.fn().mockResolvedValueOnce({
+      type: 'error' as const,
+      errorCode: SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK,
+      errorMessage: 'replacement exited before startup finalization',
+    });
+    const onRespawnSuccess = vi.fn();
+    const onRespawnTerminal = vi.fn();
+
+    const manager = createSessionRunnerRespawnManager({
+      enabled: false,
+      maxRestarts: 10,
+      maxIntendedRestarts: 1,
+      baseDelayMs: 50,
+      maxDelayMs: 50,
+      jitterMs: 0,
+      isSessionAlreadyRunning: async () => false,
+      spawnSession: (opts) => spawnSession(opts),
+      onRespawnSuccess,
+      onRespawnTerminal,
+      random: () => 0,
+      logDebug: () => {},
+      logWarn: () => {},
+    });
+
+    const tracked = (pid: number): TrackedSession => ({
+      startedBy: 'daemon',
+      pid,
+      happySessionId: 'sess-intended-budget-cap',
+      spawnOptions: { directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'claude' } } as any,
+    });
+
+    manager.handleUnexpectedExit(tracked(101), { reason: 'process-exited', code: null, signal: 'SIGTERM' }, { forceRestart: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(spawnSession).toHaveBeenCalledTimes(1);
+
+    manager.handleUnexpectedExit(tracked(202), { reason: 'process-exited', code: 1, signal: null });
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(spawnSession).toHaveBeenCalledTimes(1);
+    expect(onRespawnSuccess).not.toHaveBeenCalled();
+    expect(onRespawnTerminal).toHaveBeenCalledTimes(1);
+    expect(onRespawnTerminal).toHaveBeenCalledWith({
+      sessionId: 'sess-intended-budget-cap',
+      previousPid: 101,
+      reason: 'no_restart',
+      detail: 'max_intended_restarts_exceeded:1',
+    });
+    expect(manager.hasActiveIntendedRestart('sess-intended-budget-cap')).toBe(false);
+  });
+
+  it('lets explicit Stop win while awaiting startup finalization and ignores late spawn outcomes', async () => {
+    vi.useFakeTimers();
+    let resolvePendingSpawn!: (result: unknown) => void;
+    const spawnSession = vi.fn(
+      (_opts: unknown) => new Promise<unknown>((resolve) => { resolvePendingSpawn = resolve; }),
+    );
+    const onRespawnSuccess = vi.fn();
+    const onRespawnTerminal = vi.fn();
+
+    const manager = createSessionRunnerRespawnManager({
+      enabled: false,
+      maxRestarts: 0,
+      maxIntendedRestarts: 3,
+      baseDelayMs: 50,
+      maxDelayMs: 50,
+      jitterMs: 0,
+      isSessionAlreadyRunning: async () => false,
+      spawnSession: (opts) => spawnSession(opts),
+      onRespawnSuccess,
+      onRespawnTerminal,
+      random: () => 0,
+      logDebug: () => {},
+      logWarn: () => {},
+    });
+
+    const tracked = (pid: number): TrackedSession => ({
+      startedBy: 'daemon',
+      pid,
+      happySessionId: 'sess-stop-during-startup',
+      spawnOptions: { directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'claude' } } as any,
+    });
+
+    manager.handleUnexpectedExit(tracked(101), { reason: 'process-exited', code: null, signal: 'SIGTERM' }, { forceRestart: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(spawnSession).toHaveBeenCalledTimes(1);
+    expect(manager.hasActiveIntendedRestart('sess-stop-during-startup')).toBe(true);
+
+    // Explicit Stop arrives while P2 is still awaiting startup finalization.
+    manager.markStopRequested('sess-stop-during-startup', { reason: 'daemon_stop_session', requestedAtMs: 1_000 });
+    expect(manager.isStopRequested('sess-stop-during-startup')).toBe(true);
+    expect(manager.hasActiveIntendedRestart('sess-stop-during-startup')).toBe(false);
+    expect(onRespawnTerminal).toHaveBeenCalledTimes(1);
+    expect(onRespawnTerminal).toHaveBeenCalledWith({
+      sessionId: 'sess-stop-during-startup',
+      previousPid: 101,
+      reason: 'stop_requested',
+    });
+
+    // Late resolution and exit from P2 must not settle success or launch P3.
+    resolvePendingSpawn({
+      type: 'error',
+      errorCode: SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK,
+      errorMessage: 'stopped before webhook',
+    });
+    await Promise.resolve();
+    manager.handleUnexpectedExit(tracked(202), { reason: 'process-exited', code: null, signal: 'SIGTERM' });
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(spawnSession).toHaveBeenCalledTimes(1);
+    expect(onRespawnSuccess).not.toHaveBeenCalled();
+    expect(onRespawnTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets explicit Stop win during retry backoff between a failed replacement and its retry', async () => {
+    vi.useFakeTimers();
+    const spawnSession = vi.fn().mockResolvedValueOnce({
+      type: 'error' as const,
+      errorCode: SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK,
+      errorMessage: 'replacement exited before webhook',
+    });
+    const onRespawnSuccess = vi.fn();
+    const onRespawnTerminal = vi.fn();
+
+    const manager = createSessionRunnerRespawnManager({
+      enabled: false,
+      maxRestarts: 0,
+      maxIntendedRestarts: 3,
+      baseDelayMs: 50,
+      maxDelayMs: 50,
+      jitterMs: 0,
+      isSessionAlreadyRunning: async () => false,
+      spawnSession: (opts) => spawnSession(opts),
+      onRespawnSuccess,
+      onRespawnTerminal,
+      random: () => 0,
+      logDebug: () => {},
+      logWarn: () => {},
+    });
+
+    const tracked = (pid: number): TrackedSession => ({
+      startedBy: 'daemon',
+      pid,
+      happySessionId: 'sess-stop-during-backoff',
+      spawnOptions: { directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'claude' } } as any,
+    });
+
+    manager.handleUnexpectedExit(tracked(101), { reason: 'process-exited', code: null, signal: 'SIGTERM' }, { forceRestart: true });
+    await vi.advanceTimersByTimeAsync(0);
+    manager.handleUnexpectedExit(tracked(202), { reason: 'process-exited', code: 1, signal: null });
+
+    // Explicit Stop arrives before the 50ms retry backoff timer fires.
+    manager.markStopRequested('sess-stop-during-backoff', { reason: 'daemon_stop_session', requestedAtMs: 2_000 });
+    await vi.advanceTimersByTimeAsync(200);
+
+    expect(spawnSession).toHaveBeenCalledTimes(1);
+    expect(onRespawnSuccess).not.toHaveBeenCalled();
+    expect(onRespawnTerminal).toHaveBeenCalledTimes(1);
+    expect(onRespawnTerminal).toHaveBeenCalledWith({
+      sessionId: 'sess-stop-during-backoff',
+      previousPid: 101,
+      reason: 'stop_requested',
+    });
+  });
 });
