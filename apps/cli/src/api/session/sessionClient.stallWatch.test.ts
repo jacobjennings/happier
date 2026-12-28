@@ -34,7 +34,7 @@ describe('ApiSessionClient turn silence observation', () => {
         vi.unstubAllEnvs();
     });
 
-    it('does not count transcript replay, consumed echoes, or synthetic output as provider events', async () => {
+    it('does not count transcript replay, consumed echoes, or synthetic output as provider events and surfaces typed stall events', async () => {
         vi.stubEnv('HAPPIER_TURN_STALL_WARN_MS', '900000');
         sessionSocket = createApiSessionSocketStub({ connected: true });
         userSocket = createApiSessionSocketStub({ connected: true });
@@ -44,6 +44,7 @@ describe('ApiSessionClient turn silence observation', () => {
         const notices = () => info.mock.calls.filter(([message]) => message === 'turn stall noticed');
         vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
         const client = new ApiSessionClient('token', createPlainSessionFixture({ id: 'silence-observation' }));
+        const sendSessionEvent = vi.spyOn(client, 'sendSessionEvent');
         try {
             await client.sessionTurnLifecycle.beginTurn({ provider: 'claude' });
             vi.advanceTimersByTime(600000);
@@ -62,7 +63,22 @@ describe('ApiSessionClient turn silence observation', () => {
             });
             vi.advanceTimersByTime(300000);
             expect(notices()).toHaveLength(1);
-            expect(notices()[0]?.[1]).toMatchObject({ sessionId: client.sessionId, lastEventAgeMs: 900000 });
+            expect(notices()[0]?.[1]).toMatchObject({
+                sessionId: client.sessionId,
+                lastEventAgeMs: 900000,
+                providerEventCount: 0,
+            });
+            expect(sendSessionEvent).toHaveBeenCalledWith(expect.objectContaining({
+                type: 'message',
+                turnStallNoticeV1: expect.objectContaining({
+                    v: 1,
+                    kind: 'no_provider_events',
+                    stallMs: 900000,
+                    lastEventAgeMs: 900000,
+                    providerEventCount: 0,
+                    provider: 'claude',
+                }),
+            }));
 
             client.recordClaudeJsonlMessageConsumed({
                 type: 'user', uuid: 'another-old-echo', message: { content: 'historical prompt' },
@@ -73,6 +89,22 @@ describe('ApiSessionClient turn silence observation', () => {
             client.sessionTurnLifecycle.observeProviderTurnEvent();
             vi.advanceTimersByTime(900000);
             expect(notices()).toHaveLength(2);
+            expect(notices()[1]?.[1]).toMatchObject({
+                sessionId: client.sessionId,
+                lastEventAgeMs: 900000,
+                providerEventCount: 1,
+            });
+            expect(sendSessionEvent).toHaveBeenCalledWith(expect.objectContaining({
+                type: 'message',
+                turnStallNoticeV1: expect.objectContaining({
+                    v: 1,
+                    kind: 'provider_silent',
+                    stallMs: 900000,
+                    lastEventAgeMs: 900000,
+                    providerEventCount: 1,
+                    provider: 'claude',
+                }),
+            }));
             await client.sessionTurnLifecycle.completeTurn();
         } finally {
             await client.sessionTurnLifecycle.endSession();
@@ -87,12 +119,14 @@ describe('ApiSessionClient turn silence observation', () => {
         const info = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
         vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
         const client = new ApiSessionClient('token', createPlainSessionFixture({ id: 'closed-observation' }));
+        const sendSessionEvent = vi.spyOn(client, 'sendSessionEvent');
         await client.sessionTurnLifecycle.beginTurn({ provider: 'claude' });
         await client.close();
         expect(client.sessionTurnLifecycle.hasActiveTurn()).toBe(true);
         client.sessionTurnLifecycle.observeProviderTurnEvent();
         vi.advanceTimersByTime(900000);
         expect(info.mock.calls.filter(([message]) => message === 'turn stall noticed')).toEqual([]);
+        expect(sendSessionEvent).not.toHaveBeenCalled();
     });
 
     it('observes live ingress through the retained fast-start client after attachment', async () => {

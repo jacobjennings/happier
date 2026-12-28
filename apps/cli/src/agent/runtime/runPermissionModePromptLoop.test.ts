@@ -23,6 +23,7 @@ import { createTurnAssistantPreviewTracker } from './turnAssistantPreviewTracker
 import { resolveReadyNotificationAssistantText } from './readyNotificationAssistantText';
 import { createTurnAssistantTextSnapshotStore } from '@/api/session/turnAssistantTextSnapshot';
 import { configuration } from '@/configuration';
+import { AcpTurnStallError } from '@/agent/acp/errors/acpTurnStallError';
 
 type PromptLoopMetadata = Metadata & {
   replaySeedV1?: any;
@@ -2261,5 +2262,76 @@ describe('runPermissionModePromptLoop', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('retires and restarts the backend via startOrLoad on Turn 2 after a backend-retiring turn failure', async () => {
+    const session = createPromptLoopSession();
+    const queue = createModeQueue();
+    queue.push({ text: 'turn 1', localId: 'turn-1' }, { permissionMode: 'default' });
+    queue.push({ text: 'turn 2', localId: 'turn-2' }, { permissionMode: 'default' });
+
+    let activeSessionId: string | null = null;
+    let promptAttempt = 0;
+    const runtime = {
+      beginTurn: vi.fn(),
+      startOrLoad: vi.fn(async (opts: { resumeId?: string; importHistory?: boolean }) => {
+        activeSessionId = opts.resumeId ?? 'session-fresh-1';
+      }),
+      sendPrompt: vi.fn(async () => {
+        promptAttempt += 1;
+        if (promptAttempt === 1) {
+          activeSessionId = null;
+          throw new AcpTurnStallError({ agentName: 'agy', stallMs: 120, sawProviderEvents: false });
+        }
+      }),
+      failTurn: vi.fn(async () => true),
+      flushTurn: vi.fn(async () => {}),
+      reset: vi.fn(async () => {
+        activeSessionId = null;
+      }),
+      getSessionId: vi.fn(() => activeSessionId),
+      shouldResumeAfterPermissionModeChange: vi.fn(() => true),
+    };
+    const onAfterReset = vi.fn(async () => {});
+    const permissionHandler = {
+      setPermissionMode: vi.fn(),
+      reset: vi.fn(),
+    } as any;
+    let shouldExit = false;
+    let readyCount = 0;
+
+    await (runPermissionModePromptLoop as unknown as (params: any) => Promise<void>)({
+      providerName: 'Antigravity',
+      agentMessageType: 'agy',
+      explicitPermissionMode: undefined,
+      session,
+      messageQueue: queue,
+      permissionHandler,
+      runtime,
+      createOverrideSynchronizer: () => ({ syncFromMetadata: () => {}, flushPendingAfterStart: async () => {} }),
+      messageBuffer: new MessageBuffer(),
+      shouldExit: () => shouldExit,
+      getAbortSignal: () => new AbortController().signal,
+      keepAlive: () => {},
+      setThinking: () => {},
+      sendReady: () => {
+        readyCount += 1;
+        if (readyCount >= 2) shouldExit = true;
+      },
+      onAfterReset,
+      currentPermissionModeUpdatedAt: 0,
+      setCurrentPermissionMode: () => {},
+      setCurrentPermissionModeUpdatedAt: () => {},
+      formatPromptErrorMessage: (caught: unknown) => `Error: ${String(caught)}`,
+    });
+
+    expect(runtime.startOrLoad).toHaveBeenCalledTimes(2);
+    expect(runtime.startOrLoad).toHaveBeenNthCalledWith(1, {});
+    expect(runtime.startOrLoad).toHaveBeenNthCalledWith(2, {
+      resumeId: 'session-fresh-1',
+      importHistory: false,
+    });
+    expect(runtime.sendPrompt).toHaveBeenCalledTimes(2);
+    expect(onAfterReset).toHaveBeenCalledTimes(1);
   });
 });

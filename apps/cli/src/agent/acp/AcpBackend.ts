@@ -72,6 +72,8 @@ import {
   matchesExpectedNativeSessionId,
   readAcpNativeSessionNotFoundDetails,
 } from './errors/acpNativeSessionNotFound';
+import { AcpTurnStallError } from './errors/acpTurnStallError';
+import { readTurnStallWarnThresholdMs } from '@/agent/runtime/session/turn/stallWatch';
 import {
   type SessionUpdate,
   type HandlerContext,
@@ -828,6 +830,9 @@ export interface AcpBackendOptions {
   /** Provider-owned projection for non-standard prompt usage fields and accounting semantics. */
   promptUsageAdapter?: AcpPromptUsageAdapter;
 
+  /** Fail-closed timeout (ms) when a prompt turn receives zero provider events after dispatch. `0` or `null` disables it; defaults to HAPPIER_ACP_FIRST_EVENT_STALL_TIMEOUT_MS or HAPPIER_TURN_STALL_WARN_MS. */
+  firstProviderEventStallTimeoutMs?: number | null;
+
   /** Configured-catalog policy for session/load. Undefined retains built-in provider behavior. */
   declaredSessionLoadSupport?: boolean;
 }
@@ -926,6 +931,26 @@ type SpawnedProcessFailureState = {
   failureStatusEmitted: boolean;
   turnTransportFailureGeneration: number | null;
 };
+
+const MAX_ACP_TIMER_DELAY_MS = 2_147_483_647;
+
+function resolveFirstProviderEventStallTimeoutMs(explicitTimeoutMs?: number | null): number | null {
+  if (explicitTimeoutMs === null) return null;
+  if (typeof explicitTimeoutMs === 'number' && Number.isFinite(explicitTimeoutMs)) {
+    const normalized = Math.trunc(explicitTimeoutMs);
+    return normalized > 0 ? normalized : null;
+  }
+  const rawOverride = process.env.HAPPIER_ACP_FIRST_EVENT_STALL_TIMEOUT_MS;
+  if (typeof rawOverride === 'string' && rawOverride.trim().length > 0) {
+    const parsed = Number(rawOverride.trim());
+    if (Number.isFinite(parsed)) {
+      const normalized = Math.trunc(parsed);
+      return normalized > 0 ? normalized : null;
+    }
+  }
+  const fallbackMs = readTurnStallWarnThresholdMs(process.env.HAPPIER_TURN_STALL_WARN_MS);
+  return fallbackMs > 0 ? fallbackMs : null;
+}
 
 export class AcpBackend implements AgentBackend {
   private listeners: AgentMessageHandler[] = [];
@@ -1224,12 +1249,14 @@ export class AcpBackend implements AgentBackend {
     this.permissionFlushTurnGeneration = null;
     this.waitingForResponse = true;
     this.responseCompletionError = null;
+    this.sawProviderTurnEventSincePrompt = false;
     this.sawSessionUpdateSincePrompt = false;
     this.sawAssistantMessageSincePrompt = false;
     this.firstSessionUpdateSincePromptResolver = null;
     this.toolCallCountSincePrompt = 0;
     this.activePermissionContext = permissionContext;
     this.clearResponseCompletionTimeout();
+    this.clearFirstProviderEventStallTimeout();
     this.resetExtensionAbortControllerForTurn();
     if (this.idleTimeout) { clearTimeout(this.idleTimeout); this.idleTimeout = null; }
     if (this.postPromptCompletionIdleTimeout) {
@@ -1264,6 +1291,8 @@ export class AcpBackend implements AgentBackend {
       || (this.dispatchedPromptTurnGeneration !== this.turnGeneration && this.providerTurn?.generation !== this.turnGeneration)
       || this.isCurrentTurnGenerationClosed()
     ) return;
+    this.sawProviderTurnEventSincePrompt = true;
+    this.clearFirstProviderEventStallTimeout();
     for (const listener of this.providerTurnEventListeners) {
       try {
         listener();
@@ -3264,8 +3293,11 @@ export class AcpBackend implements AgentBackend {
   private responseCompletionError: Error | null = null;
   private postPromptCompletionIdleTimeout: NodeJS.Timeout | null = null;
   private postIdleWithoutAssistantMessageTimeout: NodeJS.Timeout | null = null;
+  private sawProviderTurnEventSincePrompt = false;
   private sawSessionUpdateSincePrompt = false;
   private sawAssistantMessageSincePrompt = false;
+  private firstProviderEventStallTimeout: NodeJS.Timeout | null = null;
+  private firstProviderEventStallRejecter: ((error: Error) => void) | null = null;
   private firstSessionUpdateSincePromptResolver: (() => void) | null = null;
   private promptTransportWriteWaiters: Array<{
     sessionId: string;
@@ -3318,6 +3350,71 @@ export class AcpBackend implements AgentBackend {
     this.responseCompletionTimeoutRejecter = null;
   }
 
+  private clearFirstProviderEventStallTimeout(): void {
+    if (this.firstProviderEventStallTimeout) {
+      clearTimeout(this.firstProviderEventStallTimeout);
+      this.firstProviderEventStallTimeout = null;
+    }
+    this.firstProviderEventStallRejecter = null;
+  }
+
+  private armFirstProviderEventStallTimeout(
+    turnGeneration: number,
+    onReject?: (error: Error) => void,
+  ): void {
+    this.clearFirstProviderEventStallTimeout();
+    const stallMs = resolveFirstProviderEventStallTimeoutMs(this.options.firstProviderEventStallTimeoutMs);
+    if (stallMs === null) return;
+    this.firstProviderEventStallRejecter = onReject ?? null;
+    const deadlineAtMs = Date.now() + stallMs;
+    const scheduleRemaining = (remainingMs: number): void => {
+      this.firstProviderEventStallTimeout = setTimeout(() => {
+        this.firstProviderEventStallTimeout = null;
+        if (this.disposed) return;
+        if (turnGeneration !== this.turnGeneration || this.isTurnGenerationClosed(turnGeneration)) return;
+        if (!this.waitingForResponse || this.responseCompletionError) return;
+        if (this.sawProviderTurnEventSincePrompt || this.sawSessionUpdateSincePrompt || this.toolCalls.activeSize > 0) return;
+        const leftMs = deadlineAtMs - Date.now();
+        if (leftMs > 0) {
+          scheduleRemaining(leftMs);
+          return;
+        }
+        this.handleFirstProviderEventStallTimeout(turnGeneration, stallMs);
+      }, Math.min(MAX_ACP_TIMER_DELAY_MS, Math.max(1, remainingMs)));
+      this.firstProviderEventStallTimeout.unref?.();
+    };
+    scheduleRemaining(stallMs);
+  }
+
+  private handleFirstProviderEventStallTimeout(turnGeneration: number, stallMs: number): void {
+    if (this.disposed) return;
+    if (turnGeneration !== this.turnGeneration || this.isTurnGenerationClosed(turnGeneration)) return;
+    if (!this.waitingForResponse || this.responseCompletionError) return;
+    if (this.sawProviderTurnEventSincePrompt || this.sawSessionUpdateSincePrompt || this.toolCalls.activeSize > 0) return;
+
+    const stallError = new AcpTurnStallError({
+      agentName: this.options.agentName,
+      stallMs,
+      sawProviderEvents: false,
+    });
+    const rejecter = this.firstProviderEventStallRejecter;
+    this.firstProviderEventStallRejecter = null;
+    logger.warnFile('[AcpBackend] Turn stalled with no provider events; failing closed', {
+      agentName: this.options.agentName,
+      sessionId: this.acpSessionId,
+      stallMs,
+      turnGeneration,
+    });
+    this.failPendingResponseWait(stallError);
+    this.emit({
+      type: 'status',
+      status: 'error',
+      detail: stallError.message,
+      error: stallError,
+    });
+    rejecter?.(stallError);
+  }
+
   private closeCurrentTurnGeneration(): void {
     this.closedTurnGeneration = this.turnGeneration;
     if (this.dispatchedPromptTurnGeneration === this.turnGeneration) {
@@ -3346,6 +3443,7 @@ export class AcpBackend implements AgentBackend {
   /** Close the current generation before resolving waiters, then let the journal retry continuations waiting on that foreground owner. */
   private finalizeTurnOutcome(outcome: AcpTurnOutcome): void {
     this.clearResponseCompletionTimeout();
+    this.clearFirstProviderEventStallTimeout();
     if (this.postPromptCompletionIdleTimeout) {
       clearTimeout(this.postPromptCompletionIdleTimeout);
       this.postPromptCompletionIdleTimeout = null;
@@ -3546,6 +3644,7 @@ export class AcpBackend implements AgentBackend {
     this.abortPendingExtensionHandlers(reason);
     this.clearActiveToolCallStateForTerminalTurn(reason);
     this.clearResponseCompletionTimeout();
+    this.clearFirstProviderEventStallTimeout();
     if (this.postPromptCompletionIdleTimeout) {
       clearTimeout(this.postPromptCompletionIdleTimeout);
       this.postPromptCompletionIdleTimeout = null;
@@ -3775,6 +3874,11 @@ export class AcpBackend implements AgentBackend {
       // Establish both dispatch and secondary-completion ownership before invoking the peer: a
       // conforming ACP agent may emit updates and notifications before its prompt RPC resolves.
       this.dispatchedPromptTurnGeneration = turnGeneration;
+      const firstProviderEventStallRace = new Promise<never>((_, reject) => {
+        this.armFirstProviderEventStallTimeout(turnGeneration, reject);
+      });
+      void firstProviderEventStallRace.catch(() => {});
+      promptLivenessRaceItems.push(firstProviderEventStallRace);
       const promptPromise = this.connection.peer.prompt(promptRequest).then(async (response) => {
         await this.catchUpProviderTurns();
         return response;
@@ -3820,6 +3924,7 @@ export class AcpBackend implements AgentBackend {
       try {
         promptResponseOrFirstUpdate = await Promise.race(promptLivenessRaceItems);
       } finally {
+        this.firstProviderEventStallRejecter = null;
         if (promptLivenessTimeout) {
           clearTimeout(promptLivenessTimeout);
           promptLivenessTimeout = null;
@@ -4243,6 +4348,7 @@ export class AcpBackend implements AgentBackend {
       this.postIdleWithoutAssistantMessageTimeout = null;
     }
     this.clearResponseCompletionTimeout();
+    this.clearFirstProviderEventStallTimeout();
     this.emit({ type: 'status', status: 'idle', turnFinished: this.waitingForResponse ? true : undefined });
     this.clearActiveToolCallStateForTerminalTurn('idle finalization');
     this.closeCurrentTurnGeneration();
@@ -4443,6 +4549,7 @@ export class AcpBackend implements AgentBackend {
       }
     }
     this.promptCompletionSettlement = null;
+    this.clearFirstProviderEventStallTimeout();
     if (this.waitingForResponse) {
       this.failPendingResponseWait(makeAbortError('Cancelled by user'));
     } else {
@@ -4528,6 +4635,7 @@ export class AcpBackend implements AgentBackend {
     logger.debug('[AcpBackend] Disposing backend');
     const sourceStopped = this.stopProviderTurnSource();
 
+    this.clearFirstProviderEventStallTimeout();
     if (this.waitingForResponse || this.responseCompletionTimeout) {
       this.failPendingResponseWait(makeAbortError('Backend disposed'));
       this.clearResponseCompletionTimeout();

@@ -2,6 +2,7 @@ import type {
   SessionRuntimeIssueV1,
   TranscriptRawAgentEventV1,
 } from '@happier-dev/protocol';
+import type { TurnStallNoticeEventSidecarV1 } from '@/agent/runtime/session/turn/stallWatch';
 
 type AcpSidechainMeta = { sidechainId?: string };
 type TranscriptEventLifecycle = {
@@ -61,7 +62,7 @@ export type ACPProvider = string;
 
 export type SessionEventMessage =
   | (TranscriptEventLifecycle & { type: 'switch'; mode: 'local' | 'remote' })
-  | (TranscriptEventLifecycle & { type: 'message'; message: string })
+  | (TranscriptEventLifecycle & { type: 'message'; message: string; turnStallNoticeV1?: TurnStallNoticeEventSidecarV1 })
   | (TranscriptEventLifecycle & TerminalComposerDraftBlockedEvent)
   | (TranscriptEventLifecycle & Extract<TranscriptRawAgentEventV1, { type: 'runtime-config-outcome' }>)
   | (TranscriptEventLifecycle & ConnectedServiceRuntimeAuthRecoveryEvent)

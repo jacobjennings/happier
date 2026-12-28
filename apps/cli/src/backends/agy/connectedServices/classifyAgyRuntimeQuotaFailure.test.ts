@@ -10,7 +10,12 @@ import { createTestAcpRuntime } from '@/testkit/backends/acpRuntime';
 import { createFakeAcpRuntimeBackend } from '@/testkit/backends/acpRuntimeBackend';
 import { createApprovedPermissionHandler } from '@/testkit/backends/permissionHandler';
 import { createBasicSessionClientWithOverrides } from '@/testkit/backends/sessionFixtures';
-import { classifyAgyAssistantTurnFailure, classifyAgyRuntimeQuotaFailure } from './classifyAgyRuntimeQuotaFailure';
+import {
+  classifyAgyAssistantTurnFailure,
+  classifyAgyRuntimeQuotaFailure,
+  classifyAgyToolResultTurnFailure,
+} from './classifyAgyRuntimeQuotaFailure';
+import { shouldRetireAcpBackendProcessOnFailure } from '@/agent/acp/errors/acpTurnStallError';
 import { getSessionUsageLimitRecoveryControlAdapter } from '@/backends/catalog';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
@@ -27,6 +32,9 @@ vi.mock('@/configuration', async (importOriginal) => {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); resetConnectedServiceRuntimeAuthFailureReportDedupeForTests(); daemonBoundary.notify.mockReset(); });
 
 const diagnostic = 'Usage Limit Reached\n\nYou have reached your current quota for this period.';
+const flushedToolResultQuotaError =
+  'Agent execution terminated due to error: HTTP 429 Too Many Requests; ErrorInfo{reason:QUOTA_EXHAUSTED, domain:cloudcode-pa.googleapis.com, metadata:map[model:gemini-3-pro quotaResetDelay:2h15m30s quotaResetTimeStamp:2026-12-28T23:45:00Z]}';
+
 describe('Antigravity ACP quota diagnostic admission', () => {
   it('settles the failed turn and reports its exact selected pool tuple to daemon recovery', async () => {
     const outboxRoot = await mkdtemp(join(tmpdir(), 'agy-runtime-recovery-'));
@@ -73,6 +81,174 @@ describe('Antigravity ACP quota diagnostic admission', () => {
   });
   it('admits the exact 1.3.0 diagnostic and preserves selected account provenance', () => {
     expect(classifyAgyRuntimeQuotaFailure({ target: { agentId: 'agy' }, error: new Error(diagnostic), selection: { serviceId: 'antigravity', profileId: 'selected', groupId: 'pool', generation: 4 } })).toMatchObject({ kind: 'usage_limit', serviceId: 'antigravity', profileId: 'selected', groupId: 'pool', source: 'stable_provider_message', resetsAtMs: null });
+  });
+  it('classifies 1.5.0 flushed tool-result QUOTA_EXHAUSTED errors with reset timestamp and delay while excluding normal shell outputs', () => {
+    const nowMs = Date.parse('2026-12-28T21:29:30Z');
+    const expectedResetAtMs = Date.parse('2026-12-28T23:45:00Z');
+    const expectedDelayMs = (2 * 3600 + 15 * 60 + 30) * 1000;
+
+    expect(classifyAgyRuntimeQuotaFailure({
+      target: { agentId: 'agy' },
+      error: flushedToolResultQuotaError,
+      nowMs,
+      selection: { serviceId: 'antigravity', profileId: 'selected', groupId: 'pool', generation: 9 },
+    })).toMatchObject({
+      kind: 'usage_limit',
+      serviceId: 'antigravity',
+      profileId: 'selected',
+      groupId: 'pool',
+      groupGeneration: 9,
+      source: 'structured_provider_error',
+      resetsAtMs: expectedResetAtMs,
+      retryAfterMs: expectedDelayMs,
+      limitCategory: 'usage_limit',
+      rateLimits: {
+        limitCategory: 'usage_limit',
+        resetAtMs: expectedResetAtMs,
+        retryAfterMs: expectedDelayMs,
+        quotaScope: 'account',
+      },
+    });
+
+    const failure = classifyAgyToolResultTurnFailure({
+      toolName: 'run_command',
+      callId: 'call-1',
+      result: flushedToolResultQuotaError,
+      isError: true,
+    });
+    expect(failure).toBeInstanceOf(Error);
+    expect(shouldRetireAcpBackendProcessOnFailure(failure)).toBe(true);
+
+    // AcpBackend's projectToolCallUpdate wraps failed string rawOutput into { error, status: 'failed', _acp }.
+    const wrappedFailure = classifyAgyToolResultTurnFailure({
+      toolName: 'execute',
+      callId: 'call-1-wrapped',
+      result: { error: flushedToolResultQuotaError, status: 'failed', _acp: { kind: 'execute' } },
+      isError: true,
+    });
+    expect(wrappedFailure).toBeInstanceOf(Error);
+    expect(shouldRetireAcpBackendProcessOnFailure(wrappedFailure)).toBe(true);
+
+    // Completed tool results and shell tool outputs must never be classified as Antigravity quota failures.
+    expect(classifyAgyToolResultTurnFailure({
+      toolName: 'run_command',
+      callId: 'call-2',
+      result: flushedToolResultQuotaError,
+      isError: false,
+    })).toBeNull();
+    expect(classifyAgyToolResultTurnFailure({
+      toolName: 'run_command',
+      callId: 'call-3',
+      result: { exit_code: 1, combined_output: flushedToolResultQuotaError },
+      isError: true,
+    })).toBeNull();
+    expect(classifyAgyToolResultTurnFailure({
+      toolName: 'bash',
+      callId: 'call-4',
+      result: { stdout: flushedToolResultQuotaError, stderr: '' },
+      isError: true,
+    })).toBeNull();
+    expect(classifyAgyRuntimeQuotaFailure({
+      target: { agentId: 'agy' },
+      error: { exit_code: 1, combined_output: flushedToolResultQuotaError },
+    })).toBeNull();
+  });
+  it('retires the poisoned agy backend process after a flushed tool-result QUOTA_EXHAUSTED failure so Turn 2 cannot reuse it', async () => {
+    const outboxRoot = await mkdtemp(join(tmpdir(), 'agy-tool-result-quota-'));
+    daemonBoundary.outboxRoot = outboxRoot;
+    const reports: unknown[] = [];
+    const sent: unknown[] = [];
+    const failedIssues: SessionRuntimeIssueV1[] = [];
+    const lifecycle = createSessionTurnLifecycle({
+      sessionId: 'agy-flushed-quota',
+      enqueueSessionTurn: async (mutation) => {
+        if (mutation.action === 'fail' && mutation.issue) failedIssues.push(mutation.issue);
+      },
+    });
+    daemonBoundary.notify.mockImplementation(async (body: unknown) => {
+      reports.push(body);
+      return { ok: true, result: { status: 'recovery_superseded', reason: 'source_tuple_mismatch', serviceId: 'antigravity' } };
+    });
+
+    const dispose = vi.fn(async () => {});
+    const backend = createFakeAcpRuntimeBackend({ dispose });
+    const runtime = createTestAcpRuntime({
+      provider: 'agy',
+      directory: '/tmp',
+      happierSessionId: 'agy-flushed-quota',
+      processEnv: {
+        HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
+          kind: 'group',
+          serviceId: 'antigravity',
+          groupId: 'selected-pool',
+          activeProfileId: 'selected-profile',
+          fallbackProfileId: 'fallback',
+          generation: 11,
+          credentialRevision: 'csr_abcdefghijklmnopqrstuv',
+        }]),
+      },
+      session: createBasicSessionClientWithOverrides({
+        sessionTurnLifecycle: lifecycle,
+        sendAgentMessage: (provider, body) => {
+          sent.push(body);
+          void lifecycle.observeAcpLifecycleMarker({ provider, body }).pendingWrite;
+        },
+      }),
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+      hooks: await agent.getAcpRuntimeTurnHooks(),
+    });
+    try {
+      await runtime.startOrLoad({ resumeId: null });
+      expect(runtime.getSessionId()).toBeTruthy();
+
+      runtime.beginTurn();
+      backend.emit({ type: 'tool-call', toolName: 'run_command', args: { command: 'echo hi' }, callId: 'tool-429' });
+      backend.emit({
+        type: 'tool-result',
+        toolName: 'run_command',
+        callId: 'tool-429',
+        result: flushedToolResultQuotaError,
+        isError: true,
+      });
+
+      const error = await runtime.sendPrompt('run check').then(() => null, (caught: unknown) => caught);
+      expect(error).toBeInstanceOf(Error);
+      expect(shouldRetireAcpBackendProcessOnFailure(error)).toBe(true);
+      await runtime.failTurn(error);
+      await runtime.flushTurn();
+
+      expect(dispose).toHaveBeenCalledTimes(1);
+      expect(runtime.getSessionId()).toBeNull();
+      expect(sent).toContainEqual(expect.objectContaining({
+        type: 'turn_failed',
+        issue: expect.objectContaining({
+          source: 'usage_limit',
+          usageLimit: expect.objectContaining({
+            resetAtMs: Date.parse('2026-12-28T23:45:00Z'),
+            retryAfterMs: (2 * 3600 + 15 * 60 + 30) * 1000,
+            connectedService: expect.objectContaining({
+              serviceId: 'antigravity',
+              profileId: 'selected-profile',
+              groupId: 'selected-pool',
+            }),
+          }),
+        }),
+      }));
+      expect(sent).not.toContainEqual(expect.objectContaining({ type: 'task_complete' }));
+      await expect.poll(() => reports.length).toBe(1);
+
+      // A doomed Turn 2 cannot be sent to the retired process without a fresh startOrLoad.
+      runtime.beginTurn();
+      await expect(runtime.sendPrompt('doomed turn 2')).rejects.toThrow(/not started/i);
+      await runtime.flushTurn();
+    } finally {
+      await runtime.reset();
+      await rm(outboxRoot, { recursive: true, force: true });
+    }
   });
   it.each(['The diagnostic says: '+diagnostic, '```\n'+diagnostic+'\n```', '> '+diagnostic, 'Usage Limit Reached is a phrase we should handle.', 'I cannot help with that request.', diagnostic+' Here is how to fix the code.'])('ignores ordinary discussion or refusal: %s', text => {
     expect(classifyAgyAssistantTurnFailure({ text })).toBeNull();
