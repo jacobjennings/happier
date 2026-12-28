@@ -123,6 +123,7 @@ export function AgentInputOverlayLayer(props: Readonly<{
     screenWidth: number;
 
     showPermissionPopover: boolean;
+    permissionPopoverAnchor?: AgentInputPopoverAnchor;
     permissionChipAnchorRef: React.RefObject<View | null>;
     onPermissionPopoverRequestClose: () => void;
     onPermissionSelect: (mode: PermissionMode) => void;
@@ -145,6 +146,7 @@ export function AgentInputOverlayLayer(props: Readonly<{
     actionMenuAnchorRef: React.RefObject<View | null>;
     onActionMenuRequestClose: () => void;
     actionMenuActions: React.ComponentProps<typeof AgentInputActionMenuPopoverContent>['actionMenuActions'];
+    onCustomizeComposer?: () => void;
     maxWidthCap: number;
 
     showAgentPicker: boolean;
@@ -207,7 +209,7 @@ export function AgentInputOverlayLayer(props: Readonly<{
         {
             key: 'permission',
             open: props.showPermissionPopover,
-            anchorRef: props.permissionChipAnchorRef,
+            anchorRef: resolvePopoverAnchorRef(props.permissionPopoverAnchor ?? 'chip', props.permissionChipAnchorRef, props.actionMenuAnchorRef),
             content: (
                 <PermissionModePicker
                     title={getPermissionModeTitleForAgentType(props.agentId)}
@@ -228,7 +230,10 @@ export function AgentInputOverlayLayer(props: Readonly<{
             open: props.showActionMenu && props.hasActionMenuPopoverSections,
             anchorRef: props.actionMenuAnchorRef,
             content: (
-                <AgentInputActionMenuPopoverContent actionMenuActions={props.actionMenuActions} />
+                <AgentInputActionMenuPopoverContent
+                    actionMenuActions={props.actionMenuActions}
+                    onCustomizeComposer={props.onCustomizeComposer}
+                />
             ),
             onRequestClose: props.onActionMenuRequestClose,
             maxHeightCap: 400,

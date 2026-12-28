@@ -1,20 +1,14 @@
 import type { AgentInputActionBarLayout } from '@/components/sessions/agentInput/layout/actionBarLogic';
 import type { IconName } from '@/components/ui/icons/Icon';
-import type { NavigationDefaultPlacement, NavigationPlacement } from '@/sync/domains/settings/mobileSurfacePinning';
+import type { NavigationPlacement } from '@/sync/domains/settings/mobileSurfacePinning';
 
-export type AgentInputPlacementContext = 'session' | 'newSession' | 'workflow' | 'discussion' | 'executionRun';
-
-/** The + menu section a control's row sits in: `add` (put something into the message) leads, above a hairline. */
-export const AGENT_INPUT_CONTROL_MENU_GROUPS = ['add', 'start', 'controls'] as const;
-export type AgentInputControlMenuGroup = typeof AGENT_INPUT_CONTROL_MENU_GROUPS[number];
+export type AgentInputPlacementContext = 'session' | 'newSession' | 'workflow' | 'discussion';
 
 export type AgentInputControlMenuMetadata = Readonly<{
+    /** Used only when the action has neither a current value nor an authored subtitle. */
+    description?: string;
     /** The admitted owner opens a detail picker/popover, rather than executing an operation. */
     disclosure?: boolean;
-    /** The control's one + menu group; undeclared is `controls`. */
-    group?: AgentInputControlMenuGroup;
-    /** The row, including its current value, also appears while the chip is pinned. */
-    showWhenPinned?: boolean;
 }>;
 
 export type AgentInputControlPlacement = Readonly<{
@@ -22,12 +16,8 @@ export type AgentInputControlPlacement = Readonly<{
     title: string;
     icon?: IconName;
     menu?: AgentInputControlMenuMetadata;
-    /** `auto` rides the row while the control holds something (`hasContent`), and waits in + otherwise. */
-    defaultPlacement?: NavigationDefaultPlacement;
-    hasContent?: boolean;
+    defaultPlacement?: NavigationPlacement;
     pending?: boolean;
-    /** Overrides the registry line: a multi-recipient To chip sits on the header line above the input. */
-    line?: AgentInputControlLine;
 }>;
 
 export type AgentInputPlacementDescriptor = Readonly<{
@@ -38,8 +28,7 @@ export type AgentInputPlacementDescriptor = Readonly<{
     menu?: AgentInputControlMenuMetadata;
     line: AgentInputControlLine;
     slot: 'chip' | 'fieldAccessory';
-    defaultPlacement: NavigationDefaultPlacement;
-    hasContent?: boolean;
+    defaultPlacement: NavigationPlacement;
     allowedPlacements?: readonly NavigationPlacement[];
     pending: boolean;
 }>;
@@ -93,7 +82,7 @@ export function isAgentInputPluginControlId(controlId: AgentInputControlId | str
     return controlId.startsWith('plugin:') && controlId.length > 'plugin:'.length;
 }
 
-export type AgentInputControlLine = 'header' | 'primary' | 'secondary';
+export type AgentInputControlLine = 'primary' | 'secondary';
 
 export type AgentInputControlDescriptor = Readonly<{
     id: AgentInputControlId;
@@ -103,18 +92,11 @@ export type AgentInputControlDescriptor = Readonly<{
 export type AgentInputResolvedControlLines = Readonly<{
     layout?: AgentInputActionBarLayout;
     controls: readonly AgentInputPlacementDescriptor[];
-    header: readonly string[];
     primary: readonly string[];
     secondary: readonly string[];
+    /** Effective overflow, retained at the existing + menu boundary. */
     collapsed: readonly string[];
     accessories: readonly string[];
     hidden: readonly string[];
     effectivePlacements: Readonly<Record<string, NavigationPlacement>>;
-}>;
-
-export type AgentInputLegacyResolvedControlLines = Readonly<{
-    layout: AgentInputActionBarLayout;
-    primary: readonly AgentInputControlId[];
-    secondary: readonly AgentInputControlId[];
-    collapsed: readonly AgentInputControlId[];
 }>;

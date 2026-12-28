@@ -30,6 +30,7 @@ import { readAgentUniverseBackendTargetKey } from '@/agents/catalog/agentUnivers
 import type { GoalActionCapabilities } from '@/components/sessions/workState/goalActionVisibility';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput';
+import type { BooleanOptionActionChipDefinition } from './agentUiBehavior/booleanOptionChipPlacement';
 import type { PendingInputServerWireMode } from '@/sync/engine/pending/pendingInputServerWireContract';
 import {
     BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS,
@@ -292,6 +293,8 @@ export type AgentUiBehavior = Readonly<{
         /** Account dependencies are declared beside the descriptor interpreter that reads them. */
         configuredRuntimeSettingKeys?: readonly string[];
         transcriptStorageSettingKeys?: readonly string[];
+        /** Parsed native declarations for descriptive consumers; no chip factories or option-state reads. */
+        agentInputExtraActionChipDefinitions?: readonly BooleanOptionActionChipDefinition[];
         /** Agent-authored portable runtime choice, bound to its declared setting. */
         runtimeDescriptorV1?: Readonly<{
             backendMode: Readonly<{

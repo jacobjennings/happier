@@ -2943,6 +2943,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         sessionModePickerAnchor,
         closeSessionModePicker,
         showPermissionPopover,
+        permissionPopoverAnchor,
         closePermissionPopover,
         showMachinePopover,
         machinePopoverAnchor,
@@ -3798,6 +3799,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             overlayAnchorRef={overlayAnchorRef}
             screenWidth={screenWidth}
             showPermissionPopover={showPermissionPopover && Boolean(props.onPermissionModeChange)}
+            permissionPopoverAnchor={permissionPopoverAnchor}
             permissionChipAnchorRef={permissionChipAnchorRef}
             onPermissionPopoverRequestClose={closePermissionPopover}
             onPermissionSelect={handlePermissionSelect}

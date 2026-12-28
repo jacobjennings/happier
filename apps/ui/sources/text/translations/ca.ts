@@ -2111,6 +2111,7 @@ export const ca: TranslationStructure = {
         showFinished: 'Mostra les finalitzades',
         unknownMachine: 'Màquina desconeguda',
         failedToLoad: 'No s\'han pogut carregar les execucions',
+        runOn: "Executa a…",
         noMachinesAvailable: 'No hi ha màquines disponibles.',
         serverTitle: ({ serverId }: { serverId: string }) => `Servidor ${serverId}`,
         machinesSubtitle: 'Màquines',
@@ -8415,6 +8416,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
     },
 
     sessionsList: {
+        sectionTitle: "Secció",
         emptyState: {
             title: 'Encara no hi ha sessions', description: 'Inicia una sessió en una de les màquines en línia.', descriptionPrefix: 'Inicia una sessió en una de les teves màquines fent servir ', descriptionSuffix: ' al terminal o amb els botons de sota.', actionsTitle: 'Inicia una sessió',
             startSessionOnMachine: ({ machine }: { machine: string }) => `Inicia una sessió a ${machine}`, startSessionOnMachineSubtitle: 'Tria una carpeta i obre una sessió nova en aquesta màquina.', connectMachineActionSubtitle: 'Connecta aquest ordinador perquè pugui iniciar sessions.', reconnectMachineActionSubtitle: 'Torna a connectar el servei en segon pla perquè aquesta màquina pugui iniciar sessions de nou.', startDaemonActionSubtitle: 'Instal·la o reinicia el servei en segon pla necessari per iniciar sessions.',
