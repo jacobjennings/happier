@@ -105,6 +105,10 @@ const buildSessionListReachabilityRenderableKey: StorageModule['buildSessionList
 const emptySessionOrganizationProjectionsByServerId: ReturnType<
     StorageModule['useSessionOrganizationProjections']
 > = Object.freeze({});
+const EMPTY_ARTIFACT_INVENTORY_KINDS: readonly string[] = Object.freeze([]);
+const emptyInboxArtifactBodyHydration: ReturnType<
+    StorageModule['useInboxArtifactBodyHydration']
+> = Object.freeze({ pending: false, failed: false, retry: () => {} });
 
 function resolveMutableSetterFactory(options?: StorageRuntimeOptions): StorageMutableSetterFactory {
     return options?.createMutableSetter ?? createDefaultMutableSetter;
@@ -222,6 +226,10 @@ function completePartialStorageState(state: Partial<StorageState>): StorageState
     return {
         sessions: {},
         machines: {},
+        artifacts: {},
+        artifactsLoaded: false,
+        artifactInventoryKindsLoaded: EMPTY_ARTIFACT_INVENTORY_KINDS,
+        artifactInventoryKindsPartial: EMPTY_ARTIFACT_INVENTORY_KINDS,
         machineListByServerId: {},
         machineListStatusByServerId: {},
         machinePresenceById: {},
@@ -422,8 +430,9 @@ export function createStorageModuleStub<TOverrides extends object>(
         useSessionOrganizationProjection: () => null,
         useSessionOrganizationProjections: () => emptySessionOrganizationProjectionsByServerId,
         useArtifacts: () => [],
+        useArtifactsLoaded: () => true,
         // A stubbed store has no Artifact bodies to demand; the real owner is covered by its own hooks tests.
-        useInboxApprovalBodyHydration: () => undefined,
+        useInboxArtifactBodyHydration: () => emptyInboxArtifactBodyHydration,
         useArtifact: () => null,
         useOpenApprovalSessionReferences: () => [],
         useOpenApprovalArtifactsForSession: () => [],

@@ -306,6 +306,54 @@ describe('SessionListFilterEditor panel', () => {
         expect(Number(clear.minHeight ?? 0)).toBeGreaterThanOrEqual(44);
         expect(flatten(screen.findByTestId('collection-filter-done')?.props.style).minHeight).toBe(44);
     });
+
+    it('resolves all restored condition filter fields and editor copy using canonical non-English translations', async () => {
+        const { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings } = await import('@/text');
+        const original = getPreferredLanguage();
+        await preloadTranslations('ja');
+        await preloadTranslations('es');
+        try {
+            setPreferredLanguageFromSettings('ja');
+            const jaLabels = buildSessionListConditionLabels();
+            expect(jaLabels.fields).toMatchObject({
+                underSessionId: '配下',
+                bot: 'ボット',
+                machines: 'マシン',
+                agents: 'エージェント',
+                owners: '所有者',
+                sections: 'セクション',
+                branches: 'ブランチ',
+                updated: '更新日',
+            });
+            expect(jaLabels.title).toBe('フィルター');
+            expect(jaLabels.waitingOnYou).toBe('あなたを待っています');
+            expect(jaLabels.operators.is).toBe('が');
+            expect(jaLabels.countPartial(5)).toContain('5');
+            for (const value of Object.values(jaLabels.fields)) {
+                expect(value).not.toContain('sessionsList.');
+            }
+
+            setPreferredLanguageFromSettings('es');
+            const esLabels = buildSessionListConditionLabels();
+            expect(esLabels.fields).toMatchObject({
+                underSessionId: 'Bajo',
+                bot: 'Bot',
+                machines: 'Máquina',
+                agents: 'Agente',
+                owners: 'Propietario',
+                sections: 'Sección',
+                branches: 'Rama',
+                updated: 'Actualizado',
+            });
+            expect(esLabels.title).toBe('Filtrar');
+            expect(esLabels.operators.is).toBe('es');
+            for (const value of Object.values(esLabels.fields)) {
+                expect(value).not.toContain('sessionsList.');
+            }
+        } finally {
+            setPreferredLanguageFromSettings(original);
+        }
+    });
 });
 
 const fieldOption = (fieldId: string) => `collection-filter-field:${fieldId}`;

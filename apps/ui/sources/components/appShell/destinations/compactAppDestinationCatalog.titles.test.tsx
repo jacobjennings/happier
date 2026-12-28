@@ -1,3 +1,4 @@
+import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -29,6 +30,8 @@ import {
     resolveCompactAppDestinations,
     resolveDestinationRefFromHref,
     useDestinationInstanceTitles,
+    useDestinationInstanceTitleSources,
+    type DestinationInstanceTitleEntry,
 } from './compactAppDestinationCatalog';
 
 vi.mock('@/sync/sync', async () => ({ sync: (await import('@/dev/testkit/mocks/sync')).createSessionListHydrationSyncBoundary() }));
@@ -319,5 +322,92 @@ describe('Project destination instance titles', () => {
         expect([...hook.getCurrent()]).toEqual(entries.map(entry => [entry.key, t('tabs.projects')]));
         expect(readDestinationInstanceTitle(catalog, ref)).toBe(t('tabs.projects'));
         await hook.unmount();
+    });
+
+    it('notifies only the renamed tab subscriber after a StrictMode commit without changing the neighboring tab', async () => {
+        const named = (id: string, name: string) => createSessionFixture({ id, metadata: {
+            path: '/project', host: 'tester', homeDir: '/home/tester', summary: { text: name, updatedAt: 1 },
+        } });
+        storage.getState().applySessions([named('session-a', 'Alpha'), named('session-b', 'Beta')]);
+        const entries: readonly DestinationInstanceTitleEntry[] = [
+            { key: 'tab-a', ref: destination('/session/session-a/info') },
+            { key: 'tab-b', ref: destination('/session/session-b/info') },
+        ];
+        const hook = await renderHook(() => useDestinationInstanceTitleSources(catalog, entries), {
+            wrapper: ({ children }) => React.createElement(React.StrictMode, null, children),
+        });
+        const initialSources = hook.getCurrent();
+        const sourceA = initialSources.get('tab-a')!;
+        const sourceB = initialSources.get('tab-b')!;
+        expect(sourceA.getSnapshot()).toBe('Alpha');
+        expect(sourceB.getSnapshot()).toBe('Beta');
+
+        const onTabA = vi.fn();
+        const onTabB = vi.fn();
+        const unsubA = sourceA.subscribe(onTabA);
+        const unsubB = sourceB.subscribe(onTabB);
+        try {
+            await act(async () => {
+                storage.getState().applySessions([named('session-a', 'Renamed Alpha')]);
+            });
+            expect(hook.getCurrent()).toBe(initialSources);
+            expect(hook.getCurrent().get('tab-a')).toBe(sourceA);
+            expect(hook.getCurrent().get('tab-b')).toBe(sourceB);
+            expect(sourceA.getSnapshot()).toBe('Renamed Alpha');
+            expect(sourceB.getSnapshot()).toBe('Beta');
+            expect(onTabA).toHaveBeenCalledTimes(1);
+            expect(onTabB).not.toHaveBeenCalled();
+        } finally {
+            unsubA();
+            unsubB();
+            await hook.unmount();
+        }
+    });
+
+    it('does not leak a speculative snapshot or erase publication when a render suspends before commit', async () => {
+        const pending = new Promise<void>(() => {});
+        const makeEntries = (titleA: string): readonly DestinationInstanceTitleEntry[] => [
+            { key: 'tab-a', ref: destination('/session/uncached-a?serverId=home-a'), fallbackTitle: titleA },
+            { key: 'tab-b', ref: destination('/session/uncached-b?serverId=home-a'), fallbackTitle: 'Beta' },
+        ];
+        const hook = await renderHook(
+            ({ entries, suspended }: { entries: readonly DestinationInstanceTitleEntry[]; suspended: boolean }) => {
+                const sources = useDestinationInstanceTitleSources(catalog, entries);
+                if (suspended) throw pending;
+                return sources;
+            },
+            {
+                initialProps: { entries: makeEntries('Alpha'), suspended: false },
+                wrapper: ({ children }) => React.createElement(React.Suspense, { fallback: null }, children),
+            },
+        );
+        const committedSources = hook.getCurrent();
+        const sourceA = committedSources.get('tab-a')!;
+        const sourceB = committedSources.get('tab-b')!;
+        const onTabA = vi.fn();
+        const onTabB = vi.fn();
+        const unsubA = sourceA.subscribe(onTabA);
+        const unsubB = sourceB.subscribe(onTabB);
+        try {
+            const speculativeEntries = makeEntries('Speculative Alpha');
+            await hook.rerender({ entries: speculativeEntries, suspended: true });
+            // Before commit, the speculative title must neither leak into getSnapshot() nor notify subscribers.
+            expect(sourceA.getSnapshot()).toBe('Alpha');
+            expect(sourceB.getSnapshot()).toBe('Beta');
+            expect(onTabA).not.toHaveBeenCalled();
+            expect(onTabB).not.toHaveBeenCalled();
+
+            // Once a render with the renamed title commits, publication reaches tab-a without touching tab-b.
+            await hook.rerender({ entries: speculativeEntries, suspended: false });
+            expect(hook.getCurrent()).toBe(committedSources);
+            expect(sourceA.getSnapshot()).toBe('Speculative Alpha');
+            expect(sourceB.getSnapshot()).toBe('Beta');
+            expect(onTabA).toHaveBeenCalledTimes(1);
+            expect(onTabB).not.toHaveBeenCalled();
+        } finally {
+            unsubA();
+            unsubB();
+            await hook.unmount();
+        }
     });
 });
