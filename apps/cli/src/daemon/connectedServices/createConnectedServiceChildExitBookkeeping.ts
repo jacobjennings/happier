@@ -28,8 +28,6 @@ export function createConnectedServiceChildExitBookkeeping(params: Readonly<{
   connectedServiceMaterializedHomeCleanupScheduler: Readonly<{
     cleanupPendingMaterializedHomes: () => Promise<unknown>;
   }>;
-  hasLiveSession?: (sessionId: string) => boolean;
-  logDebug?: (message: string, error?: unknown) => void;
 }>): Readonly<{
   isRestartRequestedForTracked: (trackedSession: TrackedSession) => boolean;
   isExitUnexpectedOverride: (trackedSession: TrackedSession, exit: ChildExit) => boolean | null;
@@ -41,13 +39,12 @@ export function createConnectedServiceChildExitBookkeeping(params: Readonly<{
   // onUnexpectedExit) still settles deferred switches as session_restarting rather than clobbering
   // an executing switch with session_terminated.
   const restartRequestedOnRetirement = new WeakSet<TrackedSession>();
-  const logDebug = params.logDebug ?? ((message: string, error?: unknown) => logger.debug(message, error));
-  const hasLiveSession = params.hasLiveSession ?? ((sessionId: string) => {
+  const hasLiveSession = (sessionId: string): boolean => {
     for (const child of params.pidToTrackedSession.values()) {
       if (child.happySessionId === sessionId) return true;
     }
     return false;
-  });
+  };
 
   const isRestartRequestedForTracked = (trackedSession: TrackedSession): boolean => {
     if (!params.connectedServicesRestartRequestedPids.has(trackedSession.pid)) {
@@ -106,10 +103,10 @@ export function createConnectedServiceChildExitBookkeeping(params: Readonly<{
       }
     }
     void params.connectedServiceGroupHomeCleanupScheduler.cleanupPendingDeletedGroupHomes().catch((error) => {
-      logDebug('[DAEMON RUN] Connected-service group home cleanup tick failed (non-fatal)', error);
+      logger.debug('[DAEMON RUN] Connected-service group home cleanup tick failed (non-fatal)', error);
     });
     void params.connectedServiceMaterializedHomeCleanupScheduler.cleanupPendingMaterializedHomes().catch((error) => {
-      logDebug('[DAEMON RUN] Connected-service materialized home cleanup tick failed (non-fatal)', error);
+      logger.debug('[DAEMON RUN] Connected-service materialized home cleanup tick failed (non-fatal)', error);
     });
   };
 

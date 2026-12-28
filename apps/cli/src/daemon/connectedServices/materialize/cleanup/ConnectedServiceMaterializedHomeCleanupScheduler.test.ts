@@ -264,8 +264,8 @@ describe('ConnectedServiceMaterializedHomeCleanupScheduler', () => {
       let live = true;
       let releaseRetention!: () => void;
       const retentionGate = new Promise<void>((resolve) => { releaseRetention = resolve; });
-      let resolveBothAtRetention!: () => void;
-      const bothAtRetention = new Promise<void>((resolve) => { resolveBothAtRetention = resolve; });
+      let signalRetentionStarted!: () => void;
+      const retentionStarted = new Promise<void>((resolve) => { signalRetentionStarted = resolve; });
       let holdRetention = false;
       let blockedRetentionCallers = 0;
       let credentialCleanups = 0;
@@ -279,9 +279,7 @@ describe('ConnectedServiceMaterializedHomeCleanupScheduler', () => {
         listRetainedIdentityIds: async () => {
           if (holdRetention) {
             blockedRetentionCallers += 1;
-            if (blockedRetentionCallers === 2) {
-              resolveBothAtRetention();
-            }
+            signalRetentionStarted();
             await retentionGate;
           }
           return new Set();
@@ -302,22 +300,22 @@ describe('ConnectedServiceMaterializedHomeCleanupScheduler', () => {
       // First reconcile sees a live runner and queues the stale home.
       await expect(scheduler.reconcileMaterializedHomes()).resolves.toEqual([]);
 
-      // Runner exits; child-exit drain and a concurrent cleanup-loop drain/reconcile overlap.
+      // Reconcile claims the home before reading retention. Drains must skip that
+      // home immediately, including when they come from a child exit.
       live = false;
       holdRetention = true;
+      const loopReconcile = scheduler.reconcileMaterializedHomes();
+      await retentionStarted;
       const childExitDrain = scheduler.cleanupPendingMaterializedHomes();
       const loopDrain = scheduler.cleanupPendingMaterializedHomes();
-      const loopReconcile = scheduler.reconcileMaterializedHomes();
 
+      await expect(childExitDrain).resolves.toEqual([]);
       await expect(loopDrain).resolves.toEqual([]);
-      await bothAtRetention;
+      expect(blockedRetentionCallers).toBe(1);
       expect(credentialCleanups).toBe(0);
       expect(removeCalls).toBe(0);
 
       releaseRetention();
-      await expect(childExitDrain).resolves.toEqual([
-        expect.objectContaining({ cleaned: true, kind: 'home', path: queuedHome }),
-      ]);
       await expect(loopReconcile).resolves.toEqual([
         expect.objectContaining({ cleaned: true, kind: 'home', path: queuedHome }),
       ]);

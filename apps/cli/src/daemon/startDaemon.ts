@@ -5595,7 +5595,6 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               connectedServiceSessionAuthSwitchCore,
               connectedServiceGroupHomeCleanupScheduler,
               connectedServiceMaterializedHomeCleanupScheduler,
-              hasLiveSession: (sessionId) => getCurrentChildren().some((child) => child.happySessionId === sessionId),
             });
             // Handle child process exit
             const onChildExitedBase = createOnChildExited({

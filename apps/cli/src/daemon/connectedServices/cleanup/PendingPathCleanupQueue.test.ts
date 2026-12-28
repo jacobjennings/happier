@@ -11,16 +11,16 @@ describe('createPendingPathCleanupQueue', () => {
       },
     });
 
-    queue.setPending('target-1', { path: '/tmp/target-1' });
+    await queue.processTarget('target-1', { path: '/tmp/target-1' }, () => 'keep');
 
     await expect(queue.drainPending({
-      shouldKeepPending: async () => true,
+      decide: () => 'keep',
       toCleanedResult: (target) => ({ cleaned: true as const, path: target.path }),
     })).resolves.toEqual([]);
     expect(removedPaths).toEqual([]);
 
     await expect(queue.drainPending({
-      shouldKeepPending: async () => false,
+      decide: () => 'remove',
       toCleanedResult: (target) => ({ cleaned: true as const, path: target.path }),
     })).resolves.toEqual([{ cleaned: true, path: '/tmp/target-1' }]);
     expect(removedPaths).toEqual(['/tmp/target-1']);
@@ -40,13 +40,13 @@ describe('createPendingPathCleanupQueue', () => {
       },
     });
 
-    await expect(queue.removeNow('target-1', { path: '/tmp/target-1' })).rejects.toMatchObject({ code: 'EBUSY' });
+    await expect(queue.processTarget('target-1', { path: '/tmp/target-1' }, () => 'remove')).rejects.toMatchObject({ code: 'EBUSY' });
     await expect(queue.drainPending({
-      shouldKeepPending: async () => false,
+      decide: () => 'remove',
       toCleanedResult: (target) => ({ cleaned: true as const, path: target.path }),
     })).rejects.toMatchObject({ code: 'EBUSY' });
     await expect(queue.drainPending({
-      shouldKeepPending: async () => false,
+      decide: () => 'remove',
       toCleanedResult: (target) => ({ cleaned: true as const, path: target.path }),
     })).resolves.toEqual([]);
 
@@ -72,29 +72,27 @@ describe('createPendingPathCleanupQueue', () => {
       },
     });
 
-    queue.setPending('target-1', { path: '/tmp/target-1' });
-    queue.setPending('target-2', { path: '/tmp/target-2' });
+    await queue.processTarget('target-1', { path: '/tmp/target-1' }, () => 'keep');
+    await queue.processTarget('target-2', { path: '/tmp/target-2' }, () => 'keep');
 
     const firstDrain = queue.drainPending({
-      shouldDropPending: async (target) => {
+      decide: async (target) => {
         dropChecks.push(target.path);
         if (target.path === '/tmp/target-1') {
           await target1DropGate;
         }
-        return false;
+        return 'remove';
       },
-      shouldKeepPending: () => false,
       toCleanedResult: (target) => ({ cleaned: true as const, path: target.path }),
     });
 
-    // While firstDrain is awaiting shouldDropPending for target-1, secondDrain skips target-1
+    // While firstDrain is awaiting the decision for target-1, secondDrain skips target-1
     // and immediately processes the unclaimed target-2 without racing target-1.
     const secondDrain = queue.drainPending({
-      shouldDropPending: async (target) => {
+      decide: (target) => {
         dropChecks.push(target.path);
-        return false;
+        return 'remove';
       },
-      shouldKeepPending: () => false,
       toCleanedResult: (target) => ({ cleaned: true as const, path: target.path }),
     });
 
@@ -108,14 +106,17 @@ describe('createPendingPathCleanupQueue', () => {
     expect(removedPaths).toEqual(['/tmp/target-2', '/tmp/target-1']);
   });
 
-  it('serializes and coalesces overlapping drainPending and removeNow calls for the same key', async () => {
+  it('shares a removal already in progress with another caller for the same key', async () => {
     let releaseBeforeRemove!: () => void;
     const beforeRemoveGate = new Promise<void>((resolve) => { releaseBeforeRemove = resolve; });
+    let signalRemovalStarted!: () => void;
+    const removalStarted = new Promise<void>((resolve) => { signalRemovalStarted = resolve; });
     let beforeRemoveCalls = 0;
     let removePathCalls = 0;
     const queue = createPendingPathCleanupQueue({
       beforeRemove: async () => {
         beforeRemoveCalls += 1;
+        signalRemovalStarted();
         await beforeRemoveGate;
       },
       removePath: async () => {
@@ -123,17 +124,17 @@ describe('createPendingPathCleanupQueue', () => {
       },
     });
 
-    queue.setPending('target-1', { path: '/tmp/target-1' });
+    await queue.processTarget('target-1', { path: '/tmp/target-1' }, () => 'keep');
 
     const drain = queue.drainPending({
-      shouldKeepPending: () => false,
+      decide: () => 'remove',
       toCleanedResult: (target) => ({ cleaned: true as const, path: target.path }),
     });
-    await Promise.resolve();
+    await removalStarted;
 
-    const directRemove = queue.removeNow('target-1', { path: '/tmp/target-1' });
+    const directRemove = queue.processTarget('target-1', { path: '/tmp/target-1' }, () => 'keep');
     const secondDrain = queue.drainPending({
-      shouldKeepPending: () => false,
+      decide: () => 'remove',
       toCleanedResult: (target) => ({ cleaned: true as const, path: target.path }),
     });
 
@@ -143,12 +144,12 @@ describe('createPendingPathCleanupQueue', () => {
 
     releaseBeforeRemove();
     await expect(drain).resolves.toEqual([{ cleaned: true, path: '/tmp/target-1' }]);
-    await expect(directRemove).resolves.toBeUndefined();
+    await expect(directRemove).resolves.toBe('remove');
     expect(beforeRemoveCalls).toBe(1);
     expect(removePathCalls).toBe(1);
   });
 
-  it('coalesces overlapping removeNow calls onto one attempt and retry count on failure', async () => {
+  it('shares a failed attempt and preserves the retry count for the next cleanup', async () => {
     let releaseRemove!: () => void;
     const removeGate = new Promise<void>((resolve) => { releaseRemove = resolve; });
     let removeAttempts = 0;
@@ -161,14 +162,22 @@ describe('createPendingPathCleanupQueue', () => {
       },
     });
 
-    const first = queue.removeNow('target-1', { path: '/tmp/target-1' });
-    const second = queue.removeNow('target-1', { path: '/tmp/target-1' });
-    await Promise.resolve();
-    expect(removeAttempts).toBe(1);
+    const target = { path: '/tmp/target-1' };
+    const first = queue.processTarget('target-1', target, () => 'remove');
+    const second = queue.processTarget('target-1', target, () => 'remove');
 
+    const failed = Promise.all([
+      expect(first).rejects.toMatchObject({ code: 'EBUSY' }),
+      expect(second).rejects.toMatchObject({ code: 'EBUSY' }),
+    ]);
     releaseRemove();
-    await expect(first).rejects.toMatchObject({ code: 'EBUSY' });
-    await expect(second).rejects.toMatchObject({ code: 'EBUSY' });
+    await failed;
     expect(removeAttempts).toBe(1);
+    await expect(queue.processTarget('target-1', target, () => 'remove')).rejects.toMatchObject({ code: 'EBUSY' });
+    await expect(queue.drainPending({
+      decide: () => 'remove',
+      toCleanedResult: (entry) => entry.path,
+    })).resolves.toEqual([]);
+    expect(removeAttempts).toBe(2);
   });
 });
