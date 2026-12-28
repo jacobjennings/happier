@@ -136,9 +136,13 @@ describe('runPermissionModePromptLoop missing native session startup recovery', 
     queue.push({ text: 'hello', localId: 'local-fail-closed' }, { permissionMode: 'default' });
 
     const missingError = createStoredMissingNativeSessionError(missingNativeId);
+    const startOrLoad = vi.fn(async () => {
+      throw missingError;
+    });
     const failTurn = vi.fn(async () => true);
     const reset = vi.fn(async () => {});
     const sendPrompt = vi.fn(async () => {});
+    const sendReady = vi.fn();
 
     const caught = await runPermissionModePromptLoop({
       providerName: 'Antigravity',
@@ -149,9 +153,7 @@ describe('runPermissionModePromptLoop missing native session startup recovery', 
       permissionHandler: { setPermissionMode: vi.fn(), reset: vi.fn() } as any,
       runtime: {
         beginTurn: vi.fn(),
-        startOrLoad: vi.fn(async () => {
-          throw missingError;
-        }),
+        startOrLoad,
         sendPrompt,
         flushTurn: vi.fn(),
         reset,
@@ -165,7 +167,7 @@ describe('runPermissionModePromptLoop missing native session startup recovery', 
       getAbortSignal: () => new AbortController().signal,
       keepAlive: () => {},
       setThinking: () => {},
-      sendReady: () => {},
+      sendReady,
       currentPermissionModeUpdatedAt: 0,
       setCurrentPermissionMode: () => {},
       setCurrentPermissionModeUpdatedAt: () => {},
@@ -180,12 +182,21 @@ describe('runPermissionModePromptLoop missing native session startup recovery', 
 
     expect(caught).toBeInstanceOf(Error);
     expect((caught as Error).name).toBe('ResumeFailClosedError');
+    expect(startOrLoad).toHaveBeenCalledTimes(1);
+    expect(startOrLoad).toHaveBeenCalledWith({ resumeId: missingNativeId, importHistory: false });
+    expect(failTurn).toHaveBeenCalledTimes(1);
     expect(failTurn).toHaveBeenCalledWith(missingError);
     expect(reset).toHaveBeenCalledTimes(1);
     expect(sendPrompt).not.toHaveBeenCalled();
+    expect(sendReady).not.toHaveBeenCalled();
+    expect(sendAgentMessageSpy).toHaveBeenCalledTimes(1);
     expect(sendAgentMessageSpy).toHaveBeenCalledWith('agy', {
       type: 'message',
-      message: `Resume failed; cannot continue: Provider native session not found: ${missingNativeId}`,
+      message: expect.stringContaining('Resume failed; cannot continue:'),
+    });
+    expect(sendAgentMessageSpy).toHaveBeenCalledWith('agy', {
+      type: 'message',
+      message: expect.stringContaining(`Provider native session not found: ${missingNativeId}`),
     });
   });
 
