@@ -701,6 +701,7 @@ import { resolveRuntimeAuthFailureSourceProfile } from '../connectedServices/run
 import { readConnectedServiceCredentialProviderAccountId } from '../connectedServices/shared/connectedServiceCredentialRecord';
 import { resolveProviderAccountUsageSourceProfile } from '../connectedServices/accountUsage/resolveProviderAccountUsageSourceProfile';
 import { createConnectedServiceSessionAuthSwitchCore } from '../connectedServices/runtimeAuth/connectedServiceSessionAuthSwitchCore';
+import { createConnectedServiceChildExitBookkeeping } from '../connectedServices/createConnectedServiceChildExitBookkeeping';
 import { shouldCommitAutomaticGroupApplySessionEvent } from '../connectedServices/runtimeAuth/automaticGroupApplySessionEvents';
 import {
   type RuntimeAuthRecoveryScheduler,
@@ -5036,28 +5037,6 @@ daemonWorkSignal: AbortSignal;
     versionRuntimeRefreshAttemptHandoff.takeTransientSpawnOptions;
   const transferVersionRuntimeRefreshCompletionWaiter =
     versionRuntimeRefreshAttemptHandoff.transferPid;
-  const onTrackedSessionPidPromoted = ({
-    fromPid,
-    toPid,
-  }: Readonly<{
-    fromPid: number;
-    toPid: number;
-    trackedSession: TrackedSession;
-  }>): void => {
-    connectedServiceRuntimeRegistry.transferPid(fromPid, toPid);
-    const promoted = params.pidToTrackedSession.get(toPid);
-    if (promoted?.happySessionId) {
-      transferVersionRuntimeRefreshCompletionWaiter(
-        promoted.happySessionId,
-        fromPid,
-        toPid,
-      );
-    }
-    if (params.connectedServicesRestartRequestedPids.delete(fromPid)) {
-      params.connectedServicesRestartRequestedPids.add(toPid);
-    }
-  };
-  params.setOnTrackedSessionPidPromoted?.(onTrackedSessionPidPromoted);
   const runnerRespawnScheduledPids = new Set<number>();
   type CapturedRunnerTerminal =
     | Readonly<{
@@ -7390,6 +7369,53 @@ daemonWorkSignal: AbortSignal;
       });
     },
   });
+  const capturedStartupResolverByTracked = new WeakMap<
+    TrackedSession,
+    Readonly<{
+      startupPid: number;
+      resolver: (result: SpawnSessionResult) => void;
+    }>
+  >();
+  const connectedServiceChildExitBookkeeping =
+    createConnectedServiceChildExitBookkeeping({
+      pidToTrackedSession: params.pidToTrackedSession,
+      connectedServicesRestartRequestedPids:
+        params.connectedServicesRestartRequestedPids,
+      connectedServiceRuntimeRegistry,
+      connectedServiceTurnDeferralQueue,
+      connectedServiceRuntimeAuthSwitchAttempts,
+      connectedServiceSessionAuthSwitchCore,
+      connectedServiceGroupHomeCleanupScheduler:
+        params.connectedServiceGroupHomeCleanupScheduler,
+      connectedServiceMaterializedHomeCleanupScheduler:
+        params.connectedServiceMaterializedHomeCleanupScheduler,
+    });
+  const onTrackedSessionPidPromoted = ({
+    fromPid,
+    toPid,
+    trackedSession,
+  }: Readonly<{
+    fromPid: number;
+    toPid: number;
+    trackedSession: TrackedSession;
+  }>): void => {
+    connectedServiceChildExitBookkeeping.onPidPromoted({
+      fromPid,
+      toPid,
+      trackedSession,
+    });
+    capturedStartupResolverByTracked.delete(trackedSession);
+    const promoted = params.pidToTrackedSession.get(toPid) ?? trackedSession;
+    if (promoted.happySessionId) {
+      transferVersionRuntimeRefreshCompletionWaiter(
+        promoted.happySessionId,
+        fromPid,
+        toPid,
+      );
+    }
+    notifySessionLiveWorkChanged();
+  };
+  params.setOnTrackedSessionPidPromoted?.(onTrackedSessionPidPromoted);
   const onChildExitedBase = createOnChildExited({
     skillStore: params.skillStore,
     observeSessionScopeExit: async tracked => {
@@ -7505,13 +7531,15 @@ daemonWorkSignal: AbortSignal;
             tracked.pid,
           )
         : undefined;
+      const forceRestart =
+        connectedServiceChildExitBookkeeping.captureRestartRequestedForRetirement(
+          tracked,
+        );
       const disposition = sessionRunnerRespawnManager.handleUnexpectedExit(
         tracked,
         exit,
         {
-          forceRestart: params.connectedServicesRestartRequestedPids.has(
-            tracked.pid,
-          ),
+          forceRestart,
           ...(tracked.plannedRestartReason ? { restartReason: tracked.plannedRestartReason } : {}),
           ...(transientSpawnOptions
             ? { spawnOptionsOverride: transientSpawnOptions }
@@ -7531,12 +7559,8 @@ daemonWorkSignal: AbortSignal;
         runnerRespawnScheduledPids.delete(tracked.pid);
       }
     },
-    isExitUnexpectedOverride: (tracked) => {
-      if (!params.connectedServicesRestartRequestedPids.has(tracked.pid)) {
-        return null;
-      }
-      return true;
-    },
+    isExitUnexpectedOverride: (tracked) =>
+      connectedServiceChildExitBookkeeping.isExitUnexpectedOverride(tracked),
     onPidPromoted: onTrackedSessionPidPromoted,
     shouldPreserveSessionMarkerOnExit: async ({
       trackedSession,
@@ -7555,7 +7579,12 @@ daemonWorkSignal: AbortSignal;
       });
     },
     onFinalTrackedSessionExitStaged: async ({ pid, trackedSession }) => {
-      if (params.connectedServicesRestartRequestedPids.has(pid)) return;
+      if (
+        connectedServiceChildExitBookkeeping.isRestartRequestedForTracked(
+          trackedSession,
+        )
+      )
+        return;
       const sessionId = normalizeOptionalString(trackedSession.happySessionId);
       if (!sessionId) return;
       const terminal =
@@ -7627,178 +7656,169 @@ daemonWorkSignal: AbortSignal;
       });
       if (candidate) registerDisconnectedTerminalHostCandidate(candidate);
     },
+    onTrackedSessionRetired: async ({
+      pid,
+      trackedSession,
+      pidOwnershipChanged,
+    }) => {
+      const respawnScheduled =
+        !pidOwnershipChanged && runnerRespawnScheduledPids.has(pid);
+      notifySessionLiveWorkChanged();
+      const capturedStartupResolver =
+        capturedStartupResolverByTracked.get(trackedSession);
+      capturedStartupResolverByTracked.delete(trackedSession);
+      if (
+        capturedStartupResolver &&
+        ![...params.pidToTrackedSession.values()].includes(trackedSession) &&
+        params.pidToSpawnResultResolver.get(capturedStartupResolver.startupPid) ===
+          capturedStartupResolver.resolver
+      ) {
+        capturedStartupResolver.resolver({
+          type: 'error',
+          errorCode: SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK,
+          errorMessage: 'Child process exited before startup readiness completed',
+        });
+      }
+      await releaseExecutionRunAuthorityForRunnerExit({
+        runnerPid: trackedSession.sessionRunnerPid ?? pid,
+        runnerIdentity: trackedSession,
+      });
+      await runnerExecutionRunSnapshots.releaseForRunnerExit(trackedSession);
+      if (pidOwnershipChanged) {
+        connectedServiceChildExitBookkeeping.clearTrackedRestartIntent(
+          trackedSession,
+        );
+        const replacement = params.pidToTrackedSession.get(pid) ?? null;
+        logger.debug(
+          '[DAEMON RUN] PID ownership changed while observing child exit; preserving replacement runtime custody',
+          {
+            pid,
+            exitedSessionId: trackedSession.happySessionId,
+            replacementSessionId: replacement?.happySessionId,
+          },
+        );
+        return;
+      }
+      if (
+        trackedSession.agentRuntimeDaemonServiceAuthorityFilePath &&
+        trackedSession.agentRuntimeDaemonServiceCapabilityHash
+      ) {
+        await removeAgentRuntimeDaemonServiceAuthorityIfOwned({
+          happyHomeDir: configuration.happyHomeDir,
+          publicReleaseRing: configuration.publicReleaseRing,
+          path: trackedSession.agentRuntimeDaemonServiceAuthorityFilePath,
+          capabilityDigest:
+            trackedSession.agentRuntimeDaemonServiceCapabilityHash,
+        }).catch((error) => {
+          logger.debug(
+            '[DAEMON RUN] Runner Agent authority owner cleanup failed (non-fatal)',
+            error,
+          );
+          return false;
+        });
+      }
+      delete trackedSession.agentRuntimeDaemonServiceCapabilityHash;
+      delete trackedSession.agentRuntimeDaemonServiceNativeRealtimeAdmission;
+      const { stillLive, restartWasRequested } =
+        await connectedServiceChildExitBookkeeping.onTrackedSessionRetired({
+          pid,
+          trackedSession,
+          respawnScheduled,
+        });
+      if (trackedSession.happySessionId) {
+        if (!stillLive && !restartWasRequested) {
+          await computerRoutes?.closeSession(trackedSession.happySessionId);
+          const retainedTerminalCandidate =
+            disconnectedTerminalHostCandidates.find(
+              (candidate) =>
+                candidate.sessionId === trackedSession.happySessionId &&
+                !terminalizedDisconnectedTerminalHostIds.has(
+                  candidate.attachmentId,
+                ),
+            );
+          const retainedTerminal = retainedTerminalCandidate
+            ? await superviseDisconnectedTerminalHost(retainedTerminalCandidate)
+            : null;
+          // The existing exact-host supervision owns absence. A surviving
+          // provider still uses these Session-scoped ports/secrets; unknown
+          // evidence stays fenced rather than becoming artifact absence.
+          if (retainedTerminal?.state === 'unknown') {
+            logger.warn(
+              '[DAEMON RUN] Session hook cleanup deferred while terminal-host retirement is unproven',
+              {
+                sessionId: trackedSession.happySessionId,
+                reason: retainedTerminal.reason,
+              },
+            );
+          }
+          if (
+            (!retainedTerminal || retainedTerminal.state === 'stopped') &&
+            !Array.from(params.pidToTrackedSession.values()).some(
+              (child) =>
+                child.happySessionId === trackedSession.happySessionId,
+            )
+          ) {
+            await disposeSessionHookArtifactsForSession({
+              happyHomeDir: configuration.happyHomeDir,
+              sessionId: trackedSession.happySessionId,
+            }).catch(() => {
+              logger.warn('[DAEMON RUN] Session hook artifact cleanup failed', {
+                sessionId: trackedSession.happySessionId,
+                reason: 'artifact_cleanup_failed',
+              });
+            });
+          }
+          await disposeTerminalAttachmentInfoForSession({
+            happyHomeDir: configuration.happyHomeDir,
+            sessionId: trackedSession.happySessionId,
+          }).catch((error) => {
+            logger.debug(
+              '[DAEMON RUN] Terminal attachment cleanup failed (non-fatal)',
+              error,
+            );
+          });
+          // BRW-6 privacy: when a session terminates for good (no live sibling, not restarting),
+          // purge its `session`-mode browser profiles + bound on-disk partitions. Fail-closed
+          // inside the owner (failed purge marks the profile unusable + audits).
+          void purgeBrowserStorageForSessionDeleted(
+            trackedSession.happySessionId,
+          ).catch((error) => {
+            logger.debug(
+              '[DAEMON RUN] Browser storage session-delete purge failed (non-fatal)',
+              error,
+            );
+          });
+        }
+        void queueHostedWebStaticAssetSync('session_exit');
+      }
+    },
   });
   onChildExited = async (pid, exit) => {
     const trackedBeforeExit = params.pidToTrackedSession.get(pid) ?? null;
-    const startupPid = trackedBeforeExit?.spawnStartupAwaiterPid ?? pid;
-    const startupResolver = params.pidToSpawnResultResolver.get(startupPid);
-    const connectedServiceRestartWasRequested =
-      params.connectedServicesRestartRequestedPids.has(pid);
-    await onChildExitedBase(pid, exit);
-    notifySessionLiveWorkChanged();
-    const trackedAfterExit = params.pidToTrackedSession.get(pid) ?? null;
     if (
       trackedBeforeExit &&
-      ![...params.pidToTrackedSession.values()].includes(trackedBeforeExit) &&
-      startupResolver &&
-      params.pidToSpawnResultResolver.get(startupPid) === startupResolver
+      !capturedStartupResolverByTracked.has(trackedBeforeExit)
     ) {
-      startupResolver({
-        type: 'error',
-        errorCode: SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK,
-        errorMessage: 'Child process exited before startup readiness completed',
-      });
-    }
-    void params.connectedServiceGroupHomeCleanupScheduler
-      ?.cleanupPendingDeletedGroupHomes()
-      .catch((error) => {
-        logger.debug(
-          '[DAEMON RUN] Connected-service group home cleanup tick failed (non-fatal)',
-          error,
-        );
-      });
-    void params.connectedServiceMaterializedHomeCleanupScheduler
-      ?.cleanupPendingMaterializedHomes()
-      .catch((error) => {
-        logger.debug(
-          '[DAEMON RUN] Connected-service materialized home cleanup tick failed (non-fatal)',
-          error,
-        );
-      });
-    if (trackedBeforeExit === null || trackedAfterExit === trackedBeforeExit) {
-      return;
-    }
-    await releaseExecutionRunAuthorityForRunnerExit({
-      runnerPid: trackedBeforeExit.sessionRunnerPid ?? pid,
-      runnerIdentity: trackedBeforeExit,
-    });
-    await runnerExecutionRunSnapshots.releaseForRunnerExit(trackedBeforeExit);
-    if (trackedAfterExit !== null) {
-      logger.debug(
-        '[DAEMON RUN] PID ownership changed while observing child exit; preserving replacement runtime custody',
-        {
-          pid,
-          exitedSessionId: trackedBeforeExit.happySessionId,
-          replacementSessionId: trackedAfterExit.happySessionId,
-        },
-      );
-      return;
-    }
-    if (
-      trackedBeforeExit.agentRuntimeDaemonServiceAuthorityFilePath &&
-      trackedBeforeExit.agentRuntimeDaemonServiceCapabilityHash
-    ) {
-      await removeAgentRuntimeDaemonServiceAuthorityIfOwned({
-        happyHomeDir: configuration.happyHomeDir,
-        publicReleaseRing: configuration.publicReleaseRing,
-        path: trackedBeforeExit.agentRuntimeDaemonServiceAuthorityFilePath,
-        capabilityDigest:
-          trackedBeforeExit.agentRuntimeDaemonServiceCapabilityHash,
-      }).catch((error) => {
-        logger.debug(
-          '[DAEMON RUN] Runner Agent authority owner cleanup failed (non-fatal)',
-          error,
-        );
-        return false;
-      });
-    }
-    delete trackedBeforeExit.agentRuntimeDaemonServiceCapabilityHash;
-    delete trackedBeforeExit.agentRuntimeDaemonServiceNativeRealtimeAdmission;
-    const restartWasRequested =
-      connectedServiceRestartWasRequested ||
-      runnerRespawnScheduledPids.has(pid);
-    if (!params.pidToTrackedSession.has(pid)) {
-      connectedServiceRuntimeRegistry.unregisterPid(pid);
-    }
-    if (connectedServiceRestartWasRequested) {
-      params.connectedServicesRestartRequestedPids.delete(pid);
-    }
-    if (trackedBeforeExit?.happySessionId) {
-      const stillLive = Array.from(params.pidToTrackedSession.values()).some(
-        (child) => child.happySessionId === trackedBeforeExit.happySessionId,
-      );
-      if (!stillLive) {
-        await connectedServiceTurnDeferralQueue.cancelSession(
-          trackedBeforeExit.happySessionId,
-          restartWasRequested ? 'session_restarting' : 'session_terminated',
-        );
-      }
-      if (!stillLive && !restartWasRequested) {
-        await computerRoutes?.closeSession(trackedBeforeExit.happySessionId);
-        connectedServiceRuntimeAuthSwitchAttempts.clearSession(
-          trackedBeforeExit.happySessionId,
-        );
-        connectedServiceSessionAuthSwitchCore.clearSession(
-          trackedBeforeExit.happySessionId,
-        );
-        const retainedTerminalCandidate =
-          disconnectedTerminalHostCandidates.find(
-            (candidate) =>
-              candidate.sessionId === trackedBeforeExit.happySessionId &&
-              !terminalizedDisconnectedTerminalHostIds.has(
-                candidate.attachmentId,
-              ),
-          );
-        const retainedTerminal = retainedTerminalCandidate
-          ? await superviseDisconnectedTerminalHost(retainedTerminalCandidate)
-          : null;
-        // The existing exact-host supervision owns absence. A surviving
-        // provider still uses these Session-scoped ports/secrets; unknown
-        // evidence stays fenced rather than becoming artifact absence.
-        if (retainedTerminal?.state === 'unknown') {
-          logger.warn(
-            '[DAEMON RUN] Session hook cleanup deferred while terminal-host retirement is unproven',
-            {
-              sessionId: trackedBeforeExit.happySessionId,
-              reason: retainedTerminal.reason,
-            },
-          );
-        }
-        if (
-          (!retainedTerminal || retainedTerminal.state === 'stopped') &&
-          !Array.from(params.pidToTrackedSession.values()).some(
-            (child) =>
-              child.happySessionId === trackedBeforeExit.happySessionId,
-          )
-        ) {
-          await disposeSessionHookArtifactsForSession({
-            happyHomeDir: configuration.happyHomeDir,
-            sessionId: trackedBeforeExit.happySessionId,
-          }).catch(() => {
-            logger.warn('[DAEMON RUN] Session hook artifact cleanup failed', {
-              sessionId: trackedBeforeExit.happySessionId,
-              reason: 'artifact_cleanup_failed',
-            });
-          });
-        }
-        await disposeTerminalAttachmentInfoForSession({
-          happyHomeDir: configuration.happyHomeDir,
-          sessionId: trackedBeforeExit.happySessionId,
-        }).catch((error) => {
-          logger.debug(
-            '[DAEMON RUN] Terminal attachment cleanup failed (non-fatal)',
-            error,
-          );
-        });
-        // BRW-6 privacy: when a session terminates for good (no live sibling, not restarting),
-        // purge its `session`-mode browser profiles + bound on-disk partitions. Fail-closed
-        // inside the owner (failed purge marks the profile unusable + audits).
-        void purgeBrowserStorageForSessionDeleted(
-          trackedBeforeExit.happySessionId,
-        ).catch((error) => {
-          logger.debug(
-            '[DAEMON RUN] Browser storage session-delete purge failed (non-fatal)',
-            error,
-          );
+      const startupPid = trackedBeforeExit.spawnStartupAwaiterPid ?? pid;
+      const startupResolver = params.pidToSpawnResultResolver.get(startupPid);
+      if (startupResolver) {
+        capturedStartupResolverByTracked.set(trackedBeforeExit, {
+          startupPid,
+          resolver: startupResolver,
         });
       }
-      void queueHostedWebStaticAssetSync('session_exit');
     }
+    await onChildExitedBase(pid, exit);
   };
   observeConnectedServiceRestartProcessMissing = (tracked) => {
     const exit = { reason: 'process-missing', code: null, signal: null };
     try {
-      onChildExited(tracked.pid, exit);
+      void Promise.resolve(onChildExited(tracked.pid, exit)).catch((error) => {
+        logger.warn(
+          '[DAEMON RUN] Failed to observe connected-service restart process exit through child-exit path',
+          error,
+        );
+      });
       return;
     } catch (error) {
       logger.warn(

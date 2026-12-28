@@ -1,4 +1,4 @@
-import { mkdir, readdir, rename, rm } from 'node:fs/promises';
+import { mkdir, readdir, rename } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
 import { AGENT_IDS } from '@happier-dev/agents';
@@ -6,6 +6,12 @@ import { ConnectedServiceIdSchema, readBuiltInLegacyConnectedAccountServiceKeyIn
 import type { ConnectedServiceId } from '@happier-dev/protocol';
 
 import type { CatalogAgentId } from '@/agent/catalog/ids';
+import {
+  createPendingPathCleanupQueue,
+  type PendingPathCleanupDecision,
+  type PendingPathCleanupQueue,
+  type PendingPathCleanupRetryExhaustedEvent,
+} from '../cleanup/PendingPathCleanupQueue';
 import type { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import { resolveConnectedServiceGroupHomeDir } from './resolveConnectedServiceHomeDir';
 
@@ -15,6 +21,7 @@ type DeletedGroupCleanupTarget = Readonly<{
   agentId: CatalogAgentId;
   path: string;
   cleanupAttempts?: number;
+  lastCleanupError?: unknown;
 }>;
 
 type DeletedGroupCleanupResult = Readonly<{
@@ -78,9 +85,7 @@ function hasNodeErrorCode(error: unknown, code: string): boolean {
 }
 
 export class ConnectedServiceGroupHomeCleanupScheduler {
-  private readonly pendingDeletedTargetsByKey = new Map<string, DeletedGroupCleanupTarget>();
-  private readonly maxCleanupRetries: number;
-  private readonly removePath: RemoveGroupHomePath;
+  private readonly cleanupQueue: PendingPathCleanupQueue<DeletedGroupCleanupTarget>;
   private readonly renamePath: typeof rename;
   private readonly nowMs: () => number;
 
@@ -98,12 +103,17 @@ export class ConnectedServiceGroupHomeCleanupScheduler {
     removePath?: RemoveGroupHomePath;
     renamePath?: typeof rename;
     nowMs?: () => number;
+    onRetryExhausted?: (event: PendingPathCleanupRetryExhaustedEvent<DeletedGroupCleanupTarget>) => void;
   }>) {
-    this.maxCleanupRetries = deps.maxCleanupRetries ?? 3;
     this.renamePath = deps.renamePath ?? rename;
     this.nowMs = deps.nowMs ?? (() => Date.now());
-    this.removePath = deps.removePath ?? (async (path) => {
+    const removePath: RemoveGroupHomePath = deps.removePath ?? (async (path) => {
       await this.quarantineGroupHome(path);
+    });
+    this.cleanupQueue = createPendingPathCleanupQueue<DeletedGroupCleanupTarget>({
+      maxCleanupRetries: deps.maxCleanupRetries ?? 3,
+      removePath,
+      onRetryExhausted: deps.onRetryExhausted,
     });
   }
 
@@ -124,21 +134,6 @@ export class ConnectedServiceGroupHomeCleanupScheduler {
     }
   }
 
-  private async removeGroupHome(key: string, target: DeletedGroupCleanupTarget): Promise<void> {
-    try {
-      await this.removePath(target.path, { recursive: true, force: true });
-      this.pendingDeletedTargetsByKey.delete(key);
-    } catch (error) {
-      const cleanupAttempts = (target.cleanupAttempts ?? 0) + 1;
-      if (cleanupAttempts <= this.maxCleanupRetries) {
-        this.pendingDeletedTargetsByKey.set(key, { ...target, cleanupAttempts });
-      } else {
-        this.pendingDeletedTargetsByKey.delete(key);
-      }
-      throw error;
-    }
-  }
-
   private hasLiveTarget(target: GroupHomeTarget): boolean {
     const serviceKey = readBuiltInLegacyConnectedAccountServiceKeyIngress(target.serviceId);
     return this.deps.runtimeRegistry?.listTargets().some(runtimeTarget => (
@@ -149,23 +144,53 @@ export class ConnectedServiceGroupHomeCleanupScheduler {
     )) === true || this.deps.hasLiveTarget(target);
   }
 
-  async scheduleDeletedGroupCleanup(input: Readonly<{
-    serviceId: ConnectedServiceId;
-    groupId: string;
-    agentId: CatalogAgentId;
-  }>): Promise<DeletedGroupCleanupResult> {
+  private async resolveDeletionAuthority(
+    target: GroupHomeTarget,
+  ): Promise<ConnectedServiceGroupDeletionAuthority | null> {
+    if (this.deps.resolveGroupDeletionAuthority) {
+      return await this.deps.resolveGroupDeletionAuthority(target);
+    }
+    if (this.deps.groupExists) {
+      return authorityFromLegacyGroupExists(await this.deps.groupExists(target));
+    }
+    return null;
+  }
+
+  private decideCleanup(
+    target: GroupHomeTarget,
+    authority: ConnectedServiceGroupDeletionAuthority | null,
+    isPending: boolean,
+  ): PendingPathCleanupDecision {
+    if (authority?.status === 'exists') return 'drop';
+    if (authority?.status === 'unknown') return isPending ? 'keep' : 'drop';
+    return this.hasLiveTarget(target) ? 'keep' : 'remove';
+  }
+
+  private async processGroupHome(
+    input: GroupHomeTarget,
+    resolveAuthority: (target: GroupHomeTarget) => Promise<ConnectedServiceGroupDeletionAuthority | null>,
+  ): Promise<DeletedGroupCleanupResult> {
     const path = resolveConnectedServiceGroupHomeDir({
       activeServerDir: this.deps.activeServerDir,
       serviceId: input.serviceId,
       groupId: input.groupId,
       agentId: input.agentId,
     });
-    if (this.hasLiveTarget(input)) {
-      this.pendingDeletedTargetsByKey.set(targetKey(input), { ...input, path });
-      return { cleaned: false, pending: true, path };
-    }
-    await this.removeGroupHome(targetKey(input), { ...input, path });
-    return { cleaned: true, path };
+    const decision = await this.cleanupQueue.processTarget(
+      targetKey(input),
+      { ...input, path },
+      async (target, isPending) => this.decideCleanup(target, await resolveAuthority(target), isPending),
+    );
+    if (decision === 'keep') return { cleaned: false, pending: true, path };
+    return { cleaned: decision === 'remove', path };
+  }
+
+  async scheduleDeletedGroupCleanup(input: Readonly<{
+    serviceId: ConnectedServiceId;
+    groupId: string;
+    agentId: CatalogAgentId;
+  }>): Promise<DeletedGroupCleanupResult> {
+    return await this.processGroupHome(input, async () => ({ status: 'deleted' }));
   }
 
   private async listExistingGroupHomeTargets(): Promise<ReadonlyArray<GroupHomeTarget>> {
@@ -196,41 +221,25 @@ export class ConnectedServiceGroupHomeCleanupScheduler {
     if (!resolveGroupDeletionAuthority && !groupExists) return [];
     const results: DeletedGroupCleanupResult[] = [];
     for (const target of await this.listExistingGroupHomeTargets()) {
-      const authority = resolveGroupDeletionAuthority
-        ? await resolveGroupDeletionAuthority(target)
-        : authorityFromLegacyGroupExists(await groupExists!(target));
-      if (authority.status !== 'deleted') continue;
-      results.push(await this.scheduleDeletedGroupCleanup(target));
+      const result = await this.processGroupHome(
+        target,
+        async (candidate) => resolveGroupDeletionAuthority
+          ? await resolveGroupDeletionAuthority(candidate)
+          : authorityFromLegacyGroupExists(await groupExists!(candidate)),
+      );
+      if (result.cleaned || result.pending) results.push(result);
     }
     return results;
   }
 
   async cleanupPendingDeletedGroupHomes(): Promise<ReadonlyArray<Readonly<{ cleaned: true; path: string }>>> {
-    const cleaned: Array<Readonly<{ cleaned: true; path: string }>> = [];
-    for (const [key, target] of this.pendingDeletedTargetsByKey.entries()) {
-      if (this.hasLiveTarget(target)) continue;
-      if (target.cleanupAttempts !== undefined && target.cleanupAttempts >= this.maxCleanupRetries) {
-        this.pendingDeletedTargetsByKey.delete(key);
-        continue;
-      }
-      if (this.deps.resolveGroupDeletionAuthority) {
-        const authority = await this.deps.resolveGroupDeletionAuthority(target);
-        if (authority.status === 'exists') {
-          this.pendingDeletedTargetsByKey.delete(key);
-          continue;
-        }
-        if (authority.status === 'unknown') continue;
-      } else if (this.deps.groupExists) {
-        const authority = authorityFromLegacyGroupExists(await this.deps.groupExists(target));
-        if (authority.status === 'exists') {
-          this.pendingDeletedTargetsByKey.delete(key);
-          continue;
-        }
-        if (authority.status === 'unknown') continue;
-      }
-      await this.removeGroupHome(key, target);
-      cleaned.push({ cleaned: true, path: target.path });
-    }
-    return cleaned;
+    return await this.cleanupQueue.drainPending({
+      decide: async (target, isPending) => this.decideCleanup(
+        target,
+        await this.resolveDeletionAuthority(target),
+        isPending,
+      ),
+      toCleanedResult: (target) => ({ cleaned: true, path: target.path }),
+    });
   }
 }
