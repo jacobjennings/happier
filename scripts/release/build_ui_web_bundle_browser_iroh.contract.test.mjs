@@ -21,21 +21,21 @@ test('a fresh ui web release packages the browser Iroh assets into its own expor
   // Lane 06 A8: the browser Iroh SharedWorker and generated wasm boundary are
   // staged into the selected web output, never into the shared source
   // `apps/ui/public` tree that every other Expo export (Tauri, native) also
-  // copies. `expo export` therefore has to run FIRST and produce the output
-  // root, and the packaging step writes into that output afterwards.
+  // copies. The finite web export therefore has to run FIRST and produce the
+  // output root, and the packaging step writes into that output afterwards.
   const script = readScript();
 
   const freshPath = script.indexOf('if (!skipBuild) {');
   assert.notEqual(freshPath, -1, 'expected a fresh-build path guarded by skip-build');
 
-  const expoExport = script.indexOf("'expo', 'export'");
-  assert.notEqual(expoExport, -1, 'expected the expo web export step');
-  assert.ok(expoExport > freshPath, 'the expo export must run inside the fresh-build path');
+  const webExport = script.indexOf('await exportReleaseWebUi({', freshPath);
+  assert.notEqual(webExport, -1, 'expected the finite web export step inside the fresh-build path');
+  assert.ok(webExport > freshPath, 'the web export must run inside the fresh-build path');
 
   const irohPackaging = script.indexOf('buildBrowserIrohAssets.mjs');
   assert.notEqual(irohPackaging, -1, 'expected the browser Iroh asset packaging step');
   assert.ok(
-    irohPackaging > expoExport,
+    irohPackaging > webExport,
     'the browser Iroh assets must be packaged into the export output, after the export produced it',
   );
 
@@ -44,8 +44,12 @@ test('a fresh ui web release packages the browser Iroh assets into its own expor
     'the packaging step must be given the explicit web output root it packages into',
   );
   assert.ok(
-    /['"]expo['"],\s*['"]export['"][\s\S]*?['"]--output-dir['"],\s*distDir/u.test(script),
-    'Expo and browser-Iroh packaging must receive the same exact output root',
+    /await exportReleaseWebUi\(\{[\s\S]*?\bdistDir\b/u.test(script.slice(freshPath, irohPackaging)),
+    'the finite web export and browser-Iroh packaging must receive the same exact output root',
+  );
+  assert.ok(
+    /['"]export['"],\s*['"]--platform['"],\s*['"]web['"],\s*['"]--output-dir['"],\s*distDir/u.test(script),
+    'Expo export must target the exact release distDir',
   );
   assert.ok(
     /mkdtemp\([\s\S]*?ui-web-dist-/u.test(script),
@@ -59,6 +63,29 @@ test('a fresh ui web release packages the browser Iroh assets into its own expor
   assert.ok(
     /finally\s*\{[\s\S]*?rm\(distDir,\s*\{\s*recursive:\s*true,\s*force:\s*true\s*\}\)/u.test(script),
     'the release owner must remove its temporary output after materializing the artifact',
+  );
+});
+
+test('a fresh ui web release builds through the finite source owner instead of live workspace preparation', () => {
+  const script = readScript();
+
+  assert.ok(
+    script.includes('withSourceWebUiInputs'),
+    'expected the release web build to consume captured source and inventory from withSourceWebUiInputs',
+  );
+  assert.ok(
+    script.includes('withBuildInputDependencies'),
+    'expected the release web build to hold dependency custody through withBuildInputDependencies',
+  );
+  assert.ok(
+    /withSourceWebUiInputs\([\s\S]*?HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY:\s*inventoryPath[\s\S]*?cwd:\s*uiProjectDir/u.test(
+      script,
+    ),
+    'expected Metro export to receive the captured uiProjectDir and finite inventoryPath',
+  );
+  assert.ok(
+    !script.includes('ensureExpoWorkspacePrepared'),
+    'the release web build must not fall back to live shared workspace preparation',
   );
 });
 
