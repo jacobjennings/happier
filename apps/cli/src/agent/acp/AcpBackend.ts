@@ -3886,6 +3886,16 @@ export class AcpBackend implements AgentBackend {
       if (promptResponseOrFirstUpdate === promptTransportWriteSentinel) {
         this.firstSessionUpdateSincePromptResolver = null;
         observePendingPromptResponse();
+        if (this.options.missingLiveSessionPromptRejectedBeforeEffect === true) {
+          // A completed stdin write cannot prove provider acceptance when an evicted live
+          // session can still reject `session/prompt` before any provider effect. Keep the
+          // exact prompt RPC settlement observable so runtimes confirm acceptance only on
+          // provider settlement and can recover on a verified pre-effect rejection.
+          return {
+            kind: 'effect_may_have_occurred',
+            finalResponseEvidence,
+          };
+        }
         return { kind: 'accepted_without_exact_final_response' };
       }
 

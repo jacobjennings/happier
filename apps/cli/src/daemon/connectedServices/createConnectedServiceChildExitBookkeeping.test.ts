@@ -13,6 +13,7 @@ import { createConnectedServiceChildExitBookkeeping } from './createConnectedSer
 import { ConnectedServiceGroupHomeCleanupScheduler } from './homes/ConnectedServiceGroupHomeCleanupScheduler';
 import { resolveConnectedServiceGroupHomeDir } from './homes/resolveConnectedServiceHomeDir';
 import { ConnectedServiceMaterializedHomeCleanupScheduler } from './materialize/cleanup/ConnectedServiceMaterializedHomeCleanupScheduler';
+import { normalizeMaterializationKeyForPath } from './materialize/normalizeMaterializationKeyForPath';
 import { ConnectedServiceRuntimeAuthSwitchAttemptTracker } from './runtimeAuth/ConnectedServiceRuntimeAuthSwitchAttemptTracker';
 import { createConnectedServiceSessionAuthSwitchCore } from './runtimeAuth/connectedServiceSessionAuthSwitchCore';
 import { ConnectedServiceRuntimeRegistry } from './runtimeRegistry/registry';
@@ -46,6 +47,7 @@ describe('createConnectedServiceChildExitBookkeeping', () => {
         const sessionId = 'session-exit-bookkeeping-overlap';
         const outgoingPid = 114001;
         const replacementPid = 114002;
+        const materializationKey = 'csm_overlap';
         const spawnOptions: SpawnSessionOptions = {
           directory: root,
           backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
@@ -65,7 +67,7 @@ describe('createConnectedServiceChildExitBookkeeping', () => {
           pid: outgoingPid,
           sessionId,
           agentId: 'codex',
-          materializationKey: 'csm_overlap',
+          materializationKey,
           connectedServicesBindingsRaw: {
             v: 1,
             bindingsByServiceId: {
@@ -127,7 +129,7 @@ describe('createConnectedServiceChildExitBookkeeping', () => {
         const cleanupGroupSpy = vi.spyOn(groupHomeCleanupScheduler, 'cleanupPendingDeletedGroupHomes');
 
         const materializedBaseDir = join(root, 'materialized');
-        const materializedHome = join(materializedBaseDir, 'csm_overlap', 'codex');
+        const materializedHome = join(materializedBaseDir, normalizeMaterializationKeyForPath(materializationKey), 'codex');
         await mkdir(materializedHome, { recursive: true });
         await touchOld(materializedHome, nowMs, 60_000);
         const materializedHomeCleanupScheduler = new ConnectedServiceMaterializedHomeCleanupScheduler({
@@ -232,6 +234,12 @@ describe('createConnectedServiceChildExitBookkeeping', () => {
         expect(clearCoreSpy).not.toHaveBeenCalled();
         expect(cleanupGroupSpy).toHaveBeenCalledTimes(1);
         expect(cleanupMaterializedSpy).toHaveBeenCalledTimes(1);
+        await expect(cleanupGroupSpy.mock.results[0]?.value).resolves.toEqual([
+          { cleaned: true, path: groupHome },
+        ]);
+        await expect(cleanupMaterializedSpy.mock.results[0]?.value).resolves.toEqual([
+          { cleaned: true, kind: 'home', path: materializedHome },
+        ]);
         await expect(deferredSwitch).resolves.toBeUndefined();
         expect(emittedEvents.some((entry) => (
           typeof entry.event === 'object'

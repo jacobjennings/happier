@@ -2880,7 +2880,7 @@ export function createAcpRuntime(params: {
           }
         }
       } catch (error) {
-        rethrowPromptError(error, turn);
+        rethrowAcpPromptSubmissionError(error, turn);
       }
     };
 

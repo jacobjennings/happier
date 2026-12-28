@@ -31,6 +31,25 @@ describe('formatProviderPromptErrorMessage', () => {
     expect(formatted).not.toContain('stack');
   });
 
+  it('formats ACP missing-native-session errors with the Error prefix and sanitized preview', () => {
+    const nativeSessionId = '745ad58c-5eae-4ef3-9eca-3f8f63ea1188';
+    const error = Object.assign(new Error('Session not found in the current GEMINI_HOME'), {
+      code: -32002,
+      data: {
+        sessionId: nativeSessionId,
+        geminiHome: '/tmp/isolated-gemini-home',
+        expectedPath: `/tmp/isolated-gemini-home/antigravity-acp/conversations/${nativeSessionId}.db`,
+        details: "No session with this ID exists under GEMINI_HOME ('/tmp/isolated-gemini-home').",
+      },
+    });
+
+    const formatted = formatProviderPromptErrorMessage(error);
+
+    expect(formatted).toBe(`Error: Provider native session not found: ${nativeSessionId}`);
+    expect(formatted).not.toContain('isolated-gemini-home');
+    expect(formatted).not.toContain('.db');
+  });
+
   it('adds an auth hint for a contextual HTTP 401 failure', () => {
     expect(formatProviderPromptErrorMessage(
       new Error('Request failed with status code 401'),
