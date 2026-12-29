@@ -22,7 +22,7 @@
       "name": "protocol-runtime-layout",
       "host": "wb1",
       "setup": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" node scripts/ci/run-with-pinned-node.mjs --label protocol-runtime-layout:setup -- sh -ec 'npm_config_prefix=\"$PWD/.harness-toolchain\" node scripts/ci/setup-pnpm.mjs; CI=1 HAPPIER_INSTALL_SCOPE=none SHARP_IGNORE_GLOBAL_LIBVIPS=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip REDISMS_DISABLE_POSTINSTALL=1 pnpm install --frozen-lockfile --prefer-offline; node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir=\"$PWD\"; HAPPIER_FEATURE_POLICY_ENV= pnpm --dir packages/protocol run build'",
-      "command": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" HAPPIER_FEATURE_POLICY_ENV= node scripts/ci/run-with-pinned-node.mjs --label protocol-runtime-layout:suite -- sh -ec 'pnpm exec vitest run packages/protocol/src/protocolCanonicalLayout.test.ts'"
+      "command": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" HAPPIER_FEATURE_POLICY_ENV= node scripts/ci/run-with-pinned-node.mjs --label protocol-runtime-layout:suite -- sh -ec './apps/stack/bin/hstack-exec --local -- pnpm exec vitest run packages/protocol/src/protocolCanonicalLayout.test.ts'"
     }
   ]
 }
