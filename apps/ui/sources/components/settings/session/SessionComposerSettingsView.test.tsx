@@ -61,4 +61,18 @@ describe('SessionComposerSettingsView', () => {
         expect(findChoice(screen, 'settings-composer-pending-drain')?.props.disabled).toBe(true);
         expect(findChoice(screen, 'settings-composer-pending-timing')?.props.disabled).toBe(true);
     });
+
+    it('offers only auto, wrap, and scroll action-bar layouts and normalizes retained collapsed to auto', async () => {
+        await account.restore({ settings: { agentInputActionBarLayout: 'collapsed' } });
+        const { SessionComposerSettingsView } = await import('./SessionComposerSettingsView');
+        const screen = await renderSettingsView(React.createElement(SessionComposerSettingsView));
+        const tiles = screen.findAll((node) => node.props?.testIdPrefix === 'settings-composer-action-bar')[0] ?? null;
+
+        expect(storage.getState().settings.agentInputActionBarLayout).toBe('auto');
+        expect(tiles?.props.value).toBe('auto');
+        expect(tiles?.props.options.map((option: { id: string }) => option.id)).toEqual(['auto', 'wrap', 'scroll']);
+
+        await screen.pressByTestIdAsync('settings-composer-action-bar:scroll');
+        await vi.waitFor(() => expect(storage.getState().settings.agentInputActionBarLayout).toBe('scroll'));
+    });
 });

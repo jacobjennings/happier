@@ -27,16 +27,15 @@ import { ComposerActionBarPreview, ComposerChipDensityPreview } from '@/componen
 type PendingQueueDrainMode = 'one_at_a_time' | 'drain_all';
 type PendingQueueDeliveryTiming = 'after_foreground_ready' | 'after_runtime_idle';
 type AgentInputHistoryScope = 'perSession' | 'global';
-type ActionBarLayout = 'auto' | 'wrap' | 'scroll' | 'collapsed';
+type ActionBarLayout = 'auto' | 'wrap' | 'scroll';
 type ChipDensity = 'auto' | 'labels' | 'icons';
 
-const ACTION_BAR_LAYOUTS = ['auto', 'wrap', 'scroll', 'collapsed'] as const satisfies readonly ActionBarLayout[];
+const ACTION_BAR_LAYOUTS = ['auto', 'wrap', 'scroll'] as const satisfies readonly ActionBarLayout[];
 const CHIP_DENSITIES = ['auto', 'labels', 'icons'] as const satisfies readonly ChipDensity[];
 const ACTION_BAR_DESCRIPTION_KEYS: Record<ActionBarLayout, TranslationKeyNoParams> = {
     auto: 'settingsSessionPages.composer.actionBarAutoDescription',
     wrap: 'settingsSessionPages.composer.actionBarWrapDescription',
     scroll: 'settingsSessionPages.composer.actionBarScrollDescription',
-    collapsed: 'settingsSessionPages.composer.actionBarCollapsedDescription',
 };
 const CHIP_DENSITY_DESCRIPTION_KEYS: Record<ChipDensity, TranslationKeyNoParams> = {
     auto: 'settingsSessionPages.composer.chipsAutoDescription',
@@ -75,6 +74,10 @@ export const SessionComposerSettingsView = React.memo(function SessionComposerSe
         : t('settingsFeatures.enterToSendDisabled');
 
     const normalizedHistoryScope: AgentInputHistoryScope = agentInputHistoryScope === 'global' ? 'global' : 'perSession';
+    const normalizedActionBarLayout: ActionBarLayout =
+        agentInputActionBarLayout === 'wrap' || agentInputActionBarLayout === 'scroll'
+            ? agentInputActionBarLayout
+            : 'auto';
     const normalizedNewSessionPresentationMode: NewSessionPresentationModeV1 =
         newSessionPresentationMode === 'screen' || newSessionPresentationMode === 'modal'
             ? newSessionPresentationMode
@@ -294,7 +297,7 @@ export const SessionComposerSettingsView = React.memo(function SessionComposerSe
                     <Item
                         testID="settings-composer-action-bar"
                         title={t(settings.actionBar.titleKey)}
-                        subtitle={t(ACTION_BAR_DESCRIPTION_KEYS[agentInputActionBarLayout] ?? ACTION_BAR_DESCRIPTION_KEYS.auto)}
+                        subtitle={t(ACTION_BAR_DESCRIPTION_KEYS[normalizedActionBarLayout])}
                         accessoryLayout="stacked"
                         showChevron={false}
                         rightElement={(
@@ -302,7 +305,7 @@ export const SessionComposerSettingsView = React.memo(function SessionComposerSe
                                 variant="visual"
                                 accessibilityLabel={t(settings.actionBar.titleKey)}
                                 testIdPrefix="settings-composer-action-bar"
-                                value={agentInputActionBarLayout}
+                                value={normalizedActionBarLayout}
                                 onChange={(next) => { if (next) setAgentInputActionBarLayout(next); }}
                                 options={ACTION_BAR_LAYOUTS.map((layout) => ({
                                     id: layout,
