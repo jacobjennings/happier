@@ -21,7 +21,9 @@ import { runNodeCapture } from '../testkit/core/run_node_capture.mjs';
 import { sanitizeStackTestRunnerEnv } from '../utils/test/test_env.mjs';
 import { recordStackRuntimeStart, readStackRuntimeStateFile } from '../utils/stack/runtime_state.mjs';
 import { beginPendingSourceStart } from '../runtime/shared/pending_source_start.mjs';
-import { withDependencyRefreshLock } from '../utils/proc/dependency_refresh.mjs';
+import { resolveDependencyRefreshMarkerPath, withDependencyRefreshLock } from '../utils/proc/dependency_refresh.mjs';
+import { prepareSourceComponent } from '../utils/dev/devReloadCoordinator.mjs';
+import { writeJsonAtomic } from '../utils/fs/json.mjs';
 import { withPatchedProcessEnv } from '../testkit/core/env_scope.mjs';
 import { resolveHeavyweightMemoryFloorKiB } from '../utils/dev_targets/remote_commands.mjs';
 
@@ -78,6 +80,34 @@ test('captured Metro crawls workspace-local installed dependencies', async t => 
   const graph = await metro.metroServer.getBundler().getBundler().getDependencyGraph();
   for (const file of installedFiles) assert.equal((await graph.getOrComputeSha1(file)).sha1,
     createHash('sha1').update(await readFile(file)).digest('hex'));
+});
+
+test('source preparation observes the first dependency publication with native events', { timeout: 10_000 }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-web-first-dependency-publication-' });
+  await writeFile(fixture.path('package.json'), '{}');
+  const marker = resolveDependencyRefreshMarkerPath(fixture.root);
+  const publication = { identity: 'first-installed-tree' };
+  const failure = Promise.withResolvers();
+  const prepared = prepareSourceComponent({
+    repoDir: fixture.root,
+    target: 'expo',
+    env: { HAPPIER_STACK_DEV_RELOAD_POLL_MS: '0' },
+    signal: t.signal,
+    logger: { log() {}, warn() {}, error: failure.resolve },
+    async prepare() {
+      try {
+        return JSON.parse(await readFile(marker, 'utf8'));
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        throw Object.assign(new Error('Dependencies are still being installed'), {
+          code: 'HAPPIER_EXPO_DEPENDENCIES_NOT_READY',
+        });
+      }
+    },
+  });
+  await Promise.race([failure.promise, prepared]);
+  await writeJsonAtomic(marker, publication);
+  assert.deepEqual(await prepared, publication);
 });
 
 test('unchanged source export failure is terminal despite a Metro source diagnostic', async t => {
