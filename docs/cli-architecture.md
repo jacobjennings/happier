@@ -2103,7 +2103,10 @@ upgrade order for `outcome: 'skipped'` rows are documented in
 In 0.2 development, a planned runner restart reports success after the replacement
 finishes startup. If the replacement exits before its startup webhook, the daemon
 retires it and can retry within the intended restart budget, even when crash respawn
-is disabled. Explicit Stop cancels the planned restart. Ordinary spawn requests
+is disabled. When that intended budget is exhausted or terminated without a
+replacement, the daemon resolves surviving hosted terminal attachments once through
+its terminal-host recovery owner before settling the restart. Explicit Stop cancels
+the planned restart and retains disposal custody. Ordinary spawn requests
 continue to acknowledge once the daemon has persisted the runner's startup marker.
 
 ### Connected-service quota refresh outcomes (development)
