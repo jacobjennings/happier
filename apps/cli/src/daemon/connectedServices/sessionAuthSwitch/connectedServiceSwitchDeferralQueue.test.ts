@@ -1019,4 +1019,82 @@ describe('connectedServiceSwitchDeferralQueue', () => {
             forcedSwitchInterruptedLiveTurn: false,
         });
     });
+
+    it('correlates runner-local fallback turns, rejects older and ID-less terminals, releases once, and keeps retained exact markers non-blocking', async () => {
+        const queue = createConnectedServiceSwitchDeferralQueue({
+            timeoutMs: 60_000,
+            disableDeferral: false,
+        });
+        const runSwitch = vi.fn(async () => ({ signaled: true }));
+
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_fallback',
+            event: 'task_started',
+            turnId: 'turn_current',
+            trackedActiveTurnId: 'turn_current',
+        })).toBe(true);
+
+        const switchPromise = queue.requestSwitch({
+            sessionId: 'sess_fallback',
+            policy: 'defer_until_turn_boundary',
+            source: 'manual',
+            target: target(),
+            runSwitch,
+        });
+
+        // Delayed older exact, delayed older fallback, and legacy ID-less terminals all stay deferred.
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_fallback',
+            event: 'assistant_message_end',
+            turnId: 'turn_older',
+            trackedActiveTurnId: 'turn_current',
+        })).toBe(false);
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_fallback',
+            event: 'assistant_message_end',
+            fallbackTurnId: 'turn_older',
+            trackedActiveTurnId: 'turn_current',
+        })).toBe(false);
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_fallback',
+            event: 'assistant_message_end',
+            trackedActiveTurnId: 'turn_current',
+        })).toBe(false);
+        expect(runSwitch).not.toHaveBeenCalled();
+
+        // Matching fallback terminal releases once and marks the retained disk marker closed.
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_fallback',
+            event: 'assistant_message_end',
+            fallbackTurnId: 'turn_current',
+            trackedActiveTurnId: 'turn_current',
+            markerWriteFailed: true,
+        })).toBe(true);
+        await expect(switchPromise).resolves.toEqual({ signaled: true });
+        expect(runSwitch).toHaveBeenCalledTimes(1);
+        expect(queue.isTrackedTurnClosed('sess_fallback', 'turn_current')).toBe(true);
+
+        // Duplicate fallback terminal is rejected; recovered exact terminal can repair the marker without re-releasing.
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_fallback',
+            event: 'assistant_message_end',
+            fallbackTurnId: 'turn_current',
+            trackedActiveTurnId: 'turn_current',
+            markerWriteFailed: true,
+        })).toBe(false);
+        expect(queue.inspectTerminalTurn({
+            sessionId: 'sess_fallback',
+            turnId: 'turn_current',
+            trackedActiveTurnId: 'turn_current',
+        })).toEqual({ status: 'marker_retry', activeTurnId: null });
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_fallback',
+            event: 'assistant_message_end',
+            turnId: 'turn_current',
+            trackedActiveTurnId: 'turn_current',
+            markerWriteFailed: false,
+        })).toBe(true);
+        expect(queue.isTrackedTurnClosed('sess_fallback', 'turn_current')).toBe(false);
+        expect(runSwitch).toHaveBeenCalledTimes(1);
+    });
 });

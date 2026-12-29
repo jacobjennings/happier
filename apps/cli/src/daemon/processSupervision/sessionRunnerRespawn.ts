@@ -25,9 +25,6 @@ import {
 import type { StopRequest, TerminationEvent } from '@/subprocess/supervision/types';
 
 export type DaemonChildExit = Readonly<ChildExit>;
-type RespawnTrigger =
-  | Readonly<{ kind: 'exit'; pid: number; exit: Readonly<ChildExit> }>
-  | Readonly<{ kind: 'spawn_failure' }>;
 export type SessionRunnerRespawnDisposition = 'ignored' | 'scheduled' | 'terminal';
 
 export type SessionRunnerRespawnManager = Readonly<{
@@ -385,7 +382,6 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
       decision.attempt,
       event,
       trackedSession,
-      { kind: 'spawn_failure' },
     );
   };
 
@@ -398,7 +394,7 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
     attempt: number,
     event: TerminationEvent,
     trackedSession: TrackedSession,
-    trigger: RespawnTrigger,
+    triggerExit?: DaemonChildExit,
   ) => {
     const previousPid = trackedSession.pid;
     clearTimer(sessionId);
@@ -462,14 +458,14 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
             attempt,
             respawnKind: resolveRespawnKind(event),
             previousPid,
-            ...(trigger.kind === 'exit'
+            ...(triggerExit
               ? {
-                  triggerPid: trigger.pid,
+                  triggerPid: previousPid,
                   triggerExit: {
-                    reason: trigger.exit.reason,
-                    code: trigger.exit.code,
-                    signal: trigger.exit.signal,
-                    ...(trigger.exit.source ? { source: trigger.exit.source } : {}),
+                    reason: triggerExit.reason,
+                    code: triggerExit.code,
+                    signal: triggerExit.signal,
+                    ...(triggerExit.source ? { source: triggerExit.source } : {}),
                   },
                 }
               : { triggerSource: 'spawn_failure_retry' }),
@@ -759,7 +755,7 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
         decision.attempt,
         event,
         trackedSession,
-        { kind: 'exit', pid: trackedSession.pid, exit },
+        exit,
       );
       return 'scheduled';
     },

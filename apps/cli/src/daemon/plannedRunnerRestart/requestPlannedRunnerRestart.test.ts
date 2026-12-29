@@ -518,30 +518,41 @@ describe('requestPlannedRunnerRestart', () => {
     expect(restartRequestedPids.has(tracked.pid)).toBe(false);
   });
 
-  it('observes an already-missing process once and keeps the forced-respawn reservation', async () => {
-    const tracked = makeTracked();
-    const restartRequestedPids = new Set<number>();
-    const pidToTrackedSession = new Map([[tracked.pid, tracked]]);
-    const observeProcessMissing = vi.fn();
-    const requestSignal = vi.fn(async (input) => {
-      input.onProcessAlreadyMissing();
-      return { status: 'process_already_missing' as const };
-    });
+  it.each(['tracked at the original PID', 'promoted after signal admission'] as const)(
+    'observes the missing signal target once and keeps the forced-respawn reservation (%s)',
+    async (custody) => {
+      const tracked = makeTracked();
+      const signalPid = tracked.pid;
+      const restartRequestedPids = new Set<number>();
+      const pidToTrackedSession = new Map([[signalPid, tracked]]);
+      const observeProcessMissing = vi.fn();
+      const requestSignal = vi.fn(async (input: PlannedRunnerRestartSignalRequest) => {
+        expect(await input.shouldSignal()).toBe(true);
+        if (custody === 'promoted after signal admission') {
+          pidToTrackedSession.delete(signalPid);
+          tracked.pid = signalPid + 1;
+          pidToTrackedSession.set(tracked.pid, tracked);
+        }
+        input.onProcessAlreadyMissing();
+        return { status: 'process_already_missing' as const };
+      });
 
-    await expect(requestPlannedRunnerRestart({
-      sessionId: 'sess-1',
-      tracked,
-      deferral: { kind: 'none' },
-      restartRequestedPids,
-      pidToTrackedSession,
-      requestSignal,
-      observeProcessMissing,
-    })).resolves.toEqual({ signaled: true });
+      await expect(requestPlannedRunnerRestart({
+        sessionId: 'sess-1',
+        tracked,
+        deferral: { kind: 'none' },
+        restartRequestedPids,
+        pidToTrackedSession,
+        requestSignal,
+        observeProcessMissing,
+        isProcessSafeToSignal: async () => true,
+      })).resolves.toEqual({ signaled: true });
 
-    expect(observeProcessMissing).toHaveBeenCalledTimes(1);
-    expect(observeProcessMissing).toHaveBeenCalledWith(tracked);
-    expect(restartRequestedPids.has(tracked.pid)).toBe(true);
-  });
+      expect(observeProcessMissing).toHaveBeenCalledTimes(1);
+      expect(observeProcessMissing).toHaveBeenCalledWith(tracked, signalPid);
+      expect(restartRequestedPids.has(signalPid)).toBe(true);
+    },
+  );
 
   it('returns no signal for superseded deferred switches', async () => {
     const tracked = makeTracked();

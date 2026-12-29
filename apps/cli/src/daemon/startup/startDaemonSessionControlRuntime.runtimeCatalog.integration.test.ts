@@ -18772,7 +18772,6 @@ describe('startDaemonSessionControlRuntime', () => {
                     respawnKind: 'planned_runner_restart',
                     previousPid: tracked.pid,
                     triggerPid: tracked.pid,
-                    triggerExit: { reason: 'process-exited', code: null, signal: 'SIGTERM' },
                 }));
             await expect(refresh).resolves.toMatchObject({ ok: true, status: 'restarted' });
             expect(runtime.hasPendingRunnerRestarts()).toBe(false);
@@ -23565,6 +23564,109 @@ describe('startDaemonSessionControlRuntime', () => {
             status: 'continue',
             turnCustody: { status: 'recorded', activeTurnId: 'session-turn:next-normal' },
         });
+        await runtime.stopControlServer();
+    });
+
+    it('correlates runner-local fallback terminals against exact custody, rejects older and ID-less notices, and retains exact marker custody', async () => {
+        const tracked: TrackedSession = {
+            startedBy: 'daemon',
+            pid: 94101,
+            happySessionId: 'sess-fallback-correlation',
+            spawnOptions: {
+                directory: '/tmp/project',
+                backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
+                existingSessionId: 'sess-fallback-correlation',
+            },
+        };
+        const runtime = await startDaemonSessionControlRuntime({
+            machineId: 'machine-1',
+            credentials: {
+                token: 'token-daemon',
+                encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
+            },
+            api: {} as never,
+            connectedServicesMaterializationBaseDir: '/tmp/connected-services',
+            getConnectedServiceRefreshCoordinator: () => null,
+            getConnectedServiceQuotasCoordinator: () => null,
+            pidToTrackedSession: new Map([[tracked.pid, tracked]]),
+            pidToAwaiter: new Map(),
+            pidToSpawnResultResolver: new Map(),
+            pidToSpawnWebhookTimeout: new Map(),
+            getApiMachineForSessions: () => null,
+            spawnResourceCleanupByPid: new Map(),
+            sessionAttachCleanupByPid: new Map(),
+            connectedServicesRestartRequestedPids: new Set(),
+            beforeShutdown: vi.fn(),
+            onHappySessionWebhook: vi.fn(),
+            requestShutdown: vi.fn(),
+            processEnv: {},
+        });
+        const controlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
+
+        await expect(controlServerInput?.handleConnectedServiceTurnLifecycle?.({
+            sessionId: 'sess-fallback-correlation',
+            turnId: 'turn-live',
+            event: 'task_started',
+        })).resolves.toEqual({
+            status: 'continue',
+            turnCustody: { status: 'recorded', activeTurnId: 'turn-live' },
+        });
+        expect(tracked.activeTurnId).toBe('turn-live');
+
+        // Delayed older fallback terminal and delayed older exact terminal are rejected.
+        await expect(controlServerInput?.handleConnectedServiceTurnLifecycle?.({
+            sessionId: 'sess-fallback-correlation',
+            activeTurnId: 'turn-older',
+            event: 'assistant_message_end',
+            terminalStatus: 'completed',
+        })).resolves.toEqual({
+            status: 'continue',
+            turnCustody: { status: 'ignored_turn_mismatch', activeTurnId: 'turn-live' },
+        });
+        await expect(controlServerInput?.handleConnectedServiceTurnLifecycle?.({
+            sessionId: 'sess-fallback-correlation',
+            turnId: 'turn-older',
+            event: 'assistant_message_end',
+            terminalStatus: 'completed',
+        })).resolves.toEqual({
+            status: 'continue',
+            turnCustody: { status: 'ignored_turn_mismatch', activeTurnId: 'turn-live' },
+        });
+
+        // Legacy ID-less terminal does not close the live turn.
+        await expect(controlServerInput?.handleConnectedServiceTurnLifecycle?.({
+            sessionId: 'sess-fallback-correlation',
+            event: 'assistant_message_end',
+            terminalStatus: 'completed',
+        })).resolves.toEqual({
+            status: 'continue',
+            turnCustody: { status: 'ignored_missing_exact_turn', activeTurnId: 'turn-live' },
+        });
+        expect(tracked.activeTurnId).toBe('turn-live');
+
+        // Matching runner-local fallback terminal closes deferral while retaining exact disk marker custody.
+        await expect(controlServerInput?.handleConnectedServiceTurnLifecycle?.({
+            sessionId: 'sess-fallback-correlation',
+            activeTurnId: 'turn-live',
+            event: 'assistant_message_end',
+            terminalStatus: 'completed',
+        })).resolves.toEqual({
+            status: 'continue',
+            turnCustody: { status: 'ignored_missing_exact_turn', activeTurnId: 'turn-live' },
+        });
+        expect(tracked.activeTurnId).toBe('turn-live');
+
+        // Duplicate fallback terminal is rejected.
+        await expect(controlServerInput?.handleConnectedServiceTurnLifecycle?.({
+            sessionId: 'sess-fallback-correlation',
+            activeTurnId: 'turn-live',
+            event: 'assistant_message_end',
+            terminalStatus: 'completed',
+        })).resolves.toEqual({
+            status: 'continue',
+            turnCustody: { status: 'ignored_turn_mismatch', activeTurnId: null },
+        });
+
         await runtime.stopControlServer();
     });
 });

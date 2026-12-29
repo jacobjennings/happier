@@ -28,7 +28,7 @@ export type ChildExit = {
   code: number | null;
   signal: string | null;
   stderrTail?: string | null;
-  source?: string;
+  source?: 'child_exit' | 'connected_service_restart_esrch' | 'runtime_refresh_restart_esrch';
 };
 
 function normalizeSessionId(value: unknown): string {
@@ -43,7 +43,7 @@ function buildExitLogFields(
   reason: string;
   code: number | null;
   signal: string | null;
-  source?: string;
+  source?: ChildExit['source'];
 }> {
   return {
     sessionId: tracked?.happySessionId ?? null,

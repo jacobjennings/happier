@@ -20,3 +20,15 @@ test('diagnostic source maps participate in both export construction and reuse o
   assert.ok(!sourceWebExportArgs({ ...env, HAPPIER_UI_EXPORT_SOURCE_MAPS: '0' }).includes('--source-maps'));
   assert.ok(sourceWebExportArgs(env, '/owned/web').includes('/owned/web'));
 });
+
+test('captured release/artifact export options control source maps and cache clearing through the shared argument policy', () => {
+  const env = { HAPPIER_STACK_EXPO_EXPORT_MAX_WORKERS: '2', HAPPIER_UI_EXPORT_SOURCE_MAPS: '1' };
+  assert.deepEqual(
+    sourceWebExportArgs(env, '/owned/release-dist', { includeSourceMaps: false, clearCache: true }),
+    ['export', '--platform', 'web', '--output-dir', '/owned/release-dist', '-c', '--max-workers', '2'],
+  );
+  assert.deepEqual(
+    sourceWebExportArgs(env, '/owned/release-dist', { includeSourceMaps: false, clearCache: false }),
+    ['export', '--platform', 'web', '--output-dir', '/owned/release-dist', '--max-workers', '2'],
+  );
+});

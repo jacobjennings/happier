@@ -18,6 +18,9 @@ export const ConnectedServiceTurnLifecycleRequestBodySchema =
     terminalStatus: z.optional(z.enum(['completed', 'failed'])),
     connectedServiceSelectionsEnvRaw: z.optional(z.string().check(z.minLength(1), z.maxLength(64 * 1024))),
     requestedAction: z.optional(PendingRequestedActionV1Schema),
+    // Exact active-turn witness for Pending source-cutover probes (with requestedAction), or
+    // runner-local fallback boundary correlation when exact turn publication failed (without
+    // turnId and without requestedAction). Never writes disk marker custody on fallback.
     activeTurnId: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(512)))),
   });
 
