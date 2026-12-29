@@ -182,6 +182,8 @@ async function writeSessionMarkerUnlocked(
       : undefined;
   const preservedPublisherGeneration =
     existingMarkerFromDisk?.happySessionId === marker.happySessionId
+    && marker.processInstanceFingerprint !== undefined
+    && existingMarkerFromDisk.processInstanceFingerprint === marker.processInstanceFingerprint
     && typeof existingMarkerFromDisk.publisherGeneration === 'number'
       ? marker.publisherGeneration === undefined
         ? existingMarkerFromDisk.publisherGeneration
@@ -237,11 +239,13 @@ export async function updateSessionMarkerActiveTurn(params: Readonly<{
 export async function updateSessionMarkerPublisherGeneration(params: Readonly<{
   pid: number;
   sessionId: string;
+  processInstanceFingerprint: string;
   publisherGeneration: number;
 }>): Promise<boolean> {
   return await runWithSessionMarkerMutationLock(params.pid, async () => {
     const existing = await readSessionMarkerForPid(params.pid);
-    if (!existing || existing.happySessionId !== params.sessionId) return false;
+    if (!existing || existing.happySessionId !== params.sessionId
+        || existing.processInstanceFingerprint !== params.processInstanceFingerprint) return false;
 
     const nextGeneration = typeof existing.publisherGeneration === 'number'
       ? Math.max(existing.publisherGeneration, params.publisherGeneration)

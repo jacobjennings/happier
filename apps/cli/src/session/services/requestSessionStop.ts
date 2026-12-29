@@ -274,7 +274,9 @@ async function stopSessionViaMarkersBestEffort(params: Readonly<{
         startedBy: marker.startedBy ?? 'terminal',
         happySessionId: marker.happySessionId,
         pid: marker.pid,
-        ...(typeof marker.publisherGeneration === 'number' ? { publisherGeneration: marker.publisherGeneration } : {}),
+        ...(marker.processInstanceFingerprint && typeof marker.publisherGeneration === 'number'
+          ? { publisherGeneration: marker.publisherGeneration }
+          : {}),
         ...(typeof marker.processCommandHash === 'string' ? { processCommandHash: marker.processCommandHash } : {}),
         ...(typeof marker.processInstanceFingerprint === 'string'
           ? { processInstanceFingerprint: marker.processInstanceFingerprint }

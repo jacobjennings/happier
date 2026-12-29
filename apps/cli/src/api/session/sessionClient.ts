@@ -20,6 +20,7 @@ import {
     SessionPublisherBindingEventSchema,
 } from '@happier-dev/protocol';
 import * as daemonControlClient from '@/daemon/controlClient';
+import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
 import { inferAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import { configuration } from '@/configuration';
 import type { RawJSONLines } from '@/backends/claude/types';
@@ -751,6 +752,7 @@ export class ApiSessionClient extends EventEmitter {
     private startupMessageCatchUpRetryIndex = 0;
     private startupMessageCatchUpRetryTimer: ReturnType<typeof setTimeout> | null = null;
     private currentPublisherGeneration: number | null = null;
+    private publisherProcessInstanceFingerprint: string | null | undefined;
     private syncedDaemonPublisherGeneration: number | null = null;
     private daemonPublisherBindingSyncTimer: ReturnType<typeof setTimeout> | null = null;
     private daemonPublisherBindingSyncInFlight = false;
@@ -6282,6 +6284,14 @@ export class ApiSessionClient extends EventEmitter {
         if (this.syncedDaemonPublisherGeneration !== null && this.syncedDaemonPublisherGeneration >= targetGeneration) {
             return;
         }
+        if (this.publisherProcessInstanceFingerprint === undefined) {
+            this.publisherProcessInstanceFingerprint = readProcessInstanceFingerprintSync(process.pid);
+            if (this.publisherProcessInstanceFingerprint === null) {
+                logger.warn('[API] Cannot bind session publisher generation without a process identity');
+            }
+        }
+        const processInstanceFingerprint = this.publisherProcessInstanceFingerprint;
+        if (processInstanceFingerprint === null) return;
 
         this.daemonPublisherBindingSyncInFlight = true;
         let shouldRetry = false;
@@ -6294,6 +6304,7 @@ export class ApiSessionClient extends EventEmitter {
                 {
                     sessionId: this.sessionId,
                     hostPid: process.pid,
+                    processInstanceFingerprint,
                     publisherGeneration: targetGeneration,
                 },
                 { timeoutMs: 2_500 },

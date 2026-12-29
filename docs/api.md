@@ -176,8 +176,9 @@ Auth flows:
   - When a session publisher registers with the relay, the server emits the
     `session-publisher-binding` event with `{ sessionId, publisherGeneration }`
     to the owning runner socket, and the runner reports that generation to its
-    owning daemon (`POST /session-publisher-binding`) and persists it on its
-    session marker.
+    owning daemon (`POST /session-publisher-binding`). The daemon accepts the
+    report after it has registered the same session, runner PID, and process
+    instance. The session marker carries the generation for that process only.
   - After the relay commits `conditional-stop`, the CLI fences the owning-runner
     stop on the admitted `publisherGeneration` via machine RPC
     `stop-session.fenced.v1` (with `expectedPublisherGeneration` carried in both
@@ -187,8 +188,8 @@ Auth flows:
     surfaced by `conditional-stop` as `session_stop_precondition_failed` /
     `publisher_generation_changed`), if the tracked runner has not attested its
     generation (`publisher_generation_unattested`), or if the target daemon does
-    not support fenced stops (`target_daemon_unavailable`). A resumed or
-    superseding runner and its queued work survive stale stop attempts.
+    not support fenced stops (`target_daemon_unavailable`). A replacement
+    process must report its own generation before it can receive a fenced stop.
 
 Development CLI display-only notices (`session send --kind notice`, also spelled
 `--no-deliver`) reuse the existing committed-message endpoint and informational

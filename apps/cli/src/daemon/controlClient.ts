@@ -478,20 +478,16 @@ function throwDaemonConnectedServiceRefreshErrorIfPresent(result: unknown): void
 export async function notifyDaemonSessionStarted(
   sessionId: string,
   metadata: Metadata,
-  options: DaemonControlRequestOptions & { publisherGeneration?: number } = {},
+  options: DaemonControlRequestOptions = {},
 ): Promise<{ error?: string } | any> {
-  const { publisherGeneration, ...requestOptions } = options;
-  return await daemonPost('/session-started', {
-    sessionId,
-    metadata,
-    ...(typeof publisherGeneration === 'number' ? { publisherGeneration } : {}),
-  }, requestOptions);
+  return await daemonPost('/session-started', { sessionId, metadata }, options);
 }
 
 export async function notifyDaemonSessionPublisherBinding(
   params: Readonly<{
     sessionId: string;
     hostPid: number;
+    processInstanceFingerprint: string;
     publisherGeneration: number;
   }>,
   options: DaemonControlRequestOptions = {},
@@ -499,6 +495,7 @@ export async function notifyDaemonSessionPublisherBinding(
   return await daemonPost('/session-publisher-binding', {
     sessionId: params.sessionId,
     hostPid: params.hostPid,
+    processInstanceFingerprint: params.processInstanceFingerprint,
     publisherGeneration: params.publisherGeneration,
   }, options);
 }

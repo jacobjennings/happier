@@ -819,11 +819,11 @@ export function createDaemonControlApp({
   onHappySessionWebhook: (
     sessionId: string,
     metadata: Metadata,
-    options?: Readonly<{ publisherGeneration?: number }>,
   ) => Promise<void> | void;
   onSessionPublisherBinding?: (input: Readonly<{
     sessionId: string;
     hostPid: number;
+    processInstanceFingerprint: string;
     publisherGeneration: number;
   }>) => Promise<{ applied: boolean }> | { applied: boolean };
   controlToken: string;
@@ -1142,7 +1142,6 @@ export function createDaemonControlApp({
       body: z.object({
         sessionId: z.string(),
         metadata: z.any(), // Metadata type from API
-        publisherGeneration: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
       }),
       response: {
         200: z.object({
@@ -1157,16 +1156,12 @@ export function createDaemonControlApp({
     },
     preHandler: requireAuth,
   }, async (request, reply) => {
-    const { sessionId, metadata, publisherGeneration } = request.body;
+    const { sessionId, metadata } = request.body;
 
     logger.debug(`[CONTROL SERVER] Session started: ${sessionId}`);
     let readiness: Promise<void>;
     try {
-      readiness = Promise.resolve(onHappySessionWebhook(
-        sessionId,
-        metadata,
-        publisherGeneration !== undefined ? { publisherGeneration } : undefined,
-      ));
+      readiness = Promise.resolve(onHappySessionWebhook(sessionId, metadata));
     } catch (error) {
       logger.warn('[CONTROL SERVER] Session startup webhook intake failed', {
         sessionId,
@@ -1200,6 +1195,7 @@ export function createDaemonControlApp({
       body: z.object({
         sessionId: z.string().trim().min(1),
         hostPid: z.number().int().positive(),
+        processInstanceFingerprint: z.string().trim().min(1).max(512),
         publisherGeneration: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
       }),
       response: {
@@ -1212,9 +1208,9 @@ export function createDaemonControlApp({
     },
     preHandler: requireAuth,
   }, async (request) => {
-    const { sessionId, hostPid, publisherGeneration } = request.body;
+    const { sessionId, hostPid, processInstanceFingerprint, publisherGeneration } = request.body;
     const result = onSessionPublisherBinding
-      ? await onSessionPublisherBinding({ sessionId, hostPid, publisherGeneration })
+      ? await onSessionPublisherBinding({ sessionId, hostPid, processInstanceFingerprint, publisherGeneration })
       : { applied: false };
     return { status: 'ok' as const, applied: result.applied };
   });
@@ -2366,11 +2362,11 @@ export function startDaemonControlServer({
   onHappySessionWebhook: (
     sessionId: string,
     metadata: Metadata,
-    options?: Readonly<{ publisherGeneration?: number }>,
   ) => Promise<void> | void;
   onSessionPublisherBinding?: (input: Readonly<{
     sessionId: string;
     hostPid: number;
+    processInstanceFingerprint: string;
     publisherGeneration: number;
   }>) => Promise<{ applied: boolean }> | { applied: boolean };
   controlToken: string;
