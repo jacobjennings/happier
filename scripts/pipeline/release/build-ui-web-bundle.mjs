@@ -75,44 +75,19 @@ function buildReleaseWebExportBaseEnv(repoRoot, env) {
  *   repoRoot: string,
  *   distDir: string,
  *   env?: NodeJS.ProcessEnv,
- *   expoExecImpl?: (input: {
- *     command: string,
- *     args: string[],
- *     cwd: string,
- *     env: NodeJS.ProcessEnv,
- *     repoRoot: string,
- *   }) => Promise<void>,
  * }} input
  */
-export async function exportCapturedReleaseWebUi({
-  repoRoot,
-  distDir,
-  env = process.env,
-  expoExecImpl,
-}) {
+async function exportCapturedReleaseWebUi({ repoRoot, distDir, env = process.env }) {
   const [
-    { withSourceWebUiInputs },
+    { exportCapturedWebUi },
     { withBuildInputDependencies },
-    { prepareExpoCommandEnv, resolveExpoBin, applyExpoExportMaxWorkersArgs },
-    { wantsExpoClearCache },
-    { applyExpoNodeHeapEnv },
     { getDefaultAutostartPaths },
-    { runSourceBuildCommand },
-    { SOURCE_WEB_EXPORT_ADMISSION_CLASS },
-    { assertWebArtifactPayload },
   ] = await Promise.all([
     import('../../../apps/stack/scripts/build/build_source_web_ui.mjs'),
     import('../../../scripts/workspaces/buildInputConvergence.mjs'),
-    import('../../../apps/stack/scripts/utils/expo/command.mjs'),
-    import('../../../apps/stack/scripts/utils/expo/expo.mjs'),
-    import('../../../apps/stack/scripts/utils/expo/expoNodeHeapEnv.mjs'),
     import('../../../apps/stack/scripts/utils/paths/paths.mjs'),
-    import('../../../apps/stack/scripts/utils/proc/runSourceBuildCommand.mjs'),
-    import('../../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs'),
-    import('../../../apps/stack/scripts/runtime/shared/web_payload.mjs'),
   ]);
 
-  const uiDir = join(repoRoot, 'apps', 'ui');
   const baseEnv = buildReleaseWebExportBaseEnv(repoRoot, env);
 
   await withBuildInputDependencies({ sourceDir: repoRoot, env: baseEnv }, async (dependencyEnv) => {
@@ -130,57 +105,22 @@ export async function exportCapturedReleaseWebUi({
       });
     }
 
-    const { env: isolatedEnv, paths } = await prepareExpoCommandEnv({
+    await exportCapturedWebUi({
+      repoDir: repoRoot,
       baseDir: getDefaultAutostartPaths(dependencyEnv).baseDir,
       kind: 'ui-export-release-bundle',
-      projectDir: uiDir,
-      baseEnv: {
+      outputDir: distDir,
+      env: dependencyEnv,
+      exportEnv: {
         ...dependencyEnv,
         CI: dependencyEnv.CI ?? '1',
         EXPO_UNSTABLE_WEB_MODAL: '1',
       },
+      stdoutStream: process.stderr,
+      allowClearCache: true,
+      includeSourceMaps: false,
     });
-    await withSourceWebUiInputs(
-      { repoDir: repoRoot, baseDir: paths.stateDir, env: dependencyEnv, stdoutStream: process.stderr },
-      async ({ inventoryPath, uiProjectDir }) => {
-        const exportEnv = applyExpoNodeHeapEnv({
-          ...isolatedEnv,
-          CI: isolatedEnv.CI ?? '1',
-          EXPO_UNSTABLE_WEB_MODAL: '1',
-          HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: inventoryPath,
-        });
-        const command = await resolveExpoBin(uiDir);
-        const args = applyExpoExportMaxWorkersArgs(
-          [
-            'export',
-            '--platform',
-            'web',
-            '--output-dir',
-            distDir,
-            ...(wantsExpoClearCache({ env: exportEnv }) ? ['-c'] : []),
-          ],
-          exportEnv,
-        );
-        if (expoExecImpl) {
-          await expoExecImpl({ command, args, cwd: uiProjectDir, env: exportEnv, repoRoot });
-          return;
-        }
-        await runSourceBuildCommand({
-          repoDir: repoRoot,
-          command,
-          args,
-          cwd: uiProjectDir,
-          env: exportEnv,
-          admissionClass: SOURCE_WEB_EXPORT_ADMISSION_CLASS,
-          captureStdout: false,
-          captureStderr: true,
-          stdoutStream: process.stderr,
-        });
-      },
-    );
   });
-
-  await assertWebArtifactPayload({ payloadDir: distDir, entrypoint: 'index.html' });
 }
 
 /**

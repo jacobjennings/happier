@@ -6,7 +6,8 @@ import { performance } from 'node:perf_hooks';
 
 import { captureSourceWebBuildInputs, readWorkspacePackages, resolveWorkspaceSource,
   sourceBundleBuildLockPath, setBundleReadOnly, withSourceBundlePublication } from './build_source_runtime.mjs';
-import { resolveExpoBin, prepareExpoCommandEnv } from '../utils/expo/command.mjs';
+import { applyExpoExportMaxWorkersArgs, resolveExpoBin, prepareExpoCommandEnv } from '../utils/expo/command.mjs';
+import { wantsExpoClearCache } from '../utils/expo/expo.mjs';
 import { applyExpoNodeHeapEnv } from '../utils/expo/expoNodeHeapEnv.mjs';
 import { run } from '../utils/proc/proc.mjs';
 import { runSourceBuildCommand } from '../utils/proc/runSourceBuildCommand.mjs';
@@ -264,11 +265,23 @@ async function exportSourceWebUiOnce({ repoDir, baseDir, outputDir, env, signal,
 }
 
 async function consumeSourceWebUiInputs({ repoDir, baseDir, outputDir, env, signal, runImpl }) {
-  return await withSourceWebUiInputs({ repoDir, baseDir, env, signal }, async ({ captured, inventoryPath, uiProjectDir }) => {
-    const built = await exportCapturedSourceWebUiInputs({ repoDir, baseDir, outputDir,
-      inventoryPath, uiProjectDir, env, signal, runImpl });
-    return { built, captured };
+  const uiDir = resolve(outputDir, 'web');
+  const { captured, exportStartedAt } = await exportCapturedWebUi({
+    repoDir,
+    baseDir,
+    captureBaseDir: baseDir,
+    kind: 'source-web-export',
+    outputDir: uiDir,
+    env,
+    exportEnv: sourceWebExportEnv(env),
+    signal,
+    includeSourceMaps: true,
+    allowClearCache: false,
+    runImpl,
   });
+  await precompressUiWebAssets({ dir: uiDir });
+  console.log(`[source-ui] phase=web-export elapsedMs=${Math.round(performance.now() - exportStartedAt)}`);
+  return { built: { uiDir, entrypoint: 'index.html', runtimeMode: 'source' }, captured };
 }
 
 /** Consume a fresh capture at one context-owned Metro root. Dependency custody
@@ -296,29 +309,107 @@ export async function withSourceWebUiInputs({ repoDir, baseDir, env = process.en
     signal, errorLabel: 'source-web capture lock' });
 }
 
-async function exportCapturedSourceWebUiInputs({ repoDir, baseDir, outputDir, inventoryPath, uiProjectDir, env, signal, runImpl }) {
-  const { env: isolatedEnv } = await prepareExpoCommandEnv({
-    baseDir, kind: 'source-web-export', projectDir: join(repoDir, 'apps/ui'),
-    baseEnv: sourceWebExportEnv(env),
-  });
+/** Run Expo web export against a captured UI project root and private inventory.
+ * Shares Expo CLI lookup, heap sizing, worker-count arguments, and admitted
+ * execution across source, runtime-artifact, and release finite web exports. */
+export async function runCapturedWebUiExpoExport({
+  repoDir,
+  uiProjectDir,
+  outputDir,
+  inventoryPath,
+  env = process.env,
+  signal,
+  args,
+  allowClearCache = false,
+  includeSourceMaps = false,
+  expoBinDir = join(repoDir, 'apps/ui'),
+  runImpl,
+}) {
   const exportEnv = applyExpoNodeHeapEnv({
-    ...isolatedEnv, CI: '1', HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: inventoryPath,
+    ...env,
+    ...(inventoryPath ? { HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: inventoryPath } : {}),
   });
-  const uiDir = resolve(outputDir, 'web');
-  const exportStartedAt = performance.now();
-  const expoCommand = await resolveExpoBin(join(repoDir, 'apps/ui'));
-  const expoArgs = sourceWebExportArgs(exportEnv, uiDir);
+  const expoCommand = await resolveExpoBin(expoBinDir);
+  const expoArgs = args
+    ? applyExpoExportMaxWorkersArgs(args, exportEnv)
+    : sourceWebExportArgs(exportEnv, outputDir, {
+        includeSourceMaps,
+        clearCache: allowClearCache && wantsExpoClearCache({ env: exportEnv }),
+      });
   // The optional runner substitutes only the external Expo boundary in tests.
   // Real finite exports reuse their containing native envelope and dependency
   // custody; injected runners replace only the external Expo boundary.
-  if (runImpl) await runImpl(expoCommand, expoArgs, { cwd: uiProjectDir, env: exportEnv, signal });
-  else await runSourceBuildCommand({ repoDir, command: expoCommand, args: expoArgs,
-    cwd: uiProjectDir, env: exportEnv, signal, captureStdout: false, captureStderr: true,
-    admissionClass: SOURCE_WEB_EXPORT_ADMISSION_CLASS, stdoutStream: process.stderr });
-  await assertWebArtifactPayload({ payloadDir: uiDir, entrypoint: 'index.html' });
-  await precompressUiWebAssets({ dir: uiDir });
-  console.log(`[source-ui] phase=web-export elapsedMs=${Math.round(performance.now() - exportStartedAt)}`);
-  return { uiDir, entrypoint: 'index.html', runtimeMode: 'source' };
+  if (runImpl) {
+    await runImpl(expoCommand, expoArgs, { cwd: uiProjectDir, env: exportEnv, signal });
+    return;
+  }
+  await runSourceBuildCommand({
+    repoDir,
+    command: expoCommand,
+    args: expoArgs,
+    cwd: uiProjectDir,
+    env: exportEnv,
+    signal,
+    captureStdout: false,
+    captureStderr: true,
+    admissionClass: SOURCE_WEB_EXPORT_ADMISSION_CLASS,
+    stdoutStream: process.stderr,
+  });
+}
+
+/** Capture finite UI inputs and export the web bundle into an explicit output directory.
+ * Owns capture custody, Expo isolation env, private inventory binding, Expo CLI/worker
+ * arguments, admitted execution, and exported payload validation. */
+export async function exportCapturedWebUi({
+  repoDir,
+  baseDir,
+  captureBaseDir,
+  kind = 'source-web-export',
+  outputDir,
+  env = process.env,
+  exportEnv = env,
+  signal,
+  stdoutStream,
+  allowClearCache = false,
+  includeSourceMaps = false,
+  runImpl,
+}) {
+  const { HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: _ambientPrepareInventory, ...cleanPrepareEnv } = env ?? process.env;
+  const { HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: _ambientExportInventory, ...cleanExportEnv } = exportEnv ?? process.env;
+  const uiDir = join(repoDir, 'apps/ui');
+  const { env: isolatedEnv, paths } = await prepareExpoCommandEnv({
+    baseDir,
+    kind,
+    projectDir: uiDir,
+    baseEnv: cleanExportEnv,
+  });
+  let exportStartedAt = 0;
+  const result = await withSourceWebUiInputs(
+    {
+      repoDir,
+      baseDir: captureBaseDir ?? paths.stateDir,
+      env: cleanPrepareEnv,
+      signal,
+      ...(stdoutStream ? { stdoutStream } : {}),
+    },
+    async ({ captured, inventoryPath, uiProjectDir }) => {
+      exportStartedAt = performance.now();
+      await runCapturedWebUiExpoExport({
+        repoDir,
+        uiProjectDir,
+        outputDir,
+        inventoryPath,
+        env: isolatedEnv,
+        signal,
+        allowClearCache,
+        includeSourceMaps,
+        runImpl,
+      });
+      return { captured, inventoryPath, uiProjectDir };
+    },
+  );
+  await assertWebArtifactPayload({ payloadDir: outputDir, entrypoint: 'index.html' });
+  return { ...result, exportStartedAt };
 }
 
 /** Live Metro and finite exports share source artifact construction. Only a
