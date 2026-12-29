@@ -976,7 +976,8 @@ test('withSourceWebUiInputs isolates channel feature policy generation inside ea
   const liveGeneratedPath = join(repoDir, 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts');
   await rm(liveGeneratedPath, { force: true });
 
-  const baseDir = fixture.path('state');
+  const previewBaseDir = fixture.path('preview-state');
+  const productionBaseDir = fixture.path('production-state');
   const readCompiledPolicy = async inventoryPath => {
     const inventory = (await readFile(inventoryPath, 'utf8')).replaceAll('export const ', 'const ');
     const artifacts = runInNewContext(`${inventory}\nBUNDLED_PLUGIN_UI_APP_ARTIFACTS`, { require: path => path });
@@ -993,7 +994,7 @@ test('withSourceWebUiInputs isolates channel feature policy generation inside ea
   const previewRun = withSourceWebUiInputs(
     {
       repoDir,
-      baseDir,
+      baseDir: previewBaseDir,
       env: { ...process.env, HAPPIER_EMBEDDED_POLICY_ENV: 'preview' },
       signal: context.signal,
     },
@@ -1007,26 +1008,29 @@ test('withSourceWebUiInputs isolates channel feature policy generation inside ea
   );
 
   await Promise.race([previewInside, previewRun]);
-  const productionRun = withSourceWebUiInputs(
-    {
-      repoDir,
-      baseDir,
-      env: { ...process.env, HAPPIER_EMBEDDED_POLICY_ENV: 'production' },
-      signal: context.signal,
-    },
-    async ({ captured, inventoryPath }) => {
-      const generated = await readFile(join(captured.repoDir, 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts'), 'utf8');
-      const pluginPolicy = await readCompiledPolicy(inventoryPath);
-      return { generated, pluginPolicy };
-    },
-  );
+  let productionResult;
+  try {
+    productionResult = await withSourceWebUiInputs(
+      {
+        repoDir,
+        baseDir: productionBaseDir,
+        env: { ...process.env, HAPPIER_EMBEDDED_POLICY_ENV: 'production' },
+        signal: context.signal,
+      },
+      async ({ captured, inventoryPath }) => {
+        const generated = await readFile(join(captured.repoDir, 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts'), 'utf8');
+        const pluginPolicy = await readCompiledPolicy(inventoryPath);
+        return { generated, pluginPolicy };
+      },
+    );
+    await assert.rejects(access(liveGeneratedPath), { code: 'ENOENT' },
+      'overlapping exports must not create the live generated feature policy module');
+  } finally {
+    releasePreview();
+    await previewRun;
+  }
 
-  await new Promise(resolve => setTimeout(resolve, 100));
-  await assert.rejects(access(liveGeneratedPath), { code: 'ENOENT' },
-    'overlapping exports must not create the live generated feature policy module');
-  releasePreview();
-
-  const [previewResult, productionResult] = await Promise.all([previewRun, productionRun]);
+  const previewResult = await previewRun;
   assert.match(previewResult.generated, /DEFAULT_EMBEDDED_FEATURE_POLICY_ENV = "preview"/);
   assert.match(previewResult.generated, /allowRaw: "preview-feature"/);
   assert.equal(previewResult.pluginPolicy, 'preview');
@@ -1041,7 +1045,7 @@ test('withSourceWebUiInputs isolates channel feature policy generation inside ea
   const rerunProduction = await withSourceWebUiInputs(
     {
       repoDir,
-      baseDir,
+      baseDir: productionBaseDir,
       env: { ...process.env, HAPPIER_EMBEDDED_POLICY_ENV: 'production' },
       signal: context.signal,
     },
