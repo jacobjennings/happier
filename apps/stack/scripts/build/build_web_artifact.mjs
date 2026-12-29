@@ -12,6 +12,7 @@ import { ensureExpoIsolationEnv, getExpoStatePaths, resolveExpoTmpDir, wantsExpo
 import { runSourceBuildCommand } from '../utils/proc/runSourceBuildCommand.mjs';
 import { SOURCE_WEB_EXPORT_ADMISSION_CLASS } from '../utils/dev_targets/remote_commands.mjs';
 import { runCapturedWebUiExpoExport, withSourceWebUiInputs } from './build_source_web_ui.mjs';
+import { sourceWebExportArgs } from './sourceWebExportArgs.mjs';
 import { precompressUiWebAssets } from './precompress_ui_web_assets.mjs';
 import { pathExists } from '../utils/fs/fs.mjs';
 import { buildStackWebExportEnv } from '../utils/ui/ui_export_env.mjs';
@@ -135,14 +136,10 @@ export async function exportWebPayloadToArtifactPayloadDir({
     await expoExecImpl({
       dir: uiDir,
       repoDir,
-      args: [
-        'export',
-        '--platform',
-        'web',
-        '--output-dir',
-        stagingDir,
-        ...(wantsExpoClearCache({ env }) ? ['-c'] : []),
-      ],
+      args: sourceWebExportArgs(env, stagingDir, {
+        includeSourceMaps: false,
+        clearCache: wantsExpoClearCache({ env }),
+      }),
       env,
       ensureDepsLabel: 'happier-ui',
     });

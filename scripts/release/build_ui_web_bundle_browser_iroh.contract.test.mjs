@@ -161,6 +161,9 @@ async function createReleaseWebBundleFixture(t) {
   const irohInputsRoot = join(root, 'iroh-inputs');
 
   const { uiSource } = await prepareFiniteSourceWebFixture({ sourceRepo: sourceRepoRoot, repoDir });
+  // The capture inventories authored module inputs. The release entry point
+  // also launches Stack bin files, which are outside that inventory.
+  await cp(join(sourceRepoRoot, 'apps/stack/bin'), join(repoDir, 'apps/stack/bin'), { recursive: true });
 
   // Give the fixture UI package a release version while preserving the minimal dependency manifest.
   const uiPackageJsonPath = join(repoDir, 'apps', 'ui', 'package.json');
@@ -177,13 +180,15 @@ async function createReleaseWebBundleFixture(t) {
   }
 
   const irohInputs = await writeFixtureBrowserIrohInputs(irohInputsRoot);
+  const expoPayload = join(root, 'expo-payload');
+  await writeInstallablePwaDist(expoPayload, '');
 
   // External Expo CLI boundary: observes the real cwd, args, inventory, and env passed to Metro,
   // then materializes a valid installable PWA export into --output-dir.
   const externalExpoScript = join(root, 'external-expo.mjs');
   await writeFile(
     externalExpoScript,
-    `import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+    `import { appendFileSync, cpSync, existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 
@@ -232,6 +237,10 @@ appendFileSync(
     env: {
       CI: process.env.CI ?? null,
       EXPO_UNSTABLE_WEB_MODAL: process.env.EXPO_UNSTABLE_WEB_MODAL ?? null,
+      APP_ENV: process.env.APP_ENV ?? null,
+      EXPO_UPDATES_CHANNEL: process.env.EXPO_UPDATES_CHANNEL ?? null,
+      EXPO_APP_SCHEME: process.env.EXPO_APP_SCHEME ?? null,
+      EXPO_PUBLIC_SENTRY_RELEASE: process.env.EXPO_PUBLIC_SENTRY_RELEASE ?? null,
       EXPO_PUBLIC_RELEASE_MARKER: process.env.EXPO_PUBLIC_RELEASE_MARKER ?? null,
       EXPO_PUBLIC_HAPPIER_SERVER_URL: process.env.EXPO_PUBLIC_HAPPIER_SERVER_URL ?? null,
       HAPPIER_EMBEDDED_POLICY_ENV: process.env.HAPPIER_EMBEDDED_POLICY_ENV ?? null,
@@ -245,30 +254,7 @@ appendFileSync(
 if (!outputDir) {
   throw new Error('external Expo boundary expected --output-dir');
 }
-mkdirSync(join(outputDir, 'icons'), { recursive: true });
-writeFileSync(
-  join(outputDir, 'index.html'),
-  '<!doctype html><html><head><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/icons/apple-touch-icon.png"></head><body><script src="./app.js"></script></body></html>\\n',
-  'utf8',
-);
-writeFileSync(
-  join(outputDir, 'manifest.webmanifest'),
-  JSON.stringify({
-    name: 'Happier',
-    short_name: 'Happier',
-    start_url: '/',
-    scope: '/',
-    display: 'standalone',
-    icons: [
-      { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
-      { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
-    ],
-  }) + '\\n',
-  'utf8',
-);
-writeFileSync(join(outputDir, 'icons', 'icon-192.png'), '192');
-writeFileSync(join(outputDir, 'icons', 'icon-512.png'), '512');
-writeFileSync(join(outputDir, 'icons', 'apple-touch-icon.png'), 'apple');
+cpSync(${JSON.stringify(expoPayload)}, outputDir, { recursive: true });
 writeFileSync(
   join(outputDir, 'app.js'),
   'globalThis.__RELEASE_MARKER__ = ' + JSON.stringify(process.env.EXPO_PUBLIC_RELEASE_MARKER ?? 'default-release-marker') + ';\\n',
@@ -336,25 +322,10 @@ materializeBrowserIrohAssets({
 
   // Isolate Linux native host admission so this test never contacts the runner host's
   // admission broker or depends on host memory headroom.
-  let admissionBinDir = null;
   if (process.platform === 'linux') {
     const native = await installNativeAdmissionFixture({ root });
-    admissionBinDir = join(root, 'native-owner', 'node_modules', '.bin');
-    await mkdir(admissionBinDir, { recursive: true });
-    const realAwk = existsSync('/usr/bin/awk') ? '/usr/bin/awk' : '/bin/awk';
-    const fakeAwkPath = join(admissionBinDir, 'awk');
-    await writeFile(
-      fakeAwkPath,
-      `#!/bin/sh
-case "$*" in
-  */proc/meminfo*) printf '73400320 73400320\\n' ;;
-  */proc/pressure/memory*) printf '0\\n' ;;
-  *) exec ${shellQuote(realAwk)} "$@" ;;
-esac
-`,
-      'utf8',
-    );
-    await chmod(fakeAwkPath, 0o755);
+    const availableMemoryKiB = 64 * 1024 * 1024;
+    await native.setMemoryObservation({ availableMemoryKiB, totalMemoryKiB: availableMemoryKiB });
 
     const fixtureLauncherPath = join(repoDir, 'apps', 'stack', 'bin', 'hstack-exec');
     await writeFile(
@@ -365,19 +336,17 @@ esac
     await chmod(fixtureLauncherPath, 0o755);
   }
 
-  const baseEnv = buildNativeAdmissionFixtureEnv(process.env);
+  const cleanEnv = { ...process.env };
   for (const key of STRIPPED_AMBIENT_ENV_KEYS) {
-    delete baseEnv[key];
+    delete cleanEnv[key];
   }
+  const baseEnv = buildNativeAdmissionFixtureEnv(cleanEnv);
   baseEnv.HAPPIER_STACK_STORAGE_DIR = stackStorageDir;
   baseEnv.HAPPIER_STACK_STACK = 'release-contract';
   baseEnv.HAPPIER_STACK_HOME_DIR = stackHomeDir;
   baseEnv.LC_ALL = 'C';
   baseEnv.LANG = 'C';
-  if (admissionBinDir) {
-    baseEnv.PATH = `${admissionBinDir}:${baseEnv.PATH ?? ''}`;
-    baseEnv.HAPPIER_DEV_TARGET_EXECUTION = '1';
-  }
+  if (process.platform === 'linux') baseEnv.HAPPIER_DEV_TARGET_EXECUTION = '1';
 
   const entryScript = join(repoDir, 'scripts', 'pipeline', 'release', 'build-ui-web-bundle.mjs');
   const expectedStateRoot = join(stackStorageDir, 'release-contract', 'ui-export-release-bundle');
@@ -385,12 +354,9 @@ esac
   return {
     root,
     repoDir,
-    entryScript,
     expectedStateRoot,
-    observationsPath,
     irohInputs,
     uiSource,
-    baseEnv,
     async clearObservations() {
       await rm(observationsPath, { force: true });
     },
@@ -412,7 +378,7 @@ esac
         const { stdout, stderr } = await execFileAsync(process.execPath, [entryScript, ...args], {
           cwd: repoDir,
           env,
-          maxBuffer: 16 * 1024 * 1024,
+          signal: t.signal,
         });
         return { status: 0, stdout, stderr };
       } catch (error) {
@@ -426,7 +392,7 @@ esac
   };
 }
 
-test('release ui web bundle end-to-end packaging contract', { timeout: 180_000 }, async (t) => {
+test('release ui web bundle end-to-end packaging contract', async (t) => {
   const fixture = await createReleaseWebBundleFixture(t);
 
   await t.test(
@@ -446,6 +412,10 @@ test('release ui web bundle end-to-end packaging contract', { timeout: 180_000 }
         ['--channel', 'preview', '--dist-dir', 'dist/custom-release-out', '--out-dir', outDir],
         {
           HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: ambientInventoryPath,
+          APP_ENV: 'preview',
+          EXPO_UPDATES_CHANNEL: 'preview',
+          EXPO_APP_SCHEME: 'happier-preview',
+          EXPO_PUBLIC_SENTRY_RELEASE: 'happier-web@0.3.0-fixture',
           EXPO_PUBLIC_RELEASE_MARKER: 'release-preview-marker',
           EXPO_PUBLIC_HAPPIER_SERVER_URL: 'https://preview.happier.dev',
           HAPPIER_EMBEDDED_POLICY_ENV: 'preview',
@@ -524,6 +494,10 @@ test('release ui web bundle end-to-end packaging contract', { timeout: 180_000 }
       // Verify release env is preserved (not overwritten by Stack web export defaults).
       assert.equal(expoObs.env.CI, '1');
       assert.equal(expoObs.env.EXPO_UNSTABLE_WEB_MODAL, '1');
+      assert.equal(expoObs.env.APP_ENV, 'preview');
+      assert.equal(expoObs.env.EXPO_UPDATES_CHANNEL, 'preview');
+      assert.equal(expoObs.env.EXPO_APP_SCHEME, 'happier-preview');
+      assert.equal(expoObs.env.EXPO_PUBLIC_SENTRY_RELEASE, 'happier-web@0.3.0-fixture');
       assert.equal(expoObs.env.EXPO_PUBLIC_RELEASE_MARKER, 'release-preview-marker');
       assert.equal(expoObs.env.EXPO_PUBLIC_HAPPIER_SERVER_URL, 'https://preview.happier.dev');
       assert.equal(expoObs.env.HAPPIER_EMBEDDED_POLICY_ENV, 'preview');

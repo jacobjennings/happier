@@ -6,7 +6,7 @@ import { performance } from 'node:perf_hooks';
 
 import { captureSourceWebBuildInputs, readWorkspacePackages, resolveWorkspaceSource,
   sourceBundleBuildLockPath, setBundleReadOnly, withSourceBundlePublication } from './build_source_runtime.mjs';
-import { applyExpoExportMaxWorkersArgs, resolveExpoBin, prepareExpoCommandEnv } from '../utils/expo/command.mjs';
+import { resolveExpoBin, prepareExpoCommandEnv } from '../utils/expo/command.mjs';
 import { wantsExpoClearCache } from '../utils/expo/expo.mjs';
 import { applyExpoNodeHeapEnv } from '../utils/expo/expoNodeHeapEnv.mjs';
 import { run } from '../utils/proc/proc.mjs';
@@ -330,15 +330,12 @@ export async function runCapturedWebUiExpoExport({
     ...(inventoryPath ? { HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: inventoryPath } : {}),
   });
   const expoCommand = await resolveExpoBin(expoBinDir);
-  const expoArgs = args
-    ? applyExpoExportMaxWorkersArgs(args, exportEnv)
-    : sourceWebExportArgs(exportEnv, outputDir, {
-        includeSourceMaps,
-        clearCache: allowClearCache && wantsExpoClearCache({ env: exportEnv }),
-      });
-  // The optional runner substitutes only the external Expo boundary in tests.
-  // Real finite exports reuse their containing native envelope and dependency
-  // custody; injected runners replace only the external Expo boundary.
+  const expoArgs = args ?? sourceWebExportArgs(exportEnv, outputDir, {
+    includeSourceMaps,
+    clearCache: allowClearCache && wantsExpoClearCache({ env: exportEnv }),
+  });
+  // Real finite exports reuse their containing native envelope. The optional
+  // runner substitutes just the external Expo boundary in tests.
   if (runImpl) {
     await runImpl(expoCommand, expoArgs, { cwd: uiProjectDir, env: exportEnv, signal });
     return;
@@ -383,8 +380,7 @@ export async function exportCapturedWebUi({
     projectDir: uiDir,
     baseEnv: cleanExportEnv,
   });
-  let exportStartedAt = 0;
-  const result = await withSourceWebUiInputs(
+  return await withSourceWebUiInputs(
     {
       repoDir,
       baseDir: captureBaseDir ?? paths.stateDir,
@@ -393,7 +389,7 @@ export async function exportCapturedWebUi({
       ...(stdoutStream ? { stdoutStream } : {}),
     },
     async ({ captured, inventoryPath, uiProjectDir }) => {
-      exportStartedAt = performance.now();
+      const exportStartedAt = performance.now();
       await runCapturedWebUiExpoExport({
         repoDir,
         uiProjectDir,
@@ -405,11 +401,10 @@ export async function exportCapturedWebUi({
         includeSourceMaps,
         runImpl,
       });
-      return { captured, inventoryPath, uiProjectDir };
+      await assertWebArtifactPayload({ payloadDir: outputDir, entrypoint: 'index.html' });
+      return { captured, exportStartedAt };
     },
   );
-  await assertWebArtifactPayload({ payloadDir: outputDir, entrypoint: 'index.html' });
-  return { ...result, exportStartedAt };
 }
 
 /** Live Metro and finite exports share source artifact construction. Only a
