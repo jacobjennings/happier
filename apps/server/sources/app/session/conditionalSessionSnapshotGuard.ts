@@ -227,7 +227,14 @@ export async function verifyConditionalSessionSnapshotPostWriteInTx<TActionFailu
         pendingVersion,
     };
 
-    const newerMessage = await findNewerSessionMessageInTx(tx, sessionId, expectedSeq);
+    // Idle archive samples observed presence after both database reads, while
+    // still reporting a sequence conflict before presence or pending input.
+    const [newerMessage, queuedPendingBeforeActionCheck] = checkAfterSeq
+        ? await Promise.all([
+            findNewerSessionMessageInTx(tx, sessionId, expectedSeq),
+            findQueuedPendingMessageInTx(tx, sessionId),
+        ])
+        : [await findNewerSessionMessageInTx(tx, sessionId, expectedSeq), undefined] as const;
     if (newerMessage !== null) {
         return {
             ok: false,
@@ -253,7 +260,9 @@ export async function verifyConditionalSessionSnapshotPostWriteInTx<TActionFailu
         }
     }
 
-    const queuedPendingRow = await findQueuedPendingMessageInTx(tx, sessionId);
+    const queuedPendingRow = queuedPendingBeforeActionCheck === undefined
+        ? await findQueuedPendingMessageInTx(tx, sessionId)
+        : queuedPendingBeforeActionCheck;
     if (queuedPendingRow !== null) {
         return {
             ok: false,
