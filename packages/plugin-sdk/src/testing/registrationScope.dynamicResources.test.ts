@@ -49,14 +49,18 @@ describe('dynamic resource producer registration', () => {
         });
     });
 
-    it('captures dynamic Resource callbacks at commit, including prototype receivers', () => {
+    it('captures dynamic Resource callbacks at commit against their live prototype receiver without exposing helpers', () => {
+        const authorOnly = vi.fn();
+        const unknownAccessor = vi.fn(() => 'unread');
+
         class MutableRuntime {
             reads = 0;
             observations = 0;
+            readonly authorOnly = authorOnly;
 
             read() {
                 this.reads += 1;
-                return 'captured';
+                return `captured:${this.reads}`;
             }
 
             observe(invalidate: () => void) {
@@ -68,10 +72,19 @@ describe('dynamic resource producer registration', () => {
 
         const registrationScope = scope();
         const value = new MutableRuntime();
+        Object.defineProperty(value, 'unknownAccessor', {
+            configurable: true,
+            enumerable: true,
+            get: unknownAccessor,
+        });
         registrationScope.api.resources.registerDynamicResource('live-status', value);
 
-        const committedRead = vi.fn(() => 'committed');
-        const committedObserve = vi.fn((invalidate: () => void) => {
+        const committedRead = vi.fn(function (this: MutableRuntime) {
+            this.reads += 1;
+            return `committed:${this.reads}`;
+        });
+        const committedObserve = vi.fn(function (this: MutableRuntime, invalidate: () => void) {
+            this.observations += 1;
             invalidate();
             return { dispose() {} };
         });
@@ -84,23 +97,31 @@ describe('dynamic resource producer registration', () => {
         }
         const snapshot = registration.value;
         expect(snapshot).not.toBe(value);
-        expect(Object.isFrozen(snapshot)).toBe(true);
+        expect(snapshot).not.toHaveProperty('authorOnly');
+        expect(snapshot).not.toHaveProperty('unknownAccessor');
 
-        value.read = () => 'replacement';
-        value.observe = () => ({ dispose() { throw new Error('replacement observe'); } });
+        value.reads = 2;
+        const replacementRead = vi.fn(() => 'replacement');
+        const replacementObserve = vi.fn(() => ({ dispose() { throw new Error('replacement observe'); } }));
+        value.read = replacementRead;
+        value.observe = replacementObserve;
 
         const options = Object.freeze({
             signal: new AbortController().signal,
             context: Object.freeze({ kind: 'global' as const }),
         });
-        expect(snapshot.read(options)).toBe('committed');
+        expect(snapshot.read(options)).toBe('committed:3');
         let invalidations = 0;
         snapshot.observe(() => { invalidations += 1; }, options).dispose();
 
         expect(committedRead).toHaveBeenCalledOnce();
         expect(committedObserve).toHaveBeenCalledOnce();
-        expect(value.reads).toBe(0);
-        expect(value.observations).toBe(0);
+        expect(replacementRead).not.toHaveBeenCalled();
+        expect(replacementObserve).not.toHaveBeenCalled();
+        expect(authorOnly).not.toHaveBeenCalled();
+        expect(unknownAccessor).not.toHaveBeenCalled();
+        expect(value.reads).toBe(3);
+        expect(value.observations).toBe(1);
         expect(invalidations).toBe(1);
     });
 

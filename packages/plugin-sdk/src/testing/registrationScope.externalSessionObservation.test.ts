@@ -30,7 +30,7 @@ const externalSessions: AgentExternalSessionsContribution = {
         value: { source, remoteSessionId, linkData },
     }),
     pageTranscript: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
-        readAfterTranscript: async () => ({ ok: true, value: { outcome: 'already_current' } }),
+    readAfterTranscript: async () => ({ ok: true, value: { outcome: 'already_current' } }),
 };
 
 const observation: AgentExternalSessionObservationContribution = {
@@ -174,13 +174,13 @@ describe('Agent External Session observation registration staging', () => {
             'assistant',
             value as AgentExternalSessionObservationContribution,
         );
+        registrationScope.api.agents.registerExternalSessions('assistant', externalSessions);
         expect(() => registrationScope.commit()).toThrow(/invalid 'agents\/assistant' runtime/u);
     });
 
-    it('rejects an unknown own enumerable callable operation through the attributable diagnostic', () => {
+    it('keeps author-only observation helpers outside the registered surface', () => {
         const fourthOperationName = ['resolve', 'TopologyRoots'].join('');
         const fourthOperation = vi.fn(() => ['/provider/sessions']);
-        const diagnostic = vi.fn();
         const registrationScope = createPluginRegistrationScope({
             pluginId: 'acme.external',
             target: { realm: 'daemon' },
@@ -190,7 +190,6 @@ describe('Agent External Session observation registration staging', () => {
                 target: { realm: 'daemon' },
                 requiredFields: ['externalSessions'],
             }],
-            onFailure: diagnostic,
         });
         registrationScope.api.agents.registerExternalSessions('assistant', externalSessions);
         registrationScope.api.agents.registerExternalSessionObservation(
@@ -202,20 +201,19 @@ describe('Agent External Session observation registration staging', () => {
             } as AgentExternalSessionObservationContribution,
         );
 
-        expect(() => registrationScope.commit()).toThrow(
-            "Plugin 'acme.external' registered an invalid 'agents/assistant' runtime",
-        );
-        expect(diagnostic).toHaveBeenCalledOnce();
-        expect(diagnostic).toHaveBeenCalledWith(
-            "Plugin 'acme.external' registered an invalid 'agents/assistant' runtime",
-        );
+        const [registration] = registrationScope.commit();
+        if (registration?.family !== 'agents') throw new Error('Expected Agent registration');
+        expect(registration.value.externalSessionObservation).not.toHaveProperty(fourthOperationName);
+        expect(registration.value.externalSessionObservation).not.toHaveProperty('inertState');
         expect(fourthOperation).not.toHaveBeenCalled();
     });
 
-    it('captures class, prototype, and accessor-backed operations with the author receiver', async () => {
+    it('captures class, prototype, and accessor-backed operations with the live author receiver', async () => {
+        const unknownAccessor = vi.fn(() => () => true);
+
         class StructuralObservation {
             readonly ignoredByRegistration = true;
-            readonly owner = 'structural-observation';
+            owner = 'structural-observation';
 
             describeResource() {
                 return {
@@ -250,6 +248,11 @@ describe('Agent External Session observation registration staging', () => {
             enumerable: false,
             value: () => undefined,
         });
+        Object.defineProperty(contribution, 'unknownAccessor', {
+            configurable: true,
+            enumerable: true,
+            get: unknownAccessor,
+        });
         const registrationScope = scope();
         registrationScope.api.agents.registerExternalSessions('assistant', externalSessions);
         registrationScope.api.agents.registerExternalSessionObservation(
@@ -264,11 +267,17 @@ describe('Agent External Session observation registration staging', () => {
         }
         const snapshot = registration.value.externalSessionObservation;
         expect(snapshot).not.toBe(contribution);
-        expect(Object.isFrozen(snapshot)).toBe(true);
         expect(snapshot).not.toHaveProperty('ignoredByRegistration');
+        expect(snapshot).not.toHaveProperty('unknownAccessor');
+
+        contribution.owner = 'live-observation';
+        const replacement = vi.fn();
+        contribution.describeResource = replacement;
         expect(Reflect.apply(snapshot.describeResource, { owner: 'foreign' }, [])).toMatchObject({
-            owner: 'structural-observation',
+            owner: 'live-observation',
         });
+        expect(replacement).not.toHaveBeenCalled();
+        expect(unknownAccessor).not.toHaveBeenCalled();
     });
 
     it('rejects a non-string Agent id before right lookup can coerce it', () => {
