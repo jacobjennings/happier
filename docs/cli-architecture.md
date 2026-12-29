@@ -265,10 +265,12 @@ age. Continued silence produces no further entry; a new provider event starts a
 new episode. Terminal turn states and session shutdown stop observation.
 `HAPPIER_TURN_STALL_WARN_MS` overrides the interval; `0` disables it.
 
-This development diagnostic changes no session status and performs no abort,
-restart, or other recovery. A healthy long tool call may also be silent. It does
-not detect idle-process CPU spins, establish the cause of a hang, or replace
-provider-specific terminal dialog recovery and task-activity tracking.
+The general diagnostic records silence while the turn continues. For Antigravity
+ACP, the same configured interval also bounds the wait for the first provider
+event after prompt dispatch. If that wait expires, Happier records an
+`acp_turn_stalled` failure and retires the ACP process. An event from the active
+provider turn ends this startup watch and allows subsequent pauses to recover
+normally.
 
 ## CLI entry flow
 
@@ -2097,6 +2099,12 @@ suppressed by newer user input, or disabled by the prompt policy.
 Mixed-version reader behavior, exact revision boundaries, and the supported
 upgrade order for `outcome: 'skipped'` rows are documented in
 [Connected-service skipped restart labels (0.2 development)](compatibility.md#connected-service-skipped-restart-labels-02-development).
+
+In 0.2 development, a planned runner restart reports success after the replacement
+finishes startup. If the replacement exits before its startup webhook, the daemon
+retires it and can retry within the intended restart budget, even when crash respawn
+is disabled. Explicit Stop cancels the planned restart. Ordinary spawn requests
+continue to acknowledge once the daemon has persisted the runner's startup marker.
 
 ### Connected-service quota refresh outcomes (development)
 

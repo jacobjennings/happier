@@ -4,6 +4,7 @@ import type { Credentials } from '@/persistence';
 import type { TrackedSession } from '@/daemon/types';
 import { createRestartCompletionWaiters } from '@/daemon/plannedRunnerRestart/completionWaiters';
 import { requestPlannedRunnerRestart } from '@/daemon/plannedRunnerRestart/requestPlannedRunnerRestart';
+import { applyDaemonConnectedServiceTurnLifecycle } from '../applyDaemonConnectedServiceTurnLifecycle';
 import { createConnectedServiceContinuationMessageDispatcher } from '../continuation/createConnectedServiceContinuationMessageDispatcher';
 import { createConnectedServiceSwitchDeferralQueue } from '../sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
 import { continueAfterForcedAuthUpdateRestart } from './continueAfterForcedAuthUpdateRestart';
@@ -119,13 +120,21 @@ describe('continueAfterForcedAuthUpdateRestart (refresh & reconnect deferral + f
     expect(sendMessage).not.toHaveBeenCalled();
   });
 
-  it('dispatches continuation exactly once when a forced refresh/reconnect restart interrupts a live turn (even when coalesced and after cancelSession clears turn state)', async () => {
+  it.each([
+    { kind: 'identified', turnId: 'session-turn:working-2', continuationOriginId: 'session-turn:working-2' },
+    { kind: 'ID-less', turnId: undefined, continuationOriginId: 'forced-restart-pid:722553' },
+  ])('dispatches one continuation for an $kind turn after coalesced forced restarts clear turn state', async ({
+    turnId,
+    continuationOriginId,
+  }) => {
     vi.useFakeTimers();
     const queue = createConnectedServiceSwitchDeferralQueue({
       timeoutMs: 60_000,
       disableDeferral: false,
     });
-    const tracked = createTrackedSession({ pid: 722553, activeTurnId: 'session-turn:working-1' });
+    const staleTurnId = 'session-turn:working-1';
+    const tracked = createTrackedSession({ pid: 722553, activeTurnId: staleTurnId });
+    const sessionId = tracked.happySessionId!;
     const pidToTrackedSession = new Map<number, TrackedSession>([[tracked.pid, tracked]]);
     const restartRequestedPids = new Set<number>();
     const completionWaiters = createRestartCompletionWaiters({ timeoutMs: 30_000 });
@@ -134,7 +143,7 @@ describe('continueAfterForcedAuthUpdateRestart (refresh & reconnect deferral + f
     }));
     const sendMessage = vi.fn(async (input: Readonly<{ localId?: string }>) => ({
       ok: true as const,
-      sessionId: tracked.happySessionId!,
+      sessionId,
       localId: input.localId ?? 'local-1',
       waited: false,
     }));
@@ -143,11 +152,27 @@ describe('continueAfterForcedAuthUpdateRestart (refresh & reconnect deferral + f
       sendMessage,
     });
 
-    queue.recordTurnLifecycleEvent({ sessionId: tracked.happySessionId!, event: 'prompt_or_steer' });
+    // A failed marker write leaves the previous turn's ID on the tracked session.
+    const lifecycle = {
+      trackedSessions: [tracked],
+      turnDeferralQueue: queue,
+      sessionId,
+      updateSessionMarkerActiveTurn: async () => false,
+    };
+    await applyDaemonConnectedServiceTurnLifecycle({
+      ...lifecycle,
+      event: 'assistant_message_end',
+      turnId: staleTurnId,
+    });
+    await applyDaemonConnectedServiceTurnLifecycle({
+      ...lifecycle,
+      event: 'prompt_or_steer',
+      hasRequestedAction: true,
+    });
 
     const runForcedRestart = async (trigger: 'refresh_triggered_restart' | 'reconnect_propagation') => {
       const restart = await requestPlannedRunnerRestart({
-        sessionId: tracked.happySessionId!,
+        sessionId,
         tracked,
         reason: 'connected_service_switch',
         deferral: {
@@ -166,53 +191,64 @@ describe('continueAfterForcedAuthUpdateRestart (refresh & reconnect deferral + f
         isProcessSafeToSignal: async () => true,
         logDebug: () => {},
       });
-      if (restart.signaled && restart.interruptedTurn) {
-        await continueAfterForcedAuthUpdateRestart({
-          sessionId: tracked.happySessionId!,
-          previousPid: tracked.pid,
-          trigger,
-          interruptedLiveTurn: true,
-          interruptedOriginId: restart.interruptedTurn.originId,
-          completion: restart.completion,
-          resolveResumePromptMode: async () => 'standard',
-          readCustomResumePrompt: () => null,
-          enqueueContinuation: (params) => dispatcher.enqueueInterruptedOriginContinuation(params),
-        });
-      }
-      return restart;
+      const continuation = restart.signaled && restart.interruptedTurn
+        ? await continueAfterForcedAuthUpdateRestart({
+            sessionId,
+            previousPid: tracked.pid,
+            trigger,
+            interruptedLiveTurn: true,
+            interruptedOriginId: restart.interruptedTurn.originId,
+            completion: restart.completion,
+            resolveResumePromptMode: async () => 'standard',
+            readCustomResumePrompt: () => null,
+            enqueueContinuation: (params) => dispatcher.enqueueInterruptedOriginContinuation(params),
+          })
+        : null;
+      return { restart, continuation };
     };
 
     const primary = runForcedRestart('refresh_triggered_restart');
     const coalesced = runForcedRestart('reconnect_propagation');
 
-    // The daemon may receive the exact turn identity after prompt admission and restart deferral.
-    tracked.activeTurnId = 'session-turn:working-2';
-
-    // Explicit forced timeout expires while the turn is still in flight.
-    await vi.advanceTimersByTimeAsync(10_000);
-    await vi.waitFor(() => expect(requestSignal).toHaveBeenCalledTimes(1));
-
-    // Mimic onChildExited: wipe deferral turn state and tracked.activeTurnId before respawn settles.
-    delete tracked.activeTurnId;
-    queue.cancelSession(tracked.happySessionId!, 'session_restarting');
-    expect(queue.getTurnLifecycleState(tracked.happySessionId!).forcedSwitchInterruptedLiveTurn).toBe(false);
-
-    // Respawn succeeds -> continuation must dispatch exactly once (never duplicating the original prompt).
-    completionWaiters.settle(tracked.happySessionId!, tracked.pid, {
-      ok: true,
-      next: { pid: 725999 },
+    // The runner can report a turn ID after prompt admission and restart deferral.
+    await applyDaemonConnectedServiceTurnLifecycle({
+      ...lifecycle,
+      event: 'task_started',
+      ...(turnId ? { turnId } : {}),
     });
+    expect(tracked.activeTurnId).toBe(staleTurnId);
+    expect(requestSignal).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(requestSignal).toHaveBeenCalledTimes(1);
+
+    delete tracked.activeTurnId;
+    queue.cancelSession(sessionId, 'session_restarting');
+    expect(queue.getActiveTurnId(sessionId)).toBeNull();
+    expect(sendMessage).not.toHaveBeenCalled();
+    const completion = { ok: true, next: { pid: 725999 } } as const;
+    completionWaiters.settle(sessionId, tracked.pid, completion);
 
     const [primaryResult, coalescedResult] = await Promise.all([primary, coalesced]);
-    expect(primaryResult).toMatchObject({
+    expect(primaryResult.restart).toEqual({
       signaled: true,
-      interruptedTurn: { originId: 'session-turn:working-2' },
+      interruptedTurn: { originId: turnId ?? null },
+      completion,
     });
-    expect(coalescedResult).toEqual({ signaled: true, completion: { ok: true, next: { pid: 725999 } } });
-
+    expect(coalescedResult).toEqual({
+      restart: { signaled: true, completion },
+      continuation: null,
+    });
+    expect(primaryResult.continuation).toMatchObject({
+      status: 'enqueued',
+      attemptId: 'forced-restart:refresh_triggered_restart:722553',
+      interruptedOriginId: continuationOriginId,
+      localId: expect.stringMatching(/^connected-service-continuation:/),
+    });
     expect(sendMessage).toHaveBeenCalledTimes(1);
     expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({
-      idOrPrefix: tracked.happySessionId,
+      idOrPrefix: sessionId,
+      localId: primaryResult.continuation?.localId,
       message: 'Continue where you left off',
       pendingAdmissionMode: 'continuation_if_no_queued_user_input',
       resumeInactiveSession: false,

@@ -8309,7 +8309,8 @@ describe('startDaemon spawn resume wiring (integration)', () => {
     const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: NodeJS.Signals | number) => {
       const absPid = Math.abs(pid);
       if (!childEventsByPid.has(absPid)) {
-        return originalKill(pid, signal as never);
+        if (signal === 0 && pid > 0) return originalKill(pid, 0);
+        throw Object.assign(new Error(`Unexpected signal to PID ${pid}`), { code: 'ESRCH' });
       }
       if (signal === 0) {
         if (liveFakePids.has(absPid)) return true;
@@ -8346,6 +8347,20 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         import('./sessions/stopSession'), vi.importActual<typeof import('./sessions/stopSession')>('./sessions/stopSession'),
         import('@/utils/spawnHappyCLI'),
       ]);
+
+      const doctor = await import('./doctor');
+      const processLookup = vi.spyOn(doctor, 'findHappyProcessByPid').mockImplementation(async (pid) => {
+        if (!liveFakePids.has(pid)) return null;
+        return {
+          pid,
+          command: 'node /test/versions/1.0.0/package-dist/index.mjs codex --happy-starting-mode remote --started-by daemon',
+          type: 'daemon-spawned-session',
+        };
+      });
+      restoreDelegates.push(() => processLookup.mockRestore());
+      delegateToActual(sessionRunnerActivityBoundaryMocks.readProcessRunState, async (pid) =>
+        liveFakePids.has(pid) ? 'servable' : 'dead',
+      );
 
       delegateToActual(vi.mocked(catalog.requireCatalogEntry), actualCatalog.requireCatalogEntry);
       delegateToActual(vi.mocked(catalog.resolveCatalogAgentId), actualCatalog.resolveCatalogAgentId);
@@ -8411,7 +8426,7 @@ describe('startDaemon spawn resume wiring (integration)', () => {
       }));
       expect(spawnHappyCLI).toHaveBeenCalledTimes(1);
 
-      onWebhook('sess_plain', {
+      await onWebhook('sess_plain', {
         path: '/tmp',
         host: 'test-host',
         homeDir: '/tmp',
@@ -8442,9 +8457,9 @@ describe('startDaemon spawn resume wiring (integration)', () => {
       await new Promise((resolve) => setTimeout(resolve, 25));
       expect(restartSettled).toBe(false);
 
-      // Kill P2 before its startup webhook arrives; intended restart must retry once on intended budget.
+      // A replacement that exits cleanly before readiness still consumes an intended retry.
       liveFakePids.delete(31_002);
-      childEventsByPid.get(31_002)?.emit('exit', 1, null);
+      childEventsByPid.get(31_002)?.emit('exit', 0, null);
 
       for (let attempt = 0; attempt < 200 && spawnIndex < 3; attempt += 1) {
         await new Promise((resolve) => setTimeout(resolve, 5));
@@ -8454,7 +8469,7 @@ describe('startDaemon spawn resume wiring (integration)', () => {
       expect(restartSettled).toBe(false);
 
       // Deliver P3 startup webhook; outgoing restart P1 settles once with P3.
-      onWebhook('sess_plain', {
+      await onWebhook('sess_plain', {
         path: '/tmp',
         host: 'test-host',
         homeDir: '/tmp',
@@ -8538,7 +8553,8 @@ describe('startDaemon spawn resume wiring (integration)', () => {
     const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: NodeJS.Signals | number) => {
       const absPid = Math.abs(pid);
       if (!childEventsByPid.has(absPid)) {
-        return originalKill(pid, signal as never);
+        if (signal === 0 && pid > 0) return originalKill(pid, 0);
+        throw Object.assign(new Error(`Unexpected signal to PID ${pid}`), { code: 'ESRCH' });
       }
       if (signal === 0) {
         if (liveFakePids.has(absPid)) return true;
@@ -8575,6 +8591,20 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         import('./sessions/stopSession'), vi.importActual<typeof import('./sessions/stopSession')>('./sessions/stopSession'),
         import('@/utils/spawnHappyCLI'),
       ]);
+
+      const doctor = await import('./doctor');
+      const processLookup = vi.spyOn(doctor, 'findHappyProcessByPid').mockImplementation(async (pid) => {
+        if (!liveFakePids.has(pid)) return null;
+        return {
+          pid,
+          command: 'node /test/versions/1.0.0/package-dist/index.mjs codex --happy-starting-mode remote --started-by daemon',
+          type: 'daemon-spawned-session',
+        };
+      });
+      restoreDelegates.push(() => processLookup.mockRestore());
+      delegateToActual(sessionRunnerActivityBoundaryMocks.readProcessRunState, async (pid) =>
+        liveFakePids.has(pid) ? 'servable' : 'dead',
+      );
 
       delegateToActual(vi.mocked(catalog.requireCatalogEntry), actualCatalog.requireCatalogEntry);
       delegateToActual(vi.mocked(catalog.resolveCatalogAgentId), actualCatalog.resolveCatalogAgentId);
@@ -8633,7 +8663,7 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         token: 't',
         codexBackendMode: 'acp',
       });
-      onWebhook('sess_plain', {
+      await onWebhook('sess_plain', {
         path: '/tmp',
         host: 'test-host',
         homeDir: '/tmp',

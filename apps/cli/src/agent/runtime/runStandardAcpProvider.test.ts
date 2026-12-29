@@ -1679,7 +1679,7 @@ describe('runStandardAcpProvider', () => {
     expect(observedFailClosed).toBe(false);
   });
 
-  it('does not emit misleading turn_aborted or turn_failed when terminated while idle', async () => {
+  it('does not emit a terminal turn marker when terminated while idle', async () => {
     const harness = createHarness();
     harness.opts.startedBy = 'daemon';
     const sentMessages: unknown[] = [];
@@ -1714,10 +1714,12 @@ describe('runStandardAcpProvider', () => {
 
     expect(cancelSpy).not.toHaveBeenCalled();
     expect(sentMessages).not.toContainEqual(expect.objectContaining({ type: 'turn_aborted' }));
+    expect(sentMessages).not.toContainEqual(expect.objectContaining({ type: 'turn_cancelled' }));
     expect(sentMessages).not.toContainEqual(expect.objectContaining({ type: 'turn_failed' }));
+    expect(sentMessages).not.toContainEqual(expect.objectContaining({ type: 'task_complete' }));
   });
 
-  it('uses canonical runtime cancellation without an extraneous random-UUID turn_aborted when terminated mid-turn', async () => {
+  it('publishes a single cancellation for the active turn when terminated mid-turn', async () => {
     const harness = createHarness();
     harness.opts.startedBy = 'daemon';
     const sentMessages: Array<Record<string, unknown>> = [];
@@ -1743,6 +1745,7 @@ describe('runStandardAcpProvider', () => {
     }) => {
       await params.runtime.startOrLoad({});
       params.runtime.beginTurn();
+      backend.emit({ type: 'status', status: 'running' });
       expect(harness.metrics.killHandler).toBeTypeOf('function');
       await harness.metrics.killHandler?.();
     };
@@ -1754,8 +1757,13 @@ describe('runStandardAcpProvider', () => {
     }
 
     expect(cancelSpy).toHaveBeenCalledOnce();
-    const abortedMarkers = sentMessages.filter((body) => body.type === 'turn_aborted');
-    expect(abortedMarkers).toHaveLength(1);
+    const startedTurn = sentMessages.find((body) => body.type === 'task_started');
+    expect(startedTurn?.id).toEqual(expect.any(String));
+    const cancelledMarkers = sentMessages.filter((body) => body.type === 'turn_cancelled');
+    expect(cancelledMarkers).toHaveLength(1);
+    expect(cancelledMarkers[0]?.id).toBe(startedTurn?.id);
+    expect(sentMessages).not.toContainEqual(expect.objectContaining({ type: 'turn_aborted' }));
     expect(sentMessages).not.toContainEqual(expect.objectContaining({ type: 'turn_failed' }));
+    expect(sentMessages).not.toContainEqual(expect.objectContaining({ type: 'task_complete' }));
   });
 });

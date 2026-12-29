@@ -19,6 +19,13 @@ export type PendingPathCleanupRetryExhaustedEvent<TTarget extends PendingPathCle
 type RemovePath = (path: string, options: Readonly<{ recursive: true; force: true }>) => Promise<void>;
 type BeforeRemovePath<TTarget extends PendingPathCleanupTarget> = (target: TTarget) => Promise<void>;
 
+export type PendingPathCleanupDecision = 'remove' | 'keep' | 'drop';
+
+type DecideCleanup<TTarget> = (
+  target: TTarget,
+  isPending: boolean,
+) => PendingPathCleanupDecision | Promise<PendingPathCleanupDecision>;
+
 function normalizeMaxCleanupRetries(value: number | undefined): number {
   return Math.max(0, Math.trunc(value ?? 3));
 }
@@ -42,16 +49,14 @@ export function createPendingPathCleanupQueue<TTarget extends PendingPathCleanup
     onRetryExhausted?: (event: PendingPathCleanupRetryExhaustedEvent<TTarget>) => void;
   }> = {},
 ): Readonly<{
-  setPending(key: string, target: TTarget): void;
-  deletePending(key: string): void;
-  removeNow(key: string, target: TTarget): Promise<void>;
+  processTarget(key: string, target: TTarget, decide: DecideCleanup<TTarget>): Promise<PendingPathCleanupDecision>;
   drainPending<TResult>(input: Readonly<{
-    shouldKeepPending(target: TTarget): boolean | Promise<boolean>;
-    shouldDropPending?: (target: TTarget) => boolean | Promise<boolean>;
+    decide: DecideCleanup<TTarget>;
     toCleanedResult(target: TTarget): TResult;
   }>): Promise<ReadonlyArray<TResult>>;
 }> {
   const pendingTargetsByKey = new Map<string, TTarget>();
+  const inFlightByKey = new Map<string, Promise<PendingPathCleanupDecision>>();
   const maxCleanupRetries = normalizeMaxCleanupRetries(deps.maxCleanupRetries);
   const removePath = deps.removePath ?? rm;
   const beforeRemove = deps.beforeRemove;
@@ -67,11 +72,10 @@ export function createPendingPathCleanupQueue<TTarget extends PendingPathCleanup
     });
   }
 
-  async function removeNow(key: string, target: TTarget): Promise<void> {
+  async function runRemoval(key: string, target: TTarget): Promise<void> {
     try {
       await beforeRemove?.(target);
       await removePath(target.path, { recursive: true, force: true });
-      pendingTargetsByKey.delete(key);
     } catch (error) {
       const nextTarget = {
         ...target,
@@ -88,37 +92,54 @@ export function createPendingPathCleanupQueue<TTarget extends PendingPathCleanup
     }
   }
 
-  async function drainPending<TResult>(input: Readonly<{
-    shouldKeepPending(target: TTarget): boolean | Promise<boolean>;
-    shouldDropPending?: (target: TTarget) => boolean | Promise<boolean>;
-    toCleanedResult(target: TTarget): TResult;
-  }>): Promise<ReadonlyArray<TResult>> {
-    const cleaned: TResult[] = [];
-    for (const [key, target] of pendingTargetsByKey.entries()) {
+  function processTarget(
+    key: string,
+    candidate: TTarget,
+    decide: DecideCleanup<TTarget>,
+  ): Promise<PendingPathCleanupDecision> {
+    const active = inFlightByKey.get(key);
+    if (active) return active;
+
+    const pending = pendingTargetsByKey.get(key);
+    const target = pending ?? candidate;
+    // Publish the operation before reading eligibility. Every caller for this key
+    // shares the decision and its result, including a decision to keep the home.
+    const operation = Promise.resolve().then(async () => {
       if (target.cleanupAttempts !== undefined && target.cleanupAttempts >= maxCleanupRetries) {
         pendingTargetsByKey.delete(key);
         emitRetryExhausted(key, target);
-        continue;
+        return 'drop' as const;
       }
-      if (input.shouldDropPending && await input.shouldDropPending(target)) {
-        pendingTargetsByKey.delete(key);
-        continue;
+
+      const decision = await decide(target, pending !== undefined);
+      if (decision === 'keep') {
+        pendingTargetsByKey.set(key, target);
+        return decision;
       }
-      if (await input.shouldKeepPending(target)) continue;
-      await removeNow(key, target);
-      cleaned.push(input.toCleanedResult(target));
+      if (decision === 'remove') await runRemoval(key, target);
+      pendingTargetsByKey.delete(key);
+      return decision;
+    }).finally(() => {
+      inFlightByKey.delete(key);
+    });
+    inFlightByKey.set(key, operation);
+    return operation;
+  }
+
+  async function drainPending<TResult>(input: Readonly<{
+    decide: DecideCleanup<TTarget>;
+    toCleanedResult(target: TTarget): TResult;
+  }>): Promise<ReadonlyArray<TResult>> {
+    const cleaned: TResult[] = [];
+    for (const [key, target] of Array.from(pendingTargetsByKey.entries())) {
+      if (inFlightByKey.has(key)) continue;
+      if (pendingTargetsByKey.get(key) !== target) continue;
+      if (await processTarget(key, target, input.decide) === 'remove') {
+        cleaned.push(input.toCleanedResult(target));
+      }
     }
     return cleaned;
   }
 
-  return {
-    setPending: (key, target) => {
-      pendingTargetsByKey.set(key, target);
-    },
-    deletePending: (key) => {
-      pendingTargetsByKey.delete(key);
-    },
-    removeNow,
-    drainPending,
-  };
+  return { processTarget, drainPending };
 }

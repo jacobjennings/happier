@@ -427,6 +427,7 @@ import { commitConnectedServiceQuotaLifecycleSessionEvents } from './connectedSe
 import { ConnectedServiceGroupHomeCleanupScheduler } from './connectedServices/homes/ConnectedServiceGroupHomeCleanupScheduler';
 import { ConnectedServiceMaterializedHomeCleanupScheduler } from './connectedServices/materialize/cleanup/ConnectedServiceMaterializedHomeCleanupScheduler';
 import { startConnectedServiceMaterializedHomeCleanupLoop } from './connectedServices/materialize/cleanup/startConnectedServiceMaterializedHomeCleanupLoop';
+import { createConnectedServiceChildExitBookkeeping } from './connectedServices/createConnectedServiceChildExitBookkeeping';
 import { isConnectedServiceAuthGroupUnavailableError } from '@/api/connectedServices/connectedServiceCredentialApi';
 import {
   ConnectedServiceCredentialRecordV1Schema,
@@ -4098,17 +4099,16 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 && normalizedExistingSessionId
                 && sessionRunnerRespawnManager.isStopRequested(normalizedExistingSessionId)
               ) {
-                const currentPid = webhookCompletion.getCurrentPid();
                 const activeStop = stopSessionInFlightBySessionId.get(normalizedExistingSessionId);
                 void Promise.resolve(activeStop).catch(() => undefined).then(() => {
                   if (!sessionRunnerRespawnManager.isStopRequested(normalizedExistingSessionId)) return;
-                  const trackedCurrent = pidToTrackedSession.get(currentPid);
+                  const trackedCurrent = pidToTrackedSession.get(webhookCompletion.getCurrentPid());
                   if (!trackedCurrent || trackedCurrent.happySessionId !== normalizedExistingSessionId) return;
                   return stopSession(normalizedExistingSessionId);
                 }).catch((error) => {
                   logger.warn('[DAEMON RUN] Failed to stop respawned runner after racing explicit Stop', {
                     sessionId: normalizedExistingSessionId,
-                    pid: currentPid,
+                    pid: webhookCompletion.getCurrentPid(),
                     error,
                   });
                 });
@@ -4872,6 +4872,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         ): Promise<SpawnSessionResult> => await spawnSessionInternal(options, acceptanceHooks);
         const spawnSessionForRespawn = async (
           options: SpawnSessionOptions,
+          awaitStartupFinalization = false,
         ): Promise<SpawnSessionResult> => {
           let startupFinalization: Promise<SpawnSessionResult> | null = null;
           const accepted = await spawnSessionInternal(options, undefined, {
@@ -4880,7 +4881,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               startupFinalization = finalization;
             },
           });
-          if (accepted.type !== 'success') {
+          if (!awaitStartupFinalization || accepted.type !== 'success') {
             return accepted;
           }
           const targetSessionId = typeof accepted.sessionId === 'string' && accepted.sessionId.trim().length > 0
@@ -5112,6 +5113,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           jitterMs: sessionRespawnJitterMs,
           isSessionAlreadyRunning,
           spawnSession: spawnSessionForRespawn,
+          spawnSessionForIntendedRestart: async (options) => await spawnSessionForRespawn(options, true),
           resolveRespawnOptions: async (input) => {
             return await resolveRespawnSessionRuntimeSnapshot({
               ...input,
@@ -5685,6 +5687,18 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               };
         };
 
+            const connectedServiceChildExitBookkeeping = createConnectedServiceChildExitBookkeeping({
+              pidToTrackedSession,
+              hasActiveIntendedRestart: sessionRunnerRespawnManager.hasActiveIntendedRestart,
+              connectedServicesRestartRequestedPids,
+              connectedServiceRuntimeRegistry,
+              connectedServiceRestartAmplificationGuard,
+              connectedServiceTurnDeferralQueue,
+              connectedServiceRuntimeAuthSwitchAttempts,
+              connectedServiceSessionAuthSwitchCore,
+              connectedServiceGroupHomeCleanupScheduler,
+              connectedServiceMaterializedHomeCleanupScheduler,
+            });
             // Handle child process exit
             const onChildExitedBase = createOnChildExited({
               pidToTrackedSession,
@@ -5693,29 +5707,11 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               getApiMachineForSessions: () => apiMachineForSessions,
           onUnexpectedExit: (tracked, exit) => {
             sessionRunnerRespawnManager.handleUnexpectedExit(tracked, exit, {
-              forceRestart: connectedServicesRestartRequestedPids.has(tracked.pid),
+              forceRestart: connectedServiceChildExitBookkeeping.isRestartRequestedForTracked(tracked),
             });
           },
-          isExitUnexpectedOverride: (tracked, _exit) => {
-            if (connectedServicesRestartRequestedPids.has(tracked.pid)) return true;
-            const sessionId = typeof tracked.happySessionId === 'string' ? tracked.happySessionId.trim() : '';
-            if (
-              tracked.startupCustody
-              && tracked.stopRequestedAtMs === undefined
-              && sessionId
-              && sessionRunnerRespawnManager.hasActiveIntendedRestart(sessionId)
-            ) {
-              return true;
-            }
-            return null;
-          },
-          onPidPromoted: ({ fromPid, toPid }) => {
-            connectedServiceRuntimeRegistry.transferPid(fromPid, toPid);
-            if (connectedServicesRestartRequestedPids.delete(fromPid)) {
-              connectedServicesRestartRequestedPids.add(toPid);
-            }
-            connectedServiceRestartAmplificationGuard.transferPid(fromPid, toPid);
-          },
+          isExitUnexpectedOverride: connectedServiceChildExitBookkeeping.isExitUnexpectedOverride,
+          onPidPromoted: connectedServiceChildExitBookkeeping.onPidPromoted,
           shouldPreserveSessionMarkerOnExit: async ({ pid, trackedSession }) => {
             if (connectedServicesRestartRequestedPids.has(pid)) return true;
             return await shouldRetainTrackedTerminalHostExitMarker({
@@ -5789,41 +5785,9 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               await retireDisconnectedTerminalHostCandidate({ sessionId, attachmentId: candidate.attachmentId });
             }
           },
+          onTrackedSessionRetired: connectedServiceChildExitBookkeeping.onTrackedSessionRetired,
             });
-        const onChildExited = async (pid: number, exit: ChildExit) => {
-          const trackedBeforeExit = pidToTrackedSession.get(pid) ?? null;
-          const wasConnectedServicesRestartRequested = connectedServicesRestartRequestedPids.has(pid);
-          await onChildExitedBase(pid, exit);
-          if (!pidToTrackedSession.has(pid)) {
-            connectedServiceRuntimeRegistry.unregisterPid(pid);
-          }
-          if (trackedBeforeExit?.happySessionId) {
-            const stillLive = getCurrentChildren().some((child) => child.happySessionId === trackedBeforeExit.happySessionId);
-            const restartInProgress = wasConnectedServicesRestartRequested
-              || (
-                trackedBeforeExit.stopRequestedAtMs === undefined
-                && sessionRunnerRespawnManager.hasActiveIntendedRestart(trackedBeforeExit.happySessionId)
-              );
-            if (!stillLive) {
-              // A connected-service forced restart respawns the session — treat the deferred switch as
-              // applied-via-restart (settle, no misleading "Account switch cancelled"), not terminated.
-              connectedServiceTurnDeferralQueue.cancelSession(
-                trackedBeforeExit.happySessionId,
-                restartInProgress ? 'session_restarting' : 'session_terminated',
-              );
-            }
-            if (!stillLive && !restartInProgress) {
-              connectedServiceRuntimeAuthSwitchAttempts.clearSession(trackedBeforeExit.happySessionId);
-              connectedServiceSessionAuthSwitchCore.clearSession(trackedBeforeExit.happySessionId);
-            }
-          }
-          void connectedServiceGroupHomeCleanupScheduler.cleanupPendingDeletedGroupHomes().catch((error) => {
-            logger.debug('[DAEMON RUN] Connected-service group home cleanup tick failed (non-fatal)', error);
-          });
-          void connectedServiceMaterializedHomeCleanupScheduler.cleanupPendingMaterializedHomes().catch((error) => {
-            logger.debug('[DAEMON RUN] Connected-service materialized home cleanup tick failed (non-fatal)', error);
-          });
-        };
+        const onChildExited = onChildExitedBase;
 
         observeConnectedServiceRestartProcessMissing = async (tracked) => {
           const exit = { reason: 'process-missing', code: null, signal: null, source: 'connected_service_restart_esrch' };

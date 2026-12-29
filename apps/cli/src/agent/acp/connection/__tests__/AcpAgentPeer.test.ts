@@ -112,13 +112,19 @@ describe('AcpAgentPeer', () => {
     }
   });
 
-  it('rejects new requests after the connection is disposed', async () => {
+  it('rejects new requests and notifications asynchronously after the connection is disposed', async () => {
     const connection = await createConnection(agent({ name: 'peer-dispose-test-agent' }));
     connection.close();
     await connection.closed;
 
     await expect(connection.peer.requestExtension('example/after-close', {}))
       .rejects.toThrow(/connection is closed/i);
+    await expect(connection.peer.cancel({ sessionId: 'closed-session' }))
+      .rejects.toThrow(/connection is closed/i);
+    await expect(connection.peer.prompt({
+      sessionId: 'closed-session',
+      prompt: [{ type: 'text', text: 'hello' }],
+    })).rejects.toThrow(/connection is closed/i);
   });
 
   it('rejects and cancels an in-flight extension request when the connection closes', async () => {

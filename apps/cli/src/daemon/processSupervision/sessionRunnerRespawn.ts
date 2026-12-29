@@ -159,6 +159,7 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
   jitterMs: number;
   isSessionAlreadyRunning: (sessionId: string) => boolean | Promise<boolean>;
   spawnSession: (opts: SpawnSessionOptions) => Promise<unknown>;
+  spawnSessionForIntendedRestart?: (opts: SpawnSessionOptions) => Promise<unknown>;
   resolveRespawnOptions?: SessionRunnerRespawnOptionsResolver;
   onRespawnSuccess?: (input: Readonly<{
     sessionId: string;
@@ -308,13 +309,13 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
     existing.awaitingSpawnOutcome = false;
     const attemptToken = existing.attemptToken + 1;
     existing.attemptToken = attemptToken;
-    const isCurrentAttempt = (): boolean => stateBySessionId.get(sessionId)?.attemptToken === attemptToken;
+    const isCurrentAttempt = (): boolean =>
+      stateBySessionId.get(sessionId) === existing && existing.attemptToken === attemptToken;
 
     const timer = setTimeout(() => {
       void (async () => {
-        const current = stateBySessionId.get(sessionId);
-        if (!current || current.attemptToken !== attemptToken) return;
-        current.timer = null;
+        if (!isCurrentAttempt()) return;
+        existing.timer = null;
 
         const alreadyRunning = await params.isSessionAlreadyRunning(sessionId);
         if (!isCurrentAttempt()) return;
@@ -341,9 +342,7 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
           return;
         }
 
-        const activeState = stateBySessionId.get(sessionId);
-        if (!activeState || activeState.attemptToken !== attemptToken) return;
-        activeState.awaitingSpawnOutcome = true;
+        existing.awaitingSpawnOutcome = true;
 
         params.logDebug(
           `[DAEMON RUN] Respawning runner for session ${sessionId} after ${delayMs}ms (attempt ${attempt})`,
@@ -366,8 +365,10 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
           },
         );
 
-        void params
-          .spawnSession(respawnOptions)
+        const spawn = existing.intended
+          ? params.spawnSessionForIntendedRestart ?? params.spawnSession
+          : params.spawnSession;
+        void spawn(respawnOptions)
           .then((result) => {
             if (!isCurrentAttempt()) return;
 
@@ -448,9 +449,9 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
         };
         scheduleRetryFromTermination(sessionId, spawnOptions, vendorResumeId, retryEvent, previousPid);
       });
-    }, delayMs) as unknown as { unref?: () => void };
+    }, delayMs);
     timer.unref?.();
-    existing.timer = timer as any;
+    existing.timer = timer;
   };
 
   return {

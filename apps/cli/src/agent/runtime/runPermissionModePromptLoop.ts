@@ -790,6 +790,12 @@ export async function runPermissionModePromptLoop(opts: {
               startSeqExclusive: readyTurnContext?.startSeqExclusive ?? null,
               turnResult,
             };
+            if (turnResult.restartProviderSession && !opts.session.hasRuntimeTerminationStarted?.()) {
+              const { resumeId } = turnResult.restartProviderSession;
+              wasStarted = false;
+              storedSessionIdForResume = resumeId ? { value: resumeId, origin: 'restart' } : null;
+              await opts.onAfterReset?.();
+            }
           }
         }
       }
