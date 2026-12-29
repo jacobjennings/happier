@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createPluginRegistrationScope } from './scope.js';
 import type { PluginWorkItemsResolveRequestV1, PluginWorkItemsFindLinkedRequestV1 } from '@happier-dev/protocol/plugins/contributions/workItems';
 
@@ -42,6 +42,91 @@ describe('private registration scope', () => {
         await expect(registered.externalSessions.resolveSource()).resolves.toEqual({
             ok: true, value: { source: { kind: 'changed' } },
         });
+        await scope.dispose();
+    });
+
+    it('captures Agent External Session hooks and takeover callbacks on live receivers while snapshotting hook variants', async () => {
+        const externalSessions = {
+            async resolveSource() { return { ok: true, value: { source: { kind: 's' } } }; },
+            async listCandidates() { return { ok: true, value: { candidates: [], nextCursor: null } }; },
+            async resolveLinkIdentity() { return { ok: true, value: { source: { kind: 's' }, remoteSessionId: 'one', linkData: {} } }; },
+            async resolveLinkedIdentity() { return { ok: true, value: { source: { kind: 's' }, remoteSessionId: 'one', linkData: {} } }; },
+            async pageTranscript() { return { ok: true, value: { items: [], nextCursor: null } }; },
+            async readAfterTranscript() { return { ok: true, value: { outcome: 'already_current' } }; },
+        };
+        const hookHelper = vi.fn();
+        const hookAccessor = vi.fn(() => 'unread');
+        class HookRuntime {
+            owner = 'before';
+            installationVariants = [{
+                variantId: '  variant-1  ',
+                targets: [{ targetId: 'settings', format: 'hook_event_json_arrays_v1' as const, collectionId: 'hooks' }],
+                events: [{
+                    eventId: 'start',
+                    targetId: 'settings',
+                    nativeEventName: 'SessionStart',
+                    command: { kind: 'happier_observation_v1' as const, shellDialect: 'posix' as const, timeoutMs: 37 },
+                }],
+            }];
+            authorOnly = hookHelper;
+            get unreadAccessor() { return hookAccessor(); }
+            async resolveInstallation() { return { ok: true, value: { kind: 'unsupported', owner: this.owner } }; }
+            async mapHookEvent() { return { ok: true, value: { kind: 'ignored', owner: this.owner } }; }
+        }
+        const takeoverHelper = vi.fn();
+        const takeoverAccessor = vi.fn(() => 'unread');
+        class TakeoverRuntime {
+            owner = 'before';
+            authorOnly = takeoverHelper;
+            get unreadAccessor() { return takeoverAccessor(); }
+            async resolveLaunch() { return { ok: true, value: { owner: this.owner } }; }
+        }
+        const hooks = new HookRuntime();
+        const takeover = new TakeoverRuntime();
+        const scope = createPluginRegistrationScope({
+            pluginId: 'sample', target: { realm: 'daemon' },
+            rights: [{ family: 'agents', localId: 'agent', target: { realm: 'daemon' }, requiredFields: ['externalSessions'] }],
+        });
+        if (!('agents' in scope.api)) throw new Error('Expected daemon registrations');
+        scope.api.agents.registerExternalSessions('agent', externalSessions);
+        scope.api.agents.registerExternalSessionHooks('agent', hooks);
+        scope.api.agents.registerExternalSessionTakeover('agent', takeover);
+        const [registration] = scope.commit();
+        if (registration?.family !== 'agents') throw new Error('Expected Agent registration');
+        const value = registration.value as {
+            externalSessionHooks: {
+                installationVariants: Array<{ variantId: string; events: Array<{ command: { timeoutMs?: number } }> }>;
+                mapHookEvent(): Promise<unknown>;
+            };
+            externalSessionTakeover: { resolveLaunch(): Promise<unknown> };
+        };
+        expect(value.externalSessionHooks).not.toBe(hooks);
+        expect(value.externalSessionHooks).not.toHaveProperty('authorOnly');
+        expect(value.externalSessionHooks).not.toHaveProperty('unreadAccessor');
+        expect(value.externalSessionHooks.installationVariants[0]?.variantId).toBe('variant-1');
+        expect(Object.isFrozen(value.externalSessionHooks.installationVariants)).toBe(true);
+        hooks.installationVariants[0]!.events[0]!.command.timeoutMs = 99;
+        expect(value.externalSessionHooks.installationVariants[0]?.events[0]?.command.timeoutMs).toBe(37);
+        hooks.owner = 'live-hook';
+        const replacementHook = vi.fn();
+        hooks.mapHookEvent = replacementHook;
+        await expect(Reflect.apply(value.externalSessionHooks.mapHookEvent, { owner: 'foreign' }, []))
+            .resolves.toEqual({ ok: true, value: { kind: 'ignored', owner: 'live-hook' } });
+        expect(replacementHook).not.toHaveBeenCalled();
+        expect(hookHelper).not.toHaveBeenCalled();
+        expect(hookAccessor).not.toHaveBeenCalled();
+
+        expect(value.externalSessionTakeover).not.toBe(takeover);
+        expect(value.externalSessionTakeover).not.toHaveProperty('authorOnly');
+        expect(value.externalSessionTakeover).not.toHaveProperty('unreadAccessor');
+        takeover.owner = 'live-takeover';
+        const replacementTakeover = vi.fn();
+        takeover.resolveLaunch = replacementTakeover;
+        await expect(Reflect.apply(value.externalSessionTakeover.resolveLaunch, { owner: 'foreign' }, []))
+            .resolves.toEqual({ ok: true, value: { owner: 'live-takeover' } });
+        expect(replacementTakeover).not.toHaveBeenCalled();
+        expect(takeoverHelper).not.toHaveBeenCalled();
+        expect(takeoverAccessor).not.toHaveBeenCalled();
         await scope.dispose();
     });
 

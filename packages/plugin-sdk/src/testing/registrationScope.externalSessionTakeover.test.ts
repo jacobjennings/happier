@@ -1,4 +1,4 @@
-import { describe, expect, expectTypeOf, it } from 'vitest';
+import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 
 import type { PluginApi } from '../activation.js';
 import type { AgentRuntimeFactory } from '../agentRuntime/index.js';
@@ -169,10 +169,14 @@ describe('Agent External Session takeover registration staging', () => {
         )).toThrow(/duplicate Agent External Session takeover/u);
     });
 
-    it('captures class, prototype, and accessor-backed callbacks with the author receiver', async () => {
+    it('captures class, prototype, and accessor-backed callbacks on the live receiver without exposing helpers', async () => {
+        const authorOnly = vi.fn();
+        const unknownAccessor = vi.fn(() => () => true);
+
         class StructuralTakeover implements AgentExternalSessionTakeoverContribution {
             readonly ignoredByRegistration = true;
-            readonly owner = 'structural-takeover';
+            readonly authorOnly = authorOnly;
+            owner = 'structural-takeover';
 
             get resolveLaunch() {
                 return this.resolveLaunchImplementation;
@@ -192,6 +196,18 @@ describe('Agent External Session takeover registration staging', () => {
             }
         }
         const contribution = new StructuralTakeover();
+        (contribution as unknown as Record<PropertyKey, unknown>)[Symbol('takeoverHelper')] = () => undefined;
+        Object.defineProperty(contribution, 'hiddenTakeoverHelper', {
+            configurable: true,
+            enumerable: false,
+            value: () => undefined,
+        });
+        Object.defineProperty(contribution, 'unknownAccessor', {
+            configurable: true,
+            enumerable: true,
+            get: unknownAccessor,
+        });
+
         const registrationScope = scope();
         registrationScope.api.agents.registerExternalSessions('assistant', externalSessions);
         registrationScope.api.agents.registerExternalSessionTakeover(
@@ -206,15 +222,27 @@ describe('Agent External Session takeover registration staging', () => {
         }
         const snapshot = registration.value.externalSessionTakeover;
         expect(snapshot).not.toBe(contribution);
-        expect(Object.isFrozen(snapshot)).toBe(true);
         expect(snapshot).not.toHaveProperty('ignoredByRegistration');
+        expect(snapshot).not.toHaveProperty('authorOnly');
+        expect(snapshot).not.toHaveProperty('unknownAccessor');
+
+        contribution.owner = 'live-takeover';
+        const replacement = vi.fn();
+        Object.defineProperty(contribution, 'resolveLaunch', {
+            configurable: true,
+            enumerable: true,
+            value: replacement,
+        });
         await expect(Reflect.apply(snapshot.resolveLaunch, { owner: 'foreign' }, [])).resolves.toMatchObject({
             value: {
                 runtimeDescriptorV1: {
-                    agent: { mode: 'structural-takeover' },
+                    agent: { mode: 'live-takeover' },
                 },
             },
         });
+        expect(replacement).not.toHaveBeenCalled();
+        expect(authorOnly).not.toHaveBeenCalled();
+        expect(unknownAccessor).not.toHaveBeenCalled();
     });
 
     it('rejects undeclared, factory-only, and takeover-without-External-Sessions registrations', () => {
@@ -272,6 +300,7 @@ describe('Agent External Session takeover registration staging', () => {
             'assistant',
             value,
         );
+        registrationScope.api.agents.registerExternalSessions('assistant', externalSessions);
         expect(() => registrationScope.commit()).toThrow(/invalid 'agents\/assistant' runtime/u);
     });
 });

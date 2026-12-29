@@ -173,11 +173,12 @@ describe('registration snapshots against current declared contracts', () => {
         const fixture = fixtureFromContract(type, seeds, witnesses);
         const snapshot = capture(fixture);
         expect(snapshot).toBeDefined();
-        expect(Object.isFrozen(snapshot)).toBe(true);
+        const liveCallbackSurface = contract === 'externalSessions' || contract === 'externalSessionObservation';
+        if (!liveCallbackSurface) expect(Object.isFrozen(snapshot)).toBe(true);
         for (const { path, receiver, callback } of witnesses) {
             const captured = readPath(snapshot, path);
             expect(typeof captured, `Dropped declared callback ${contract}.${path.join('.')}`).toBe('function');
-            expect(Object.isFrozen(readPath(snapshot, path.slice(0, -1)))).toBe(true);
+            if (!liveCallbackSurface) expect(Object.isFrozen(readPath(snapshot, path.slice(0, -1)))).toBe(true);
             expect(Reflect.apply(captured as (...args: unknown[]) => unknown, {}, ['argument'])).toEqual({ receiver, args: ['argument'] });
             Reflect.set(receiver, path.at(-1)!, () => 'replaced');
             expect(Reflect.apply(captured as (...args: unknown[]) => unknown, {}, [])).toEqual(Reflect.apply(callback, receiver, []));

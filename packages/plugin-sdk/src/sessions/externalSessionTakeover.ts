@@ -1,4 +1,5 @@
 /** @moduleRealm daemon */
+import { validateAgentExternalSessionTakeoverContribution as captureHostExternalSessionTakeover } from '@happier-dev/cli-common/plugins/registration/scope';
 import { ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { PluginAgentExternalSessionLinkDataSchema } from '@happier-dev/protocol/plugins/contributions/agentExternalSessions';
 import { cloneStrictPluginJsonValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
@@ -15,10 +16,6 @@ import {
     isAgentExternalSessionsFailureCode,
     type AgentExternalSessionsFailureCode,
 } from './external/failureCodes.js';
-import {
-    captureStaticRegistrationMethod,
-    requireStaticRegistrationObject,
-} from '../registration/staticCapture.js';
 import type { RuntimeDescriptorV1 } from '../agentRuntime/session.js';
 
 export const AGENT_EXTERNAL_SESSION_TAKEOVER_LIMITS = Object.freeze({
@@ -219,18 +216,7 @@ function snapshotEnvironmentVariables(
 export function validateAgentExternalSessionTakeoverContribution(
     value: unknown,
 ): AgentExternalSessionTakeoverContribution {
-    const receiver = requireStaticRegistrationObject(
-        value,
-        'External Session takeover contribution',
-    );
-    return Object.freeze({
-        resolveLaunch: captureStaticRegistrationMethod<AgentExternalSessionTakeoverResolveLaunchCallback>(
-            receiver,
-            'resolveLaunch',
-            'External Session takeover contribution.resolveLaunch',
-            true,
-        )!,
-    });
+    return captureHostExternalSessionTakeover(value) as unknown as AgentExternalSessionTakeoverContribution;
 }
 
 export function validateAgentExternalSessionTakeoverResolveLaunchRequest(

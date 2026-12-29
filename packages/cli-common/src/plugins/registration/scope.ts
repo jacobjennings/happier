@@ -5,6 +5,8 @@ import { PROJECT_NATIVE_ADAPTER_ROLES_V1 } from '@happier-dev/protocol/plugins/c
 import { normalizeWorkItemsRuntime } from './staticRegistrationSnapshots.js';
 import { snapshotConnectedAccountRuntime } from './connectedAccountSnapshots.js';
 import { captureRegistrationMethods, captureStaticRegistrationMethod, requireStaticRegistrationObject } from './staticCapture.js';
+import { captureAgentExternalSessionHooks } from './externalSessionHooks.js';
+import { validateAgentExternalSessionTakeoverContribution } from './externalSessionTakeover.js';
 
 export type PluginRegistrationFamily = (typeof REGISTRATION_FAMILY)[keyof typeof REGISTRATION_FAMILY];
 export type PluginRuntimeRegistration = Readonly<{ family: PluginRegistrationFamily; localId: string; value: unknown }>;
@@ -29,9 +31,11 @@ const agentCallbackCaptures = {
     externalSessions: (value: unknown) => captureRegistrationMethods(value, 'Agent External Sessions', [
         'resolveSource', 'listCandidates', 'resolveLinkIdentity', 'resolveLinkedIdentity', 'pageTranscript', 'readAfterTranscript',
     ], ['resolveManagedEndpointService', 'readAccounting', 'hydrateCandidates']),
+    externalSessionHooks: captureAgentExternalSessionHooks,
     externalSessionObservation: (value: unknown) => captureRegistrationMethods(value, 'Agent External Session observation', [
         'describeResource', 'observeResource', 'reconcileResource',
     ]),
+    externalSessionTakeover: validateAgentExternalSessionTakeoverContribution,
 };
 
 type StagedProviderRuntimeRegistration = Readonly<Record<string, unknown>>;
@@ -517,7 +521,11 @@ export function createPluginRegistrationScope(
                     }
                     try {
                         for (const [field, capture] of Object.entries(agentCallbackCaptures)) {
-                            if (value[field] !== undefined) value[field] = capture(value[field]);
+                            if (!Object.hasOwn(value, field)) continue;
+                            if (!Object.hasOwn(fields, field)) {
+                                throw new TypeError(`Agent ${field} must be registered separately from factory options`);
+                            }
+                            value[field] = capture(value[field]);
                         }
                     } catch {
                         fail(`Plugin '${params.pluginId}' registered an invalid 'agents/${staged.localId}' runtime`);
@@ -619,3 +627,18 @@ export function createPluginRegistrationScope(
         },
     });
 }
+
+export {
+    AGENT_EXTERNAL_SESSION_HOOK_LIMITS,
+    invalidAgentExternalSessionHooks,
+    readAgentExternalSessionHookRecord,
+    readAgentExternalSessionHookArray,
+    normalizeAgentExternalSessionHookString,
+    readBoundedAgentExternalSessionHookString,
+    readAgentExternalSessionHookSafeInteger,
+    requireUniqueAgentExternalSessionHookValues,
+    validateAgentExternalSessionHooksContribution,
+    snapshotVariant as snapshotAgentExternalSessionHookInstallationVariant,
+} from './externalSessionHooks.js';
+export type { AgentExternalSessionHookInstallationVariant } from './externalSessionHooks.js';
+export { validateAgentExternalSessionTakeoverContribution } from './externalSessionTakeover.js';

@@ -47,6 +47,15 @@ export const surfaceFamilyLabels = {
     prompt_picker: promptPickerTranslations.en.open,
     app_updates: 'App updates',
     notification_configuration: 'Notification settings',
+    automation_occurrences: 'Automation occurrences',
+    deployments: 'Deployments',
+    desktop_shell: 'Desktop shell',
+    desktop_windows: 'Desktop windows',
+    machine_admin_access: 'Machine admin access',
+    machine_agent_isolation: 'Agent isolation',
+    machine_reachability: 'Machine reachability',
+    media_annotation: 'Media annotations',
+    session_message_pins: 'Pinned messages',
 };
 
 

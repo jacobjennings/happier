@@ -916,7 +916,10 @@ describe('loadRetainedAgentRuntimeLeaf', () => {
         '  return { sessions: { open() { throw new Error("unused"); } } };',
         '}',
         'export const externalSessions = {',
-        '  async resolveSource({ source }) { return { ok: true, value: { source } }; },',
+        '  sourceKind: "before",',
+        '  resolveInternalSourceKind() { return this.sourceKind; },',
+        '  get unreadState() { throw new Error("unrelated getter must stay unread"); },',
+        '  async resolveSource() { return { ok: true, value: { source: { kind: this.resolveInternalSourceKind() } } }; },',
         '  async listCandidates() { return { ok: true, value: { candidates: [], nextCursor: null } }; },',
         '  async resolveLinkIdentity({ source, remoteSessionId }) { return { ok: true, value: { source, remoteSessionId, linkData: {} } }; },',
         '  async resolveLinkedIdentity({ source, remoteSessionId, linkData }) { return { ok: true, value: { source, remoteSessionId, linkData } }; },',
@@ -948,19 +951,19 @@ describe('loadRetainedAgentRuntimeLeaf', () => {
         factory: expect.any(Function),
         externalSessions: expect.any(Object),
       });
-      expect(Object.isFrozen(leaf.externalSessions)).toBe(true);
-      expect(leaf.externalSessions).not.toBe(moduleNamespace.externalSessions);
-      expect(leaf.externalSessions?.resolveSource).not.toBe(
-        (moduleNamespace.externalSessions as Record<string, unknown>)
-          .resolveSource,
-      );
-      expect(Object.getOwnPropertyDescriptor(
-        leaf.externalSessions,
-        'resolveSource',
-      )).toMatchObject({
-        enumerable: true,
-        writable: false,
-        configurable: false,
+      const author = moduleNamespace.externalSessions as Record<string, unknown>;
+      const registered = leaf.externalSessions;
+      if (!registered) throw new Error('Expected the retained External Sessions companion');
+      expect(registered).not.toBe(author);
+      expect(registered.resolveSource).not.toBe(author.resolveSource);
+      expect(registered).not.toHaveProperty('resolveInternalSourceKind');
+      expect(registered).not.toHaveProperty('unreadState');
+
+      author.sourceKind = 'live';
+      author.resolveSource = () => { throw new Error('replacement callback'); };
+      await expect(Reflect.apply(registered.resolveSource, undefined, [{}])).resolves.toEqual({
+        ok: true,
+        value: { source: { kind: 'live' } },
       });
       expect(counters[counterKey]).toBe(1);
     } finally {
@@ -1073,17 +1076,6 @@ describe('loadRetainedAgentRuntimeLeaf', () => {
       '  async pageTranscript() {},',
       '};',
     ].join('\n')],
-    ['extra operation', [
-      'export const externalSessions = {',
-      '  async resolveSource() {},',
-      '  async listCandidates() {},',
-      '  async resolveLinkIdentity() {},',
-      '  async resolveLinkedIdentity() {},',
-      '  async pageTranscript() {},',
-      '  async readAfterTranscript() {},',
-      '  async followTranscript() {},',
-      '};',
-    ].join('\n')],
     ['nonfunction operation', [
       'export const externalSessions = {',
       '  resolveSource: 42,',
@@ -1094,13 +1086,6 @@ describe('loadRetainedAgentRuntimeLeaf', () => {
       '  async readAfterTranscript() {},',
       '};',
     ].join('\n')],
-    // An accessor-backed operation is deliberately NOT a rejection case: the
-    // registration scope captures each declared operation once through
-    // ordinary property access and freezes the façade, so a class author's
-    // `get readAfterTranscript()` is as static as a data method. That
-    // capability is owned and covered by the SDK registration scope
-    // ("captures class, prototype, and accessor-backed operations with the
-    // author receiver"); rejecting it here would remove an author capability.
   ] as const)(
     'rejects a freshly evaluated companion with a %s before factory or follow effects',
     async (label, companionBytes) => {

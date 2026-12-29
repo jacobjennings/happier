@@ -48,7 +48,7 @@ export function suggestProjectOpenDestination(
 ): string {
   if (!state.subject || !state.machineHomeDir) return '';
   const name = state.subject.kind === 'source'
-    ? state.subject.source.repository.repository.nameWithOwner.split('/').pop()
+    ? state.subject.source.repository?.repository.nameWithOwner.split('/').pop()
     : state.subject.kind === 'repository' ? state.subject.selector.repository.nameWithOwner.split('/').pop()
     : state.subject.kind === 'workspace'
       ? state.subject.workspace.rootPath.split(/[\\/]/u).filter(Boolean).pop() : null;
@@ -138,11 +138,13 @@ export function buildProjectOpenDraft(state: ProjectOpenChoiceState): OpenProjec
     : subject?.kind === 'workspace' ? { serverId: subject.workspace.serverId, workspaceId: subject.workspace.id,
       machineId: subject.workspace.machineId, rootPath: subject.workspace.rootPath }
       : state.checkoutAddress?.workspaceId === state.checkoutId ? state.checkoutAddress : undefined;
-  const source = subject?.kind === 'source' ? {
-    kind: 'source' as const, id: subject.source.id, revision: subject.source.revision, selector: subject.source.repository,
-    ...(subject.source.defaultRef ? { defaultRef: subject.source.defaultRef } : {}),
-    ...(subject.source.subdir ? { subdir: subject.source.subdir } : {}),
-  } : subject?.kind === 'repository' ? { kind: 'repository' as const, selector: subject.selector }
+  const source = subject?.kind === 'source'
+    ? (subject.source.repository ? {
+      kind: 'source' as const, id: subject.source.id, revision: subject.source.revision, selector: subject.source.repository,
+      ...(subject.source.defaultRef ? { defaultRef: subject.source.defaultRef } : {}),
+      ...(subject.source.subdir ? { subdir: subject.source.subdir } : {}),
+    } : undefined)
+    : subject?.kind === 'repository' ? { kind: 'repository' as const, selector: subject.selector }
     : subject?.kind === 'workspace' ? { kind: 'workspace' as const, workspaceId: subject.workspace.id }
     : subject?.kind === 'folder' ? { kind: 'folder' as const, path:
       OpenProjectInputV1Schema.shape.source.def.options[1].shape.path.safeParse(subject.path).success ? subject.path : '' } : undefined;

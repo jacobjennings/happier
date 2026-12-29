@@ -965,6 +965,9 @@ const artifactsBrowserTranslations = { pt: {
         loadFailedTitle: 'Não foi possível carregar seus artefatos',
         loadFailedBody: 'Verifique sua conexão e tente novamente. Nada foi perdido.',
         retainedBody: "Não foi possível atualizar. Mostrando os últimos artefatos carregados.",
+        loadingBody: "Ainda carregando o restante.",
+        countSoFar: ({ count }) => `${count} carregados até agora`,
+        noMatchSoFar: ({ query }) => `Nada corresponde a “${query}” ainda`,
         quota: {
             accountTitle: 'O armazenamento de artefatos está cheio',
             documentTitle: 'Grande demais para salvar',
@@ -7853,7 +7856,7 @@ return { nativePasswordTranslations };
 const Domain_navigationPlacementTranslations = (() => {
 type NavigationPlacementTranslation = Shared_navigationPlacementTranslations.NavigationPlacementTranslation;
 
-const navigationPlacementTranslations = { pt: { customize: 'Personalizar…', title: 'Navegação', description: 'Escolha o que fica visível, vai para Mais ou fica oculto. Arraste para reordenar. Salvo neste dispositivo.', pinned: 'Fixado', overflow: 'Mais', hidden: 'Oculto', reset: 'Redefinir', appRail: 'Barra esquerda', sessionRail: 'Barra da sessão', workspaceRail: 'Barra do espaço de trabalho', sessionTabBar: 'Abas do telefone', phoneLauncher: 'Atalhos do telefone', composer: 'Compositor', composerDescription: 'Quanto resta, ao lado do prompt.', shown: 'Visível', inPlus: 'Em +', customizeComposer: 'Personalizar compositor…', inField: 'No campo', alwaysReachable: 'Sempre acessível', stopNote: 'Visível enquanto um turno roda', pendingNote: 'Na barra enquanto precisar de você', menuOnly: 'Abre pelo +', preview: "Ver alterações nos arquivos", linkedFiles: "Arquivos vinculados", attachmentsUnavailable: "O upload de anexos não está disponível neste Home ou nesta versão.", contextSession: "Sessão", contextNewSession: "Nova sessão", contextWorkflow: "Fluxo de trabalho", contextDiscussion: "Discussão", workflowStepTargets: "Destinos das etapas" } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "pt">;
+const navigationPlacementTranslations = { pt: { customize: 'Personalizar…', title: 'Navegação', description: 'Escolha o que fica visível, vai para Mais ou fica oculto. Arraste para reordenar. Salvo neste dispositivo.', pinned: 'Fixado', overflow: 'Mais', hidden: 'Oculto', reset: 'Redefinir', appRail: 'Barra esquerda', sessionRail: 'Barra da sessão', workspaceRail: 'Barra do espaço de trabalho', sessionTabBar: 'Abas do telefone', phoneLauncher: 'Atalhos do telefone', composer: 'Compositor', composerDescription: 'Quanto resta, ao lado do prompt.', shown: 'Visível', inPlus: 'Em +', customizeComposer: 'Personalizar compositor…', inField: 'No campo', alwaysReachable: 'Sempre acessível', stopNote: 'Visível enquanto um turno roda', pendingNote: 'Na barra enquanto precisar de você', menuOnly: 'Abre pelo +', preview: "Ver alterações nos arquivos", linkedFiles: "Arquivos vinculados", attachmentsUnavailable: "O upload de anexos não está disponível neste Home ou nesta versão.", contextSession: "Sessão", contextNewSession: "Nova sessão", contextWorkflow: "Fluxo de trabalho", contextDiscussion: "Discussão", workflowStepTargets: "Destinos das etapas", workflowRunTarget: "Destino da execução" } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "pt">;
 
 return { navigationPlacementTranslations };
 })();

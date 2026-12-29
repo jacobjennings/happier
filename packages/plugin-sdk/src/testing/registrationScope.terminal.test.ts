@@ -19,35 +19,54 @@ function scope(requiredFields: readonly ('terminal' | 'factory')[] = ['terminal'
 }
 
 describe('Agent terminal registration staging', () => {
-    it('captures and binds the terminal launch resolver at commit', async () => {
+    it('captures and binds the terminal launch resolver on the live receiver at commit', async () => {
         const committedResolver = vi.fn(function (this: { executable: string }) {
             return { argv: [this.executable] };
         });
-        const terminal = {
-            executable: 'fixture-terminal',
-            resolveLaunch: committedResolver,
-        } satisfies AgentTerminalSurface & { executable: string };
+        const authorOnly = vi.fn();
+        const unknownAccessor = vi.fn(() => 'unread');
+        class TerminalSurfaceRuntime {
+            executable = 'fixture-terminal';
+            readonly authorOnly = authorOnly;
+            resolveLaunch = committedResolver;
+        }
+        const terminal = new TerminalSurfaceRuntime();
+        Object.defineProperty(terminal, 'unknownAccessor', {
+            configurable: true,
+            enumerable: true,
+            get: unknownAccessor,
+        });
         const registrationScope = scope();
         registrationScope.api.agents.registerTerminal('assistant', terminal);
         const [registration] = registrationScope.commit();
         if (registration?.family !== 'agents' || !registration.value.terminal) {
             throw new Error('Expected committed Agent terminal contribution');
         }
-        terminal.resolveLaunch = vi.fn(() => ({ argv: ['replacement'] }));
+        terminal.executable = 'updated-terminal';
+        const replacement = vi.fn(() => ({ argv: ['replacement'] }));
+        terminal.resolveLaunch = replacement;
 
         expect(await registration.value.terminal.resolveLaunch({} as never))
-            .toEqual({ argv: ['fixture-terminal'] });
-        expect(Object.isFrozen(registration.value.terminal)).toBe(true);
+            .toEqual({ argv: ['updated-terminal'] });
+        expect(registration.value.terminal).not.toHaveProperty('authorOnly');
+        expect(registration.value.terminal).not.toHaveProperty('unknownAccessor');
         expect(committedResolver).toHaveBeenCalledOnce();
+        expect(replacement).not.toHaveBeenCalled();
+        expect(authorOnly).not.toHaveBeenCalled();
+        expect(unknownAccessor).not.toHaveBeenCalled();
     });
 
-    it('rejects duplicate terminal ownership for one Agent registration', () => {
+    it('rejects duplicate and malformed terminal ownership for one Agent registration', () => {
         const registrationScope = scope();
         const terminal: AgentTerminalSurface = { resolveLaunch: () => ({ argv: ['fixture'] }) };
         registrationScope.api.agents.registerTerminal('assistant', terminal);
 
         expect(() => registrationScope.api.agents.registerTerminal('assistant', terminal))
             .toThrow(/duplicate Agent terminal contribution/iu);
+
+        const malformed = scope();
+        malformed.api.agents.registerTerminal('assistant', { resolveLaunch: null } as unknown as AgentTerminalSurface);
+        expect(() => malformed.commit()).toThrow(/invalid 'agents\/assistant' runtime/iu);
     });
 
     it('enforces the declared terminal registration right at commit', () => {

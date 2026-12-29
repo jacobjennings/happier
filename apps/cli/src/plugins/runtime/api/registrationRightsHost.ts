@@ -21,7 +21,7 @@ type AgentExternalSessionsContribution = NonNullable<
 >;
 
 /**
- * Captures an immutable host-facing External Sessions façade for a runner leaf
+ * Captures the host-facing External Sessions callbacks for a runner leaf
  * that was already authenticated at activation. This deliberately snapshots
  * only once for the retained-runtime consumer; it must never be used to
  * compare a second snapshot with an activation registration.

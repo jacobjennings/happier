@@ -4,22 +4,53 @@ import { resolve } from 'node:path';
 import { build } from 'vite';
 import { describe, expect, it } from 'vitest';
 
+function readProtocolSourceAliases(
+    protocolDir: string,
+    exportsMap: Readonly<Record<string, unknown>>,
+): readonly Readonly<{ find: string | RegExp; replacement: string }>[] {
+    return Object.entries(exportsMap)
+        .flatMap(([subpath, target]) => {
+            const distPath = typeof target === 'string'
+                ? target
+                : target && typeof target === 'object' && 'default' in target && typeof target.default === 'string'
+                    ? target.default
+                    : null;
+            if (typeof distPath !== 'string') return [];
+            const replacement = resolve(
+                protocolDir,
+                distPath.replace(/^\.\/dist\//u, './src/').replace(/\.js$/u, '.ts'),
+            );
+            return [{
+                find: subpath === '.' ? /^@happier-dev\/protocol$/u : `@happier-dev/protocol${subpath.slice(1)}`,
+                replacement,
+                sortLength: subpath === '.' ? 0 : subpath.length,
+            }];
+        })
+        .sort((left, right) => right.sortLength - left.sortLength)
+        .map(({ find, replacement }) => ({ find, replacement }));
+}
+
 describe('External Session takeover browser graph', () => {
     it('reaches the bounded runtime-descriptor Protocol leaf without the Protocol root', async () => {
         const sdkEntry = resolve(import.meta.dirname, './externalSessionTakeover.ts');
-        const protocolRoot = resolve(import.meta.dirname, '../../../protocol/src/index.ts');
-        const protocolAgentsLeaf = resolve(import.meta.dirname, '../../../protocol/src/plugins/agents.ts');
-        const runtimeDescriptorLeaf = resolve(
+        const protocolDir = resolve(import.meta.dirname, '../../../protocol');
+        const cliCommonRegistrationScope = resolve(
             import.meta.dirname,
-            '../../../protocol/src/sessions/metadata/runtimeDescriptorV1.ts',
+            '../../../cli-common/src/plugins/registration/scope.ts',
+        );
+        const protocolRoot = resolve(protocolDir, './src/index.ts');
+        const protocolAgentsLeaf = resolve(protocolDir, './src/plugins/agents.ts');
+        const runtimeDescriptorLeaf = resolve(
+            protocolDir,
+            './src/sessions/metadata/runtimeDescriptorV1.ts',
         );
         const opaqueIdentifierLeaf = resolve(
-            import.meta.dirname,
-            '../../../protocol/src/strings/opaqueIdentifier.ts',
+            protocolDir,
+            './src/strings/opaqueIdentifier.ts',
         );
         const emittedModules = new Set<string>();
         const protocolPackage = JSON.parse(readFileSync(
-            resolve(import.meta.dirname, '../../../protocol/package.json'),
+            resolve(protocolDir, './package.json'),
             'utf8',
         )) as { exports?: Record<string, unknown> };
 
@@ -44,18 +75,10 @@ describe('External Session takeover browser graph', () => {
             resolve: {
                 alias: [
                     {
-                        find: '@happier-dev/protocol/plugins/agents',
-                        replacement: protocolAgentsLeaf,
+                        find: '@happier-dev/cli-common/plugins/registration/scope',
+                        replacement: cliCommonRegistrationScope,
                     },
-                    {
-                        find: '@happier-dev/protocol/sessions/metadata/runtime-descriptor',
-                        replacement: runtimeDescriptorLeaf,
-                    },
-                    {
-                        find: '@happier-dev/protocol/strings/opaqueIdentifier',
-                        replacement: opaqueIdentifierLeaf,
-                    },
-                    { find: /^@happier-dev\/protocol$/, replacement: protocolRoot },
+                    ...readProtocolSourceAliases(protocolDir, protocolPackage.exports ?? {}),
                 ],
             },
             plugins: [{
@@ -80,6 +103,7 @@ describe('External Session takeover browser graph', () => {
         });
 
         expect([...emittedModules]).not.toContain(protocolRoot);
+        expect([...emittedModules]).not.toContain(protocolAgentsLeaf);
         expect([...emittedModules].filter((id) => (
             id.includes('node:') || id.includes('__vite-browser-external')
         ))).toEqual([]);
