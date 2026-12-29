@@ -209,7 +209,9 @@ describe('Session settings previews', () => {
                 <previews.ThinkingDisplayPreview mode="hidden" inlineChrome="plain" />
                 <previews.ToolStylePreview style="cards" />
                 <previews.ToolStylePreview style="activity_feed" />
-                <previews.ComposerActionBarPreview layout="collapsed" />
+                <previews.ComposerActionBarPreview layout="auto" />
+                <previews.ComposerActionBarPreview layout="wrap" />
+                <previews.ComposerActionBarPreview layout="scroll" />
                 <previews.ComposerChipDensityPreview density="icons" />
                 <previews.EmbeddedChatPreview />
             </>,

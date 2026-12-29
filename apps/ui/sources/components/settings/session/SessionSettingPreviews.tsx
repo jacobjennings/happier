@@ -24,6 +24,11 @@ import { MULTI_TEXT_INPUT_BASE_FONT_SIZE } from '@/components/ui/forms/multiText
 const PREVIEW_FOLDER_STATE: AgentInputFolderChipState = { kind: 'folder', path: '~/happier' };
 import { createActionMenuTriggerChip } from '@/components/sessions/agentInput/definitions/createActionMenuTriggerChip';
 import {
+    resolveAgentInputActionBarLayout,
+    type AgentInputActionBarLayout,
+    type AgentInputActionBarLayoutSetting,
+} from '@/components/sessions/agentInput/layout/actionBarLogic';
+import {
     AGENT_INPUT_ACTION_CHIP_ICON_ONLY_STYLE,
     AGENT_INPUT_ACTION_CHIP_STYLE,
     resolveAgentInputActionChipTextStyle,
@@ -335,7 +340,7 @@ export const SessionTranscriptSample = React.memo(function SessionTranscriptSamp
 type ChipLabels = 'all' | 'core' | 'none';
 
 /** The composer panel with the real action chips, as `AgentInput` lays them out. */
-export function SessionComposerSample(props: Readonly<{ layout: 'wrap' | 'scroll' | 'collapsed'; labels: ChipLabels; width?: number | '100%' }>) {
+export function SessionComposerSample(props: Readonly<{ layout: AgentInputActionBarLayout; labels: ChipLabels; width?: number | '100%' }>) {
     const { theme } = useUnistyles();
     const tint = theme.colors.composer.chipTint;
     const textStyle = React.useMemo(() => resolveAgentInputActionChipTextStyle(theme), [theme]);
@@ -349,16 +354,12 @@ export function SessionComposerSample(props: Readonly<{ layout: 'wrap' | 'scroll
     ), [props.labels]);
     const anchor = React.useRef<View | null>(null);
     // The leading + first, as the live row draws it (calm-shell C2).
-    const chips = props.layout === 'collapsed'
-        ? [
-            createActionMenuTriggerChip({ anchorRef: anchor, tint, chipStyle: coreChipStyle, open: false, openStyle: null, onPress: NOOP }),
-        ]
-        : [
-            createActionMenuTriggerChip({ anchorRef: anchor, tint, chipStyle: extraChipStyle, open: false, openStyle: null, onPress: NOOP }),
-            createAgentSelectionActionChip({ anchorRef: anchor, agentId: 'claude', tint, showLabel: props.labels !== 'none', label: 'Claude', chipStyle: coreChipStyle, textStyle, onPress: NOOP }),
-            createPermissionActionChip({ anchorRef: anchor, tint, showLabel: props.labels !== 'none', label: getPermissionModeLabelForAgentType('claude', 'default'), chipStyle: coreChipStyle, textStyle, onPress: NOOP }),
-            <AgentInputFolderChip key="path" anchorRef={anchor} state={PREVIEW_FOLDER_STATE} tint={tint} chipStyle={extraChipStyle} textStyle={textStyle} onPress={NOOP} />,
-        ];
+    const chips = [
+        createActionMenuTriggerChip({ anchorRef: anchor, tint, chipStyle: extraChipStyle, open: false, openStyle: null, onPress: NOOP }),
+        createAgentSelectionActionChip({ anchorRef: anchor, agentId: 'claude', tint, showLabel: props.labels !== 'none', label: 'Claude', chipStyle: coreChipStyle, textStyle, onPress: NOOP }),
+        createPermissionActionChip({ anchorRef: anchor, tint, showLabel: props.labels !== 'none', label: getPermissionModeLabelForAgentType('claude', 'default'), chipStyle: coreChipStyle, textStyle, onPress: NOOP }),
+        <AgentInputFolderChip key="path" anchorRef={anchor} state={PREVIEW_FOLDER_STATE} tint={tint} chipStyle={extraChipStyle} textStyle={textStyle} onPress={NOOP} />,
+    ];
     return (
         <View style={{ flex: props.width === undefined ? 1 : undefined, overflow: 'hidden', justifyContent: 'flex-end' }} pointerEvents="none" importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
             <View style={{ width: props.width ?? CANVAS_WIDTH, transform: [{ scale: props.width === undefined ? CANVAS_SCALE : 1 }], transformOrigin: 'bottom left', padding: theme.space.s10 }}>
@@ -376,10 +377,10 @@ export function SessionComposerSample(props: Readonly<{ layout: 'wrap' | 'scroll
 }
 
 export const ComposerActionBarPreview = React.memo(function ComposerActionBarPreview(props: Readonly<{
-    layout: 'auto' | 'wrap' | 'scroll' | 'collapsed';
+    layout: AgentInputActionBarLayoutSetting;
 }>) {
-    // Auto wraps on wide screens (where this page is usually read) and scrolls on phones.
-    return <SessionComposerSample layout={props.layout === 'auto' ? 'wrap' : props.layout} labels="all" />;
+    // Share the live composer's physical-flow resolver so every settings tile matches live layout.
+    return <SessionComposerSample layout={resolveAgentInputActionBarLayout(props.layout)} labels="all" />;
 });
 
 export const ComposerChipDensityPreview = React.memo(function ComposerChipDensityPreview(props: Readonly<{

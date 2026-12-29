@@ -466,6 +466,12 @@ qualified identity, occurrence fencing, cancellation, deadlines, result
 bounds, link records, selection, transcript projection, and takeover
 lifecycle.
 
+When the registration commits, the host captures the declared callbacks for
+External Sessions, hooks, observation, and takeover. The callbacks keep their
+original receiver, so they can use live state and private helpers. Replacing a
+callback on the receiver after commit takes effect at the next registration.
+The host publishes only the declared contribution surface.
+
 ## Optional session-hook facet
 
 An Agent with the six-method contribution may register one session-hook

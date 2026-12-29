@@ -521,7 +521,11 @@ export function createPluginRegistrationScope(
                     }
                     try {
                         for (const [field, capture] of Object.entries(agentCallbackCaptures)) {
-                            if (value[field] !== undefined) value[field] = capture(value[field]);
+                            if (!Object.hasOwn(value, field)) continue;
+                            if (!Object.hasOwn(fields, field)) {
+                                throw new TypeError(`Agent ${field} must be registered separately from factory options`);
+                            }
+                            value[field] = capture(value[field]);
                         }
                     } catch {
                         fail(`Plugin '${params.pluginId}' registered an invalid 'agents/${staged.localId}' runtime`);

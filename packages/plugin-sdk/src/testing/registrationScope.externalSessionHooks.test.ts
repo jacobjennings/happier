@@ -249,6 +249,19 @@ describe('Agent External Session hook registration staging', () => {
         )).toThrow(/without External Sessions entitlement/u);
     });
 
+    it('rejects a hook contribution supplied through factory options without an External Sessions right', () => {
+        const registrationScope = scope(['factory']);
+        const { agents } = registrationScope.api;
+        Reflect.apply(agents.register, agents, [
+            'assistant',
+            () => { throw new Error('factory must not run during registration'); },
+            { externalSessionHooks: createExternalSessionHooks() },
+        ]);
+
+        expect(() => registrationScope.commit()).toThrow(/invalid 'agents\/assistant' runtime/u);
+        expect(registrationScope.registrations()).toEqual([]);
+    });
+
     it('rejects a non-string Agent id before right lookup can coerce it', () => {
         const registrationScope = scope();
         const coerceId = vi.fn(() => 'assistant');
