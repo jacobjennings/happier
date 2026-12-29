@@ -74,6 +74,8 @@
     ".expo/types/**/*.ts"
   ],
   "exclude": [
+    "public/monaco/**",
+    "src-tauri/target/**",
     "sources/trash/**/*",
     "**/*.composed.*",
     "node_modules"

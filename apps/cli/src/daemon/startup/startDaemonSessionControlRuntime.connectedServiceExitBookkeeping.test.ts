@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import type { ApiMachineClient } from '@/api/apiMachine';
 import { configuration, reloadConfiguration } from '@/configuration';
 import type { StoredCredentials } from '@/persistence';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
@@ -16,7 +17,7 @@ import { createDaemonSessionMutationCustody } from '../connectedServices/usageLi
 import type { TrackedSession } from '../types';
 import { startDaemonSessionControlRuntime } from './startDaemonSessionControlRuntime';
 
-// Replace only the loopback HTTP listener; runtime control and exit bookkeeping stay real.
+// The loopback listener and Machine transport are fixture boundaries.
 vi.mock('@/daemon/controlServer', () => ({
   startDaemonControlServer: vi.fn(async () => ({ port: 44329, stop: async () => {} })),
 }));
@@ -50,23 +51,33 @@ function createRuntimeCredentials(): StoredCredentials {
   };
 }
 
-function createTerminalApiMachineStub() {
-  return {
-    registerLocalServicesRoutes: vi.fn(),
-    registerSimulatorPreviewRoutes: vi.fn(),
-    registerComputerRoutes: vi.fn(),
-    captureMachineSessionTerminal: async (sessionId: string) => ({
+function createTerminalApiMachineProvider(): () => ApiMachineClient {
+  const transport = {
+    registerMachineAccessLossReceiver: vi.fn<ApiMachineClient['registerMachineAccessLossReceiver']>(),
+    registerLocalServicesRoutes: vi.fn<ApiMachineClient['registerLocalServicesRoutes']>(),
+    registerSimulatorPreviewRoutes: vi.fn<ApiMachineClient['registerSimulatorPreviewRoutes']>(),
+    registerComputerRoutes: vi.fn<ApiMachineClient['registerComputerRoutes']>(),
+    captureMachineSessionTerminal: async (sessionId) => ({
       v: 1,
-      status: 'already_inactive' as const,
+      status: 'already_inactive',
       sessionId,
     }),
-    finalizeMachineSessionTerminal: async (input: Readonly<{ sessionId: string }>) => ({
+    finalizeMachineSessionTerminal: async ({ sessionId }) => ({
       v: 1,
-      status: 'finalized' as const,
-      sessionId: input.sessionId,
+      status: 'closed',
+      sessionId,
     }),
     enqueueDaemonTerminalExactTurnEnd: async () => undefined,
-  } as never;
+  } satisfies Pick<ApiMachineClient,
+    | 'registerMachineAccessLossReceiver'
+    | 'registerLocalServicesRoutes'
+    | 'registerSimulatorPreviewRoutes'
+    | 'registerComputerRoutes'
+    | 'captureMachineSessionTerminal'
+    | 'finalizeMachineSessionTerminal'
+    | 'enqueueDaemonTerminalExactTurnEnd'
+  >;
+  return () => transport as ApiMachineClient;
 }
 
 describe('startDaemonSessionControlRuntime connected-service exit bookkeeping', () => {
@@ -175,7 +186,7 @@ describe('startDaemonSessionControlRuntime connected-service exit bookkeeping', 
       pidToAwaiter: new Map(),
       pidToSpawnResultResolver,
       pidToSpawnWebhookTimeout: new Map(),
-      getApiMachineForSessions: () => createTerminalApiMachineStub(),
+      getApiMachineForSessions: createTerminalApiMachineProvider(),
       spawnResourceCleanupByPid: new Map(),
       sessionAttachCleanupByPid: new Map(),
       connectedServicesRestartRequestedPids: new Set(),
@@ -300,7 +311,7 @@ describe('startDaemonSessionControlRuntime connected-service exit bookkeeping', 
       pidToAwaiter: new Map(),
       pidToSpawnResultResolver,
       pidToSpawnWebhookTimeout: new Map(),
-      getApiMachineForSessions: () => createTerminalApiMachineStub(),
+      getApiMachineForSessions: createTerminalApiMachineProvider(),
       spawnResourceCleanupByPid: new Map(),
       sessionAttachCleanupByPid: new Map(),
       connectedServicesRestartRequestedPids,
@@ -413,7 +424,7 @@ describe('startDaemonSessionControlRuntime connected-service exit bookkeeping', 
       pidToAwaiter: new Map(),
       pidToSpawnResultResolver,
       pidToSpawnWebhookTimeout: new Map(),
-      getApiMachineForSessions: () => createTerminalApiMachineStub(),
+      getApiMachineForSessions: createTerminalApiMachineProvider(),
       spawnResourceCleanupByPid: new Map(),
       sessionAttachCleanupByPid: new Map(),
       connectedServicesRestartRequestedPids,

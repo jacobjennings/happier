@@ -45,9 +45,6 @@ function dataKeyFor(seed: number): Uint8Array {
     return new Uint8Array(32).fill(seed);
 }
 
-/** The caller's own canonical Session envelope, exactly as the historical GET returns it. */
-function callerEnvelopeFor(seed: number): string {
-    return encodeBase64(sealEncryptedDataKeyEnvelopeV1({
 /**
  * Each Session's own strict layout-1 shared metadata sealed with its key, which is what proves to
  * the pass that the key the Home names is that Session's. `dataKeyFor` wraps at one byte, so one
@@ -61,6 +58,9 @@ beforeAll(async () => {
     }
 });
 
+/** The caller's own canonical Session envelope, exactly as the historical GET returns it. */
+function callerEnvelopeFor(seed: number): string {
+    return encodeBase64(sealEncryptedDataKeyEnvelopeV1({
         dataKey: dataKeyFor(seed),
         recipientPublicKey: callerContentKeyPair.publicKey,
         randomBytes: (length) => tweetnacl.randomBytes(length),
@@ -98,11 +98,11 @@ function readyPage(params: Readonly<{
         items: params.sessionSeeds.map((seed) => ({
             sessionId: `session-${seed}`,
             callerDataKeyEnvelope: callerEnvelopeFor(seed),
+            metadata: boundMetadataByKeyByte.get(seed & 0xff)!,
+            metadataLayoutVersion: 1,
         })),
         exceptions: params.exceptions === undefined ? {
             callerVisibleNonTransferableSessionCount: 0,
-            metadata: boundMetadataByKeyByte.get(seed & 0xff)!,
-            metadataLayoutVersion: 1,
             callerEnvelopeRepairRequiredCount: 0,
         } : params.exceptions,
         nextCursor: params.nextCursor ?? null,
