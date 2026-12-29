@@ -965,6 +965,9 @@ const artifactsBrowserTranslations = { ja: {
         loadFailedTitle: 'アーティファクトを読み込めませんでした',
         loadFailedBody: '接続を確認してもう一度お試しください。何も失われていません。',
         retainedBody: "更新できませんでした。最後に読み込んだアーティファクトを表示しています。",
+        loadingBody: "残りを読み込み中です。",
+        countSoFar: ({ count }) => `これまでに${count}件読み込みました`,
+        noMatchSoFar: ({ query }) => `「${query}」に一致する項目はまだありません`,
         quota: {
             accountTitle: 'アーティファクトの保存容量がいっぱいです',
             documentTitle: '大きすぎて保存できません',
@@ -7848,7 +7851,7 @@ return { nativePasswordTranslations };
 const Domain_navigationPlacementTranslations = (() => {
 type NavigationPlacementTranslation = Shared_navigationPlacementTranslations.NavigationPlacementTranslation;
 
-const navigationPlacementTranslations = { ja: { customize: 'カスタマイズ…', title: 'ナビゲーション', description: '表示、「その他」、非表示を選択します。ドラッグして並べ替え。このデバイスに保存されます。', pinned: '固定', overflow: 'その他', hidden: '非表示', reset: 'リセット', appRail: '左レール', sessionRail: 'セッションレール', workspaceRail: 'ワークスペースレール', sessionTabBar: 'スマートフォンのタブバー', phoneLauncher: 'スマートフォンのショートカット', composer: '入力欄', composerDescription: 'プロンプトの横に残量を表示します。', shown: '表示', inPlus: '+ 内', customizeComposer: '入力欄をカスタマイズ…', inField: '入力欄内', alwaysReachable: '常に利用可能', stopNote: 'ターン実行中に表示', pendingNote: '対応が必要な間はバーに表示', menuOnly: '+ から開く', preview: "ファイルの変更をプレビュー", linkedFiles: "リンクしたファイル", attachmentsUnavailable: "この Home またはビルドでは添付ファイルのアップロードを利用できません。", contextSession: "セッション", contextNewSession: "新しいセッション", contextWorkflow: "ワークフロー", contextDiscussion: "ディスカッション", workflowStepTargets: "ステップの実行先" } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "ja">;
+const navigationPlacementTranslations = { ja: { customize: 'カスタマイズ…', title: 'ナビゲーション', description: '表示、「その他」、非表示を選択します。ドラッグして並べ替え。このデバイスに保存されます。', pinned: '固定', overflow: 'その他', hidden: '非表示', reset: 'リセット', appRail: '左レール', sessionRail: 'セッションレール', workspaceRail: 'ワークスペースレール', sessionTabBar: 'スマートフォンのタブバー', phoneLauncher: 'スマートフォンのショートカット', composer: '入力欄', composerDescription: 'プロンプトの横に残量を表示します。', shown: '表示', inPlus: '+ 内', customizeComposer: '入力欄をカスタマイズ…', inField: '入力欄内', alwaysReachable: '常に利用可能', stopNote: 'ターン実行中に表示', pendingNote: '対応が必要な間はバーに表示', menuOnly: '+ から開く', preview: "ファイルの変更をプレビュー", linkedFiles: "リンクしたファイル", attachmentsUnavailable: "この Home またはビルドでは添付ファイルのアップロードを利用できません。", contextSession: "セッション", contextNewSession: "新しいセッション", contextWorkflow: "ワークフロー", contextDiscussion: "ディスカッション", workflowStepTargets: "ステップの実行先", workflowRunTarget: "実行先" } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "ja">;
 
 return { navigationPlacementTranslations };
 })();

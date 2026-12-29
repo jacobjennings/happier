@@ -41,13 +41,19 @@ export function scmComparisonSourceOf(comparison: ScmReviewComparisonSelector, s
 /** A captured descriptor names its source and retains its exact basis when opened. */
 export function scmReviewComparisonOfSource(source: ScmComparisonSource, comparisonId?: string): ScmReviewComparisonSelector | null {
     const captured = comparisonId ? { comparisonId } : {};
-    if (source.kind === 'turnCheckpoint') return source.turnId || source.checkpointReceiptId
-        ? { kind: 'turnCheckpoint', ...(source.turnId ? { turnId: source.turnId } : {}),
-            ...(source.checkpointReceiptId ? { checkpointReceiptId: source.checkpointReceiptId } : {}),
-            ...(source.evidenceMode === 'checkpoint' || source.evidenceMode === 'agent_reported' ? { evidence: source.evidenceMode } : {}), ...captured }
-        : null;
-    if (source.kind === 'session') return { kind: 'session', ...captured };
-    return comparisonId ? { ...source, comparisonId } : { ...source };
+    switch (source.kind) {
+        case 'turnCheckpoint': return source.turnId || source.checkpointReceiptId
+            ? { kind: 'turnCheckpoint', ...(source.turnId ? { turnId: source.turnId } : {}),
+                ...(source.checkpointReceiptId ? { checkpointReceiptId: source.checkpointReceiptId } : {}),
+                ...(source.evidenceMode === 'checkpoint' || source.evidenceMode === 'agent_reported' ? { evidence: source.evidenceMode } : {}), ...captured }
+            : null;
+        case 'session': return { kind: 'session', ...captured };
+        case 'workingTree': return { kind: 'workingTree', ...captured };
+        case 'branch': return { kind: 'branch', head: source.head, base: source.base, ...captured };
+        case 'commit': return { kind: 'commit', commit: source.commit, ...(source.parent ? { parent: source.parent } : {}), ...captured };
+        case 'pullRequest': return { kind: 'pullRequest', locator: source.locator, ...captured };
+        case 'revisionRange': return null;
+    }
 }
 export function scmReviewComparisonOfCaptured(comparison: Readonly<{ id: string; source: ScmComparisonSource }>): ScmReviewComparisonSelector | null {
     return scmReviewComparisonOfSource(comparison.source, comparison.id);

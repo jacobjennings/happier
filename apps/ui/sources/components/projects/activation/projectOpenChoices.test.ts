@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { OpenProjectDraftSelectionV1Schema } from '@happier-dev/protocol/projects/openProjectDraftV1';
-import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import type { ProjectSourceRepositorySelectorV1, ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { buildWorkspaceContentPolicy } from '@/sync/domains/sessionHandoff/sessionHandoffDefaults';
 import { MMKV } from 'react-native-mmkv';
@@ -30,24 +30,25 @@ describe('retained whole-repository Source selections', () => {
   });
 });
 
-const source: ProjectSourceV1 = {
+const repository: ProjectSourceRepositorySelectorV1 = {
+  provider: {
+    id: 'happier.scm.forge.github/github',
+    kind: 'github',
+    displayName: 'GitHub',
+    baseUrl: 'https://github.com',
+  },
+  repository: { nameWithOwner: 'happier-dev/happier', visibility: 'public' },
+  protocol: 'https',
+};
+const source = {
   id: 'source-happier',
   revision: 3,
   name: 'happier',
-  audience: [],
+  audience: [] as ProjectSourceV1['audience'],
   createdByAccountId: 'me',
-  repository: {
-    provider: {
-      id: 'happier.scm.forge.github/github',
-      kind: 'github',
-      displayName: 'GitHub',
-      baseUrl: 'https://github.com',
-    },
-    repository: { nameWithOwner: 'happier-dev/happier', visibility: 'public' },
-    protocol: 'https',
-  },
+  repository,
   defaultRef: 'v0.3',
-};
+} satisfies ProjectSourceV1;
 const checkout = (
   id: string,
   machineId: string,

@@ -23,6 +23,7 @@ export type PersistedSpawnAttempt = Readonly<{
     createdSessionId: string | null;
     firstTurnLocalId: string;
     attachmentMessageLocalId: string;
+    authoringOriginPersistence?: 'daemon-birth' | 'legacy-checkpoint';
 }>;
 
 type PersistedSpawnAttempts = Readonly<Record<string, PersistedSpawnAttempt>>;
@@ -187,6 +188,10 @@ export function readSpawnAttemptCustodyState(scope: ServerAccountScope): SpawnAt
                 quarantinedRows[id] = value;
                 continue;
             }
+            const authoringOriginPersistence = record.authoringOriginPersistence === 'daemon-birth'
+                || record.authoringOriginPersistence === 'legacy-checkpoint'
+                ? record.authoringOriginPersistence
+                : undefined;
             attempts[recordId(machineId, targetFingerprint, userAttemptId)] = {
                 v: 3,
                 scope,
@@ -198,6 +203,7 @@ export function readSpawnAttemptCustodyState(scope: ServerAccountScope): SpawnAt
                 createdSessionId: normalizeRequired(record.createdSessionId),
                 firstTurnLocalId,
                 attachmentMessageLocalId,
+                ...(authoringOriginPersistence ? { authoringOriginPersistence } : {}),
             };
         }
         const quarantinedRecordIds = Object.keys(quarantinedRows);
