@@ -103,6 +103,7 @@ const V2_SESSION_LIST_ROW_BASE_SELECT = {
     dataEncryptionKey: true,
     active: true,
     lastActiveAt: true,
+    publisherGeneration: true,
     shares: {
         select: V2_SESSION_LIST_SHARE_SELECT,
     },
@@ -263,6 +264,11 @@ function readNullableNumberField(row: object, field: string): number | null {
     return null;
 }
 
+function readOptionalNonNegativeSafeIntField(row: object, field: string): number | undefined {
+    const value = readNullableNumberField(row, field);
+    return value !== null && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
 function readNullableStringField(row: V2SessionListRowCompat, field: string): string | null {
     const value = (row as Record<string, unknown>)[field];
     return typeof value === "string" && value ? value : null;
@@ -333,6 +339,9 @@ export function mapV2SessionListRow(params: Readonly<{ row: V2SessionListRowComp
         pendingBlockedCount: row.pendingBlockedCount,
         ...(row._count ? { pendingBlockedNoEffectCount: row._count.pendingMessages } : {}),
         pendingVersion: row.pendingVersion,
+        ...(readOptionalNonNegativeSafeIntField(row, "publisherGeneration") !== undefined
+            ? { publisherGeneration: readOptionalNonNegativeSafeIntField(row, "publisherGeneration") }
+            : {}),
         pendingActivationAuthorization: mapPendingActivationAuthorization(row),
         rollbackEligibleTurnStarts: readSessionTurnRollbackEligibleStarts(row),
         dataEncryptionKey: isOwner

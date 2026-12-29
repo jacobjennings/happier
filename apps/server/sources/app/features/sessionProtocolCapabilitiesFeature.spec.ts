@@ -9,8 +9,10 @@ describe('session protocol capability payload', () => {
                 session: {
                     runtimeActivity: { protocolVersion: 2 },
                     pendingInput: { protocolVersion: 2 },
+                    conditionalArchiveIdle: { protocolVersion: 1 },
                     conditionalDelete: { protocolVersion: 1 },
                     conditionalDeleteTranscriptSnapshot: { protocolVersion: 1 },
+                    conditionalStop: { protocolVersion: 1 },
                 },
             },
         });

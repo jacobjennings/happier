@@ -60,6 +60,33 @@ Auth flows:
   inactive or archived Session and unarchives it if needed. An undated load of
   an active, unarchived Session returns it unchanged.
 - `GET /v1/sessions/:sessionId/messages`
+- `POST /v2/sessions/:sessionId/conditional-archive-idle` (0.2 fork development)
+  - Requires a bearer token with session `admin` access (`403` otherwise; missing
+    sessions return `404`). Relays advertise support as
+    `capabilities.session.conditionalArchiveIdle.protocolVersion: 1` in
+    `GET /v1/features`.
+  - Accepts JSON body `{ expectedSeq, expectedPendingVersion }` (both
+    non-negative integers).
+  - Atomically requires an inactive session (`active === false` and not observed
+    active in presence cache), matching `seq` with no transcript message above
+    `expectedSeq`, matching `pendingVersion`, no pending activation request, and
+    no queued/blocked pending queue entries (`pendingCount === 0`,
+    `pendingBlockedCount === 0`, `pendingOwnerCount === 0`, and no
+    `SessionPendingMessage` row with `status = 'queued'`). Historically
+    `discarded` pending rows do not block archival when `pendingVersion` matches.
+  - On mismatch, returns HTTP `409` with
+    `{ error: "session-archive-precondition-failed", reason, seq, pendingCount, pendingBlockedCount, pendingVersion }`
+    where `reason` is `"seq_changed"`, `"active"`, or `"pending_input_changed"`.
+    The session remains unarchived and queued input remains intact.
+  - On success, returns HTTP `200` with
+    `{ success: true, conditional: true, idle: true, archivedAt, expectedSeq, pendingVersion, wasActive: false, alreadyArchived }`.
+    If the session is already archived while still inactive, matching `seq` and
+    `pendingVersion`, and empty-queued, the endpoint returns `alreadyArchived: true`
+    with the existing `archivedAt` idempotently (receipt-loss recovery).
+  - CLI entrypoint: `happier session conditional-archive-idle <id> --expected-seq <n> --expected-pending-version <n> [--json]`,
+    which probes `GET /v1/features` before any mutation, fails closed with
+    `conditional_archive_idle_unsupported` on older servers, and emits the
+    versioned `session_conditional_archive` envelope.
 - `DELETE /v1/sessions/:sessionId`
 - `GET /v1/sessions/:sessionId/conditional-delete/snapshot` (0.2 fork development)
   - Requires a bearer token for the session owner; missing or unowned sessions
@@ -112,6 +139,42 @@ Auth flows:
     `session-delete-precondition-failed` and preserves the session.
     Clients must use the conditional path for retention requests, including
     after a relay rollback.
+- `POST /v2/sessions/:sessionId/conditional-stop` (0.2 fork development)
+  - Requires a bearer token with `admin` access to the session (missing or
+    unauthorized sessions return `403`). Relays advertise support as
+    `capabilities.session.conditionalStop.protocolVersion: 1` in
+    `GET /v1/features`. Session detail and list responses expose the additive
+    `publisherGeneration` integer alongside `seq` and `pendingVersion`.
+  - The strict JSON body is `{ expectedSeq, expectedPendingVersion?, expectedPublisherGeneration? }`.
+    Values are non-negative integers. `expectedPublisherGeneration` must be a
+    safe integer. Invalid values or unknown body keys return `400`.
+  - Atomically checks inside one database transaction that the session is
+    unarchived, `seq === expectedSeq` with no `SessionMessage` above
+    `expectedSeq`, no queued pending messages or unresolved pending counts
+    (`pendingCount`, `pendingBlockedCount`, `pendingOwnerCount`,
+    `pendingActivationRequestId`; historical `discarded` rows do not block),
+    and that any supplied `expectedPendingVersion` and
+    `expectedPublisherGeneration` still match.
+  - When active and all preconditions match, the transaction sets
+    `active: false` and clears `publisherGenerationLastActiveAt`. This closes
+    the current publisher binding and preserves `publisherGeneration` so the
+    same snapshot can be retried. The route clears the runtime activity
+    projection, emits session updates, and returns HTTP `200` with
+    `{ success: true, conditional: true, seq, pendingVersion, publisherGeneration, wasActive, alreadyInactive }`.
+    A matching already-inactive session returns `200` with
+    `wasActive: false, alreadyInactive: true`.
+  - A failed precondition returns HTTP `409` with
+    `error: "session-stop-precondition-failed"`, `reason` in
+    `seq_changed | pending_input_changed | publisher_generation_changed | archived`,
+    and current session state (`seq`, `pendingCount`, `pendingBlockedCount`,
+    `pendingVersion`, `publisherGeneration`, and optional `archivedAt`),
+    preserving the active session and any queued work.
+  - The CLI `happier session conditional-stop <id> --expected-seq <n> [--expected-pending-version <n>] [--expected-publisher-generation <n>] [--json]`
+    checks `/v1/features` before posting to the endpoint. A relay without this
+    capability yields `conditional_stop_unsupported` without a stop request.
+    After the relay commits, the CLI requests a runtime stop by session ID.
+    The generation check covers the relay transaction. A runner that resumes
+    after that transaction can become the target of the subsequent stop.
 
 Development CLI display-only notices (`session send --kind notice`, also spelled
 `--no-deliver`) reuse the existing committed-message endpoint and informational

@@ -1103,8 +1103,12 @@ describe('startDaemon spawn resume wiring (integration)', () => {
   let providerCliEnvScope: ReturnType<typeof createEnvKeyScope>;
 
   beforeEach(async () => {
-    providerCliEnvScope = createEnvKeyScope(['HAPPIER_CLAUDE_PATH', 'HAPPIER_CODEX_PATH']);
-    providerCliEnvScope.patch(await createProviderCliFixture(['claude', 'codex']));
+    providerCliEnvScope = createEnvKeyScope(['HAPPIER_CLAUDE_PATH', 'HAPPIER_CODEX_PATH', 'HAPPIER_CODEX_ACP_BIN']);
+    const providerCliFixtureEnv = await createProviderCliFixture(['claude', 'codex']);
+    providerCliEnvScope.patch({
+      ...providerCliFixtureEnv,
+      HAPPIER_CODEX_ACP_BIN: providerCliFixtureEnv.HAPPIER_CODEX_PATH,
+    });
     deliverShutdownWatchdog = undefined;
     firedShutdownTimerWork = [];
     const { getDaemonShutdownWatchdogTimeoutMs } = await import('./shutdownPolicy');
@@ -8358,6 +8362,14 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         };
       });
       restoreDelegates.push(() => processLookup.mockRestore());
+      const readFingerprint = processInstanceBoundary.readProcessInstanceFingerprintSync;
+      const fingerprintSpy = vi.spyOn(processInstanceBoundary, 'readProcessInstanceFingerprintSync')
+        .mockImplementation((pid, options) => (
+          childEventsByPid.has(pid)
+            ? (liveFakePids.has(pid) ? `fixture-pid-${pid}` : null)
+            : readFingerprint(pid, options)
+        ));
+      restoreDelegates.push(() => fingerprintSpy.mockRestore());
       delegateToActual(sessionRunnerActivityBoundaryMocks.readProcessRunState, async (pid) =>
         liveFakePids.has(pid) ? 'servable' : 'dead',
       );
@@ -8602,6 +8614,14 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         };
       });
       restoreDelegates.push(() => processLookup.mockRestore());
+      const readFingerprint = processInstanceBoundary.readProcessInstanceFingerprintSync;
+      const fingerprintSpy = vi.spyOn(processInstanceBoundary, 'readProcessInstanceFingerprintSync')
+        .mockImplementation((pid, options) => (
+          childEventsByPid.has(pid)
+            ? (liveFakePids.has(pid) ? `fixture-pid-${pid}` : null)
+            : readFingerprint(pid, options)
+        ));
+      restoreDelegates.push(() => fingerprintSpy.mockRestore());
       delegateToActual(sessionRunnerActivityBoundaryMocks.readProcessRunState, async (pid) =>
         liveFakePids.has(pid) ? 'servable' : 'dead',
       );
@@ -8656,13 +8676,19 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         throw new Error('Expected stopSession, restartRunner, and webhook handlers to be registered');
       }
 
-      await spawnSession({
+      const initialSpawn = await spawnSession({
         directory: '/tmp',
         backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
         existingSessionId: 'sess_plain',
         token: 't',
         codexBackendMode: 'acp',
       });
+      expect(initialSpawn).toEqual(expect.objectContaining({
+        type: 'success',
+        sessionId: 'sess_plain',
+        runnerAcceptance: 'newly_accepted',
+      }));
+      expect(spawnHappyCLI).toHaveBeenCalledTimes(1);
       await onWebhook('sess_plain', {
         path: '/tmp',
         host: 'test-host',
@@ -8720,12 +8746,13 @@ describe('startDaemon spawn resume wiring (integration)', () => {
     }
   });
 
-  it.each<readonly ['borrowed_exhausted' | 'owned_exhausted' | 'eligible_retry_preserves' | 'explicit_stop_owned' | 'explicit_stop_borrowed']>([
+  it.each<readonly ['borrowed_exhausted' | 'owned_exhausted' | 'eligible_retry_preserves' | 'explicit_stop_owned' | 'explicit_stop_borrowed' | 'explicit_stop_between_retries']>([
     ['borrowed_exhausted'],
     ['owned_exhausted'],
     ['eligible_retry_preserves'],
     ['explicit_stop_owned'],
     ['explicit_stop_borrowed'],
+    ['explicit_stop_between_retries'],
   ])(
     'resolves surviving hosted terminal attachments cleanly on intended restart outcome (%s)',
     async (scenario) => {
@@ -8739,14 +8766,15 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         'HAPPIER_DAEMON_SESSION_INTENDED_RESTART_MAX_ATTEMPTS',
       ]);
       const isEligibleRetry = scenario === 'eligible_retry_preserves';
+      const stopsBetweenRetries = scenario === 'explicit_stop_between_retries';
       const isBorrowed = scenario === 'borrowed_exhausted' || scenario === 'eligible_retry_preserves' || scenario === 'explicit_stop_borrowed';
       envScope.patch({
         HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: 'false',
         HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED: 'false',
-        HAPPIER_DAEMON_SESSION_RESPAWN_BASE_DELAY_MS: '1',
-        HAPPIER_DAEMON_SESSION_RESPAWN_MAX_DELAY_MS: '1',
+        HAPPIER_DAEMON_SESSION_RESPAWN_BASE_DELAY_MS: stopsBetweenRetries ? '10000' : '1',
+        HAPPIER_DAEMON_SESSION_RESPAWN_MAX_DELAY_MS: stopsBetweenRetries ? '10000' : '1',
         HAPPIER_DAEMON_SESSION_RESPAWN_JITTER_MS: '0',
-        HAPPIER_DAEMON_SESSION_INTENDED_RESTART_MAX_ATTEMPTS: isEligibleRetry ? '2' : '1',
+        HAPPIER_DAEMON_SESSION_INTENDED_RESTART_MAX_ATTEMPTS: isEligibleRetry || stopsBetweenRetries ? '2' : '1',
       });
 
       const fixtureHome = await mkdtemp(join(tmpdir(), `happier-ug9q-${scenario}-`));
@@ -8773,9 +8801,15 @@ describe('startDaemon spawn resume wiring (integration)', () => {
       const liveFakePids = new Set<number>();
       const childEventsByPid = new Map<number, EventEmitter>();
       let spawnIndex = 0;
+      let observedReplacementExit: Promise<void> | undefined;
+      let reusedReplacementPid = false;
 
       const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: NodeJS.Signals | number) => {
         const absPid = Math.abs(pid);
+        if (absPid === 34_002 && reusedReplacementPid) {
+          if (signal === 0) return true;
+          throw Object.assign(new Error(`Unexpected signal to reused PID ${pid}`), { code: 'EPERM' });
+        }
         if (!childEventsByPid.has(absPid)) {
           if (signal === 0 && pid > 0) return originalKill(pid, 0);
           throw Object.assign(new Error(`Unexpected signal to PID ${pid}`), { code: 'ESRCH' });
@@ -8822,7 +8856,7 @@ describe('startDaemon spawn resume wiring (integration)', () => {
 
         const doctor = await import('./doctor');
         const processLookup = vi.spyOn(doctor, 'findHappyProcessByPid').mockImplementation(async (pid) => {
-          if (!liveFakePids.has(pid)) return null;
+          if (!liveFakePids.has(pid) && !(reusedReplacementPid && pid === 34_002)) return null;
           return {
             pid,
             command: 'node /test/versions/1.0.0/package-dist/index.mjs codex --happy-starting-mode remote --started-by daemon',
@@ -8830,8 +8864,16 @@ describe('startDaemon spawn resume wiring (integration)', () => {
           };
         });
         restoreDelegates.push(() => processLookup.mockRestore());
+        const readFingerprint = processInstanceBoundary.readProcessInstanceFingerprintSync;
+        const fingerprintSpy = vi.spyOn(processInstanceBoundary, 'readProcessInstanceFingerprintSync')
+          .mockImplementation((pid, options) => (
+            childEventsByPid.has(pid)
+              ? (liveFakePids.has(pid) ? `fixture-pid-${pid}` : reusedReplacementPid && pid === 34_002 ? 'replacement-pid-reused' : null)
+              : readFingerprint(pid, options)
+          ));
+        restoreDelegates.push(() => fingerprintSpy.mockRestore());
         delegateToActual(sessionRunnerActivityBoundaryMocks.readProcessRunState, async (pid) =>
-          liveFakePids.has(pid) ? 'servable' : 'dead',
+          liveFakePids.has(pid) || (reusedReplacementPid && pid === 34_002) ? 'servable' : 'dead',
         );
 
         delegateToActual(vi.mocked(catalog.requireCatalogEntry), actualCatalog.requireCatalogEntry);
@@ -8840,7 +8882,14 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         delegateToActual(vi.mocked(catalog.getVendorResumeSupport), actualCatalog.getVendorResumeSupport);
         delegateToActual(vi.mocked(waiter.waitForSessionWebhook), actualWaiter.waitForSessionWebhook);
         delegateToActual(vi.mocked(resolver.resolveSpawnWebhookResult), actualResolver.resolveSpawnWebhookResult);
-        delegateToActual(vi.mocked(exits.createOnChildExited), actualChildExitOwner.createOnChildExited);
+        delegateToActual(vi.mocked(exits.createOnChildExited), (params) => {
+          const handleExit = actualChildExitOwner.createOnChildExited(params);
+          return (pid, exit) => {
+            const completion = handleExit(pid, exit);
+            if (pid === 34_002) observedReplacementExit = completion;
+            return completion;
+          };
+        });
         delegateToActual(vi.mocked(respawn.createSessionRunnerRespawnManager), actualRespawn.createSessionRunnerRespawnManager);
         delegateToActual(vi.mocked(supervision.superviseDisconnectedTerminalHostCandidate), actualSupervision.superviseDisconnectedTerminalHostCandidate);
         delegateToActual(vi.mocked(attachments.readTerminalAttachmentInfo), actualAttachments.readTerminalAttachmentInfo);
@@ -9044,6 +9093,13 @@ describe('startDaemon spawn resume wiring (integration)', () => {
           expect(updateSessionMetadataWithRetryMock).not.toHaveBeenCalled();
         } else {
           // Explicit Stop retains sole custody for both owned (v2) and borrowed (v3) hosts.
+          if (stopsBetweenRetries) {
+            liveFakePids.delete(34_002);
+            childEventsByPid.get(34_002)?.emit('exit', 1, null);
+            expect(observedReplacementExit).toBeDefined();
+            await observedReplacementExit;
+            reusedReplacementPid = true;
+          }
           await expect(stopSession(sessionId)).resolves.toEqual({ status: 'stopped' });
           const restartResult = await restartPromise;
           expect(restartResult).toEqual(expect.objectContaining({
@@ -9053,7 +9109,10 @@ describe('startDaemon spawn resume wiring (integration)', () => {
           }));
           expect(await actualAttachments.readTerminalAttachmentInfo({ happyHomeDir: fixtureHome, sessionId })).toBeNull();
           expect(updateSessionMetadataWithRetryMock).toHaveBeenCalledTimes(1);
-          expect(zellijSpawnCapture.dispose).toHaveBeenCalledTimes(scenario === 'explicit_stop_owned' ? 1 : 0);
+          expect(zellijSpawnCapture.dispose).toHaveBeenCalledTimes(isBorrowed ? 0 : 1);
+          if (stopsBetweenRetries) {
+            expect(killSpy.mock.calls.filter(([pid, signal]) => Math.abs(pid) === 34_002 && signal !== 0)).toEqual([]);
+          }
           expect(spawnIndex).toBe(2);
         }
       } finally {

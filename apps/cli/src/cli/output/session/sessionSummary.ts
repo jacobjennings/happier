@@ -43,8 +43,11 @@ export function summarizeSessionRow(params: Readonly<{
   const archivedAt = (params.row as any)?.archivedAt;
   const archivedAtValue = typeof archivedAt === 'number' && Number.isFinite(archivedAt) && archivedAt >= 0 ? archivedAt : archivedAt === null ? null : undefined;
 
+  const { seq, pendingVersion, publisherGeneration } = params.row;
+
   return {
     id,
+    ...(typeof seq === 'number' && Number.isSafeInteger(seq) && seq >= 0 ? { seq } : {}),
     createdAt: params.row.createdAt,
     updatedAt: params.row.updatedAt,
     active: params.row.active,
@@ -52,6 +55,12 @@ export function summarizeSessionRow(params: Readonly<{
     ...(archivedAtValue !== undefined ? { archivedAt: archivedAtValue } : {}),
     ...(typeof params.row.pendingCount === 'number' ? { pendingCount: params.row.pendingCount } : {}),
     ...(typeof (params.row as any).pendingBlockedCount === 'number' ? { pendingBlockedCount: (params.row as any).pendingBlockedCount } : {}),
+    ...(typeof pendingVersion === 'number' && Number.isSafeInteger(pendingVersion) && pendingVersion >= 0
+      ? { pendingVersion }
+      : {}),
+    ...(typeof publisherGeneration === 'number' && Number.isSafeInteger(publisherGeneration) && publisherGeneration >= 0
+      ? { publisherGeneration }
+      : {}),
     ...(tag ? { tag } : {}),
     ...(title ? { title } : {}),
     ...(path ? { path } : {}),

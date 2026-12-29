@@ -239,5 +239,32 @@ describe('CapabilitiesSchema (server capabilities)', () => {
     const parsed = CapabilitiesSchema.parse({});
 
     expect(parsed.session.messages.role).toBe(false);
+    expect(parsed.session.conditionalStop).toBeUndefined();
+  });
+
+  it('parses session conditionalStop capability when provided', () => {
+    const parsed = CapabilitiesSchema.parse({
+      session: {
+        conditionalStop: {
+          protocolVersion: 1,
+        },
+      },
+    });
+
+    expect(parsed.session.conditionalStop).toEqual({ protocolVersion: 1 });
+  });
+
+  it('parses session conditionalArchiveIdle capability when provided and omits it by default', () => {
+    const withCapability = CapabilitiesSchema.parse({
+      session: {
+        conditionalArchiveIdle: {
+          protocolVersion: 1,
+        },
+      },
+    });
+    expect(withCapability.session.conditionalArchiveIdle).toEqual({ protocolVersion: 1 });
+
+    const withoutCapability = CapabilitiesSchema.parse({});
+    expect(withoutCapability.session.conditionalArchiveIdle).toBeUndefined();
   });
 });

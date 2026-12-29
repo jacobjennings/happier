@@ -1,6 +1,7 @@
 import axios, { type AxiosResponse } from 'axios';
 import {
   projectSessionMetadataForWire,
+  SESSION_CONDITIONAL_ARCHIVE_IDLE_PROTOCOL_VERSION,
   withConnectedServiceReaderSupport,
   type SessionStoredMessageContent,
   type SessionMessageRole,
@@ -28,6 +29,7 @@ import {
   type SessionSnapshotRefreshReasonInput,
 } from '@/api/session/sessionSnapshotRefreshReason';
 import { throwIfCliClientUpgradeRequired } from '@/api/clientCompatibility/cliClientCompatibility';
+import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 
 export type RawSessionRecord = V2SessionByIdResponse['session'];
 export type RawSessionListRow = V2SessionListResponse['sessions'][number];
@@ -526,4 +528,366 @@ export async function unarchiveSession(params: Readonly<{ token: string; session
     throw new Error('Unexpected unarchive response (archivedAt is not null)');
   }
   return { archivedAt: null };
+}
+
+
+export type ConditionalArchiveIdlePreconditionReason =
+  | 'seq_changed'
+  | 'pending_input_changed'
+  | 'active';
+
+export type ConditionalArchiveIdleSessionResult =
+  | Readonly<{
+    ok: true;
+    archivedAt: number;
+    expectedSeq: number;
+    pendingVersion: number;
+    wasActive: false;
+    alreadyArchived: boolean;
+  }>
+  | Readonly<{
+    ok: false;
+    code: 'session_archive_precondition_failed';
+    reason?: ConditionalArchiveIdlePreconditionReason;
+    currentSeq?: number;
+    pendingCount?: number;
+    pendingBlockedCount?: number;
+    pendingVersion?: number;
+  }>
+  | Readonly<{
+    ok: false;
+    code: 'session_not_found' | 'conditional_archive_idle_unsupported';
+  }>;
+
+function readNonNegativeSafeInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+function readConditionalArchiveIdleReason(value: unknown): ConditionalArchiveIdlePreconditionReason | undefined {
+  if (value === 'seq_changed' || value === 'pending_input_changed' || value === 'active') {
+    return value;
+  }
+  return undefined;
+}
+
+export async function conditionalArchiveIdleSession(params: Readonly<{
+  token: string;
+  sessionId: string;
+  expectedSeq: number;
+  expectedPendingVersion: number;
+}>): Promise<ConditionalArchiveIdleSessionResult> {
+  if (!Number.isSafeInteger(params.expectedSeq) || params.expectedSeq < 0) {
+    throw new Error(`Invalid expectedSeq: ${params.expectedSeq}`);
+  }
+  if (!Number.isSafeInteger(params.expectedPendingVersion) || params.expectedPendingVersion < 0) {
+    throw new Error(`Invalid expectedPendingVersion: ${params.expectedPendingVersion}`);
+  }
+
+  const serverUrl = resolveServerHttpBaseUrl();
+  const featuresSnapshot = await observeServerFeaturesSnapshot({
+    serverUrl,
+    token: params.token,
+    timeoutMs: 10_000,
+  });
+  if (featuresSnapshot.status === 'unsupported') {
+    return { ok: false, code: 'conditional_archive_idle_unsupported' };
+  }
+  if (featuresSnapshot.status === 'error') {
+    throw new Error(
+      `Failed to probe server features before conditional-archive-idle (${featuresSnapshot.reason}${
+        featuresSnapshot.httpStatus !== undefined ? `:${featuresSnapshot.httpStatus}` : ''
+      })`,
+    );
+  }
+  const capability = featuresSnapshot.features.capabilities.session?.conditionalArchiveIdle;
+  if (!capability || capability.protocolVersion < SESSION_CONDITIONAL_ARCHIVE_IDLE_PROTOCOL_VERSION) {
+    return { ok: false, code: 'conditional_archive_idle_unsupported' };
+  }
+
+  const encodedSessionId = encodeSessionIdPathSegment(params.sessionId);
+  const response = await axios.post(
+    `${serverUrl}/v2/sessions/${encodedSessionId}/conditional-archive-idle`,
+    {
+      expectedSeq: params.expectedSeq,
+      expectedPendingVersion: params.expectedPendingVersion,
+    },
+    {
+      headers: {
+        Authorization: `Bearer ${params.token}`,
+        'Content-Type': 'application/json',
+      },
+      timeout: 10_000,
+      validateStatus: () => true,
+    },
+  );
+
+  if (isAuthenticationStatus(response.status)) {
+    throwAuthenticationStatusError(response.status);
+  }
+  if (response.status === 405 || response.status === 501) {
+    return { ok: false, code: 'conditional_archive_idle_unsupported' };
+  }
+  if (response.status === 404) {
+    const errorField = response.data && typeof response.data === 'object'
+      ? (response.data as { error?: unknown }).error
+      : undefined;
+    if (errorField === 'Session not found') {
+      return { ok: false, code: 'session_not_found' };
+    }
+    return { ok: false, code: 'conditional_archive_idle_unsupported' };
+  }
+  if (response.status === 409) {
+    const body = response.data && typeof response.data === 'object'
+      ? (response.data as Record<string, unknown>)
+      : {};
+    if (body.error === 'session-archive-precondition-failed') {
+      const reason = readConditionalArchiveIdleReason(body.reason);
+      const currentSeq = readNonNegativeSafeInt(body.seq);
+      const pendingCount = readNonNegativeSafeInt(body.pendingCount);
+      const pendingBlockedCount = readNonNegativeSafeInt(body.pendingBlockedCount);
+      const pendingVersion = readNonNegativeSafeInt(body.pendingVersion);
+      return {
+        ok: false,
+        code: 'session_archive_precondition_failed',
+        ...(reason !== undefined ? { reason } : {}),
+        ...(currentSeq !== undefined ? { currentSeq } : {}),
+        ...(pendingCount !== undefined ? { pendingCount } : {}),
+        ...(pendingBlockedCount !== undefined ? { pendingBlockedCount } : {}),
+        ...(pendingVersion !== undefined ? { pendingVersion } : {}),
+      };
+    }
+    throw new Error(`Unexpected 409 from /v2/sessions/${params.sessionId}/conditional-archive-idle`);
+  }
+  if (response.status !== 200) {
+    throw new Error(
+      `Unexpected status from /v2/sessions/${params.sessionId}/conditional-archive-idle: ${response.status}`,
+    );
+  }
+
+  const body = response.data && typeof response.data === 'object'
+    ? (response.data as Record<string, unknown>)
+    : null;
+  const archivedAt = readNonNegativeSafeInt(body?.archivedAt);
+  const expectedSeq = readNonNegativeSafeInt(body?.expectedSeq);
+  const pendingVersion = readNonNegativeSafeInt(body?.pendingVersion);
+  if (
+    !body
+    || body.success !== true
+    || body.conditional !== true
+    || body.idle !== true
+    || archivedAt === undefined
+    || expectedSeq !== params.expectedSeq
+    || pendingVersion !== params.expectedPendingVersion
+    || body.wasActive !== false
+    || typeof body.alreadyArchived !== 'boolean'
+  ) {
+    throw new Error(`Unexpected /v2/sessions/${params.sessionId}/conditional-archive-idle response shape`);
+  }
+
+  return {
+    ok: true,
+    archivedAt,
+    expectedSeq,
+    pendingVersion,
+    wasActive: false,
+    alreadyArchived: body.alreadyArchived,
+  };
+}
+
+export type ConditionalStopSessionResult =
+  | Readonly<{
+    ok: true;
+    seq: number;
+    pendingVersion: number;
+    publisherGeneration?: number;
+    wasActive: boolean;
+    alreadyInactive: boolean;
+  }>
+  | Readonly<{
+    ok: false;
+    code: 'session_stop_precondition_failed';
+    reason?: 'seq_changed' | 'pending_input_changed' | 'publisher_generation_changed' | 'archived';
+    currentSeq?: number;
+    pendingCount?: number;
+    pendingBlockedCount?: number;
+    pendingVersion?: number;
+    publisherGeneration?: number;
+    archivedAt?: number;
+  }>
+  | Readonly<{
+    ok: false;
+    code: 'session_not_found' | 'conditional_stop_unsupported';
+  }>;
+
+export async function conditionalStopSession(params: Readonly<{
+  token: string;
+  sessionId: string;
+  expectedSeq: number;
+  expectedPendingVersion?: number;
+  expectedPublisherGeneration?: number;
+}>): Promise<ConditionalStopSessionResult> {
+  if (!Number.isSafeInteger(params.expectedSeq) || params.expectedSeq < 0) {
+    throw new Error(`Invalid expectedSeq: ${params.expectedSeq}`);
+  }
+  if (
+    params.expectedPendingVersion !== undefined
+    && (!Number.isSafeInteger(params.expectedPendingVersion) || params.expectedPendingVersion < 0)
+  ) {
+    throw new Error(`Invalid expectedPendingVersion: ${params.expectedPendingVersion}`);
+  }
+  if (
+    params.expectedPublisherGeneration !== undefined
+    && (!Number.isSafeInteger(params.expectedPublisherGeneration) || params.expectedPublisherGeneration < 0)
+  ) {
+    throw new Error(`Invalid expectedPublisherGeneration: ${params.expectedPublisherGeneration}`);
+  }
+  const serverUrl = resolveServerHttpBaseUrl();
+  const featuresSnapshot = await observeServerFeaturesSnapshot({
+    serverUrl,
+    token: params.token,
+    timeoutMs: 10_000,
+  });
+  if (featuresSnapshot.status === 'unsupported') {
+    return { ok: false, code: 'conditional_stop_unsupported' };
+  }
+  if (featuresSnapshot.status === 'error') {
+    if (
+      featuresSnapshot.httpStatus !== undefined
+      && isAuthenticationStatus(featuresSnapshot.httpStatus)
+    ) {
+      throwAuthenticationStatusError(featuresSnapshot.httpStatus);
+    }
+    throw new Error(
+      `Failed to probe server features before conditional stop (${featuresSnapshot.reason}${
+        featuresSnapshot.httpStatus !== undefined ? `:${featuresSnapshot.httpStatus}` : ''
+      })`,
+    );
+  }
+  const conditionalStopCapability = featuresSnapshot.features.capabilities.session?.conditionalStop;
+  if (!conditionalStopCapability || conditionalStopCapability.protocolVersion < 1) {
+    return { ok: false, code: 'conditional_stop_unsupported' };
+  }
+
+  const encodedSessionId = encodeSessionIdPathSegment(params.sessionId);
+  const response = await axios.post(
+    `${serverUrl}/v2/sessions/${encodedSessionId}/conditional-stop`,
+    {
+      expectedSeq: params.expectedSeq,
+      ...(params.expectedPendingVersion !== undefined
+        ? { expectedPendingVersion: params.expectedPendingVersion }
+        : {}),
+      ...(params.expectedPublisherGeneration !== undefined
+        ? { expectedPublisherGeneration: params.expectedPublisherGeneration }
+        : {}),
+    },
+    {
+      headers: {
+        Authorization: `Bearer ${params.token}`,
+        'Content-Type': 'application/json',
+      },
+      timeout: 10_000,
+      validateStatus: () => true,
+    },
+  );
+  enforceSessionCompatibilityResponse(response);
+
+  if (isAuthenticationStatus(response.status)) {
+    throwAuthenticationStatusError(response.status);
+  }
+  if (response.status === 405 || response.status === 501) {
+    return { ok: false, code: 'conditional_stop_unsupported' };
+  }
+  if (response.status === 404) {
+    const errorField = response.data && typeof response.data === 'object'
+      ? (response.data as { error?: unknown }).error
+      : undefined;
+    if (errorField === 'Session not found') {
+      return { ok: false, code: 'session_not_found' };
+    }
+    return { ok: false, code: 'conditional_stop_unsupported' };
+  }
+  if (response.status === 409) {
+    const body = response.data && typeof response.data === 'object'
+      ? (response.data as Record<string, unknown>)
+      : {};
+    if (body.error === 'session-stop-precondition-failed') {
+      const reason = body.reason === 'seq_changed'
+        || body.reason === 'pending_input_changed'
+        || body.reason === 'publisher_generation_changed'
+        || body.reason === 'archived'
+        ? body.reason
+        : undefined;
+      const currentSeq = typeof body.seq === 'number' && Number.isSafeInteger(body.seq) && body.seq >= 0
+        ? body.seq
+        : undefined;
+      const pendingCount = typeof body.pendingCount === 'number' && Number.isSafeInteger(body.pendingCount) && body.pendingCount >= 0
+        ? body.pendingCount
+        : undefined;
+      const pendingBlockedCount = typeof body.pendingBlockedCount === 'number' && Number.isSafeInteger(body.pendingBlockedCount) && body.pendingBlockedCount >= 0
+        ? body.pendingBlockedCount
+        : undefined;
+      const pendingVersion = typeof body.pendingVersion === 'number' && Number.isSafeInteger(body.pendingVersion) && body.pendingVersion >= 0
+        ? body.pendingVersion
+        : undefined;
+      const publisherGeneration = typeof body.publisherGeneration === 'number' && Number.isSafeInteger(body.publisherGeneration) && body.publisherGeneration >= 0
+        ? body.publisherGeneration
+        : undefined;
+      const archivedAt = typeof body.archivedAt === 'number' && Number.isFinite(body.archivedAt) && body.archivedAt >= 0
+        ? body.archivedAt
+        : undefined;
+      return {
+        ok: false,
+        code: 'session_stop_precondition_failed',
+        ...(reason !== undefined ? { reason } : {}),
+        ...(currentSeq !== undefined ? { currentSeq } : {}),
+        ...(pendingCount !== undefined ? { pendingCount } : {}),
+        ...(pendingBlockedCount !== undefined ? { pendingBlockedCount } : {}),
+        ...(pendingVersion !== undefined ? { pendingVersion } : {}),
+        ...(publisherGeneration !== undefined ? { publisherGeneration } : {}),
+        ...(archivedAt !== undefined ? { archivedAt } : {}),
+      };
+    }
+    throw new Error(`Unexpected 409 from /v2/sessions/${params.sessionId}/conditional-stop`);
+  }
+  if (response.status !== 200) {
+    throw new Error(`Unexpected status from /v2/sessions/${params.sessionId}/conditional-stop: ${response.status}`);
+  }
+
+  const body = response.data && typeof response.data === 'object'
+    ? (response.data as Record<string, unknown>)
+    : null;
+  const hasPublisherGeneration = body !== null && body.publisherGeneration !== undefined;
+  const publisherGeneration = body !== null
+    && typeof body.publisherGeneration === 'number'
+    && Number.isSafeInteger(body.publisherGeneration)
+    && body.publisherGeneration >= 0
+    ? body.publisherGeneration
+    : undefined;
+  if (
+    !body
+    || body.success !== true
+    || body.conditional !== true
+    || typeof body.seq !== 'number'
+    || !Number.isSafeInteger(body.seq)
+    || body.seq !== params.expectedSeq
+    || typeof body.pendingVersion !== 'number'
+    || !Number.isSafeInteger(body.pendingVersion)
+    || body.pendingVersion < 0
+    || (params.expectedPendingVersion !== undefined && body.pendingVersion !== params.expectedPendingVersion)
+    || (hasPublisherGeneration && publisherGeneration === undefined)
+    || (params.expectedPublisherGeneration !== undefined && publisherGeneration !== params.expectedPublisherGeneration)
+    || typeof body.wasActive !== 'boolean'
+    || typeof body.alreadyInactive !== 'boolean'
+  ) {
+    throw new Error(`Unexpected /v2/sessions/${params.sessionId}/conditional-stop response shape`);
+  }
+
+  return {
+    ok: true,
+    seq: body.seq,
+    pendingVersion: body.pendingVersion,
+    ...(publisherGeneration !== undefined ? { publisherGeneration } : {}),
+    wasActive: body.wasActive,
+    alreadyInactive: body.alreadyInactive,
+  };
 }
