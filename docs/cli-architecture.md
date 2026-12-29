@@ -2105,7 +2105,11 @@ finishes startup. If the replacement exits before its startup webhook, the daemo
 retires it and can retry within the intended restart budget, even when crash respawn
 is disabled. When that intended budget is exhausted or terminated without a
 replacement, the daemon resolves surviving hosted terminal attachments once through
-its terminal-host recovery owner before settling the restart. Explicit Stop cancels
+its terminal-host recovery owner before settling the restart. If asynchronous terminal
+suppression observes inconclusive runner presence (`runner_unknown`), the attachment
+descriptor remains fenced and the staged exit evidence stays retained (bound to the
+staged attachment identity) for the existing recovery or Stop owner once absence is
+proven. Explicit Stop cancels
 the planned restart and retains disposal custody. Ordinary spawn requests
 continue to acknowledge once the daemon has persisted the runner's startup marker.
 

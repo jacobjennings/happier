@@ -461,6 +461,7 @@ import {
   readTerminalAttachmentState,
   terminalAttachmentMatchesTerminal,
   writeTerminalAttachmentInfo,
+  type ExactTerminalAttachmentInfo,
 } from '@/terminal/attachment/terminalAttachmentInfo';
 import { executeTerminalHostDisposition } from '@/terminal/attachment/terminalHostDisposition';
 import { bindSpawnedTmuxTerminalAttachment } from './sessions/bindSpawnedTmuxTerminalAttachment';
@@ -2692,10 +2693,12 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         const disconnectedTerminalHostCandidates = [...(startupReattachResult.disconnectedTerminalHostCandidates ?? [])];
         const unresolvedTerminalHostSessionIds = new Set(startupReattachResult.unresolvedTerminalHostSessionIds ?? []);
         const terminalizedDisconnectedTerminalHostIds = new Set<string>();
+        const stagedExitDisconnectedTerminalHostAttachmentIds = new Set<string>();
         const disconnectedTerminalHostResultsBySessionId = new Map<string, DisconnectedTerminalHostSupervisionResult>();
         const registerDisconnectedTerminalHostCandidate = (candidate: DisconnectedTerminalHostCandidate): void => {
           disconnectedTerminalHostResultsBySessionId.delete(candidate.sessionId);
           terminalizedDisconnectedTerminalHostIds.delete(candidate.attachmentId);
+          stagedExitDisconnectedTerminalHostAttachmentIds.add(candidate.attachmentId);
           for (let index = disconnectedTerminalHostCandidates.length - 1; index >= 0; index -= 1) {
             if (disconnectedTerminalHostCandidates[index]?.sessionId === candidate.sessionId) {
               disconnectedTerminalHostCandidates.splice(index, 1);
@@ -2714,6 +2717,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             if (!candidate || candidate.sessionId !== input.sessionId) continue;
             if (input.attachmentId && candidate.attachmentId !== input.attachmentId) continue;
             terminalizedDisconnectedTerminalHostIds.add(candidate.attachmentId);
+            stagedExitDisconnectedTerminalHostAttachmentIds.delete(candidate.attachmentId);
             retiredMarkerPids.push(candidate.pid);
             disconnectedTerminalHostCandidates.splice(index, 1);
           }
@@ -2727,9 +2731,76 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             });
           }));
         };
+        type DeferredHostedTerminalExitAttachmentProof =
+          | Readonly<{ kind: 'exact'; attachmentId: string }>
+          | Readonly<{ kind: 'absent' }>
+          | Readonly<{ kind: 'unknown' }>;
+        type DeferredHostedTerminalExit = Readonly<{
+          pid: number;
+          trackedSession: TrackedSession;
+          attachmentProof?: DeferredHostedTerminalExitAttachmentProof;
+        }>;
+        const resolveExpectedDeferredAttachmentId = (
+          deferredExit: DeferredHostedTerminalExit | undefined,
+        ): string | undefined => {
+          if (deferredExit?.attachmentProof?.kind === 'exact') {
+            return deferredExit.attachmentProof.attachmentId;
+          }
+          const published = typeof deferredExit?.trackedSession.publishedTerminalControlServiceabilityAttachmentId === 'string'
+            ? deferredExit.trackedSession.publishedTerminalControlServiceabilityAttachmentId.trim()
+            : '';
+          return published || undefined;
+        };
+        const doesAttachmentMatchDeferredExit = (
+          attachment: ExactTerminalAttachmentInfo,
+          deferredExit: DeferredHostedTerminalExit,
+        ): boolean => {
+          const expectedAttachmentId = resolveExpectedDeferredAttachmentId(deferredExit);
+          if (expectedAttachmentId) {
+            return attachment.attachmentId === expectedAttachmentId;
+          }
+          return deferredExit.attachmentProof?.kind !== 'absent';
+        };
+        const captureStagedExitAttachmentProof = async (
+          trackedSession: TrackedSession,
+        ): Promise<DeferredHostedTerminalExitAttachmentProof> => {
+          const publishedAttachmentId = typeof trackedSession.publishedTerminalControlServiceabilityAttachmentId === 'string'
+            ? trackedSession.publishedTerminalControlServiceabilityAttachmentId.trim()
+            : '';
+          if (publishedAttachmentId) {
+            return { kind: 'exact', attachmentId: publishedAttachmentId };
+          }
+          const sessionId = typeof trackedSession.happySessionId === 'string'
+            ? trackedSession.happySessionId.trim()
+            : '';
+          if (!sessionId) return { kind: 'absent' };
+          try {
+            const attachment = await readTerminalAttachmentInfo({
+              happyHomeDir: configuration.happyHomeDir,
+              sessionId,
+            });
+            if (attachment?.version === 2 || attachment?.version === 3) {
+              return { kind: 'exact', attachmentId: attachment.attachmentId };
+            }
+            if (attachment?.version === 1) {
+              return { kind: 'absent' };
+            }
+            const state = await readTerminalAttachmentState({
+              happyHomeDir: configuration.happyHomeDir,
+              sessionId,
+            }).catch(() => ({ status: 'unreadable' as const, reason: 'io_error' as const }));
+            if (state.status === 'present' && (state.info.version === 2 || state.info.version === 3)) {
+              return { kind: 'exact', attachmentId: state.info.attachmentId };
+            }
+            return state.status === 'unreadable' ? { kind: 'unknown' } : { kind: 'absent' };
+          } catch {
+            return { kind: 'unknown' };
+          }
+        };
         let disconnectedTerminalHostSupervisionInFlight: Promise<void> | null = null;
         const inFlightHostedTerminalExitRecoveryBySessionId = new Map<string, Promise<void>>();
-        const deferredHostedTerminalExitBySessionId = new Map<string, Readonly<{ pid: number; trackedSession: TrackedSession }>>();
+        const deferredHostedTerminalExitBySessionId = new Map<string, DeferredHostedTerminalExit>();
+        const stagedExitAttachmentByTrackedSession = new WeakMap<TrackedSession, DeferredHostedTerminalExitAttachmentProof>();
         const pendingSyncTerminalRestartSettlementBySessionId = new Map<string, Readonly<{
           previousPid: number;
           completion: RestartSessionRunnerCompletion;
@@ -2835,24 +2906,24 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           });
           return disconnectedTerminalHostSupervisionInFlight;
         };
-        const finalizeHostedTerminalExitRecovery = async (input: Readonly<{
-          pid: number;
-          trackedSession: TrackedSession;
-        }>): Promise<void> => {
+        const finalizeHostedTerminalExitRecovery = async (
+          input: DeferredHostedTerminalExit,
+        ): Promise<'resolved' | 'deferred_to_stop'> => {
           const { pid, trackedSession } = input;
           const sessionId = typeof trackedSession.happySessionId === 'string'
             ? trackedSession.happySessionId.trim()
             : '';
-          if (!sessionId) return;
+          if (!sessionId) return 'resolved';
           // Explicit Stop retains custody of hosted attachments (owned v2 and borrowed v3)
           // so stopSession executes the exact explicit_user_stop disposition once instead of
           // racing with exit recovery. Keep the deferred exit in case stopSession needs retry.
           if (stopSessionInFlightBySessionId.has(sessionId)) {
-            deferredHostedTerminalExitBySessionId.set(sessionId, { pid, trackedSession });
-            return;
+            deferredHostedTerminalExitBySessionId.set(sessionId, input);
+            return 'deferred_to_stop';
           }
           const terminal = trackedSession.happySessionMetadataFromLocalWebhook?.terminal
             ?? trackedSession.hostedTerminal;
+          const expectedAttachmentId = resolveExpectedDeferredAttachmentId(input);
 
           const attachmentInfo = await readTerminalAttachmentInfo({
             happyHomeDir: configuration.happyHomeDir,
@@ -2865,11 +2936,16 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             });
             throw error;
           });
+          if (
+            (attachmentInfo?.version === 2 || attachmentInfo?.version === 3)
+            && !doesAttachmentMatchDeferredExit(attachmentInfo, input)
+          ) {
+            return 'resolved';
+          }
           const borrowedAttachmentId = trackedSession.publishedTerminalControlServiceabilityAttachmentLifecycle === 'borrowed'
             ? trackedSession.publishedTerminalControlServiceabilityAttachmentId
             : attachmentInfo?.version === 3
-              && (!trackedSession.publishedTerminalControlServiceabilityAttachmentId
-                || trackedSession.publishedTerminalControlServiceabilityAttachmentId === attachmentInfo.attachmentId)
+              && (!expectedAttachmentId || expectedAttachmentId === attachmentInfo.attachmentId)
               ? attachmentInfo.attachmentId
               : undefined;
           if (borrowedAttachmentId) {
@@ -2894,32 +2970,53 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 throw new Error('borrowed_terminal_attachment_retirement_failed');
               }
             }
-            return;
+            return 'resolved';
           }
           const candidate = await resolveTrackedSessionTerminalHostExitCandidate({
             tracked: trackedSession, pid, happyHomeDir: configuration.happyHomeDir, attachmentInfo,
           });
-          if (!candidate) return;
+          if (!candidate) return 'resolved';
+          if (expectedAttachmentId && candidate.attachmentId !== expectedAttachmentId) {
+            return 'resolved';
+          }
           registerDisconnectedTerminalHostCandidate(candidate);
           await superviseStartupDisconnectedTerminalHosts();
           if (disconnectedTerminalHostResultsBySessionId.get(sessionId)?.state === 'stopped') {
             await retireDisconnectedTerminalHostCandidate({ sessionId, attachmentId: candidate.attachmentId });
           }
+          return 'resolved';
         };
-        const runHostedTerminalExitRecovery = (input: Readonly<{
-          pid: number;
-          trackedSession: TrackedSession;
-        }>, options?: Readonly<{ requireAbsentRunner: true }>): Promise<void> => {
+        const runHostedTerminalExitRecovery = (
+          input: DeferredHostedTerminalExit,
+          options?: Readonly<{ requireAbsentRunner: true }>,
+        ): Promise<void> => {
           const sessionId = typeof input.trackedSession.happySessionId === 'string'
             ? input.trackedSession.happySessionId.trim()
             : '';
           if (!sessionId) return Promise.resolve();
+          const clearMatchingDeferredExit = (): void => {
+            if (deferredHostedTerminalExitBySessionId.get(sessionId) === input) {
+              deferredHostedTerminalExitBySessionId.delete(sessionId);
+            }
+          };
           const previous = inFlightHostedTerminalExitRecoveryBySessionId.get(sessionId);
           const run = Promise.resolve(previous)
             .catch(() => undefined)
             .then(async () => {
-              if (options?.requireAbsentRunner && (await probeSessionRunnerServiceability(sessionId)).state !== 'runner_absent') return;
-              await finalizeHostedTerminalExitRecovery(input);
+              if (options?.requireAbsentRunner) {
+                const currentRunner = await probeSessionRunnerServiceability(sessionId);
+                if (currentRunner.state === 'runner_present') {
+                  clearMatchingDeferredExit();
+                  return;
+                }
+                if (currentRunner.state !== 'runner_absent') {
+                  return;
+                }
+              }
+              const outcome = await finalizeHostedTerminalExitRecovery(input);
+              if (outcome === 'resolved') {
+                clearMatchingDeferredExit();
+              }
             });
           const trackedPromise = run.finally(() => {
             if (inFlightHostedTerminalExitRecoveryBySessionId.get(sessionId) === trackedPromise) {
@@ -3235,12 +3332,32 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               if (inFlightHostedTerminalExitRecovery) {
                 await inFlightHostedTerminalExitRecovery.catch(() => undefined);
               }
+              let refreshedDisconnectedHostOnResume = false;
+              const deferredHostedTerminalExit = deferredHostedTerminalExitBySessionId.get(normalizedExistingSessionId);
+              if (
+                deferredHostedTerminalExit
+                && !internalOptions?.isRespawn
+                && !stopSessionInFlightBySessionId.has(normalizedExistingSessionId)
+                && !sessionRunnerRespawnManager.hasActiveIntendedRestart(normalizedExistingSessionId)
+              ) {
+                await runHostedTerminalExitRecovery(deferredHostedTerminalExit, { requireAbsentRunner: true })
+                  .catch((error) => {
+                    logger.warn('[DAEMON RUN] Failed to resolve retained hosted terminal recovery before Resume', {
+                      sessionId: normalizedExistingSessionId,
+                      pid: deferredHostedTerminalExit.pid,
+                      error,
+                    });
+                  });
+                refreshedDisconnectedHostOnResume = disconnectedTerminalHostResultsBySessionId.has(normalizedExistingSessionId);
+              }
               const disconnectedHostCandidate = disconnectedTerminalHostCandidates.find(
                 (candidate) => candidate.sessionId === normalizedExistingSessionId
                   && !terminalizedDisconnectedTerminalHostIds.has(candidate.attachmentId),
               );
               if (disconnectedHostCandidate) {
-                await superviseStartupDisconnectedTerminalHosts();
+                if (!refreshedDisconnectedHostOnResume) {
+                  await superviseStartupDisconnectedTerminalHosts();
+                }
                 const supervision = disconnectedTerminalHostResultsBySessionId.get(normalizedExistingSessionId);
                 const resumeGate = supervision
                   ? resolveDisconnectedTerminalHostResumeGate(supervision)
@@ -5275,7 +5392,6 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             }
             const deferredExit = deferredHostedTerminalExitBySessionId.get(sessionId);
             if (deferredExit && !stopSessionInFlightBySessionId.has(sessionId)) {
-              deferredHostedTerminalExitBySessionId.delete(sessionId);
               void runHostedTerminalExitRecovery(deferredExit, { requireAbsentRunner: true })
                 .catch((error) => {
                   logger.warn('[DAEMON RUN] Failed to retain terminal-host recovery after terminal intended-restart suppression', {
@@ -5864,6 +5980,10 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           isExitUnexpectedOverride: connectedServiceChildExitBookkeeping.isExitUnexpectedOverride,
           onPidPromoted: connectedServiceChildExitBookkeeping.onPidPromoted,
           shouldPreserveSessionMarkerOnExit: async ({ pid, trackedSession }) => {
+            stagedExitAttachmentByTrackedSession.set(
+              trackedSession,
+              await captureStagedExitAttachmentProof(trackedSession),
+            );
             if (connectedServicesRestartRequestedPids.has(pid)) return true;
             return await shouldRetainTrackedTerminalHostExitMarker({
               tracked: trackedSession, happyHomeDir: configuration.happyHomeDir,
@@ -5881,6 +6001,13 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             }
             try {
               if (!sessionId) return;
+              const attachmentProof = stagedExitAttachmentByTrackedSession.get(trackedSession);
+              stagedExitAttachmentByTrackedSession.delete(trackedSession);
+              const stagedExit: DeferredHostedTerminalExit = {
+                pid,
+                trackedSession,
+                ...(attachmentProof ? { attachmentProof } : {}),
+              };
               if (
                 connectedServicesRestartRequestedPids.has(pid)
                 || (
@@ -5888,11 +6015,11 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   && sessionRunnerRespawnManager.hasActiveIntendedRestart(sessionId)
                 )
               ) {
-                deferredHostedTerminalExitBySessionId.set(sessionId, { pid, trackedSession });
+                deferredHostedTerminalExitBySessionId.set(sessionId, stagedExit);
                 return;
               }
               deferredHostedTerminalExitBySessionId.delete(sessionId);
-              await runHostedTerminalExitRecovery({ pid, trackedSession });
+              await runHostedTerminalExitRecovery(stagedExit);
             } finally {
               if (sessionId && pendingSettlement) {
                 sessionRunnerRestartCompletionWaiters.settle(
@@ -6024,15 +6151,20 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               : null;
             const exactDeferredAttachment = deferredAttachment?.version === 2 || deferredAttachment?.version === 3
               ? deferredAttachment : null;
-            const deferredAttachmentId = deferredExit?.trackedSession.publishedTerminalControlServiceabilityAttachmentId;
-            if (exactDeferredAttachment && deferredAttachmentId && exactDeferredAttachment.attachmentId !== deferredAttachmentId) {
+            if (exactDeferredAttachment && deferredExit && !doesAttachmentMatchDeferredExit(exactDeferredAttachment, deferredExit)) {
+              if (deferredHostedTerminalExitBySessionId.get(normalizedSessionId) === deferredExit) {
+                deferredHostedTerminalExitBySessionId.delete(normalizedSessionId);
+              }
               return trackedStopResult;
             }
             const attachmentId = disconnectedHostCandidate?.attachmentId ?? exactDeferredAttachment?.attachmentId;
             const hostKind = disconnectedHostCandidate?.handle.kind ?? exactDeferredAttachment?.handle.kind;
-            const exitedPid = deferredExit?.pid ?? disconnectedHostCandidate?.pid;
+            const exitedPid = disconnectedHostCandidate ? disconnectedHostCandidate.pid : deferredExit?.pid;
             if (!attachmentId || !hostKind || exitedPid === undefined) return trackedStopResult;
-            if (!deferredExit && !await waitForTrackedRunnerProcessesExit({
+            const hasStagedExitProof = disconnectedHostCandidate
+              ? stagedExitDisconnectedTerminalHostAttachmentIds.has(disconnectedHostCandidate.attachmentId)
+              : Boolean(deferredExit);
+            if (!hasStagedExitProof && !await waitForTrackedRunnerProcessesExit({
               runners: [{ pid: exitedPid }], timeoutMs: 0, pollIntervalMs: 0,
             })) return trackedStopResult;
 
@@ -6066,7 +6198,9 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             });
             const disconnectedStopResult = await stopDisconnectedHost(normalizedSessionId, options);
             if (disconnectedStopResult.status === 'stopped' || isTerminalHostPhysicallyRetiredStopResult(disconnectedStopResult)) {
-              deferredHostedTerminalExitBySessionId.delete(normalizedSessionId);
+              if (deferredExit && deferredHostedTerminalExitBySessionId.get(normalizedSessionId) === deferredExit) {
+                deferredHostedTerminalExitBySessionId.delete(normalizedSessionId);
+              }
               if (disconnectedHostCandidate) {
                 await retireDisconnectedTerminalHostCandidate({ sessionId: normalizedSessionId, attachmentId });
               }
