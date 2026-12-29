@@ -373,6 +373,7 @@ export const PluginAgentAcpDefinitionV2Schema = lazyZodSchema(() => z.strictObje
       try { new RegExp(value, 'u'); return true; } catch { return false; }
     }, 'Diagnostic patterns must be valid Unicode regular expressions.')),
     connectedAccountService: asProtocolZod(PluginContributionIdentityV1Schema),
+    failedToolResultQuotaExhausted: z.optional(z.boolean()),
   })),
   permissionModeMapping: z.optional(PluginAgentAcpPermissionModeMappingV2Schema),
   permissionModeArgv: z.optional(PluginAgentAcpPermissionModeArgvV2Schema),

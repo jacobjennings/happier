@@ -31,6 +31,11 @@ import {
   DAEMON_PLUGIN_TOOL_CATALOG_UNAVAILABLE_CODE,
   DAEMON_PLUGIN_TOOL_CATALOG_UNAVAILABLE_PREVIEW,
 } from '@/mcp/pluginToolCatalogError';
+import {
+  ACP_TURN_STALLED_ISSUE_CODE,
+  ACP_TURN_STALLED_SANITIZED_PREVIEW,
+  readAcpTurnStallError,
+} from '@/agent/acp/errors/acpTurnStallError';
 
 export type PrimarySessionRuntimeIssueCause =
   | 'status_error'
@@ -543,6 +548,7 @@ export function classifyPrimarySessionRuntimeIssue(
   const metadataPrivacyUpgradeRequired = !teamCredentialDenial
     && errorCode.kind === 'string'
     && errorCode.value === 'metadata_privacy_upgrade_required';
+  const acpTurnStall = !teamCredentialDenial ? readAcpTurnStallError(input.error) : null;
   // Host turn publication reclassifies its typed diagnostic, not the original Error instance.
   const promptPreparationCode = teamCredentialDenial ? null
     : homeHttpFailure ? 'preparation_pending'
@@ -564,6 +570,8 @@ export function classifyPrimarySessionRuntimeIssue(
     ? 'team_credential' as const
     : runtimeAuthSource
     ? runtimeAuthSource
+    : acpTurnStall
+    ? 'agent_session_error' as const
     : declaredSource
     ? declaredSource
     : input.cause === 'process_exit' && agentProcessExitAfterSwitch
@@ -589,6 +597,7 @@ export function classifyPrimarySessionRuntimeIssue(
     code: missingCli ? SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING
       : catalogUnavailable ? DAEMON_PLUGIN_TOOL_CATALOG_UNAVAILABLE_CODE
       : metadataPrivacyUpgradeRequired ? 'metadata_privacy_upgrade_required'
+      : acpTurnStall ? ACP_TURN_STALLED_ISSUE_CODE
       : promptPreparationCode ?? startupFailureCode ?? sessionPreparationFailureCode ?? (temporaryThrottle ? 'provider_temporary_throttle'
         : source === 'agent_session_error' ? typedDiagnostic?.code ?? source : source),
     source,
@@ -606,6 +615,7 @@ export function classifyPrimarySessionRuntimeIssue(
       ?? (startupFailureCode ? AGENT_STARTUP_FAILURE_PREVIEWS[startupFailureCode] : null)
       ?? (sessionPreparationFailureCode ? SESSION_PREPARATION_FAILURE_PREVIEWS[sessionPreparationFailureCode] : null)
       ?? buildSafeModelNotFoundPreview(input.error)
+      ?? (acpTurnStall ? ACP_TURN_STALLED_SANITIZED_PREVIEW : null)
       ?? (temporaryThrottle ? 'Provider is temporarily limiting requests'
         : source === 'agent_session_error' ? diagnosticPreview ?? sanitizedPreviewBySource[source] : sanitizedPreviewBySource[source]),
     ...(usageLimit === null ? {} : { usageLimit }),

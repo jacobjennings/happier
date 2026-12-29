@@ -9,6 +9,11 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { AccountEncryptionCurrentnessUnavailableError } from '@/api/client/accountEncryptionCurrentness';
 import { McpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import {
+  ACP_TURN_STALLED_ISSUE_CODE,
+  ACP_TURN_STALLED_SANITIZED_PREVIEW,
+  AcpTurnStallError,
+} from '@/agent/acp/errors/acpTurnStallError';
 
 describe('classifyPrimarySessionRuntimeIssue', () => {
   it.each(['plugin_mcp_preparation_unavailable', 'agent_runtime_daemon_service_generation_not_current',
@@ -844,5 +849,31 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
       source: 'auth_error',
       code: 'auth_error',
     });
+  });
+
+  it('classifies opt-in zero-event ACP turn stalls as acp_turn_stalled without leaking private detail', () => {
+    const fromError = classifyPrimarySessionRuntimeIssue({
+      cause: 'session_error',
+      error: new AcpTurnStallError({ timeoutMs: 90_000, message: 'Bearer private-token stall' }),
+      occurredAt: 2_000,
+    });
+    expect(fromError).toMatchObject({
+      source: 'agent_session_error',
+      code: ACP_TURN_STALLED_ISSUE_CODE,
+      sanitizedPreview: ACP_TURN_STALLED_SANITIZED_PREVIEW,
+    });
+    expect(JSON.stringify(fromError)).not.toContain('private-token');
+
+    const fromDiagnostic = classifyPrimarySessionRuntimeIssue({
+      cause: 'session_error',
+      error: {
+        code: ACP_TURN_STALLED_ISSUE_CODE,
+        severity: 'error',
+        message: 'ACP turn stalled after 90000ms without provider events',
+        details: { v: 1, source: 'agent_session_error', retireBackendProcess: true, stallKind: 'no_provider_events', timeoutMs: 90_000 },
+      },
+      occurredAt: 2_000,
+    });
+    expect(fromDiagnostic).toEqual(fromError);
   });
 });

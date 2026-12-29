@@ -50,6 +50,10 @@ import {
 import type { UnsettledReplaySeedRetirement } from '@/agent/runtime/replaySeed/unsettledReplaySeedRetirement';
 import { projectSessionInputReferencesV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import { isAbortLikeError } from '@/agent/runtime/lifecycle/classifyAbortLikeError';
+import {
+  readAcpTurnStallError,
+  shouldRetireAcpBackendProcessOnFailure,
+} from '@/agent/acp/errors/acpTurnStallError';
 import { isAgentNativeResumeIdentityMismatchError } from '@/session/agentTransition/agentNativeReturn';
 import {
   createSessionProviderInputConsumer,
@@ -730,6 +734,7 @@ export async function runPermissionModePromptLoop(opts: {
   const prepareHostContext: PermissionModePromptLoopTurnOperations['prepareHostContext'] = opts.prepareHostContext
     ?? (async (input) => await opts.runtime.prepareHostContext?.(input) ?? null);
   let wasStarted = false;
+  let pendingRetiredRuntimeResumeIntent: RuntimeTurnSessionOpenIntent | null = null;
   let currentRuntimeRestartModeHash: string | null = null;
   let pending: QueuedPermissionModeMessage | null = null;
   let turnInFlight = false;
@@ -871,7 +876,10 @@ export async function runPermissionModePromptLoop(opts: {
 
   // Native turn facts start only after prompt preparation succeeds. Capability
   // replacement must also wait for this loop's already-collected input.
-  const overrideSync = opts.createOverrideSynchronizer(() => wasStarted, () => !turnInFlight);
+  const overrideSync = opts.createOverrideSynchronizer(
+    () => wasStarted && pendingRetiredRuntimeResumeIntent === null,
+    () => !turnInFlight,
+  );
 
   const permissionModeStateSync = await initializePermissionModeStateSync({
     explicitPermissionMode: opts.explicitPermissionMode,
@@ -1144,6 +1152,7 @@ export async function runPermissionModePromptLoop(opts: {
       await opts.onBeforeReset?.({ reason: 'mode_change' });
       resetAssistantTextSnapshotTurnScope(opts.session, 'mode_change');
       await opts.permissionHandler.reset();
+      pendingRetiredRuntimeResumeIntent = null;
       await opts.runtime.resetOrDisposeRuntime(undefined, nextSessionOpenIntent);
       modelRequestScope = createPromptCompositionScope();
       wasStarted = false;
@@ -1181,6 +1190,7 @@ export async function runPermissionModePromptLoop(opts: {
       await opts.onBeforeReset?.({ reason: 'clear' });
       resetAssistantTextSnapshotTurnScope(opts.session, 'clear');
       await opts.permissionHandler.reset();
+      pendingRetiredRuntimeResumeIntent = null;
       await opts.runtime.resetOrDisposeRuntime(undefined, { kind: 'create' });
       modelRequestScope = createPromptCompositionScope();
       lastDeliveredSessionSystemPrompt = null;
@@ -1256,6 +1266,23 @@ export async function runPermissionModePromptLoop(opts: {
       let { userMessageSeq } = promptDeliveryIdentity;
       const localId = localIds[0] ?? null;
       currentCheckpointMessageId = localId ?? message.hash;
+      if (pendingRetiredRuntimeResumeIntent !== null) {
+        const nextSessionOpenIntent = pendingRetiredRuntimeResumeIntent;
+        pendingRetiredRuntimeResumeIntent = null;
+        try {
+          await opts.runtime.resetOrDisposeRuntime('runtime_recovery', nextSessionOpenIntent);
+        } catch (recoveryError) {
+          pendingRetiredRuntimeResumeIntent = nextSessionOpenIntent;
+          throw recoveryError;
+        }
+        modelRequestScope = createPromptCompositionScope();
+        wasStarted = false;
+        nextSessionIsFresh = nextSessionOpenIntent.kind === 'create';
+        if (nextSessionIsFresh) lastDeliveredSessionSystemPrompt = null;
+        pendingSessionSystemPromptDelivery = null;
+        runtimePermissionModeApplied = null;
+        pendingFreshSessionSystemPrompt = false;
+      }
       if (!wasStarted) {
         const runtimeStart = await ensureRuntimeStarted();
         logger.infoFile('[PermissionModePromptLoop] Runtime startup settled', {
@@ -1917,9 +1944,17 @@ export async function runPermissionModePromptLoop(opts: {
         // Disposal can reject pending work with a non-abort error after the runner has started exiting.
         shouldSendReady = false;
         suppressFlushTurnFailure = true;
-      } else if (!isAbortLikeError(error) && !isRuntimeTurnFailureAlreadySurfaced(error)) {
-        await opts.onPromptFailure?.(error);
-        handledPreTurnFailure = !beganTurn;
+      } else if (!isAbortLikeError(error)) {
+        if (shouldRetireAcpBackendProcessOnFailure(error)) {
+          const resumeId = opts.runtime.readSessionIdentity().sessionId;
+          pendingRetiredRuntimeResumeIntent = resumeId
+            ? { kind: 'resume', providerSessionId: resumeId, importHistory: false }
+            : { kind: 'create' };
+        }
+        if (!isRuntimeTurnFailureAlreadySurfaced(error)) {
+          await opts.onPromptFailure?.(error);
+          handledPreTurnFailure = !beganTurn;
+        }
       }
     } finally {
       await releaseReplaySeedBeforeProviderDispatch();
@@ -1952,11 +1987,21 @@ export async function runPermissionModePromptLoop(opts: {
                 // requested native identity mismatched, so it must not erase the
                 // native-return record or turn into a strict identity failure.
                 strictInitialResumePending = false;
+                if (shouldRetireAcpBackendProcessOnFailure(completionError)) {
+                  const resumeId = opts.runtime.readSessionIdentity().sessionId;
+                  pendingRetiredRuntimeResumeIntent = resumeId
+                    ? { kind: 'resume', providerSessionId: resumeId, importHistory: false }
+                    : { kind: 'create' };
+                }
                 if (!isRuntimeTurnFailureAlreadySurfaced(completionError)) {
-                  await publishPromptLoopAgentMessage(opts, {
-                    type: 'message',
-                    message: opts.formatPromptErrorMessage(completionError),
-                  });
+                  if (readAcpTurnStallError(completionError) !== null && opts.onPromptFailure) {
+                    await opts.onPromptFailure(completionError);
+                  } else {
+                    await publishPromptLoopAgentMessage(opts, {
+                      type: 'message',
+                      message: opts.formatPromptErrorMessage(completionError),
+                    });
+                  }
                 }
               }
             }

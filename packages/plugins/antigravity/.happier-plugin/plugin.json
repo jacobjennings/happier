@@ -5,6 +5,24 @@
     "agents": [
       {
         "capabilities": {
+          "providerStateSharing": {
+            "config": {
+              "modes": [
+                "linked",
+                "copied",
+                "isolated"
+              ],
+              "supported": true
+            },
+            "state": {
+              "modes": [
+                "isolated",
+                "shared"
+              ],
+              "sharedStatePrivacyRiskAcknowledgementRequired": true,
+              "supported": true
+            }
+          },
           "sessions": {
             "cancel": true,
             "delivery": [
@@ -160,6 +178,7 @@
                 "localId": "antigravity-account",
                 "pluginId": "happier.agent.antigravity"
               },
+              "failedToolResultQuotaExhausted": true,
               "pattern": "^Usage Limit Reached\\n\\nYou have reached your current quota for this period\\.(?: Your limit will reset (?:in \\d+ (?:days?|hours?|minutes?|seconds?)(?:, \\d+ (?:days?|hours?|minutes?|seconds?))?|on [A-Z][a-z]{2} \\d{1,2}, \\d{4} \\d{2}:\\d{2} UTC)\\.)?$"
             }
           },
@@ -169,7 +188,10 @@
               "id": "agy-acp-server",
               "kind": "managedDependency"
             },
-            "kind": "stdio"
+            "kind": "stdio",
+            "timeouts": {
+              "firstProviderEventStallMs": 90000
+            }
           }
         },
         "surfaces": {
@@ -312,13 +334,18 @@
       }
     ],
     "daemonDatabases": [],
+    "deploymentTargets": [],
     "dragSources": [],
     "dropTargets": [],
     "events": [],
     "executionRunProfiles": [],
+    "healthCheckKinds": [],
     "hooks": [],
     "inputTypes": [],
+    "languageServers": [],
     "machineProvisioners": [],
+    "machineRecipes": [],
+    "machineSetupPresets": [],
     "managedDependencies": [
       {
         "architectures": [
@@ -411,6 +438,7 @@
     "scmBackends": [],
     "scmHostingProviders": [],
     "searchProviders": [],
+    "secretSources": [],
     "sessionHeaderActions": [],
     "sessionInfoSections": [],
     "settings": [],

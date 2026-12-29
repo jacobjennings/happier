@@ -240,6 +240,7 @@ export function createAcpTransportHandlerFromDefinition(
   const idleMs = readPositiveMs(timeouts?.idleMs);
   const toolCallMs = readPositiveMsOrNull(timeouts?.toolCallMs);
   const promptLivenessMs = readPositiveMsOrNull(timeouts?.promptLivenessMs);
+  const firstProviderEventStallMs = readPositiveMsOrNull(timeouts?.firstProviderEventStallMs);
   const postPromptNoUpdatesMs = readPositiveMsOrNull(timeouts?.postPromptNoUpdatesMs);
   const postToolCallIdleMs = readPositiveMs(timeouts?.postToolCallIdleMs);
   const idleWithoutAssistantMessageMs = readPositiveMs(timeouts?.idleWithoutAssistantMessageMs);
@@ -345,6 +346,7 @@ export function createAcpTransportHandlerFromDefinition(
     }),
     ...(postPromptNoUpdatesMs !== undefined ? { getPostPromptNoUpdatesTimeoutMs: () => postPromptNoUpdatesMs } : {}),
     ...(promptLivenessMs !== undefined ? { getPromptLivenessTimeoutMs: () => promptLivenessMs } : {}),
+    ...(firstProviderEventStallMs !== undefined ? { getFirstProviderEventStallTimeoutMs: () => firstProviderEventStallMs } : {}),
     ...(postToolCallIdleMs !== undefined ? { getPostToolCallIdleTimeoutMs: () => postToolCallIdleMs } : {}),
     ...(idleWithoutAssistantMessageMs !== undefined ? { getIdleWithoutAssistantMessageTimeoutMs: () => idleWithoutAssistantMessageMs } : {}),
     pickPermissionOptionId: (options, decision, context) => {

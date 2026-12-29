@@ -21,7 +21,12 @@ describe('plugin agent ACP transport contract', () => {
       preferredPath: '/opt/acme/codex',
       args: ['app-server'],
       env: { CODEX_HOME: '/plugin-data/codex' },
-      timeouts: { initializeMs: 10_000, idleMs: 60_000, toolCallMs: 120_000 },
+      timeouts: {
+        initializeMs: 10_000,
+        idleMs: 60_000,
+        toolCallMs: 120_000,
+        firstProviderEventStallMs: 90_000,
+      },
     } satisfies PluginAgentAcpTransport;
 
     expect(ManagedExecutableRefSchema.parse(executable)).toEqual(executable);
@@ -30,7 +35,7 @@ describe('plugin agent ACP transport contract', () => {
       kind: 'webSocket',
       url: 'wss://127.0.0.1/acp',
       headers: { 'x-session': 'session-1' },
-      timeouts: { initializeMs: 1 },
+      timeouts: { initializeMs: 1, firstProviderEventStallMs: 90_000 },
     }).success).toBe(true);
     expect(PluginAgentAcpTransportSchema.safeParse({
       kind: 'tcp',
@@ -142,6 +147,7 @@ describe('plugin agent ACP transport contract', () => {
       { kind: 'tcp', host: '127.0.0.1', port: 0 },
       { kind: 'tcp', host: '127.0.0.1', port: 65_536 },
       { kind: 'tcp', host: '127.0.0.1', port: 1234, timeouts: { idleMs: 0 } },
+      { kind: 'tcp', host: '127.0.0.1', port: 1234, timeouts: { firstProviderEventStallMs: 0 } },
       {
         kind: 'tcp',
         host: '127.0.0.1',

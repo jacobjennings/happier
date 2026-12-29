@@ -9,10 +9,22 @@ export function makeAbortError(message: string): Error {
 
 const DEFAULT_POST_PROMPT_NO_UPDATES_TIMEOUT_MS: number | null = null;
 const DEFAULT_PROMPT_LIVENESS_TIMEOUT_MS: number | null = null;
+const DEFAULT_FIRST_PROVIDER_EVENT_STALL_TIMEOUT_MS: number | null = null;
 const DEFAULT_POST_TOOL_CALL_IDLE_TIMEOUT_MS = 1_000;
 const DEFAULT_IDLE_WITHOUT_ASSISTANT_MESSAGE_TIMEOUT_MS = 0;
 const DEFAULT_TURN_HARD_CAP_TIMEOUT_MS: number | null = null;
 const DEFAULT_TURN_INACTIVITY_TIMEOUT_MS: number | null = null;
+
+function readNonNegativeDisableableIntEnv(name: string): number | null | undefined {
+    const raw = process.env[name];
+    if (typeof raw !== 'string') return undefined;
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    if (trimmed === '0') return null;
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
+    return Math.trunc(parsed);
+}
 
 export function resolvePostPromptNoUpdatesTimeoutMs(transport: TransportHandler): number | null {
     const transportValue = transport.getPostPromptNoUpdatesTimeoutMs?.();
@@ -44,6 +56,35 @@ export function resolvePromptLivenessTimeoutMs(transport: TransportHandler): num
         readPositiveIntEnv('HAPPY_ACP_PROMPT_LIVENESS_TIMEOUT_MS');
     if (envValue != null) return envValue;
     return DEFAULT_PROMPT_LIVENESS_TIMEOUT_MS;
+}
+
+export function resolveFirstProviderEventStallTimeoutMs(
+    transport: TransportHandler,
+    explicitTimeoutMs?: number | null,
+): number | null {
+    if (explicitTimeoutMs === null) {
+        return null;
+    }
+    if (typeof explicitTimeoutMs === 'number' && Number.isFinite(explicitTimeoutMs) && explicitTimeoutMs > 0) {
+        return Math.trunc(explicitTimeoutMs);
+    }
+
+    const transportValue = transport.getFirstProviderEventStallTimeoutMs?.();
+    if (transportValue === null) {
+        return null;
+    }
+
+    const envValue =
+        readNonNegativeDisableableIntEnv('HAPPIER_ACP_FIRST_EVENT_STALL_TIMEOUT_MS') ??
+        readNonNegativeDisableableIntEnv('HAPPY_ACP_FIRST_EVENT_STALL_TIMEOUT_MS');
+
+    if (typeof transportValue === 'number' && Number.isFinite(transportValue) && transportValue > 0) {
+        if (envValue !== undefined) return envValue;
+        return Math.trunc(transportValue);
+    }
+
+    if (envValue !== undefined) return envValue;
+    return DEFAULT_FIRST_PROVIDER_EVENT_STALL_TIMEOUT_MS;
 }
 
 export function resolvePostToolCallIdleTimeoutMs(transport: TransportHandler): number {

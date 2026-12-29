@@ -52,9 +52,21 @@ describe('Antigravity plugin manifest', () => {
       expect.objectContaining({
         id: 'antigravity',
         title: 'Antigravity',
-        runtime: expect.objectContaining({ kind: 'acp', transport: expect.objectContaining({
-          kind: 'stdio', executable: { kind: 'managedDependency', id: 'agy-acp-server' },
-        }) }),
+        runtime: expect.objectContaining({
+          kind: 'acp',
+          transport: expect.objectContaining({
+            kind: 'stdio',
+            executable: { kind: 'managedDependency', id: 'agy-acp-server' },
+            timeouts: expect.objectContaining({
+              firstProviderEventStallMs: 90_000,
+            }),
+          }),
+          definition: expect.objectContaining({
+            usageLimitDiagnostic: expect.objectContaining({
+              failedToolResultQuotaExhausted: true,
+            }),
+          }),
+        }),
         primary: 'sessions',
         connectedAccounts: [{
           purpose: 'model_upstream',

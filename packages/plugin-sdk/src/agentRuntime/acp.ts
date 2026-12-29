@@ -193,10 +193,11 @@ export type AgentAcpPromptUsageDefinition = Readonly<{
   }>): JsonValue | null;
 }>;
 
-/** Provider-declared quota diagnostic carried as ordinary ACP assistant output. */
+/** Provider-declared quota diagnostic carried as ordinary ACP assistant output or flushed failed tool results. */
 export type AgentAcpUsageLimitDiagnosticDefinition = Readonly<{
   pattern: string;
   connectedAccountService: PluginContributionRef;
+  failedToolResultQuotaExhausted?: boolean;
 }>;
 
 export type AgentAcpRuntimeDefinition = Readonly<{
@@ -218,7 +219,7 @@ export type AgentAcpRuntimeDefinition = Readonly<{
   timeouts?: AgentAcpTimeouts;
   toolNameInference?: AgentAcpToolNameInference;
   stderrRules?: AgentAcpStderrRules;
-  /** Exact provider-declared quota diagnostics carried as ordinary ACP assistant output. */
+  /** Exact provider-declared quota diagnostics carried as ordinary ACP assistant output or flushed failed tool results. */
   usageLimitDiagnostic?: AgentAcpUsageLimitDiagnosticDefinition;
   toolNameResolver?: AgentAcpToolNameResolver;
   sanitizeToolUpdateContent?: AgentAcpToolUpdateContentSanitizer;

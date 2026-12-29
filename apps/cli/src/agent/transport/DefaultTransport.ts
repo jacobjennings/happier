@@ -179,6 +179,14 @@ export class DefaultTransport implements TransportHandler {
   }
 
   /**
+   * Default: no fail-closed zero-event turn stall deadline. Provider transports
+   * that want to fail closed when a turn emits zero provider events override this.
+   */
+  getFirstProviderEventStallTimeoutMs(): number | null {
+    return null;
+  }
+
+  /**
    * Default: no tool name extraction (return null)
    */
   extractToolNameFromId(_toolCallId: string): string | null {

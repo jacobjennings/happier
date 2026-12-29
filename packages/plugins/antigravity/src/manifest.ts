@@ -88,6 +88,9 @@ export const ANTIGRAVITY_PLUGIN = definePlugin({
           transport: {
             kind: 'stdio',
             executable: { kind: 'managedDependency', id: 'agy-acp-server' },
+            timeouts: {
+              firstProviderEventStallMs: 90_000,
+            },
           },
           definition: {
             auth: { methodId: 'oauth-personal',
@@ -96,9 +99,11 @@ export const ANTIGRAVITY_PLUGIN = definePlugin({
             },
             mcp: { policy: 'pass_through' },
             // Rendered diagnostic in the pinned ACP 1.3.0 quota_errors.py; advisory reset prose never creates a reset instant.
+            // ACP 1.5.0 also flushes in-flight tool calls with raw QUOTA_EXHAUSTED errors containing structured reset timing.
             usageLimitDiagnostic: {
               pattern: String.raw`^Usage Limit Reached\n\nYou have reached your current quota for this period\.(?: Your limit will reset (?:in \d+ (?:days?|hours?|minutes?|seconds?)(?:, \d+ (?:days?|hours?|minutes?|seconds?))?|on [A-Z][a-z]{2} \d{1,2}, \d{4} \d{2}:\d{2} UTC)\.)?$`,
               connectedAccountService: { pluginId: 'happier.agent.antigravity', localId: 'antigravity-account' },
+              failedToolResultQuotaExhausted: true,
             },
           },
         },

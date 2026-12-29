@@ -50,6 +50,12 @@ import {
 import { applyAcpConfigOptionIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { resolveSessionConfigOptionOverridesFromMetadataSnapshot } from '@/agent/runtime/sessionConfigOptionOverrideSync';
 import { createDaemonRuntimeAuthRefreshService, type RuntimeAuthRefreshViaDaemon } from '@/plugins/runtime/context/runtimeAuthRefresh';
+import {
+    createAcpTurnStallErrorFromDiagnostic,
+    markAcpErrorRetireBackendProcess,
+    readAcpTurnStallError,
+    shouldRetireAcpBackendProcessOnFailure,
+} from '@/agent/acp/errors/acpTurnStallError';
 import type {
     HostTerminalOrchestration,
     HostTerminalLaunchRequest,
@@ -1954,7 +1960,14 @@ function projectPublicNativeAgentRuntimeDiagnostic(
         severity: diagnostic.severity,
         ...(diagnostic.message !== undefined ? { message: diagnostic.message } : {}),
         ...(diagnostic.remediation !== undefined ? { remediation: diagnostic.remediation } : {}),
-        ...(source ? { details: { v: 1, source, ...(publicClassification ? { runtimeAuthClassification: publicClassification } : {}) } } : {}),
+        ...(source ? {
+            details: {
+                v: 1,
+                source,
+                ...(publicClassification ? { runtimeAuthClassification: publicClassification } : {}),
+                ...(details?.retireBackendProcess === true ? { retireBackendProcess: true } : {}),
+            },
+        } : {}),
     };
 }
 
@@ -2814,6 +2827,20 @@ export function createNativeAgentSessionOperations(
                 ...identity,
                 issue: event.issue,
             });
+            if (
+                correlation.deliveryKind === 'newTurn'
+                && (
+                    readAcpTurnStallError(event.issue) !== null
+                    || shouldRetireAcpBackendProcessOnFailure(event.issue)
+                )
+            ) {
+                inputCorrelations.delete(correlation.inputId);
+                const retiringError = createAcpTurnStallErrorFromDiagnostic(event.issue)
+                    ?? markAcpErrorRetireBackendProcess(
+                        new Error(event.issue.message?.trim() || event.issue.code),
+                    );
+                settleTurnCompletion(undefined, retiringError);
+            }
             return;
         }
         emitDeliveryOutcome({

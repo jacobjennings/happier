@@ -56,6 +56,7 @@ export type PublicAcpTransportTimeouts = Readonly<{
   initializeMs?: number;
   idleMs?: number;
   toolCallMs?: number;
+  firstProviderEventStallMs?: number;
 }>;
 
 export type PublicAcpHostLaunch = Readonly<{

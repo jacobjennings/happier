@@ -64,6 +64,9 @@ export interface CreateAcpBackendOptions {
   /** Optional transport handler for agent-specific behavior */
   transportHandler?: TransportHandler;
 
+  /** Optional opt-in zero-event stall timeout override in ms (`null` disables). */
+  firstProviderEventStallTimeoutMs?: number | null;
+
   /** Optional ACP auth method to invoke after initialize. */
   authMethodId?: string;
   isAuthenticationSetupFailure?: AcpBackendOptions['isAuthenticationSetupFailure'];
@@ -141,6 +144,9 @@ export function createAcpBackend(options: CreateAcpBackendOptions): AcpBackend {
     permissionHandler: options.permissionHandler,
     ...(typeof options.fsEnabled === 'boolean' ? { fsEnabled: options.fsEnabled } : {}),
     transportHandler: options.transportHandler ?? new DefaultTransport(options.agentName),
+    ...(options.firstProviderEventStallTimeoutMs !== undefined
+      ? { firstProviderEventStallTimeoutMs: options.firstProviderEventStallTimeoutMs }
+      : {}),
     ...(options.authMethodId ? { authMethodId: options.authMethodId } : {}),
     isAuthenticationSetupFailure: options.isAuthenticationSetupFailure,
     ...(options.authMeta ? { authMeta: options.authMeta } : {}),

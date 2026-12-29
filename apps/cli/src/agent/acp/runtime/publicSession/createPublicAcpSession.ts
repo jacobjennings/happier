@@ -113,6 +113,14 @@ import {
 } from './buildAcpPromptContentBlocks';
 import { createPublicAcpPreAcknowledgementBuffer } from './publicAcpPreAcknowledgementBuffer';
 import { createAcpToolUpdatePolicy } from './acpToolUpdatePolicy';
+import {
+  ACP_TURN_STALLED_ISSUE_CODE,
+  readAcpTurnStallError,
+} from '@/agent/acp/errors/acpTurnStallError';
+import {
+  createFlushedToolResultQuotaTracker,
+  type FlushedToolResultQuotaTracker,
+} from './flushedToolResultQuotaDiagnostic';
 import { buildUsageObservedMeasurementFromTokenCountMessage } from '../tokenCountForwarding';
 
 export type {
@@ -256,6 +264,7 @@ type ActiveTurn = {
   submissionSettled: boolean;
   assistantSegmentText: string;
   lastModelOutputText: string;
+  flushedToolResultQuotaTracker: FlushedToolResultQuotaTracker | null;
   providerCheckpoint: JsonValue | null;
   providerCheckpointAmbiguous: boolean;
 };
@@ -387,6 +396,10 @@ class PublicAcpTransport extends DefaultTransport {
 
   override getToolCallTimeout(toolCallId: string, toolKind?: string): number | null {
     return this.timeouts.toolCallMs ?? super.getToolCallTimeout(toolCallId, toolKind);
+  }
+
+  override getFirstProviderEventStallTimeoutMs(): number | null {
+    return this.timeouts.firstProviderEventStallMs ?? super.getFirstProviderEventStallTimeoutMs();
   }
 }
 
@@ -757,6 +770,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           ...(launch.timeouts.initializeMs ? { initMs: launch.timeouts.initializeMs } : {}),
           ...(launch.timeouts.idleMs ? { idleMs: launch.timeouts.idleMs } : {}),
           ...(launch.timeouts.toolCallMs ? { toolCallMs: launch.timeouts.toolCallMs } : {}),
+          ...(launch.timeouts.firstProviderEventStallMs !== undefined
+            ? { firstProviderEventStallMs: launch.timeouts.firstProviderEventStallMs }
+            : {}),
           ...(options.definition.timeouts ?? {}),
         },
         ...(options.definition.toolNameInference
@@ -777,6 +793,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   let sequence = 0;
   let disposed = false;
   let runtimeEnded = false;
+  let backendRetired = false;
+  let backendRetirePromise: Promise<void> | null = null;
   let activeTurn: ActiveTurn | null = null;
   let bufferedMessages: AgentSessionPreAdmissionBuffer<AgentMessage> | null = null;
   let bufferedMessageFailure: Exclude<AgentSessionPreAdmissionBufferResult, { status: 'accepted' }> | null = null;
@@ -910,26 +928,63 @@ async function createPublicAcpConversationFromAwaitableAdapter(
 
   const usageLimitDeclaration = options.definition?.usageLimitDiagnostic;
   const usageLimitPattern = usageLimitDeclaration ? new RegExp(usageLimitDeclaration.pattern, 'u') : null;
+  const trackFlushedToolResultQuota = usageLimitDeclaration?.failedToolResultQuotaExhausted === true;
   const selectedAccounts = readConnectedServiceChildSelectionsFromEnv(request.launchEnvironment?.values ?? {});
-  const classifyDeclaredUsageLimitDiagnostic = (turn: ActiveTurn) => {
-    if (!usageLimitDeclaration || !usageLimitPattern) return null;
-    const message = [turn.assistantSegmentText, turn.lastModelOutputText]
-      .map(text => text.trim().replace(/\r\n/g, '\n'))
-      .find(text => usageLimitPattern.test(text));
-    if (!message || classifyProviderLimitEvidence(message).category !== 'usage_limit') return null;
+  const buildUsageLimitDiagnosticPayload = (params: Readonly<{
+    resetsAtMs: number | null;
+    retryAfterMs: number | null;
+    source: 'stable_provider_message' | 'structured_provider_error';
+    retireBackendProcess: boolean;
+  }>) => {
+    if (!usageLimitDeclaration) return null;
     const serviceId = buildQualifiedPluginContributionKey(usageLimitDeclaration.connectedAccountService);
     const selection = selectedAccounts?.get(serviceId);
     return { ...diagnostic('provider_usage_limit', 'Usage limit reached'), details: {
-      v: 1, source: 'usage_limit', runtimeAuthClassification: {
+      v: 1, source: 'usage_limit',
+      ...(params.retireBackendProcess ? { retireBackendProcess: true } : {}),
+      runtimeAuthClassification: {
         kind: 'usage_limit', limitCategory: 'usage_limit', serviceId,
         profileId: selection?.kind === 'group' ? selection.activeProfileId : selection?.profileId ?? null,
         groupId: selection?.kind === 'group' ? selection.groupId : null,
         ...(selection?.kind === 'group' ? { groupGeneration: selection.generation } : {}),
         ...(selection?.credentialRevision ? { expectedCredentialRevision: selection.credentialRevision } : {}),
-        resetsAtMs: null, retryAfterMs: null, quotaScope: 'account', planType: null,
-        source: 'stable_provider_message',
+        resetsAtMs: params.resetsAtMs, retryAfterMs: params.retryAfterMs, quotaScope: 'account', planType: null,
+        source: params.source,
       },
     } };
+  };
+  const classifyFlushedToolResultUsageLimitDiagnostic = (turn: ActiveTurn) => {
+    if (!trackFlushedToolResultQuota) return null;
+    const match = turn.flushedToolResultQuotaTracker?.getMatch() ?? null;
+    if (!match) return null;
+    return buildUsageLimitDiagnosticPayload({
+      resetsAtMs: match.resetsAtMs,
+      retryAfterMs: match.retryAfterMs,
+      source: 'structured_provider_error',
+      retireBackendProcess: true,
+    });
+  };
+  const classifyDeclaredUsageLimitDiagnostic = (turn: ActiveTurn) => {
+    const flushed = classifyFlushedToolResultUsageLimitDiagnostic(turn);
+    if (flushed) return flushed;
+    if (!usageLimitDeclaration || !usageLimitPattern) return null;
+    const message = [turn.assistantSegmentText, turn.lastModelOutputText]
+      .map(text => text.trim().replace(/\r\n/g, '\n'))
+      .find(text => usageLimitPattern.test(text));
+    if (!message || classifyProviderLimitEvidence(message).category !== 'usage_limit') return null;
+    return buildUsageLimitDiagnosticPayload({
+      resetsAtMs: null,
+      retryAfterMs: null,
+      source: 'stable_provider_message',
+      retireBackendProcess: false,
+    });
+  };
+  const retireBackendProcess = (): Promise<void> => {
+    if (backendRetirePromise) return backendRetirePromise;
+    backendRetired = true;
+    pendingTransportTermination = null;
+    backendRetirePromise = backend.dispose({ preserveProviderSession: true }).catch(() => undefined);
+    return backendRetirePromise;
   };
   let backendMessageProjectionTail: Promise<void> = Promise.resolve();
   const emitBackendMessage = async (message: AgentMessage, turn: ActiveTurn): Promise<void> => {
@@ -1131,7 +1186,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     });
   };
   const observeTransportTermination = (termination: AcpTransportTermination): void => {
-    if (disposed || runtimeEnded) return;
+    if (disposed || runtimeEnded || backendRetired) return;
     const diagnosticCode = termination.kind === 'processExit'
       ? 'acp_process_exited'
       : 'acp_connection_lost';
@@ -1508,12 +1563,13 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           ),
         }
       : {}),
-    ...(toolUpdatePolicy || awaitableAdapter.sanitizeToolUpdate || awaitableAdapter.resolveToolName
+    ...(toolUpdatePolicy || awaitableAdapter.sanitizeToolUpdate || awaitableAdapter.resolveToolName || trackFlushedToolResultQuota
       ? {
           prepareToolUpdate: async (
             update: Parameters<NonNullable<AcpBackendOptions['prepareToolUpdate']>>[0],
             context: Parameters<NonNullable<AcpBackendOptions['prepareToolUpdate']>>[1],
           ) => {
+            activeTurn?.flushedToolResultQuotaTracker?.observeRawToolUpdate(update);
             const admitted = toolUpdatePolicy ? toolUpdatePolicy.prepare(update) : update;
             if (admitted === null) return null;
             const sanitized = awaitableAdapter.sanitizeToolUpdate
@@ -1899,6 +1955,16 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           retryable: false,
         };
       }
+      if (backendRetired) {
+        return {
+          status: 'unavailable' as const,
+          diagnostic: {
+            ...diagnostic('acp_backend_retired', 'ACP backend process retired and requires a fresh process'),
+            details: { v: 1, source: 'agent_session_error', retireBackendProcess: true },
+          },
+          retryable: true,
+        };
+      }
       if (executionRunRequest && sendOptions?.permissionIntent !== undefined) {
         const mappedMode = options.definition?.permissionModeMapping?.[sendOptions.permissionIntent];
         if (typeof mappedMode !== 'string' || mappedMode.trim().length === 0) {
@@ -2057,6 +2123,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         submissionSettled: false,
         assistantSegmentText: '',
         lastModelOutputText: '',
+        flushedToolResultQuotaTracker: trackFlushedToolResultQuota
+          ? createFlushedToolResultQuotaTracker()
+          : null,
         providerCheckpoint: null,
         providerCheckpointAmbiguous: false,
       };
@@ -2143,20 +2212,41 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       }
 
       if (settledResult.kind === 'effect_may_have_occurred') {
+        const stallError = readAcpTurnStallError(settledResult.error);
+        const issue: PluginDiagnosticData = stallError
+          ? {
+              ...diagnostic(
+                ACP_TURN_STALLED_ISSUE_CODE,
+                stallError.message,
+                settledResult.error,
+              ),
+              details: {
+                v: 1,
+                source: 'agent_session_error',
+                retireBackendProcess: true,
+                stallKind: stallError.stallKind,
+                ...(stallError.timeoutMs !== null ? { timeoutMs: stallError.timeoutMs } : {}),
+              },
+            }
+          : diagnostic(
+              'acp_input_custody_unknown',
+              settledResult.error.message,
+              settledResult.error,
+            );
         publish({
           kind: 'input-custody-unknown',
           inputIds: turn.inputIds,
-          issue: diagnostic(
-            'acp_input_custody_unknown',
-            settledResult.error.message,
-            settledResult.error,
-          ),
+          issue,
         });
         // Unknown input custody alone supplies no provider-turn evidence.
         activeTurn = null;
         bufferedMessages?.dispose();
         bufferedMessages = null;
         bufferedMessageFailure = null;
+        if (stallError) {
+          void retireBackendProcess();
+          return;
+        }
         if (pendingTransportTermination) {
           const termination = pendingTransportTermination;
           pendingTransportTermination = null;
@@ -2197,11 +2287,21 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         const outcome = backend.getLastTurnOutcome();
         const current = activeTurn;
         if (!current || current.turnId !== turn.turnId || disposed || runtimeEnded) return;
-        const usageLimitFailure = !current.cancelCause
+        const flushedUsageLimitFailure = !current.cancelCause
+          && (!outcome || outcome.kind === 'completed' || outcome.kind === 'refused' || outcome.kind === 'failed')
+          ? classifyFlushedToolResultUsageLimitDiagnostic(current)
+          : null;
+        const usageLimitFailure = flushedUsageLimitFailure ?? (!current.cancelCause
           && (!outcome || outcome.kind === 'completed' || outcome.kind === 'refused')
-          ? classifyDeclaredUsageLimitDiagnostic(current) : null;
+          ? classifyDeclaredUsageLimitDiagnostic(current)
+          : null);
         if (usageLimitFailure) {
           publish({ kind: 'turn-failed', turnId: turn.turnId, diagnostic: usageLimitFailure });
+          if (flushedUsageLimitFailure) {
+            activeTurn = null;
+            void retireBackendProcess();
+            return;
+          }
         } else if (outcome?.kind === 'aborted') {
           publish({
             kind: 'turn-cancelled',
@@ -2248,6 +2348,15 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         await backendMessageProjectionTail;
         const current = activeTurn;
         if (!current || current.turnId !== turn.turnId || disposed || runtimeEnded) return;
+        const flushedUsageLimitFailure = !current.cancelCause
+          ? classifyFlushedToolResultUsageLimitDiagnostic(current)
+          : null;
+        if (flushedUsageLimitFailure) {
+          publish({ kind: 'turn-failed', turnId: turn.turnId, diagnostic: flushedUsageLimitFailure });
+          activeTurn = null;
+          void retireBackendProcess();
+          return;
+        }
         publish({
           kind: current.cancelCause ? 'turn-cancelled' : 'turn-failed',
           turnId: turn.turnId,
@@ -2385,7 +2494,11 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         try {
           await Promise.all([...replayBackends].map(async (replayBackend) => await replayBackend.dispose({ preserveProviderSession: true })));
           await Promise.all(sidechainImports);
-          await backend.dispose();
+          if (backendRetirePromise) {
+            await backendRetirePromise;
+          } else {
+            await backend.dispose();
+          }
         } finally {
           await releaseLaunch();
         }

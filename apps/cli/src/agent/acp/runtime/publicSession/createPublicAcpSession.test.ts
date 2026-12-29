@@ -672,6 +672,34 @@ function writePublicComposerAgent(dir: string): string {
               const text = request.params.prompt?.find((block) => block?.type === 'text')?.text;
               update(sessionId, typeof text === 'string' ? text : 'missing transformed prompt');
               ok(request.id, { stopReason: 'end_turn' });
+            } else if (scenario === 'agy-flushed-tool-quota') {
+              updateRaw(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'agy-150-call', title: 'Tool', kind: 'other', status: 'in_progress', rawInput: { path: 'app.ts' } });
+              updateRaw(sessionId, {
+                sessionUpdate: 'tool_call_update',
+                toolCallId: 'agy-150-call',
+                status: 'failed',
+                rawOutput: {
+                  error: 'RESOURCE_EXHAUSTED: QUOTA_EXHAUSTED {"quotaResetTimeStamp":"2026-12-28T23:30:00Z","quotaResetDelay":"1h30m0s"}',
+                },
+              });
+              ok(request.id, { stopReason: 'end_turn' });
+            } else if (scenario === 'agy-flushed-shell-quota') {
+              updateRaw(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'agy-shell-call', title: 'Run command', kind: 'execute', status: 'in_progress', rawInput: { command: 'echo QUOTA_EXHAUSTED' } });
+              updateRaw(sessionId, {
+                sessionUpdate: 'tool_call_update',
+                toolCallId: 'agy-shell-call',
+                status: 'failed',
+                rawOutput: {
+                  stdout: 'QUOTA_EXHAUSTED {"quotaResetDelay":"15s"} ' + 'x'.repeat(500),
+                  exit_code: 1,
+                },
+              });
+              ok(request.id, { stopReason: 'end_turn' });
+            } else if (scenario === 'agy-zero-event-stall') {
+              // Intentionally emit zero provider events and never reply to session/prompt.
+            } else if (scenario === 'agy-post-event-pause') {
+              update(sessionId, 'first provider event observed');
+              setTimeout(() => ok(request.id, { stopReason: 'end_turn' }), 260);
             } else if (scenario.startsWith('agy-quota-')) {
               const quota = 'Usage Limit Reached\\n\\nYou have reached your current quota for this period.';
               userUpdate(sessionId, quota);
@@ -1325,6 +1353,188 @@ describe('createPublicAcpSession', () => {
           expect(assistantText).toContain('Earlier assistant output.');
         }
       } finally { subscription.dispose(); await session.dispose(); }
+    });
+  });
+
+  it('classifies Antigravity 1.5.0 flushed tool-result QUOTA_EXHAUSTED with exact reset timing and retires the backend while preserving providerSessionId', async () => {
+    await withTempDir('happier-public-flushed-quota-', async dir => {
+      const fixture = createFixture(dir, 'agy-flushed-tool-quota');
+      const serviceId = 'happier.agent.antigravity/antigravity-account';
+      const declaration = PluginAgentContributionV2Schema.parse(ANTIGRAVITY_PLUGIN_MANIFEST.contributes.agents?.[0]);
+      if (!('runtime' in declaration) || declaration.runtime.kind !== 'acp') throw new Error('Expected declared ACP runtime');
+      const { definition } = normalizePluginDeclarativeAcpRuntime(declaration.runtime);
+      const session = await createPublicAcpSession({
+        kind: 'create',
+        sessionId: 'flushed-quota',
+        cwd: dir,
+        launchEnvironment: {
+          unset: [],
+          values: {
+            HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
+              kind: 'group',
+              serviceId,
+              groupId: 'selected-pool',
+              activeProfileId: 'selected-profile',
+              fallbackProfileId: 'fallback',
+              generation: 4,
+              credentialRevision: 'csr_abcdefghijklmnopqrstuv',
+              policy: null,
+            }]),
+          },
+        },
+      }, { ...fixture.options, definition }, fixture.dependencies);
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch(event => { events.push(event); });
+      try {
+        const preservedSessionId = session.getProviderSessionId();
+        expect(preservedSessionId).toBeTruthy();
+        await session.send({ inputIds: ['flushed-quota-1'], input: { text: 'continue' }, delivery: { kind: 'newTurn', turnId: 'flushed-turn-1' } });
+        await waitForCondition(() => events.some(event => event.kind === 'turn-failed'), {
+          timeoutMs: 5000, intervalMs: 10, label: 'flushed quota turn-failed',
+        });
+        const failure = events.find(event => event.kind === 'turn-failed');
+        expect(failure).toMatchObject({
+          kind: 'turn-failed',
+          diagnostic: {
+            code: 'provider_usage_limit',
+            details: {
+              v: 1,
+              source: 'usage_limit',
+              retireBackendProcess: true,
+              runtimeAuthClassification: {
+                kind: 'usage_limit',
+                limitCategory: 'usage_limit',
+                serviceId,
+                profileId: 'selected-profile',
+                groupId: 'selected-pool',
+                groupGeneration: 4,
+                expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuv',
+                resetsAtMs: Date.parse('2026-12-28T23:30:00Z'),
+                retryAfterMs: 5_400_000,
+                source: 'structured_provider_error',
+              },
+            },
+          },
+        });
+        expect(events.some(event => event.kind === 'runtime-ended')).toBe(false);
+        expect(session.getProviderSessionId()).toBe(preservedSessionId);
+        const secondSend = await session.send({ inputIds: ['flushed-quota-2'], input: { text: 'next' }, delivery: { kind: 'newTurn', turnId: 'flushed-turn-2' } });
+        expect(secondSend).toMatchObject({
+          status: 'unavailable',
+          retryable: true,
+          diagnostic: { code: 'acp_backend_retired' },
+        });
+      } finally { subscription.dispose(); await session.dispose(); }
+    });
+  });
+
+  it('excludes failed shell-output tool updates from flushed quota classification even with pre-truncation maxStringChars policy', async () => {
+    await withTempDir('happier-public-shell-quota-', async dir => {
+      const fixture = createFixture(dir, 'agy-flushed-shell-quota');
+      const declaration = PluginAgentContributionV2Schema.parse(ANTIGRAVITY_PLUGIN_MANIFEST.contributes.agents?.[0]);
+      if (!('runtime' in declaration) || declaration.runtime.kind !== 'acp') throw new Error('Expected declared ACP runtime');
+      const { definition } = normalizePluginDeclarativeAcpRuntime(declaration.runtime);
+      if (!definition) throw new Error('Expected declared ACP definition');
+      const session = await createPublicAcpSession({
+        kind: 'create',
+        sessionId: 'shell-quota',
+        cwd: dir,
+      }, {
+        ...fixture.options,
+        definition: {
+          ...definition,
+          toolUpdates: { maxStringChars: 120 },
+        },
+      }, fixture.dependencies);
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch(event => { events.push(event); });
+      try {
+        await session.send({ inputIds: ['shell-quota-1'], input: { text: 'run shell' }, delivery: { kind: 'newTurn', turnId: 'shell-turn-1' } });
+        await waitForCondition(() => events.some(event => event.kind === 'turn-complete' || event.kind === 'turn-failed'), {
+          timeoutMs: 5000, intervalMs: 10, label: 'shell quota completion',
+        });
+        expect(events.some(event => event.kind === 'turn-failed')).toBe(false);
+        expect(events.some(event => event.kind === 'turn-complete')).toBe(true);
+      } finally { subscription.dispose(); await session.dispose(); }
+    });
+  });
+
+  it('fails closed with acp_turn_stalled on opt-in zero-event stall, retires backend, and disarms on first provider event', async () => {
+    await withTempDir('happier-public-zero-event-stall-', async dir => {
+      const stallFixture = createFixture(dir, 'agy-zero-event-stall');
+      const stallSession = await createPublicAcpSession({
+        kind: 'create',
+        sessionId: 'zero-event-stall',
+        cwd: dir,
+      }, {
+        ...stallFixture.options,
+        transport: {
+          ...stallFixture.options.transport,
+          timeouts: {
+            ...stallFixture.options.transport.timeouts,
+            firstProviderEventStallMs: 120,
+          },
+        },
+      }, stallFixture.dependencies);
+      const stallEvents: AgentSessionRuntimeEvent[] = [];
+      const stallSub = stallSession.watch(event => { stallEvents.push(event); });
+      try {
+        const preservedSessionId = stallSession.getProviderSessionId();
+        expect(preservedSessionId).toBeTruthy();
+        await stallSession.send({ inputIds: ['stall-1'], input: { text: 'hang' }, delivery: { kind: 'newTurn', turnId: 'stall-turn-1' } });
+        await waitForCondition(() => stallEvents.some(event => event.kind === 'input-custody-unknown'), {
+          timeoutMs: 5000, intervalMs: 10, label: 'acp_turn_stalled custody-unknown',
+        });
+        const custodyUnknown = stallEvents.find(event => event.kind === 'input-custody-unknown');
+        expect(custodyUnknown).toMatchObject({
+          kind: 'input-custody-unknown',
+          inputIds: ['stall-1'],
+          issue: {
+            code: 'acp_turn_stalled',
+            details: {
+              v: 1,
+              source: 'agent_session_error',
+              retireBackendProcess: true,
+              stallKind: 'no_provider_events',
+              timeoutMs: 120,
+            },
+          },
+        });
+        expect(stallEvents.some(event => event.kind === 'runtime-ended')).toBe(false);
+        expect(stallSession.getProviderSessionId()).toBe(preservedSessionId);
+        const retrySend = await stallSession.send({ inputIds: ['stall-2'], input: { text: 'retry' }, delivery: { kind: 'newTurn', turnId: 'stall-turn-2' } });
+        expect(retrySend).toMatchObject({
+          status: 'unavailable',
+          retryable: true,
+          diagnostic: { code: 'acp_backend_retired' },
+        });
+      } finally { stallSub.dispose(); await stallSession.dispose(); }
+
+      const pauseFixture = createFixture(dir, 'agy-post-event-pause');
+      const pauseSession = await createPublicAcpSession({
+        kind: 'create',
+        sessionId: 'post-event-pause',
+        cwd: dir,
+      }, {
+        ...pauseFixture.options,
+        transport: {
+          ...pauseFixture.options.transport,
+          timeouts: {
+            ...pauseFixture.options.transport.timeouts,
+            firstProviderEventStallMs: 120,
+          },
+        },
+      }, pauseFixture.dependencies);
+      const pauseEvents: AgentSessionRuntimeEvent[] = [];
+      const pauseSub = pauseSession.watch(event => { pauseEvents.push(event); });
+      try {
+        await pauseSession.send({ inputIds: ['pause-1'], input: { text: 'think' }, delivery: { kind: 'newTurn', turnId: 'pause-turn-1' } });
+        await waitForCondition(() => pauseEvents.some(event => event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'input-custody-unknown'), {
+          timeoutMs: 5000, intervalMs: 10, label: 'post-event pause turn-complete',
+        });
+        expect(pauseEvents.some(event => event.kind === 'turn-complete')).toBe(true);
+        expect(pauseEvents.some(event => event.kind === 'input-custody-unknown')).toBe(false);
+      } finally { pauseSub.dispose(); await pauseSession.dispose(); }
     });
   });
 

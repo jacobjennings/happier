@@ -91,6 +91,7 @@ import {
 } from './fs/acpClientFsMethods';
 import {
   makeAbortError,
+  resolveFirstProviderEventStallTimeoutMs,
   resolveIdleWithoutAssistantMessageTimeoutMs,
   resolvePostPromptNoUpdatesTimeoutMs,
   resolvePostToolCallIdleTimeoutMs,
@@ -98,6 +99,7 @@ import {
   resolveTurnHardCapTimeoutMs,
   resolveTurnInactivityTimeoutMs,
 } from './timeouts/acpBackendTimeouts';
+import { AcpTurnStallError } from './errors/acpTurnStallError';
 import type {
   SessionConfigOption,
   SessionModeState,
@@ -316,6 +318,9 @@ export interface AcpBackendOptions {
   /** Transport handler for agent-specific behavior (timeouts, filtering, etc.) */
   transportHandler?: TransportHandler;
 
+  /** Optional opt-in zero-event stall timeout override in ms (`null` disables). */
+  firstProviderEventStallTimeoutMs?: number | null;
+
   /** Optional callback to check if prompt has change_title instruction */
   hasChangeTitleInstruction?: (prompt: string) => boolean;
 
@@ -461,7 +466,7 @@ export class AcpBackend implements CatalogAcpBackend {
 
   private settlePendingPromptSubmissionEffect(
     turnGeneration: number,
-    evidence: 'provider-effect' | 'completion' | 'custody-unknown' = 'provider-effect',
+    evidence: 'provider-effect' | 'completion' | 'custody-unknown' | 'turn-stalled' = 'provider-effect',
   ): boolean {
     if (
       !this.pendingPromptSubmissionEffectResolver
@@ -516,6 +521,7 @@ export class AcpBackend implements CatalogAcpBackend {
     const failureMessage = outcome.kind === 'failed'
       ? redactBugReportSensitiveText(outcome.message ?? 'Provider reported prompt failure').trim().slice(0, 1_024)
       : '';
+    this.markFirstProviderEventObserved();
     this.settlePendingPromptSubmissionEffect(this.turnGeneration, 'completion');
     this.finalizeTurnOutcome(
       outcome.kind === 'completed'
@@ -992,6 +998,9 @@ export class AcpBackend implements CatalogAcpBackend {
           && (scope === 'turn'
             ? this.waitingForResponse && !this.isCurrentTurnGenerationClosed()
             : this.options.permissionHandler !== undefined);
+        if (admitted && this.waitingForResponse && turnGeneration === this.turnGeneration) {
+          this.markFirstProviderEventObserved();
+        }
         const isCurrent = () => admitted && sessionId === this.acpSessionId && !this.disposed
           && (scope === 'session' || (turnGeneration === this.turnGeneration
             && this.waitingForResponse && !this.isCurrentTurnGenerationClosed()));
@@ -1708,6 +1717,7 @@ export class AcpBackend implements CatalogAcpBackend {
       sessionUpdateShapeLogger: this.sessionUpdateShapeLogger,
       waitingForResponse: this.waitingForResponse,
       onResponseTrafficObserved: (observedPromptTurnEffect) => {
+        this.markFirstProviderEventObserved();
         this.sawSessionUpdateSincePrompt = true;
         const observedTurnGeneration = this.turnGeneration;
         // Let the ACP peer finish dispatching the current transport batch before
@@ -1910,8 +1920,11 @@ export class AcpBackend implements CatalogAcpBackend {
   private sawSessionUpdateSincePrompt = false;
   private sawPromptTurnEffectSincePrompt = false;
   private sawAssistantMessageSincePrompt = false;
+  private firstProviderEventObservedSincePrompt = false;
+  private firstProviderEventStallTimeout: NodeJS.Timeout | null = null;
+  private firstProviderEventStallError: AcpTurnStallError | null = null;
   private pendingPromptSubmissionTurnGeneration: number | null = null;
-  private pendingPromptSubmissionEffectResolver: ((evidence: 'provider-effect' | 'completion' | 'custody-unknown') => void) | null = null;
+  private pendingPromptSubmissionEffectResolver: ((evidence: 'provider-effect' | 'completion' | 'custody-unknown' | 'turn-stalled') => void) | null = null;
   private promptTransportWriteWaiters: Array<{
     sessionId: string;
     resolve: () => void;
@@ -1943,10 +1956,67 @@ export class AcpBackend implements CatalogAcpBackend {
     }
   }
 
+  private clearFirstProviderEventStallTimeout(): void {
+    if (this.firstProviderEventStallTimeout) {
+      clearTimeout(this.firstProviderEventStallTimeout);
+      this.firstProviderEventStallTimeout = null;
+    }
+  }
+
+  private markFirstProviderEventObserved(): void {
+    this.firstProviderEventObservedSincePrompt = true;
+    this.clearFirstProviderEventStallTimeout();
+  }
+
   private clearTurnTimers(): void {
     this.clearTurnHardCapTimeout();
     this.clearTurnInactivityTimeout();
+    this.clearFirstProviderEventStallTimeout();
     this.turnInactivityTimeoutMs = null;
+  }
+
+  private scheduleFirstProviderEventStallTimeout(turnGeneration: number): void {
+    this.clearFirstProviderEventStallTimeout();
+    const stallTimeoutMs = resolveFirstProviderEventStallTimeoutMs(
+      this.transport,
+      this.options.firstProviderEventStallTimeoutMs,
+    );
+    if (stallTimeoutMs == null) {
+      return;
+    }
+    this.firstProviderEventStallTimeout = setTimeout(() => {
+      this.firstProviderEventStallTimeout = null;
+      if (this.disposed) return;
+      if (turnGeneration !== this.turnGeneration) return;
+      if (!this.waitingForResponse) return;
+      if (
+        this.firstProviderEventObservedSincePrompt
+        || this.sawSessionUpdateSincePrompt
+        || this.sawPromptTurnEffectSincePrompt
+      ) {
+        return;
+      }
+
+      const stallError = new AcpTurnStallError({
+        timeoutMs: stallTimeoutMs,
+        stallKind: 'no_provider_events',
+      });
+      this.firstProviderEventStallError = stallError;
+      logger.debug(`[AcpBackend] Zero-event turn stall elapsed after ${stallTimeoutMs}ms`);
+      if (this.connection && this.acpSessionId) {
+        void this.connection.peer
+          .cancel({ sessionId: this.acpSessionId })
+          .catch((error) => logger.debug('[AcpBackend] Error cancelling after zero-event stall:', error));
+      }
+      this.emit({
+        type: 'status',
+        status: 'error',
+        detail: stallError.message,
+      });
+      this.settlePendingPromptSubmissionEffect(turnGeneration, 'turn-stalled');
+      this.failPendingResponseWait(stallError);
+    }, stallTimeoutMs);
+    this.firstProviderEventStallTimeout.unref?.();
   }
 
   private scheduleTurnHardCapTimeout(turnGeneration: number): void {
@@ -2098,6 +2168,7 @@ export class AcpBackend implements CatalogAcpBackend {
     if (turnGeneration !== this.turnGeneration) return true;
     if (this.closedTurnGeneration === turnGeneration) return true;
 
+    this.markFirstProviderEventObserved();
     if (this.pendingPromptResponseTurnGeneration === turnGeneration) {
       this.pendingPromptResponseTurnGeneration = null;
     }
@@ -2266,6 +2337,8 @@ export class AcpBackend implements CatalogAcpBackend {
     this.sawSessionUpdateSincePrompt = false;
     this.sawPromptTurnEffectSincePrompt = false;
     this.sawAssistantMessageSincePrompt = false;
+    this.firstProviderEventObservedSincePrompt = false;
+    this.firstProviderEventStallError = null;
     this.pendingPromptSubmissionTurnGeneration = null;
     this.pendingPromptSubmissionEffectResolver = null;
     this.clearResponseCompletionTimeout();
@@ -2279,6 +2352,7 @@ export class AcpBackend implements CatalogAcpBackend {
     }
     this.turnInactivityTimeoutMs = resolveTurnInactivityTimeoutMs();
     this.scheduleTurnHardCapTimeout(turnGeneration);
+    this.scheduleFirstProviderEventStallTimeout(turnGeneration);
     this.bumpTurnInactivityTimeout();
 
     const handlePromptError = (error: unknown): Error => {
@@ -2362,17 +2436,23 @@ export class AcpBackend implements CatalogAcpBackend {
       const correlatedProviderEffectSentinel = Symbol('acp-correlated-provider-effect');
       const correlatedProviderCompletionSentinel = Symbol('acp-correlated-provider-completion');
       const unknownProviderCustodySentinel = Symbol('acp-unknown-provider-custody');
+      const turnStalledSentinel = Symbol('acp-turn-stalled');
       const promptLivenessTimeoutSentinel = Symbol('acp-prompt-liveness-timeout');
       const correlatedProviderEffect = new Promise<
-        typeof correlatedProviderEffectSentinel | typeof correlatedProviderCompletionSentinel | typeof unknownProviderCustodySentinel
+        | typeof correlatedProviderEffectSentinel
+        | typeof correlatedProviderCompletionSentinel
+        | typeof unknownProviderCustodySentinel
+        | typeof turnStalledSentinel
       >((resolve) => {
         this.pendingPromptSubmissionTurnGeneration = turnGeneration;
         this.pendingPromptSubmissionEffectResolver = (evidence) => resolve(
           evidence === 'completion'
             ? correlatedProviderCompletionSentinel
-            : evidence === 'custody-unknown'
-              ? unknownProviderCustodySentinel
-              : correlatedProviderEffectSentinel,
+            : evidence === 'turn-stalled'
+              ? turnStalledSentinel
+              : evidence === 'custody-unknown'
+                ? unknownProviderCustodySentinel
+                : correlatedProviderEffectSentinel,
         );
       });
       const promptLivenessTimeoutMs = resolvePromptLivenessTimeoutMs(this.transport);
@@ -2450,6 +2530,19 @@ export class AcpBackend implements CatalogAcpBackend {
         throw new Error(
           `Timeout waiting for the ACP prompt response or correlated provider-effect evidence after ${promptLivenessTimeoutMs}ms`,
         );
+      }
+
+      if (promptSubmissionEvidence === turnStalledSentinel) {
+        return {
+          kind: 'effect_may_have_occurred',
+          error: this.firstProviderEventStallError ?? new AcpTurnStallError({
+            timeoutMs: resolveFirstProviderEventStallTimeoutMs(
+              this.transport,
+              this.options.firstProviderEventStallTimeoutMs,
+            ) ?? 0,
+            stallKind: 'no_provider_events',
+          }),
+        };
       }
 
       if (promptSubmissionEvidence === unknownProviderCustodySentinel) {
@@ -3045,6 +3138,7 @@ export class AcpBackend implements CatalogAcpBackend {
     logger.debug('[AcpBackend] Disposing backend');
     this.disposed = true;
 
+    this.clearFirstProviderEventStallTimeout();
     if (this.waitingForResponse || this.responseCompletionTimeout) {
       this.failPendingResponseWait(makeAbortError('Backend disposed'));
       this.clearResponseCompletionTimeout();

@@ -239,6 +239,16 @@ export interface TransportHandler {
   getPromptLivenessTimeoutMs?(): number | null;
 
   /**
+   * Opt-in fail-closed watchdog for zero-event ACP turns.
+   *
+   * Armed when `session/prompt` is dispatched and disarmed immediately on the
+   * first provider event (`session/update` or prompt response). When it expires
+   * with zero provider events, the turn fails closed with `acp_turn_stalled`
+   * and retires the stuck backend process.
+   */
+  getFirstProviderEventStallTimeoutMs?(): number | null;
+
+  /**
    * Get the quiet-period timeout to use after a tool call completes before declaring the turn idle.
    *
    * Some ACP providers can emit terminal tool updates before they resume trailing assistant text.

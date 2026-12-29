@@ -12,6 +12,7 @@ export type HostAcpTimeouts = Partial<Readonly<{
   investigationToolCallMs: number | null;
   toolKindTimeouts: Readonly<Record<string, number | null>>;
   promptLivenessMs: number | null;
+  firstProviderEventStallMs: number | null;
   postPromptNoUpdatesMs: number | null;
   postToolCallIdleMs: number;
   idleWithoutAssistantMessageMs: number;
