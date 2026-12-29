@@ -50,12 +50,13 @@ import { shadowLevelStyle } from '@/shadowElevation';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { useMachineResourcesPolicy } from '@/sync/domains/machines/resources/useMachineResourcesPolicy';
-import { StorageScanStartNotice } from '@/components/machines/storage/StorageScanStartNotice';
 import { useMachineStorageScan } from '@/sync/domains/machines/storage/useMachineStorageScan';
 import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMachineStorageSummary';
 import { getPreferredLanguage, t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
+import { useAllSessionListRenderables, useAuthoringMemoryField, useProjectAccountRows } from '@/sync/store/hooks';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
+import { useStableRecentPathsForMachine } from '@/utils/sessions/useStableRecentPathsForMachine';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -113,6 +114,8 @@ const MARK_ICONS: Readonly<Record<StorageDiskMark, IconName>> = {
   reserved: 'circle-half',
 };
 const LARGE_MIN_BYTES = [10_000_000, 100_000_000, 1_000_000_000] as const;
+/** Shortcuts are a few quick ways in, beside "Choose a folder…" which reaches every other folder. */
+const RECENT_FOLDER_SHORTCUTS = 4;
 const OLD_MONTHS = [3, 6, 12] as const;
 const OLD_AGE_GROUPS = ['year', 'months6', 'months3', 'recent', 'unknown'] as const;
 const DAY_MS = 86_400_000;
@@ -247,13 +250,11 @@ export const StorageWholeDiskView = React.memo(function StorageWholeDiskView(
     (
       request: Readonly<{ volumeId: string } | { folderPath: string }>,
       resume?: boolean,
-      // The machine just refused for being opted out: its policy, not this view's copy of it, is what to change.
-      turnOn?: boolean,
     ) => {
       setStarting(true);
       fireAndForget(
         (async () => {
-          if (!enabled || turnOn) {
+          if (!enabled) {
             const saved = await setPolicy({
               storage: { wholeDiskEnabled: true },
             });
@@ -273,21 +274,6 @@ export const StorageWholeDiskView = React.memo(function StorageWholeDiskView(
     },
     [enabled, scanState, setPolicy],
   );
-  const startFailure = scanState.startFailure;
-  const retryStart = React.useCallback(
-    (turnOn: boolean) => {
-      if (startFailure) startScan(startFailure.target, startFailure.resume, turnOn);
-    },
-    [startFailure, startScan],
-  );
-  const startNotice = startFailure && !props.offline ? (
-    <StorageScanStartNotice
-      failure={startFailure}
-      machineName={props.machineName}
-      onRetry={() => retryStart(false)}
-      onTurnOn={() => retryStart(true)}
-    />
-  ) : null;
   const chooseFolder = React.useCallback(() => {
     fireAndForget((async () => {
       const path = await openMachinePathBrowserModal({ machineId: props.machineId, serverId: props.serverId,
@@ -363,7 +349,6 @@ export const StorageWholeDiskView = React.memo(function StorageWholeDiskView(
                 testID: 'machine-storage-disk-folder',
               }}
             />
-            {startNotice}
           </ItemGroup>
         )}
         {props.offline ? null : <StorageHint icon="info" text={t('machineStorage.disk.neverHint')} />}
@@ -412,7 +397,7 @@ export const StorageWholeDiskView = React.memo(function StorageWholeDiskView(
         lead={volume ? t('machineStorage.sentence.free', { free: formatMachineBytes(volume.freeBytes, 'storage') }) : null}
         text={[
           running
-            ? scan.progress.usedBytes !== undefined
+            ? scan.progress.usedBytes > 0
               ? t('machineStorage.disk.scanningSentence', {
                   volume: targetName,
                   sized: formatMachineBytes(scan.progress.sizedBytes, 'storage'),
@@ -461,14 +446,13 @@ export const StorageWholeDiskView = React.memo(function StorageWholeDiskView(
           machineName={props.machineName}
         />
       ) : null}
-      {startNotice ? <ItemGroup>{startNotice}</ItemGroup> : null}
       {stopped ? (
         <ItemGroup>
           <SurfaceStateCard
             testID="machine-storage-disk-stopped"
             kind="error"
             title={
-              scan.progress.usedBytes !== undefined && scan.progress.usedBytes > 0
+              scan.progress.usedBytes > 0
                 ? t('machineStorage.disk.stoppedTitle', {
                     percent: Math.round(
                       (scan.progress.sizedBytes / scan.progress.usedBytes) *
@@ -672,9 +656,9 @@ function ScanProgress(
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
   const { progress } = props.scan;
-  // Missing totals and measured zero have no percentage denominator.
+  // A folder scan has no total to divide by (the machine reports 0): the bar stays indeterminate, never a made-up share.
   const percent =
-    progress.usedBytes !== undefined && progress.usedBytes > 0
+    progress.usedBytes > 0
       ? Math.min(
           100,
           Math.round((progress.sizedBytes / progress.usedBytes) * 100),
@@ -693,7 +677,7 @@ function ScanProgress(
             <ActivitySpinner size="small" color={theme.colors.text.secondary} />
             {percent === null ? null : <Text style={styles.progressPercent}>{`${percent}%`}</Text>}
             <Text style={styles.progressMeta}>
-              {progress.usedBytes === undefined
+              {percent === null
                 ? t('machineStorage.disk.progressMetaOpen', {
                     sized: formatMachineBytes(progress.sizedBytes, 'storage'),
                     items: progress.items.toLocaleString(getPreferredLanguage()),
@@ -713,12 +697,12 @@ function ScanProgress(
               onPress={props.onCancel}
             />
           </View>
-          {percent === null || progress.usedBytes === undefined ? null : (
+          {percent === null ? null : (
             <CapacityBar
               theme={pluginTheme}
               label={t('machineStorage.disk.progressLabel')}
               value={progress.sizedBytes}
-              capacity={progress.usedBytes}
+              capacity={Math.max(1, progress.usedBytes)}
               size="inline"
               showCaption={false}
               color={pluginTheme.colors.accent}
@@ -1116,7 +1100,8 @@ function folderName(path: string): string {
 
 /**
  * Quick ways into the same folder scan, beside "Choose a folder…": the machine's home folder and the folders
- * the daemon verified still exist. Each starts the one daemon scan on that folder.
+ * Happier has worked in there (the recent folders every path picker offers). Each starts the one daemon scan
+ * on that folder. Nothing here when the machine reports neither.
  */
 function ScanFolderShortcuts(
   props: Readonly<{
@@ -1129,16 +1114,31 @@ function ScanFolderShortcuts(
   }>,
 ) {
   usePreferredLanguage();
+  const sessions = useAllSessionListRenderables();
+  const projects = useProjectAccountRows();
+  const recentMachinePaths = useAuthoringMemoryField('recentMachinePaths');
+  const recent = useStableRecentPathsForMachine({ machineId: props.machineId, recentMachinePaths, sessions });
   const places = React.useMemo(() => {
     const out: { path: string; title: string; icon: IconName }[] = [];
     if (props.homeDir) out.push({ path: props.homeDir, title: t('machineStorage.disk.shortcutHome'), icon: 'house' });
     for (const shortcut of props.shortcuts ?? []) {
       if (out.some(place => place.path === shortcut.path)) continue;
-      out.push({ path: shortcut.path, title: shortcut.kind === 'folder' ? folderName(shortcut.path)
-        : t(shortcut.kind === 'downloads' ? 'machineStorage.disk.shortcutDownloads' : 'machineStorage.disk.shortcutCache'), icon: 'folder' });
+      out.push({ path: shortcut.path, title: t(shortcut.kind === 'downloads'
+        ? 'machineStorage.disk.shortcutDownloads' : 'machineStorage.disk.shortcutCache'), icon: 'folder' });
+    }
+    for (const project of projects?.workspaceRefs ?? []) {
+      if (project.serverId !== props.serverId || project.machineId !== props.machineId
+        || out.some(place => place.path === project.rootPath)) continue;
+      out.push({ path: project.rootPath, title: project.label || folderName(project.rootPath), icon: 'folder' });
+    }
+    const firstRecent = out.length;
+    for (const path of recent) {
+      if (out.length - firstRecent >= RECENT_FOLDER_SHORTCUTS) break;
+      if (out.some((place) => place.path === path)) continue;
+      out.push({ path, title: folderName(path), icon: 'folder' });
     }
     return out;
-  }, [props.homeDir, props.shortcuts]);
+  }, [props.homeDir, props.shortcuts, props.serverId, props.machineId, projects, recent]);
   if (places.length === 0) return null;
   return (
     <ItemGroup

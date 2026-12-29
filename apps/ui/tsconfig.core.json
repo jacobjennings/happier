@@ -527,7 +527,6 @@
     "sources/components/machines/storage/StorageItemRow.tsx",
     "sources/components/machines/storage/StoragePageHead.tsx",
     "sources/components/machines/storage/StoragePileDock.tsx",
-    "sources/components/machines/storage/StoragePolicyNotice.tsx",
     "sources/components/machines/storage/StorageReviewSheet.tsx",
     "sources/components/machines/storage/StorageVolumes.tsx",
     "sources/components/machines/storage/StorageWorktreesPage.tsx",
