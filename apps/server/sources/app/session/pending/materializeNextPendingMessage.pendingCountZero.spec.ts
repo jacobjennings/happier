@@ -63,6 +63,7 @@ const trustedPublisherFence = {
 
 const sessionRow = (overrides: Record<string, unknown> = {}) => ({
     encryptionMode: "e2ee",
+    pendingOwnerCount: 1,
     pendingCount: 1,
     pendingBlockedCount: 0,
     pendingVersion: 9,
@@ -77,7 +78,7 @@ const sessionRow = (overrides: Record<string, unknown> = {}) => ({
     ...overrides,
 });
 
-let selectedSessionRow = sessionRow({ pendingCount: 0, pendingVersion: 8 });
+let selectedSessionRow = sessionRow({ pendingOwnerCount: 0, pendingCount: 0, pendingVersion: 8 });
 
 function installSessionFindUniqueResponses(): void {
     txSessionFindUnique.mockImplementation(async (args: { select?: Record<string, unknown> }) => (
@@ -125,8 +126,8 @@ describe("materializeNextPendingMessage current Pending owner", () => {
         txSessionPendingMessageCount.mockReset();
         txSessionPendingMessageUpdateMany.mockReset();
         txSessionMessageFindFirst.mockReset();
-        selectedSessionRow = sessionRow({ pendingCount: 0, pendingVersion: 8 });
-        dbMocks.db.session.findUnique.mockResolvedValue(sessionRow({ pendingCount: 0, pendingVersion: 8 }));
+        selectedSessionRow = sessionRow({ pendingOwnerCount: 0, pendingCount: 0, pendingVersion: 8 });
+        dbMocks.db.session.findUnique.mockResolvedValue(sessionRow({ pendingOwnerCount: 0, pendingCount: 0, pendingVersion: 8 }));
         dbMocks.db.sessionPendingMessage.findFirst.mockResolvedValue(null);
         dbMocks.db.sessionPendingMessage.count.mockResolvedValue(0);
         txSessionPendingMessageFindFirst.mockResolvedValue(null);
@@ -150,6 +151,7 @@ describe("materializeNextPendingMessage current Pending owner", () => {
         expect(result).toEqual({
             ok: true,
             didMaterialize: false,
+            pendingOwnerCount: 0,
             pendingCount: 0,
             pendingBlockedCount: 0,
             pendingVersion: 8,
@@ -167,7 +169,7 @@ describe("materializeNextPendingMessage current Pending owner", () => {
         selectedSessionRow = malformedActivity;
         txSessionFindUniqueOrThrow
             .mockResolvedValueOnce(malformedActivity)
-            .mockResolvedValueOnce({ pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 9 });
+            .mockResolvedValueOnce({ pendingOwnerCount: 1, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 9 });
         txSessionPendingMessageFindMany.mockResolvedValue([pendingRow("send_now")]);
 
         const result = await materializeNextPendingMessage({
@@ -243,7 +245,7 @@ describe("materializeNextPendingMessage current Pending owner", () => {
         txSessionFindUniqueOrThrow
             .mockResolvedValueOnce(idle)
             .mockResolvedValueOnce(idle)
-            .mockResolvedValueOnce({ pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 9 });
+            .mockResolvedValueOnce({ pendingOwnerCount: 1, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 9 });
 
         const stale = await materializeNextPendingMessage({
             actorUserId: "u1",
@@ -274,7 +276,7 @@ describe("materializeNextPendingMessage current Pending owner", () => {
         txSessionFindUniqueOrThrow
             .mockResolvedValueOnce(idle)
             .mockResolvedValueOnce(idle)
-            .mockResolvedValueOnce({ pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 9 });
+            .mockResolvedValueOnce({ pendingOwnerCount: 1, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 9 });
         txSessionPendingMessageUpdateMany.mockResolvedValue({ count: 0 });
 
         const exact = await materializeNextPendingMessage({
@@ -297,10 +299,10 @@ describe("materializeNextPendingMessage current Pending owner", () => {
     });
 
     it("repairs stale positive pending counters without clobbering a newer version", async () => {
-        selectedSessionRow = sessionRow({ pendingCount: 2 });
+        selectedSessionRow = sessionRow({ pendingOwnerCount: 2, pendingCount: 2 });
         txSessionFindUniqueOrThrow
-            .mockResolvedValueOnce({ pendingCount: 2, pendingBlockedCount: 0, pendingVersion: 9 })
-            .mockResolvedValueOnce({ pendingCount: 3, pendingBlockedCount: 0, pendingVersion: 10 });
+            .mockResolvedValueOnce({ pendingOwnerCount: 2, pendingCount: 2, pendingBlockedCount: 0, pendingVersion: 9 })
+            .mockResolvedValueOnce({ pendingOwnerCount: 3, pendingCount: 3, pendingBlockedCount: 0, pendingVersion: 10 });
         txSessionPendingMessageFindMany.mockResolvedValue([]);
         txSessionUpdateMany.mockResolvedValue({ count: 0 });
 
@@ -311,12 +313,13 @@ describe("materializeNextPendingMessage current Pending owner", () => {
         });
 
         expect(txSessionUpdateMany).toHaveBeenCalledWith({
-            where: { id: "s1", pendingCount: 2, pendingBlockedCount: 0, pendingVersion: 9 },
-            data: { pendingCount: 0, pendingBlockedCount: 0, pendingVersion: { increment: 1 } },
+            where: { id: "s1", pendingOwnerCount: 2, pendingCount: 2, pendingBlockedCount: 0, pendingVersion: 9 },
+            data: { pendingOwnerCount: 0, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: { increment: 1 } },
         });
         expect(result).toEqual({
             ok: true,
             didMaterialize: false,
+            pendingOwnerCount: 3,
             pendingCount: 3,
             pendingBlockedCount: 0,
             pendingVersion: 10,
