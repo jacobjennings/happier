@@ -2,6 +2,7 @@ import { type Fastify } from "../../types";
 import { registerSessionCreateOrLoadRoute } from "./registerSessionCreateOrLoadRoute";
 import { registerSessionDeleteRoute } from "./registerSessionDeleteRoute";
 import { registerSessionArchiveRoutes } from "./registerSessionArchiveRoutes";
+import { registerSessionConditionalArchiveIdleRoute } from "./registerSessionConditionalArchiveIdleRoute";
 import { registerSessionConditionalStopRoute } from "./registerSessionConditionalStopRoute";
 import { registerSessionListingRoutes } from "./registerSessionListingRoutes";
 import { registerSessionFolderAssignmentRoutes } from "./registerSessionFolderAssignmentRoutes";
@@ -19,6 +20,7 @@ export function sessionRoutes(app: Fastify) {
     registerSessionFolderAssignmentRoutes(app);
     registerSessionCreateOrLoadRoute(app);
     registerSessionArchiveRoutes(app);
+    registerSessionConditionalArchiveIdleRoute(app);
     registerSessionConditionalStopRoute(app);
     registerSessionMessageRoutes(app);
     registerSessionSystemRecordRoutes(app);

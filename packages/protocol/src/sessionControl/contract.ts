@@ -141,6 +141,9 @@ export const SessionControlErrorCodeSchema = lazySchema(() => z.enum([
   'server_unreachable',
   'session_not_found',
   'session_id_ambiguous',
+  'session_lookup_timeout',
+  'session_archive_precondition_failed',
+  'conditional_archive_idle_unsupported',
   'session_active',
   'execution_run_not_found',
   'execution_run_action_not_supported',
@@ -203,11 +206,11 @@ export type AuthStatusResult = z.infer<typeof AuthStatusResultSchema>;
 
 export const SessionSummarySchema = lazySchema(() => z.object({
   id: z.string().min(1),
+  seq: z.number().int().nonnegative().optional(),
   createdAt: z.number().int().nonnegative(),
   updatedAt: z.number().int().nonnegative(),
   active: z.boolean(),
   activeAt: z.number().int().nonnegative(),
-  seq: z.number().int().nonnegative().optional(),
   archivedAt: z.number().int().nonnegative().nullable().optional(),
   pendingOwnerCount: z.number().int().nonnegative().optional(),
   pendingCount: z.number().int().nonnegative().optional(),
@@ -597,6 +600,16 @@ export const SessionArchiveResultSchema = lazySchema(() => z.object({
 }).passthrough());
 export type SessionArchiveResult = z.infer<typeof SessionArchiveResultSchema>;
 
+export const SessionConditionalArchiveIdleResultSchema = lazySchema(() => z.object({
+  sessionId: z.string().min(1),
+  archivedAt: z.number().int().nonnegative(),
+  expectedSeq: z.number().int().nonnegative(),
+  pendingVersion: z.number().int().nonnegative(),
+  wasActive: z.literal(false),
+  alreadyArchived: z.boolean(),
+}).passthrough());
+export type SessionConditionalArchiveIdleResult = z.infer<typeof SessionConditionalArchiveIdleResultSchema>;
+
 export const SessionUnarchiveResultSchema = lazySchema(() => z.object({
   sessionId: z.string().min(1),
   archivedAt: z.null(),
@@ -795,6 +808,11 @@ export const SessionConditionalStopEnvelopeSchema = lazySchema(() => SessionCont
 export const SessionArchiveEnvelopeSchema = lazySchema(() => SessionControlEnvelopeSuccessSchema.extend({
   kind: z.literal('session_archive'),
   data: SessionArchiveResultSchema,
+}));
+
+export const SessionConditionalArchiveIdleEnvelopeSchema = lazySchema(() => SessionControlEnvelopeSuccessSchema.extend({
+  kind: z.literal('session_conditional_archive'),
+  data: SessionConditionalArchiveIdleResultSchema,
 }));
 
 export const SessionUnarchiveEnvelopeSchema = lazySchema(() => SessionControlEnvelopeSuccessSchema.extend({
