@@ -83,6 +83,7 @@ import {
     parsePluginManifest,
 } from './manifest.js';
 import type { PluginManifest } from './manifest.js';
+import type { PluginProjectNativeAdapterRuntimeV1 } from './projectNativeAdapters.js';
 import type {
     AdmittedTargetedOperationExecutionHandle,
     ActionsService,
@@ -670,11 +671,13 @@ describe('definePlugin', () => {
     });
 
     it('keeps inline Composer declaration data separate from its original mutable method receiver', async () => {
+        let search = async function (this: { title: string }) { this.title += ':original'; return []; };
+        let searchReads = 0;
         const reference = {
             title: 'Issues',
             icon: 'error',
             triggers: ['@'],
-            async search(this: { title: string }) { this.title += ':original'; return []; },
+            get search() { searchReads += 1; return search; },
             async resolve() { throw new Error('Not invoked'); },
         } satisfies PluginComposerReferenceDefinition;
         const plugin = definePlugin({
@@ -687,11 +690,13 @@ describe('definePlugin', () => {
             rights: [{ family: 'composerReferences', localId: 'issues', target: { realm: 'daemon' } }],
         });
         await plugin.activate(scope.api);
-        reference.search = async function () { this.title += ':committed'; return []; };
+        expect(searchReads).toBe(0);
+        search = async function () { this.title += ':committed'; return []; };
         const [registration] = scope.commit();
         if (registration?.family !== 'composerReferences') throw new Error('Expected Composer registration');
-        reference.search = async () => { throw new Error('Late replacement'); };
+        search = async () => { throw new Error('Late replacement'); };
         await registration.value.search('issue', { signal: new AbortController().signal } as never);
+        expect(searchReads).toBe(1);
         expect(reference.title).toBe('Changed:committed');
         expect(plugin.manifest.contributes.composerReferences?.[0]?.title).toBe('Issues');
     });
@@ -4567,10 +4572,17 @@ describe('manifest capture source activation', () => {
 
 describe('manifest project native adapter activation', () => {
     it('captures declared callbacks and refuses an undeclared effectful role', async () => {
+        let detectReads = 0;
         const plugin = definePlugin({ id: 'example.native', version: '0.1.0', projectNativeAdapters: {
             tasks: { declaration: { files: ['tasks.toml'], roles: ['detect'] },
-                runtime: { async detect(request) {
-                    return { entries: [{ source: { kind: 'pluginNative', adapter: request.adapter, file: 'tasks.toml', target: 'check' }, usage: 'script' }], environments: [], devcontainers: [], coverage: 'complete', diagnostics: [] };
+                runtime: { get detect() {
+                    detectReads += 1;
+                    const target = detectReads === 1 ? 'check' : 'replacement';
+                    const detect: NonNullable<PluginProjectNativeAdapterRuntimeV1['detect']> = async (request) => ({
+                        entries: [{ source: { kind: 'pluginNative', adapter: request.adapter, file: 'tasks.toml', target }, usage: 'script' }],
+                        environments: [], devcontainers: [], coverage: 'complete', diagnostics: [],
+                    });
+                    return detect;
                 } },
             },
         } });

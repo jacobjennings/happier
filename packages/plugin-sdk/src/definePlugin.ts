@@ -2983,8 +2983,13 @@ function definePluginImplementation<
     const capturedInput = captureDefinePluginAuthorValue(input) as typeof input;
     const authorInput = capturedInput as Readonly<Record<string, unknown>>;
     const composerReferences = Object.entries(capturedInput.composer?.references ?? {}).map(([id, definition]) => {
-        const { search: _search, resolve: _resolve, ...declaration } = definition;
-        return Object.freeze({ ...captureDefinePluginAuthorValue(declaration) as typeof declaration, id });
+        const declaration = Object.fromEntries(Object.keys(definition)
+            .filter(key => key !== 'search' && key !== 'resolve')
+            .map(key => [key, Reflect.get(definition, key)]));
+        return Object.freeze({
+            ...captureDefinePluginAuthorValue(declaration) as Omit<PluginComposerReferenceDefinition, 'search' | 'resolve'>,
+            id,
+        });
     });
     // Capture author input now, but project descriptor bytes only when a host
     // requests them. Runtime activation does not consume a manifest projection.

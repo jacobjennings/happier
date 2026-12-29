@@ -4,7 +4,7 @@ import { PluginContributionLocalIdSchema } from '@happier-dev/protocol/plugins/c
 import { PROJECT_NATIVE_ADAPTER_ROLES_V1 } from '@happier-dev/protocol/plugins/contributions/projectNativeAdapters';
 import { normalizeWorkItemsRuntime } from './staticRegistrationSnapshots.js';
 import { snapshotConnectedAccountRuntime } from './connectedAccountSnapshots.js';
-import { captureRegistrationMethods, requireStaticRegistrationObject } from './staticCapture.js';
+import { captureRegistrationMethods, captureStaticRegistrationMethod, requireStaticRegistrationObject } from './staticCapture.js';
 
 export type PluginRegistrationFamily = (typeof REGISTRATION_FAMILY)[keyof typeof REGISTRATION_FAMILY];
 export type PluginRuntimeRegistration = Readonly<{ family: PluginRegistrationFamily; localId: string; value: unknown }>;
@@ -28,7 +28,7 @@ const agentCallbackCaptures = {
     terminal: (value: unknown) => captureRegistrationMethods(value, 'Agent terminal', ['resolveLaunch']),
     externalSessions: (value: unknown) => captureRegistrationMethods(value, 'Agent External Sessions', [
         'resolveSource', 'listCandidates', 'resolveLinkIdentity', 'resolveLinkedIdentity', 'pageTranscript', 'readAfterTranscript',
-    ], ['resolveManagedEndpointService', 'readAccounting', 'hydrateCandidates', 'materializeTranscriptMedia']),
+    ], ['resolveManagedEndpointService', 'readAccounting', 'hydrateCandidates']),
     externalSessionObservation: (value: unknown) => captureRegistrationMethods(value, 'Agent External Session observation', [
         'describeResource', 'observeResource', 'reconcileResource',
     ]),
@@ -557,15 +557,18 @@ export function createPluginRegistrationScope(
                     if (roles) {
                         try {
                             const receiver = requireStaticRegistrationObject(staged.value, 'Project native adapter');
-                            if (PROJECT_NATIVE_ADAPTER_ROLES_V1.some(role => roles.includes(role) !== (Reflect.get(receiver, role) !== undefined))) {
-                                throw new TypeError('Unexpected Project native adapter runtime role');
-                            }
-                            const nativeServiceLifecycle = Reflect.get(receiver, 'nativeServiceLifecycle');
-                            const methods = captureRegistrationMethods(receiver, 'Project native adapter', roles.filter(role => role !== 'nativeServiceLifecycle'));
-                            return freezeRegistration(staged.family, staged.localId, {
-                                ...methods,
-                                ...(nativeServiceLifecycle === undefined ? {} : { nativeServiceLifecycle }),
+                            const entries = PROJECT_NATIVE_ADAPTER_ROLES_V1.flatMap<readonly [string, unknown]>(role => {
+                                const declared = roles.includes(role);
+                                if (role !== 'nativeServiceLifecycle' && declared) {
+                                    return [[role, captureStaticRegistrationMethod(receiver, role, `Project native adapter.${role}`, true)]];
+                                }
+                                const value: unknown = Reflect.get(receiver, role);
+                                if (declared !== (value !== undefined)) {
+                                    throw new TypeError('Unexpected Project native adapter runtime role');
+                                }
+                                return declared ? [[role, value]] : [];
                             });
+                            return freezeRegistration(staged.family, staged.localId, Object.fromEntries(entries));
                         } catch {
                             fail(`Plugin '${params.pluginId}' Project native adapter '${staged.localId}' runtime roles do not match its declaration`);
                         }
