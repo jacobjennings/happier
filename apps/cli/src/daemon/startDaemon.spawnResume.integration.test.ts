@@ -9141,13 +9141,15 @@ describe('startDaemon spawn resume wiring (integration)', () => {
     | 'resume_recovery_resolves_owned_then_stop_after_absence'
     | 'resume_recovery_releases_borrowed_after_absence'
     | 'replacement_attachment_untouched_by_stop'
-    | 'replacement_attachment_untouched_by_recovery',
+    | 'replacement_attachment_untouched_by_recovery'
+    | 'replacement_attachment_untouched_after_unreadable_exit_attachment',
   ]>([
     ['stop_resolves_owned_after_absence'],
     ['resume_recovery_resolves_owned_then_stop_after_absence'],
     ['resume_recovery_releases_borrowed_after_absence'],
     ['replacement_attachment_untouched_by_stop'],
     ['replacement_attachment_untouched_by_recovery'],
+    ['replacement_attachment_untouched_after_unreadable_exit_attachment'],
   ])(
     'retains hosted terminal recovery across inconclusive async restart suppression and resolves safely after absence (%s)',
     async (scenario) => {
@@ -9160,15 +9162,16 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         'HAPPIER_DAEMON_SESSION_RESPAWN_JITTER_MS',
         'HAPPIER_DAEMON_SESSION_INTENDED_RESTART_MAX_ATTEMPTS',
       ]);
-      const isBorrowed = scenario === 'resume_recovery_releases_borrowed_after_absence';
-      const historicalPid = isBorrowed ? 34_002 : 34_001;
+      const unreadableExitAttachment = scenario === 'replacement_attachment_untouched_after_unreadable_exit_attachment';
+      const exitsBeforeWebhook = scenario === 'resume_recovery_releases_borrowed_after_absence' || unreadableExitAttachment;
+      const historicalPid = exitsBeforeWebhook ? 34_002 : 34_001;
       envScope.patch({
         HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: 'false',
         HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED: 'false',
         HAPPIER_DAEMON_SESSION_RESPAWN_BASE_DELAY_MS: '1',
         HAPPIER_DAEMON_SESSION_RESPAWN_MAX_DELAY_MS: '1',
         HAPPIER_DAEMON_SESSION_RESPAWN_JITTER_MS: '0',
-        HAPPIER_DAEMON_SESSION_INTENDED_RESTART_MAX_ATTEMPTS: isBorrowed ? '2' : '1',
+        HAPPIER_DAEMON_SESSION_INTENDED_RESTART_MAX_ATTEMPTS: exitsBeforeWebhook ? '2' : '1',
       });
 
       const fixtureHome = await mkdtemp(join(tmpdir(), `happier-qugp-${scenario}-`));
@@ -9322,6 +9325,7 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         });
 
         const sessionId = `sess_qugp_${scenario}`;
+        const attachmentPath = join(fixtureHome, 'terminal', 'sessions', `${sessionId}.json`);
         delegateToActual(vi.mocked(fetchSessionByIdCompat), async () => createSessionRecordFixture({
           id: sessionId,
           encryptionMode: 'plain',
@@ -9415,7 +9419,7 @@ describe('startDaemon spawn resume wiring (integration)', () => {
           codexSessionId: `vendor-${scenario}`,
         });
 
-        if (!isBorrowed) {
+        if (!exitsBeforeWebhook) {
           await writeHostedAttachment(attachmentId, 'owned');
           await writeUnreadableRunnerLock();
         }
@@ -9427,12 +9431,15 @@ describe('startDaemon spawn resume wiring (integration)', () => {
           reason: 'ui_stale_runner_banner',
         });
 
-        if (isBorrowed) {
+        if (exitsBeforeWebhook) {
           for (let attempt = 0; attempt < 200 && spawnIndex < 2; attempt += 1) {
             await new Promise((resolve) => setTimeout(resolve, 5));
           }
           expect(spawnIndex).toBe(2);
           await writeHostedAttachment(attachmentId, 'borrowed');
+          if (unreadableExitAttachment) {
+            await writeFile(attachmentPath, '{invalid-attachment-json', 'utf8');
+          }
           await writeUnreadableRunnerLock();
           liveFakePids.delete(34_002);
           childEventsByPid.get(34_002)?.emit('exit', 1, null);
@@ -9444,13 +9451,16 @@ describe('startDaemon spawn resume wiring (integration)', () => {
           sessionId,
           diagnostics: expect.objectContaining({
             respawnTerminalReason: 'no_restart',
-            detail: isBorrowed ? 'max_intended_restarts_exceeded:2' : 'max_intended_restarts_exceeded:1',
+            detail: exitsBeforeWebhook ? 'max_intended_restarts_exceeded:2' : 'max_intended_restarts_exceeded:1',
           }),
         }));
 
-        // While runner presence is unknown, the descriptor stays intact and both Resume and Stop remain fenced.
-        expect(await actualAttachments.readTerminalAttachmentInfo({ happyHomeDir: fixtureHome, sessionId }))
-          .toEqual(expect.objectContaining({ attachmentId }));
+        // While runner presence is unknown, both Resume and Stop leave the attachment file intact.
+        const stagedAttachment = expect.objectContaining(unreadableExitAttachment
+          ? { status: 'unreadable' }
+          : { status: 'present', info: expect.objectContaining({ attachmentId }) });
+        expect(await actualAttachments.readTerminalAttachmentState({ happyHomeDir: fixtureHome, sessionId }))
+          .toEqual(stagedAttachment);
         expect(zellijSpawnCapture.dispose).not.toHaveBeenCalled();
         expect(updateSessionMetadataWithRetryMock).not.toHaveBeenCalled();
 
@@ -9466,8 +9476,8 @@ describe('startDaemon spawn resume wiring (integration)', () => {
           status: 'incomplete',
           reason: 'tracked_runner_absent',
         });
-        expect(await actualAttachments.readTerminalAttachmentInfo({ happyHomeDir: fixtureHome, sessionId }))
-          .toEqual(expect.objectContaining({ attachmentId }));
+        expect(await actualAttachments.readTerminalAttachmentState({ happyHomeDir: fixtureHome, sessionId }))
+          .toEqual(stagedAttachment);
         expect(zellijSpawnCapture.dispose).not.toHaveBeenCalled();
         expect(updateSessionMetadataWithRetryMock).not.toHaveBeenCalled();
 
@@ -9528,6 +9538,9 @@ describe('startDaemon spawn resume wiring (integration)', () => {
           expect(killSpy.mock.calls.filter(([pid, signal]) => Math.abs(pid) === historicalPid && signal !== 0)).toEqual([]);
         } else {
           const replacementAttachmentId = actualAttachments.createTerminalAttachmentId();
+          if (unreadableExitAttachment) {
+            await unlink(attachmentPath);
+          }
           await writeHostedAttachment(replacementAttachmentId, 'borrowed');
 
           const resumeAfterAbsence = await spawnSession({
