@@ -463,6 +463,8 @@ describe('applyDaemonConnectedServiceTurnLifecycleRecovery composed regression',
       generation: 1,
       memberStates: { primary: {} },
     });
+    let armOutboxRemovalHold = false;
+    let heldOutboxRemovalCalls = 0;
     let notifyOutboxRemovalStarted!: () => void;
     const outboxRemovalStarted = new Promise<void>((resolve) => { notifyOutboxRemovalStarted = resolve; });
     let releaseOutboxRemoval!: () => void;
@@ -480,12 +482,20 @@ describe('applyDaemonConnectedServiceTurnLifecycleRecovery composed regression',
       authGroupStore,
       ...(holdOutboxRemoval ? {
         beforeOutboxRemoval: async () => {
+          if (!armOutboxRemovalHold) return;
+          armOutboxRemovalHold = false;
+          heldOutboxRemovalCalls += 1;
           notifyOutboxRemovalStarted();
           await outboxRemovalHeld;
         },
       } : {}),
     });
-    disposables.push(harness.dispose);
+    let releaseCancelMarkerA: ((updated: boolean) => void) | undefined;
+    disposables.push(() => {
+      releaseCancelMarkerA?.(true);
+      releaseOutboxRemoval();
+      harness.dispose();
+    });
     const tracked = createTrackedSession();
 
     await harness.applyLifecycle({
@@ -495,7 +505,9 @@ describe('applyDaemonConnectedServiceTurnLifecycleRecovery composed regression',
       updateSessionMarkerActiveTurn: async () => true,
     });
 
-    let releaseCancelMarkerA!: (updated: boolean) => void;
+    // prompt_or_steer also runs outbox supersession cleanup; arm the hold only for A's turn_cancelled.
+    armOutboxRemovalHold = holdOutboxRemoval;
+
     const heldCancelMarkerA = new Promise<boolean>((resolve) => { releaseCancelMarkerA = resolve; });
     const cancelTurnAPromise = harness.applyLifecycle({
       tracked,
@@ -505,8 +517,9 @@ describe('applyDaemonConnectedServiceTurnLifecycleRecovery composed regression',
     });
     expect(harness.queue.isTurnInFlight(SESSION_ID)).toBe(false);
     if (holdOutboxRemoval) {
-      releaseCancelMarkerA(true);
+      releaseCancelMarkerA!(true);
       await outboxRemovalStarted;
+      expect(tracked.activeTurnId).toBeUndefined();
     }
 
     // Start B via task_started (does not itself clear outbox) and enqueue B's pending report.
@@ -543,10 +556,23 @@ describe('applyDaemonConnectedServiceTurnLifecycleRecovery composed regression',
     if (holdOutboxRemoval) {
       releaseOutboxRemoval();
     } else {
-      releaseCancelMarkerA(true);
+      releaseCancelMarkerA!(true);
     }
-    await cancelTurnAPromise;
+    await expect(cancelTurnAPromise).resolves.toEqual(
+      holdOutboxRemoval
+        ? {
+          trackedTurnResult: { status: 'recorded', activeTurnId: null },
+          deferralAccepted: true,
+        }
+        : {
+          trackedTurnResult: { status: 'ignored_turn_mismatch', activeTurnId: 'turn-B' },
+          deferralAccepted: true,
+        },
+    );
 
+    if (holdOutboxRemoval) {
+      expect(heldOutboxRemovalCalls).toBe(1);
+    }
     const remaining = await readRuntimeAuthFailureReportOutboxItems({ outboxDir });
     expect(remaining).toHaveLength(1);
     expect(remaining[0]?.reportId).toBe('runtime-auth-report:turn-b-pending');

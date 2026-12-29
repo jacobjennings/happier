@@ -14,6 +14,10 @@ import {
   buildAcpNativeSessionNotFoundPreview,
   readAcpNativeSessionNotFoundDetails,
 } from '@/agent/acp/errors/acpNativeSessionNotFound';
+import {
+  ACP_TURN_STALLED_ISSUE_CODE,
+  readAcpTurnStallError,
+} from '@/agent/acp/errors/acpTurnStallError';
 import { classifyProviderLimitEvidence, parseProviderResetAt } from '@/daemon/connectedServices/quotas/normalization';
 import { classifyProviderOutputFailure } from '@/agent/runtime/classifyProviderOutputFailure';
 import { ProviderCliNotFoundError } from '@/runtime/managedTools/requireProviderCliCommand';
@@ -436,11 +440,14 @@ export function classifyPrimarySessionRuntimeIssue(
   const nativeSessionNotFound = !missingCli && !piBrokerReadinessFailure && !runtimeAuthSource
     ? readAcpNativeSessionNotFoundDetails(input.error)
     : null;
+  const acpTurnStall = !missingCli && !piBrokerReadinessFailure && !runtimeAuthSource && !nativeSessionNotFound
+    ? readAcpTurnStallError(input.error)
+    : null;
   const source = missingCli || piBrokerReadinessFailure
     ? 'dependency_failure'
     : runtimeAuthSource
     ? runtimeAuthSource
-    : nativeSessionNotFound
+    : nativeSessionNotFound || acpTurnStall
     ? 'provider_session_error'
     : input.cause === 'process_exit' && providerProcessExitAfterSwitch
     ? 'provider_process_exit_after_switch'
@@ -467,6 +474,7 @@ export function classifyPrimarySessionRuntimeIssue(
         ?? piBrokerReadinessFailure?.code
         ?? piProviderFailure?.code
         ?? nativeSessionNotFound?.code
+        ?? (acpTurnStall ? ACP_TURN_STALLED_ISSUE_CODE : null)
         ?? source
       : 'provider_temporary_throttle',
     source,
@@ -479,6 +487,11 @@ export function classifyPrimarySessionRuntimeIssue(
         ?? piBrokerReadinessFailure?.sanitizedPreview
         ?? piProviderFailure?.sanitizedPreview
         ?? (nativeSessionNotFound ? buildAcpNativeSessionNotFoundPreview(nativeSessionNotFound.sessionId) : null)
+        ?? (acpTurnStall
+          ? (acpTurnStall.sawProviderEvents
+            ? 'Provider turn stalled without further events'
+            : 'Provider turn stalled with no provider events')
+          : null)
         ?? buildSafeModelNotFoundPreview(input.error)
         ?? buildSafePiTerminalDiagnosticPreview({ provider, error: input.error })
         ?? buildSafeProviderRejectionPreview(input.error)

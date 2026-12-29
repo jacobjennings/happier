@@ -118,8 +118,9 @@ Auth flows:
     `capabilities.session.conditionalStop.protocolVersion: 1` in
     `GET /v1/features`. Session detail and list responses expose the additive
     `publisherGeneration` integer alongside `seq` and `pendingVersion`.
-  - Strict JSON body: `{ expectedSeq, expectedPendingVersion?, expectedPublisherGeneration? }`
-    (non-negative safe integers; unknown body keys return `400`).
+  - The strict JSON body is `{ expectedSeq, expectedPendingVersion?, expectedPublisherGeneration? }`.
+    Values are non-negative integers. `expectedPublisherGeneration` must be a
+    safe integer. Invalid values or unknown body keys return `400`.
   - Atomically checks inside one database transaction that the session is
     unarchived, `seq === expectedSeq` with no `SessionMessage` above
     `expectedSeq`, no queued pending messages or unresolved pending counts
@@ -128,10 +129,10 @@ Auth flows:
     and that any supplied `expectedPendingVersion` and
     `expectedPublisherGeneration` still match.
   - When active and all preconditions match, the transaction sets
-    `active: false` and clears `publisherGenerationLastActiveAt` (fencing any
-    stale publisher writes while preserving `publisherGeneration` so retries of
-    the same snapshot succeed idempotently), clears runtime activity, emits
-    session updates, and returns HTTP `200` with
+    `active: false` and clears `publisherGenerationLastActiveAt`. This closes
+    the current publisher binding and preserves `publisherGeneration` so the
+    same snapshot can be retried. The route clears the runtime activity
+    projection, emits session updates, and returns HTTP `200` with
     `{ success: true, conditional: true, seq, pendingVersion, publisherGeneration, wasActive, alreadyInactive }`.
     A matching already-inactive session returns `200` with
     `wasActive: false, alreadyInactive: true`.
@@ -142,10 +143,11 @@ Auth flows:
     `pendingVersion`, `publisherGeneration`, and optional `archivedAt`),
     preserving the active session and any queued work.
   - The CLI `happier session conditional-stop <id> --expected-seq <n> [--expected-pending-version <n>] [--expected-publisher-generation <n>] [--json]`
-    performs an uncached `/v1/features` probe first, fails closed with
-    `conditional_stop_unsupported` on older relays without sending a stop, and
-    only signals the runtime via `requestSessionStop` after the relay fence
-    commits.
+    checks `/v1/features` before posting to the endpoint. A relay without this
+    capability yields `conditional_stop_unsupported` without a stop request.
+    After the relay commits, the CLI requests a runtime stop by session ID.
+    The generation check covers the relay transaction. A runner that resumes
+    after that transaction can become the target of the subsequent stop.
 
 Development CLI display-only notices (`session send --kind notice`, also spelled
 `--no-deliver`) reuse the existing committed-message endpoint and informational

@@ -342,4 +342,65 @@ describe('ConnectedServiceGroupHomeCleanupScheduler', () => {
       await removeTempDir(root);
     }
   });
+
+  it.each(['deleted', 'exists'] as const)(
+    'shares the pending drain decision when a competing cleanup sees the same %s group',
+    async (status) => {
+      const root = await createTempDir('happier-connected-service-group-home-cleanup-concurrent-');
+      try {
+        const home = resolveConnectedServiceGroupHomeDir({
+          activeServerDir: root,
+          serviceId: 'openai-codex',
+          groupId: 'main',
+          agentId: 'codex',
+        });
+        await mkdir(home, { recursive: true });
+        let live = true;
+        let releaseAuthority!: () => void;
+        const authorityGate = new Promise<void>((resolve) => { releaseAuthority = resolve; });
+        let drainAuthorityCalls = 0;
+        let removeCalls = 0;
+        const scheduler = new ConnectedServiceGroupHomeCleanupScheduler({
+          activeServerDir: root,
+          hasLiveTarget: () => live,
+          resolveGroupDeletionAuthority: async () => {
+            drainAuthorityCalls += 1;
+            await authorityGate;
+            return { status };
+          },
+          removePath: async () => {
+            removeCalls += 1;
+          },
+        });
+
+        await expect(scheduler.scheduleDeletedGroupCleanup({
+          serviceId: 'openai-codex',
+          groupId: 'main',
+          agentId: 'codex',
+        })).resolves.toMatchObject({ cleaned: false, pending: true });
+
+        live = false;
+        const firstDrain = scheduler.cleanupPendingDeletedGroupHomes();
+        const secondDrain = scheduler.cleanupPendingDeletedGroupHomes();
+        const directSchedule = scheduler.scheduleDeletedGroupCleanup({
+          serviceId: 'openai-codex',
+          groupId: 'main',
+          agentId: 'codex',
+        });
+
+        await expect(secondDrain).resolves.toEqual([]);
+        expect(drainAuthorityCalls).toBe(1);
+        expect(removeCalls).toBe(0);
+
+        releaseAuthority();
+        const expected = { cleaned: status === 'deleted', path: home };
+        await expect(firstDrain).resolves.toEqual(expected.cleaned ? [expected] : []);
+        await expect(directSchedule).resolves.toEqual(expected);
+        expect(drainAuthorityCalls).toBe(1);
+        expect(removeCalls).toBe(expected.cleaned ? 1 : 0);
+      } finally {
+        await removeTempDir(root);
+      }
+    },
+  );
 });

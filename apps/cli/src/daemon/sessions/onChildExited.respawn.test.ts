@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { SpawnSessionOptions } from '@/rpc/handlers/registerSessionHandlers';
+import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions } from '@/rpc/handlers/registerSessionHandlers';
 import { createSessionRunnerRespawnManager } from '../processSupervision/sessionRunnerRespawn';
 import { createOnChildExited, type ChildExit } from './onChildExited';
 import type { TrackedSession } from '../types';
@@ -1071,6 +1071,334 @@ describe('createOnChildExited', () => {
           source: 'child_exit',
         }),
       }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each<readonly [string, ChildExit]>([
+    ['non-zero pre-webhook crash', { reason: 'process-exited', code: 1, signal: null, source: 'child_exit' }],
+    ['zero-code pre-webhook exit', { reason: 'process-exited', code: 0, signal: null, source: 'child_exit' }],
+  ])(
+    'retries an intended restart when an accepted replacement dies before startup finalization (%s) with generic respawn disabled',
+    async (_label, failedReplacementExit) => {
+      vi.useFakeTimers();
+      try {
+        const sessionId = 'session-pre-webhook-intended-retry';
+        const outgoingPid = 4101;
+        const failedReplacementPid = 4202;
+        const recoveredPid = 4303;
+        const spawnOptions: SpawnSessionOptions = {
+          directory: '/tmp/hap-x04m',
+          backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+          resume: 'vendor-resume-x04m',
+        };
+        const pidToTrackedSession = new Map<number, TrackedSession>([[outgoingPid, {
+          pid: outgoingPid,
+          startedBy: 'daemon',
+          happySessionId: sessionId,
+          spawnOptions,
+        }]]);
+        const connectedServicesRestartRequestedPids = new Set<number>([outgoingPid]);
+        const onRespawnSuccess = vi.fn(({ previousPid }: Readonly<{ sessionId: string; previousPid: number; result: unknown }>) => {
+          connectedServicesRestartRequestedPids.delete(previousPid);
+        });
+        const onRespawnTerminal = vi.fn();
+        const onFinalTrackedSessionExitStaged = vi.fn(async (_input: unknown) => {});
+        const respawnDebugLogs: Array<{ message: string; payload?: unknown }> = [];
+
+        let spawnCount = 0;
+        let finishRecoveredStartup!: () => void;
+        const spawnSessionForRespawn = vi.fn(async (_opts: SpawnSessionOptions) => {
+          spawnCount += 1;
+          if (spawnCount === 1) {
+            let resolveFinalization!: (result: unknown) => void;
+            const finalizationResult = new Promise<unknown>((resolve) => {
+              resolveFinalization = resolve;
+            });
+            const custody: NonNullable<TrackedSession['startupCustody']> = {
+              finalization: finalizationResult.then(() => undefined),
+              observeExit: () => {
+                resolveFinalization({
+                  type: 'error',
+                  errorCode: SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK,
+                  errorMessage: 'Child process exited before session startup was finalized',
+                });
+              },
+            };
+            pidToTrackedSession.set(failedReplacementPid, {
+              pid: failedReplacementPid,
+              startedBy: 'daemon',
+              happySessionId: sessionId,
+              spawnOptions,
+              startupCustody: custody,
+            });
+            return await finalizationResult;
+          }
+
+          let resolveRecovered!: (result: unknown) => void;
+          const recoveredFinalization = new Promise<unknown>((resolve) => {
+            resolveRecovered = resolve;
+          });
+          const custody: NonNullable<TrackedSession['startupCustody']> = {
+            finalization: recoveredFinalization.then(() => undefined),
+            observeExit: () => {
+              resolveRecovered({
+                type: 'error',
+                errorCode: SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK,
+                errorMessage: 'Child process exited before session startup was finalized',
+              });
+            },
+          };
+          const recoveredTracked: TrackedSession = {
+            pid: recoveredPid,
+            startedBy: 'daemon',
+            happySessionId: sessionId,
+            spawnOptions,
+            startupCustody: custody,
+          };
+          pidToTrackedSession.set(recoveredPid, recoveredTracked);
+          finishRecoveredStartup = () => {
+            delete recoveredTracked.startupCustody;
+            resolveRecovered({ type: 'success', sessionId });
+          };
+          return await recoveredFinalization;
+        });
+
+        const respawnManager = createSessionRunnerRespawnManager({
+          enabled: false,
+          maxRestarts: 0,
+          maxIntendedRestarts: 2,
+          baseDelayMs: 50,
+          maxDelayMs: 50,
+          jitterMs: 0,
+          isSessionAlreadyRunning: async (id) =>
+            Array.from(pidToTrackedSession.values()).some((entry) => entry.happySessionId === id),
+          spawnSession: spawnSessionForRespawn,
+          onRespawnSuccess,
+          onRespawnTerminal,
+          random: () => 0,
+          logDebug: (message, payload) => {
+            respawnDebugLogs.push({ message, payload });
+          },
+          logWarn: () => {},
+        });
+
+        const onChildExited = createOnChildExited({
+          pidToTrackedSession,
+          spawnResourceCleanupByPid: new Map(),
+          sessionAttachCleanupByPid: new Map(),
+          getApiMachineForSessions: () => null,
+          removeSessionMarkerFn: vi.fn(async () => {}),
+          shouldPreserveSessionMarkerOnExit: ({ pid }) => connectedServicesRestartRequestedPids.has(pid),
+          isExitUnexpectedOverride: (entry) => {
+            if (connectedServicesRestartRequestedPids.has(entry.pid)) return true;
+            const id = typeof entry.happySessionId === 'string' ? entry.happySessionId.trim() : '';
+            if (entry.startupCustody && entry.stopRequestedAtMs === undefined && id && respawnManager.hasActiveIntendedRestart(id)) {
+              return true;
+            }
+            return null;
+          },
+          onFinalTrackedSessionExitStaged: async (input) => {
+            if (connectedServicesRestartRequestedPids.has(input.pid)) return;
+            const id = typeof input.trackedSession.happySessionId === 'string' ? input.trackedSession.happySessionId.trim() : '';
+            if (input.trackedSession.stopRequestedAtMs === undefined && id && respawnManager.hasActiveIntendedRestart(id)) {
+              return;
+            }
+            await onFinalTrackedSessionExitStaged(input);
+          },
+          onUnexpectedExit: (entry, exit) => {
+            respawnManager.handleUnexpectedExit(entry, exit, {
+              forceRestart: connectedServicesRestartRequestedPids.has(entry.pid),
+            });
+          },
+        });
+
+        // 1. Outgoing P1 retires under the intended restart.
+        await onChildExited(outgoingPid, {
+          reason: 'process-exited',
+          code: null,
+          signal: 'SIGTERM',
+          source: 'child_exit',
+        });
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(spawnSessionForRespawn).toHaveBeenCalledTimes(1);
+        expect(pidToTrackedSession.has(failedReplacementPid)).toBe(true);
+        expect(onRespawnSuccess).not.toHaveBeenCalled();
+
+        // 2. Accepted replacement P2 dies before startup finalization.
+        await onChildExited(failedReplacementPid, failedReplacementExit);
+        expect(pidToTrackedSession.has(failedReplacementPid)).toBe(false);
+        expect(onFinalTrackedSessionExitStaged).not.toHaveBeenCalled();
+        expect(onRespawnSuccess).not.toHaveBeenCalled();
+
+        // 3. Intended-budget retry launches P3 after backoff; P1 remains unsettled until P3 finalizes.
+        await vi.advanceTimersByTimeAsync(50);
+        expect(spawnSessionForRespawn).toHaveBeenCalledTimes(2);
+        expect(pidToTrackedSession.has(recoveredPid)).toBe(true);
+        expect(onRespawnSuccess).not.toHaveBeenCalled();
+
+        finishRecoveredStartup();
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(onRespawnSuccess).toHaveBeenCalledTimes(1);
+        expect(onRespawnSuccess).toHaveBeenCalledWith(expect.objectContaining({
+          sessionId,
+          previousPid: outgoingPid,
+        }));
+        expect(onRespawnTerminal).not.toHaveBeenCalled();
+        expect(connectedServicesRestartRequestedPids.has(outgoingPid)).toBe(false);
+
+        const spawnAttempts = respawnDebugLogs.filter((entry) =>
+          entry.message.includes('[DAEMON RUN] Respawning runner for session'),
+        );
+        expect(spawnAttempts).toHaveLength(2);
+        expect(spawnAttempts[0]?.payload).toEqual(expect.objectContaining({
+          attempt: 1,
+          previousPid: outgoingPid,
+          triggerPid: outgoingPid,
+        }));
+        expect(spawnAttempts[1]?.payload).toEqual(expect.objectContaining({
+          attempt: 2,
+          previousPid: outgoingPid,
+          triggerPid: failedReplacementPid,
+        }));
+
+        // 4. After P3 becomes ready, a later crash with generic respawn disabled must not respawn.
+        await onChildExited(recoveredPid, {
+          reason: 'process-exited',
+          code: null,
+          signal: 'SIGKILL',
+          source: 'child_exit',
+        });
+        await vi.advanceTimersByTimeAsync(200);
+        expect(spawnSessionForRespawn).toHaveBeenCalledTimes(2);
+        expect(onFinalTrackedSessionExitStaged).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('lets explicit Stop win through the retirement owner when a replacement exits while awaiting startup finalization', async () => {
+    vi.useFakeTimers();
+    try {
+      const sessionId = 'session-stop-during-pending-startup';
+      const outgoingPid = 5101;
+      const replacementPid = 5202;
+      const spawnOptions: SpawnSessionOptions = {
+        directory: '/tmp/hap-x04m',
+        backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        resume: 'vendor-resume-stop',
+      };
+      const pidToTrackedSession = new Map<number, TrackedSession>([[outgoingPid, {
+        pid: outgoingPid,
+        startedBy: 'daemon',
+        happySessionId: sessionId,
+        spawnOptions,
+      }]]);
+      const connectedServicesRestartRequestedPids = new Set<number>([outgoingPid]);
+      const onRespawnSuccess = vi.fn();
+      const onRespawnTerminal = vi.fn(({ previousPid }: Readonly<{ sessionId: string; previousPid: number; reason: string }>) => {
+        connectedServicesRestartRequestedPids.delete(previousPid);
+      });
+
+      const spawnSessionForRespawn = vi.fn(async (_opts: SpawnSessionOptions) => {
+        let resolveFinalization!: (result: unknown) => void;
+        const finalizationResult = new Promise<unknown>((resolve) => {
+          resolveFinalization = resolve;
+        });
+        const custody: NonNullable<TrackedSession['startupCustody']> = {
+          finalization: finalizationResult.then(() => undefined),
+          observeExit: () => {
+            resolveFinalization({
+              type: 'error',
+              errorCode: SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK,
+              errorMessage: 'Child process exited before session startup was finalized',
+            });
+          },
+        };
+        pidToTrackedSession.set(replacementPid, {
+          pid: replacementPid,
+          startedBy: 'daemon',
+          happySessionId: sessionId,
+          spawnOptions,
+          startupCustody: custody,
+        });
+        return await finalizationResult;
+      });
+
+      const respawnManager = createSessionRunnerRespawnManager({
+        enabled: false,
+        maxRestarts: 0,
+        maxIntendedRestarts: 3,
+        baseDelayMs: 50,
+        maxDelayMs: 50,
+        jitterMs: 0,
+        isSessionAlreadyRunning: async (id) =>
+          Array.from(pidToTrackedSession.values()).some((entry) => entry.happySessionId === id),
+        spawnSession: spawnSessionForRespawn,
+        onRespawnSuccess,
+        onRespawnTerminal,
+        random: () => 0,
+        logDebug: () => {},
+        logWarn: () => {},
+      });
+
+      const onChildExited = createOnChildExited({
+        pidToTrackedSession,
+        spawnResourceCleanupByPid: new Map(),
+        sessionAttachCleanupByPid: new Map(),
+        getApiMachineForSessions: () => null,
+        removeSessionMarkerFn: vi.fn(async () => {}),
+        isExitUnexpectedOverride: (entry) => {
+          if (connectedServicesRestartRequestedPids.has(entry.pid)) return true;
+          const id = typeof entry.happySessionId === 'string' ? entry.happySessionId.trim() : '';
+          if (entry.startupCustody && entry.stopRequestedAtMs === undefined && id && respawnManager.hasActiveIntendedRestart(id)) {
+            return true;
+          }
+          return null;
+        },
+        onUnexpectedExit: (entry, exit) => {
+          respawnManager.handleUnexpectedExit(entry, exit, {
+            forceRestart: connectedServicesRestartRequestedPids.has(entry.pid),
+          });
+        },
+      });
+
+      await onChildExited(outgoingPid, {
+        reason: 'process-exited',
+        code: null,
+        signal: 'SIGTERM',
+        source: 'child_exit',
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(spawnSessionForRespawn).toHaveBeenCalledTimes(1);
+      expect(pidToTrackedSession.has(replacementPid)).toBe(true);
+
+      // Explicit Stop arrives while P2 is awaiting startup finalization.
+      respawnManager.markStopRequested(sessionId, { reason: 'daemon_stop_session', requestedAtMs: Date.now() });
+      const trackedReplacement = pidToTrackedSession.get(replacementPid)!;
+      trackedReplacement.stopRequestedAtMs = Date.now();
+      await onChildExited(replacementPid, {
+        reason: 'process-exited',
+        code: null,
+        signal: 'SIGTERM',
+        source: 'child_exit',
+      });
+      await vi.advanceTimersByTimeAsync(200);
+
+      expect(spawnSessionForRespawn).toHaveBeenCalledTimes(1);
+      expect(onRespawnSuccess).not.toHaveBeenCalled();
+      expect(onRespawnTerminal).toHaveBeenCalledTimes(1);
+      expect(onRespawnTerminal).toHaveBeenCalledWith({
+        sessionId,
+        previousPid: outgoingPid,
+        reason: 'stop_requested',
+      });
+      expect(pidToTrackedSession.has(replacementPid)).toBe(false);
     } finally {
       vi.useRealTimers();
     }

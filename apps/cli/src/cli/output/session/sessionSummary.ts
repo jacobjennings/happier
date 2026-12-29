@@ -42,6 +42,7 @@ export function summarizeSessionRow(params: Readonly<{
   const isSystem = systemMetadata !== null;
   const archivedAt = (params.row as any)?.archivedAt;
   const archivedAtValue = typeof archivedAt === 'number' && Number.isFinite(archivedAt) && archivedAt >= 0 ? archivedAt : archivedAt === null ? null : undefined;
+  const { seq, pendingVersion, publisherGeneration } = params.row;
 
   return {
     id,
@@ -49,12 +50,12 @@ export function summarizeSessionRow(params: Readonly<{
     updatedAt: params.row.updatedAt,
     active: params.row.active,
     activeAt: params.row.activeAt,
-    ...(typeof params.row.seq === 'number' && Number.isFinite(params.row.seq) && params.row.seq >= 0 ? { seq: params.row.seq } : {}),
+    ...(typeof seq === 'number' && Number.isFinite(seq) && seq >= 0 ? { seq } : {}),
     ...(archivedAtValue !== undefined ? { archivedAt: archivedAtValue } : {}),
     ...(typeof params.row.pendingCount === 'number' ? { pendingCount: params.row.pendingCount } : {}),
     ...(typeof (params.row as any).pendingBlockedCount === 'number' ? { pendingBlockedCount: (params.row as any).pendingBlockedCount } : {}),
-    ...(typeof (params.row as any).pendingVersion === 'number' && Number.isFinite((params.row as any).pendingVersion) && (params.row as any).pendingVersion >= 0 ? { pendingVersion: (params.row as any).pendingVersion } : {}),
-    ...(typeof (params.row as any).publisherGeneration === 'number' && Number.isSafeInteger((params.row as any).publisherGeneration) && (params.row as any).publisherGeneration >= 0 ? { publisherGeneration: (params.row as any).publisherGeneration } : {}),
+    ...(typeof pendingVersion === 'number' && Number.isFinite(pendingVersion) && pendingVersion >= 0 ? { pendingVersion } : {}),
+    ...(typeof publisherGeneration === 'number' && Number.isSafeInteger(publisherGeneration) && publisherGeneration >= 0 ? { publisherGeneration } : {}),
     ...(tag ? { tag } : {}),
     ...(title ? { title } : {}),
     ...(path ? { path } : {}),
