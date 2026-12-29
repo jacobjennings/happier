@@ -1703,4 +1703,109 @@ describe('createSessionRunnerRespawnManager intended-restart storms (RR-2 cross-
       vi.useRealTimers();
     }
   });
+
+  it('attributes planned restarts, crash respawns, and spawn-failure retries in respawn debug logs', async () => {
+    vi.useFakeTimers();
+    try {
+      const debugLogs: Array<{ message: string; payload?: unknown }> = [];
+      const spawnSession = vi
+        .fn()
+        .mockResolvedValueOnce({ type: 'error', errorCode: 'SPAWN_FAILED' })
+        .mockResolvedValueOnce({ type: 'success', pid: 222 })
+        .mockResolvedValueOnce({ type: 'success', pid: 333 });
+      const manager = createSessionRunnerRespawnManager({
+        enabled: true,
+        maxRestarts: 3,
+        maxIntendedRestarts: 3,
+        baseDelayMs: 50,
+        maxDelayMs: 50,
+        jitterMs: 0,
+        isSessionAlreadyRunning: async () => false,
+        spawnSession,
+        random: () => 0,
+        logDebug: (message, payload) => {
+          debugLogs.push({ message, payload });
+        },
+        logWarn: () => {},
+      });
+
+      const outgoing: TrackedSession = { ...createTracked(), pid: 111 };
+      manager.handleUnexpectedExit(
+        outgoing,
+        {
+          reason: 'process-missing',
+          code: null,
+          signal: null,
+          source: 'connected_service_restart_esrch',
+        },
+        { forceRestart: true, restartReason: 'automatic_group_switch' },
+      );
+
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(50);
+
+      const replacement: TrackedSession = { ...createTracked(), pid: 222 };
+      manager.handleUnexpectedExit(
+        replacement,
+        {
+          reason: 'process-exited',
+          code: null,
+          signal: 'SIGKILL',
+          source: 'child_exit',
+        },
+      );
+      await vi.advanceTimersByTimeAsync(50);
+
+      const attempts = debugLogs.filter((entry) =>
+        entry.message.includes('[DAEMON RUN] Respawning runner for session'),
+      );
+      expect(attempts).toHaveLength(3);
+      expect(attempts[0]?.payload).toEqual({
+        exit: {
+          type: 'spawn_error',
+          errorName: 'PlannedRunnerRestart',
+          errorMessage: 'automatic_group_switch',
+        },
+        attempt: 1,
+        respawnKind: 'planned_runner_restart',
+        previousPid: 111,
+        triggerPid: 111,
+        triggerExit: {
+          reason: 'process-missing',
+          code: null,
+          signal: null,
+          source: 'connected_service_restart_esrch',
+        },
+      });
+      expect(attempts[1]?.payload).toEqual({
+        exit: {
+          type: 'spawn_error',
+          errorName: 'Error',
+          errorMessage: 'respawn_failed:SPAWN_FAILED',
+        },
+        attempt: 2,
+        respawnKind: 'respawn_retry',
+        previousPid: 111,
+        triggerSource: 'spawn_failure_retry',
+      });
+      expect(attempts[2]?.payload).toEqual({
+        exit: {
+          type: 'signaled',
+          signal: 'SIGKILL',
+        },
+        attempt: 1,
+        respawnKind: 'respawn_retry',
+        previousPid: 222,
+        triggerPid: 222,
+        triggerExit: {
+          reason: 'process-exited',
+          code: null,
+          signal: 'SIGKILL',
+          source: 'child_exit',
+        },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -24,6 +24,7 @@ import {
     isLegacyServiceKeyedCompatibilityCatalogAgent,
 } from '@/agent/catalog/registry';
 
+import type { ChildExit } from '../sessions/onChildExited';
 import type {
     DaemonSpawnStartupReadinessFailure,
     TrackedSession,
@@ -165,7 +166,7 @@ export type ExecuteSpawnSessionRequestParams = Readonly<{
     pidToSpawnResultResolver: Map<number, (result: SpawnSessionResult) => void>;
     pidToSpawnWebhookTimeout: Map<number, NodeJS.Timeout>;
     resolveCanonicalTrackedSessionId: (pid: number) => string;
-    onChildExited: (pid: number, exit: { reason: string; code: number | null; signal: string | null }) => void | Promise<void>;
+    onChildExited: (pid: number, exit: ChildExit) => void | Promise<void>;
     onTrackedSessionRegistered?: () => void;
     spawnResourceCleanupByPid: Map<number, () => void | Promise<void>>;
     sessionAttachCleanupByPid: Map<number, () => Promise<void>>;

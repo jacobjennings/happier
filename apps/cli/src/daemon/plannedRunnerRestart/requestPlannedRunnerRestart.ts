@@ -48,7 +48,7 @@ export type RequestPlannedRunnerRestartParams = Readonly<{
     expectedProcessCommandHash?: string;
     expectedProcessStartTimeMs?: number;
   }>) => Promise<boolean>;
-  observeProcessMissing?: (tracked: TrackedSession) => void;
+  observeProcessMissing?: (tracked: TrackedSession, pid: number) => void;
   clearRestartIntentForPid?: (pid: number, logMessage: string) => void;
   onSignalFailureLogMessage?: string;
   logDebug?: (message: string, payload?: unknown) => void;
@@ -281,7 +281,7 @@ export async function requestPlannedRunnerRestart(
         onProcessAlreadyMissing: () => {
           missingProcessObserved = true;
           if (params.observeProcessMissing) {
-            params.observeProcessMissing(params.tracked);
+            params.observeProcessMissing(params.tracked, expectedPid);
           } else {
             params.logWarn?.('[DAEMON RUN] Planned runner restart process was already missing before exit observer was ready');
           }
@@ -314,7 +314,7 @@ export async function requestPlannedRunnerRestart(
 
     if (signalResult.status === 'process_already_missing' && !missingProcessObserved) {
       if (params.observeProcessMissing) {
-        params.observeProcessMissing(params.tracked);
+        params.observeProcessMissing(params.tracked, expectedPid);
       } else {
         params.logWarn?.('[DAEMON RUN] Planned runner restart process was already missing before exit observer was ready');
       }
