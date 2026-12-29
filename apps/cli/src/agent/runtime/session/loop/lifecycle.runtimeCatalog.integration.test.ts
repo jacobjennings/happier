@@ -1571,11 +1571,20 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
     });
     let daemonActiveTurnId: string | null = null;
     const notifyDaemonConnectedServiceTurnLifecycleFn = vi.fn<NotifyDaemonConnectedServiceTurnLifecycleFn>(async (input) => {
-      daemonActiveTurnId = input.event === 'task_started' ? input.turnId ?? null : null;
+      if (input.turnId) {
+        daemonActiveTurnId = input.event === 'task_started' ? input.turnId : null;
+        return {
+          status: 'continue' as const,
+          turnCustody: {
+            status: 'recorded' as const,
+            activeTurnId: daemonActiveTurnId,
+          },
+        };
+      }
       return {
         status: 'continue' as const,
         turnCustody: {
-          status: 'recorded' as const,
+          status: 'ignored_missing_exact_turn' as const,
           activeTurnId: daemonActiveTurnId,
         },
       };
@@ -1610,11 +1619,17 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
       action: 'complete',
       turnId: 'turn-terminal-rejection',
     }));
-    expect(notifyDaemonConnectedServiceTurnLifecycleFn).toHaveBeenCalledTimes(1);
-    expect(notifyDaemonConnectedServiceTurnLifecycleFn).toHaveBeenCalledWith({
+    expect(notifyDaemonConnectedServiceTurnLifecycleFn).toHaveBeenCalledTimes(2);
+    expect(notifyDaemonConnectedServiceTurnLifecycleFn).toHaveBeenNthCalledWith(1, {
       sessionId: 'session-1',
       event: 'task_started',
       turnId: 'turn-terminal-rejection',
+    });
+    expect(notifyDaemonConnectedServiceTurnLifecycleFn).toHaveBeenNthCalledWith(2, {
+      sessionId: 'session-1',
+      event: 'assistant_message_end',
+      activeTurnId: 'turn-terminal-rejection',
+      terminalStatus: 'completed',
     });
     expect(daemonActiveTurnId).toBe('turn-terminal-rejection');
     expect(loggerReceivedIdentity(hostileFailure)).toBe(false);
@@ -1624,6 +1639,35 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
         error: 'runtime_terminal_turn_mutation_failed',
         action: 'complete',
       },
+    );
+  });
+
+  it('keeps a rejected prompt transcript failure from publishing a native turn fallback', async () => {
+    const base = createLifecycleParams();
+    const enqueue = vi.mocked(base.session.enqueueSessionTurnMutation!);
+    enqueue.mockImplementation(async (mutation) => {
+      if (mutation.action === 'fail') throw new Error('Outbox write failed');
+    });
+    const notifyDaemonConnectedServiceTurnLifecycleFn = vi.fn<NotifyDaemonConnectedServiceTurnLifecycleFn>(async (input) => ({
+      status: 'continue',
+      turnCustody: { status: 'recorded', activeTurnId: input.turnId ?? null },
+    }));
+
+    await runSessionLoopLifecycle({
+      ...base,
+      opts: { ...base.opts, startedBy: 'daemon' },
+      deps: {
+        ...base.deps,
+        notifyDaemonConnectedServiceTurnLifecycleFn,
+        runPermissionModePromptLoopFn: async ({ onPromptFailure }) => {
+          await onPromptFailure?.(new Error('Prompt rejected before native dispatch'));
+        },
+      },
+    });
+
+    expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ action: 'fail' }));
+    expect(notifyDaemonConnectedServiceTurnLifecycleFn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ event: 'task_started', turnId: expect.any(String) }),
     );
   });
 });

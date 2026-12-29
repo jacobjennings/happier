@@ -1608,6 +1608,7 @@
 | `./machine-provisioners` | `MachineProvisionerNativeExecResultV1Schema` | value | any |
 | `./machine-provisioners` | `MachineProvisionerNativeIntentV1` | type | any |
 | `./machine-provisioners` | `MachineProvisionerNativeOptionFactsV1` | type | any |
+| `./machine-provisioners` | `MachineProvisionerNativeReadOutcomeV1` | type | any |
 | `./machine-provisioners` | `MachineProvisionerObservationV1` | type | any |
 | `./machine-provisioners` | `MachineProvisionerObservationV1Schema` | value | any |
 | `./machine-provisioners` | `MachineProvisionerOptionsResultV1` | type | any |
@@ -1623,6 +1624,7 @@
 | `./machine-provisioners` | `MachineProvisionerStoredReaderV1` | type | any |
 | `./machine-provisioners` | `defineMachineProvisionerReconciliationSchemas` | value | any |
 | `./machine-provisioners` | `defineMachineProvisionerSchemas` | value | any |
+| `./machine-provisioners` | `observeMachineProvisionerNativeRead` | value | any |
 | `./machine-provisioners` | `prepareMachineProvisionerStoredSchemas` | value | any |
 | `./machine-provisioners/lima` | `LimaCommandResult` | type | daemon |
 | `./machine-provisioners/lima` | `LimaExecutor` | type | daemon |

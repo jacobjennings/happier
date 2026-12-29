@@ -2089,6 +2089,7 @@ export const zhHans: TranslationStructure = {
     showFinished: "显示已完成",
     unknownMachine: "未知机器",
     failedToLoad: "加载运行失败",
+    runOn: "运行于…",
     noMachinesAvailable: "没有可用的机器。",
     serverTitle: ({ serverId }: { serverId: string }) => `服务器 ${serverId}`,
     machinesSubtitle: "机器",
@@ -8792,6 +8793,7 @@ export const zhHans: TranslationStructure = {
   },
 
     sessionsList: {
+        sectionTitle: "分区",
         reminders: sessionReminderTranslations['zh-Hans'],
     ...sessionListFilterTranslations.zhHans,
     serverHeader: ({ server }: { server: string }) => `服务器：${server}`,

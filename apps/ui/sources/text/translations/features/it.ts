@@ -7853,7 +7853,7 @@ return { nativePasswordTranslations };
 const Domain_navigationPlacementTranslations = (() => {
 type NavigationPlacementTranslation = Shared_navigationPlacementTranslations.NavigationPlacementTranslation;
 
-const navigationPlacementTranslations = { it: { customize: 'Personalizza…', title: 'Navigazione', description: 'Scegli cosa resta visibile, va in Altro o viene nascosto. Trascina per riordinare. Salvato su questo dispositivo.', pinned: 'Fissato', overflow: 'Altro', hidden: 'Nascosto', reset: 'Ripristina', appRail: 'Barra sinistra', sessionRail: 'Barra della sessione', workspaceRail: 'Barra dello spazio di lavoro', sessionTabBar: 'Schede del telefono', phoneLauncher: 'Scorciatoie del telefono', composer: 'Compositore' } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "it">;
+const navigationPlacementTranslations = { it: { customize: 'Personalizza…', title: 'Navigazione', description: 'Scegli cosa resta visibile, va in Altro o viene nascosto. Trascina per riordinare. Salvato su questo dispositivo.', pinned: 'Fissato', overflow: 'Altro', hidden: 'Nascosto', reset: 'Ripristina', appRail: 'Barra sinistra', sessionRail: 'Barra della sessione', workspaceRail: 'Barra dello spazio di lavoro', sessionTabBar: 'Schede del telefono', phoneLauncher: 'Scorciatoie del telefono', composer: 'Compositore', composerDescription: 'Quanto resta, accanto al prompt.', shown: 'Visibile', inPlus: 'In +', customizeComposer: 'Personalizza il compositore…', inField: 'Nel campo', alwaysReachable: 'Sempre raggiungibile', stopNote: 'Visibile mentre è in corso un turno', pendingNote: 'Nella barra finché ha bisogno di te', menuOnly: 'Si apre da +', preview: "Anteprima delle modifiche ai file", linkedFiles: "File collegati", attachmentsUnavailable: "Il caricamento allegati non è disponibile su questo Home o in questa versione.", contextSession: "Sessione", contextNewSession: "Nuova sessione", contextWorkflow: "Flusso di lavoro", contextDiscussion: "Discussione", workflowStepTargets: "Destinazioni dei passaggi" } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "it">;
 
 return { navigationPlacementTranslations };
 })();
@@ -10671,6 +10671,39 @@ const en = Shared_sessionListFilterTranslations.en;
 const translated = Shared_sessionListFilterTranslations.translated;
 
 const sessionListFilterTranslations = { it: translated({
+        spacesSaveAs: "Salva come spazio…",
+        conditionTitle: "Filtro",
+        conditionClear: "Cancella",
+        conditionAdd: "Aggiungi filtro",
+        conditionAddSearch: "Filtra per…",
+        conditionOr: "o",
+        conditionOpIs: "è",
+        conditionOpIsNot: "non è",
+        conditionOpBefore: "prima di",
+        conditionOpAfter: "dopo",
+        conditionOpBetween: "tra",
+        conditionUnavailable: "non disponibile",
+        conditionRemove: ({ field }: { field: string }) => `Rimuovi ${field}`,
+        conditionCountPartial: ({ count }: { count: number }) => `${count} caricate · altre potrebbero corrispondere`,
+        conditionNoFields: "Tutti i filtri sono in uso",
+        conditionWaitingOnYou: "In attesa di te",
+        conditionInactiveHidden: "Nascoste",
+        conditionInactiveShown: "Visibili",
+        conditionGroupWork: "Lavoro",
+        conditionGroupPeople: "Persone",
+        conditionGroupKind: "Tipo e tempo",
+        conditionWhose: "Di chi",
+        conditionHome: "Home",
+        conditionSessionsAndRuns: "Sessioni ed esecuzioni",
+        conditionCoordinators: "Coordinatori",
+        conditionUnder: "Sotto",
+        conditionBot: "Bot",
+        conditionMachine: "Macchina",
+        conditionAgent: "Agente",
+        conditionOwner: "Proprietario",
+        conditionSection: "Sezione",
+        conditionBranch: "Branch",
+        conditionUpdated: "Aggiornato",
         filtersTitle: 'Filtri sessioni', filtersSearch: 'Cerca filtri…', filtersShow: 'Mostra',
         filtersScope: 'Ambito', filtersShowSessions: 'Sessioni', filtersShowRuns: 'Esecuzioni', filtersShowBoth: 'Entrambe',
         filtersShowBothSummary: 'Sessioni ed esecuzioni', filtersStartedByNone: 'Nessun iniziatore selezionato',

@@ -1972,6 +1972,7 @@ export const de: TranslationStructure = {
         showFinished: 'Beendete anzeigen',
         unknownMachine: 'Unbekannter Rechner',
         failedToLoad: 'Runs konnten nicht geladen werden',
+        runOn: "Ausführen auf…",
         noMachinesAvailable: 'Keine Rechner verfügbar.',
         serverTitle: ({ serverId }: { serverId: string }) => `Server ${serverId}`,
         machinesSubtitle: 'Rechner',
@@ -9103,6 +9104,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
     },
 
     sessionsList: {
+        sectionTitle: "Abschnitt",
         reminders: sessionReminderTranslations['de'],
         ...sessionListFilterTranslations.de,
         serverHeader: ({ server }: { server: string }) => `Server: ${server}`,

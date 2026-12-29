@@ -32,6 +32,7 @@ function composerControlContexts(scopes: readonly ComposerScopeKindV1[]): readon
             case 'workflowAuthoring':
                 return ['workflow'];
             case 'automationAuthoring':
+            default:
                 return [];
         }
     }))];

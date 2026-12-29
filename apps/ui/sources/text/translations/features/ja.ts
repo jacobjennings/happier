@@ -7848,7 +7848,7 @@ return { nativePasswordTranslations };
 const Domain_navigationPlacementTranslations = (() => {
 type NavigationPlacementTranslation = Shared_navigationPlacementTranslations.NavigationPlacementTranslation;
 
-const navigationPlacementTranslations = { ja: { customize: 'カスタマイズ…', title: 'ナビゲーション', description: '表示、「その他」、非表示を選択します。ドラッグして並べ替え。このデバイスに保存されます。', pinned: '固定', overflow: 'その他', hidden: '非表示', reset: 'リセット', appRail: '左レール', sessionRail: 'セッションレール', workspaceRail: 'ワークスペースレール', sessionTabBar: 'スマートフォンのタブバー', phoneLauncher: 'スマートフォンのショートカット', composer: '入力欄' } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "ja">;
+const navigationPlacementTranslations = { ja: { customize: 'カスタマイズ…', title: 'ナビゲーション', description: '表示、「その他」、非表示を選択します。ドラッグして並べ替え。このデバイスに保存されます。', pinned: '固定', overflow: 'その他', hidden: '非表示', reset: 'リセット', appRail: '左レール', sessionRail: 'セッションレール', workspaceRail: 'ワークスペースレール', sessionTabBar: 'スマートフォンのタブバー', phoneLauncher: 'スマートフォンのショートカット', composer: '入力欄', composerDescription: 'プロンプトの横に残量を表示します。', shown: '表示', inPlus: '+ 内', customizeComposer: '入力欄をカスタマイズ…', inField: '入力欄内', alwaysReachable: '常に利用可能', stopNote: 'ターン実行中に表示', pendingNote: '対応が必要な間はバーに表示', menuOnly: '+ から開く', preview: "ファイルの変更をプレビュー", linkedFiles: "リンクしたファイル", attachmentsUnavailable: "この Home またはビルドでは添付ファイルのアップロードを利用できません。", contextSession: "セッション", contextNewSession: "新しいセッション", contextWorkflow: "ワークフロー", contextDiscussion: "ディスカッション", workflowStepTargets: "ステップの実行先" } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "ja">;
 
 return { navigationPlacementTranslations };
 })();
@@ -10660,6 +10660,39 @@ const en = Shared_sessionListFilterTranslations.en;
 const translated = Shared_sessionListFilterTranslations.translated;
 
 const sessionListFilterTranslations = { ja: translated({
+        spacesSaveAs: "スペースとして保存…",
+        conditionTitle: "フィルター",
+        conditionClear: "クリア",
+        conditionAdd: "フィルターを追加",
+        conditionAddSearch: "絞り込み…",
+        conditionOr: "または",
+        conditionOpIs: "が",
+        conditionOpIsNot: "ではない",
+        conditionOpBefore: "より前",
+        conditionOpAfter: "より後",
+        conditionOpBetween: "の間",
+        conditionUnavailable: "利用不可",
+        conditionRemove: ({ field }: { field: string }) => `${field}を削除`,
+        conditionCountPartial: ({ count }: { count: number }) => `${count}件読み込み済み · 他にも一致する可能性`,
+        conditionNoFields: "すべてのフィルターを使用中",
+        conditionWaitingOnYou: "あなたを待っています",
+        conditionInactiveHidden: "非表示",
+        conditionInactiveShown: "表示",
+        conditionGroupWork: "作業",
+        conditionGroupPeople: "ユーザー",
+        conditionGroupKind: "種類と時間",
+        conditionWhose: "誰の",
+        conditionHome: "Home",
+        conditionSessionsAndRuns: "セッションと実行",
+        conditionCoordinators: "コーディネーター",
+        conditionUnder: "配下",
+        conditionBot: "ボット",
+        conditionMachine: "マシン",
+        conditionAgent: "エージェント",
+        conditionOwner: "所有者",
+        conditionSection: "セクション",
+        conditionBranch: "ブランチ",
+        conditionUpdated: "更新日",
         filtersTitle: 'セッションフィルター', filtersSearch: 'フィルターを検索…', filtersShow: '表示',
         filtersScope: '範囲', filtersShowSessions: 'セッション', filtersShowRuns: '実行', filtersShowBoth: '両方',
         filtersShowBothSummary: 'セッションと実行', filtersStartedByNone: '開始者が未選択',

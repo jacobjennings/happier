@@ -7843,7 +7843,7 @@ return { nativePasswordTranslations };
 const Domain_navigationPlacementTranslations = (() => {
 type NavigationPlacementTranslation = Shared_navigationPlacementTranslations.NavigationPlacementTranslation;
 
-const navigationPlacementTranslations = { 'zh-Hant': { customize: '自訂…', title: '導覽', description: '選擇保持顯示、放入「更多」或隱藏的項目。拖曳以排序。儲存在此裝置上。', pinned: '固定', overflow: '更多', hidden: '隱藏', reset: '重設', appRail: '左側欄', sessionRail: '工作階段側欄', workspaceRail: '工作區側欄', sessionTabBar: '手機分頁列', phoneLauncher: '手機捷徑', composer: '輸入框' } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "zh-Hant">;
+const navigationPlacementTranslations = { 'zh-Hant': { customize: '自訂…', title: '導覽', description: '選擇保持顯示、放入「更多」或隱藏的項目。拖曳以排序。儲存在此裝置上。', pinned: '固定', overflow: '更多', hidden: '隱藏', reset: '重設', appRail: '左側欄', sessionRail: '工作階段側欄', workspaceRail: '工作區側欄', sessionTabBar: '手機分頁列', phoneLauncher: '手機捷徑', composer: '輸入框', composerDescription: '在提示詞旁顯示剩餘額度。', shown: '顯示', inPlus: '在 + 中', customizeComposer: '自訂輸入框…', inField: '在輸入框中', alwaysReachable: '一律可用', stopNote: '回合執行時顯示', pendingNote: '需要你處理時顯示在列中', menuOnly: '從 + 開啟', preview: "預覽檔案變更", linkedFiles: "連結的檔案", attachmentsUnavailable: "此 Home 或此版本不支援附件上傳。", contextSession: "工作階段", contextNewSession: "新工作階段", contextWorkflow: "工作流程", contextDiscussion: "討論", workflowStepTargets: "步驟目標" } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "zh-Hant">;
 
 return { navigationPlacementTranslations };
 })();
@@ -10655,6 +10655,39 @@ const en = Shared_sessionListFilterTranslations.en;
 const translated = Shared_sessionListFilterTranslations.translated;
 
 const sessionListFilterTranslations = { zhHant: translated({
+        spacesSaveAs: "儲存為空間…",
+        conditionTitle: "篩選",
+        conditionClear: "清除",
+        conditionAdd: "新增篩選",
+        conditionAddSearch: "篩選條件…",
+        conditionOr: "或",
+        conditionOpIs: "是",
+        conditionOpIsNot: "不是",
+        conditionOpBefore: "早於",
+        conditionOpAfter: "晚於",
+        conditionOpBetween: "介於",
+        conditionUnavailable: "無法使用",
+        conditionRemove: ({ field }: { field: string }) => `移除${field}`,
+        conditionCountPartial: ({ count }: { count: number }) => `已載入 ${count} · 可能還有更多相符`,
+        conditionNoFields: "所有篩選皆已使用",
+        conditionWaitingOnYou: "等待你",
+        conditionInactiveHidden: "已隱藏",
+        conditionInactiveShown: "顯示",
+        conditionGroupWork: "工作",
+        conditionGroupPeople: "人員",
+        conditionGroupKind: "類型與時間",
+        conditionWhose: "歸屬",
+        conditionHome: "Home",
+        conditionSessionsAndRuns: "工作階段與執行",
+        conditionCoordinators: "協調者",
+        conditionUnder: "下屬",
+        conditionBot: "機器人",
+        conditionMachine: "機器",
+        conditionAgent: "代理",
+        conditionOwner: "擁有者",
+        conditionSection: "分區",
+        conditionBranch: "分支",
+        conditionUpdated: "更新時間",
         filtersTitle: '工作階段篩選', filtersSearch: '搜尋篩選條件…', filtersShow: '顯示',
         filtersScope: '範圍', filtersShowSessions: '工作階段', filtersShowRuns: '執行', filtersShowBoth: '兩者',
         filtersShowBothSummary: '工作階段和執行', filtersStartedByNone: '未選擇發起者',

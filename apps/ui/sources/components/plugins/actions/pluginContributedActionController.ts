@@ -51,6 +51,7 @@ import {
 import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import { getPreferredLanguage } from '@/text';
 
+import { comparePluginContributedActionDescriptors } from './pluginContributedActionPresentation';
 import {
     createActionInputForm,
     type ActionInputForm,
@@ -538,24 +539,6 @@ function presentationForExactBoundAction(
         projection: action.snapshot.pluginUiProjection,
         locale: getPreferredLanguage(),
     });
-}
-
-/**
- * The one presentation order for every Action consumer. Metadata does not join
- * currentness identity, so an icon or priority refresh cannot invalidate an
- * already opened Action form.
- */
-export function comparePluginContributedActionDescriptors(
-    left: PluginContributedActionDescriptor,
-    right: PluginContributedActionDescriptor,
-): number {
-    const priorityDifference = left.priority - right.priority;
-    if (priorityDifference !== 0) return priorityDifference;
-    return left.qualifiedActionId < right.qualifiedActionId
-        ? -1
-        : left.qualifiedActionId > right.qualifiedActionId
-            ? 1
-            : 0;
 }
 
 function sameDescriptor(

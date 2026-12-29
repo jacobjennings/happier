@@ -54,14 +54,12 @@ function defaultRetryExhaustedLog<TTarget extends PendingPathCleanupTarget>(
 export function createPendingPathCleanupQueue<TTarget extends PendingPathCleanupTarget>(deps: Readonly<{
   maxCleanupRetries?: number;
   removePath?: RemoveCleanupPath;
-  beforeRemove?: (target: TTarget) => Promise<void>;
   onRetryExhausted?: (event: PendingPathCleanupRetryExhaustedEvent<TTarget>) => void;
 }>): PendingPathCleanupQueue<TTarget> {
   const pendingTargetsByKey = new Map<string, TTarget>();
   const inFlightByKey = new Map<string, Promise<PendingPathCleanupDecision>>();
   const maxCleanupRetries = Math.max(1, Math.trunc(deps.maxCleanupRetries ?? 3));
   const removePath = deps.removePath ?? rm;
-  const beforeRemove = deps.beforeRemove;
   const onRetryExhausted = deps.onRetryExhausted ?? defaultRetryExhaustedLog<TTarget>;
 
   function emitRetryExhausted(key: string, target: TTarget): void {
@@ -76,7 +74,6 @@ export function createPendingPathCleanupQueue<TTarget extends PendingPathCleanup
 
   async function runRemoval(key: string, target: TTarget): Promise<void> {
     try {
-      await beforeRemove?.(target);
       await removePath(target.path, { recursive: true, force: true });
     } catch (error) {
       const nextTarget = {

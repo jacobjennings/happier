@@ -219,13 +219,19 @@ describe('ConnectedServiceMaterializedHomeCleanupScheduler', () => {
     }
   });
 
-  it('bounds hung path cleanup attempts and then stops retrying the root in the same daemon', async () => {
+  it('times out the waiting sweep while keeping a pending removal exclusive until it settles', async () => {
     const root = await createTempDir('happier-materialized-home-cleanup-timeout-');
     try {
       const baseDir = join(root, 'materialized');
       const orphanRoot = await createIdentityRoot(baseDir, 'hung-orphan', 'codex');
       await touchOld(orphanRoot, 1_000);
-      const removePath = vi.fn(() => new Promise<never>(() => undefined));
+      let rejectRemoval!: (error: Error) => void;
+      const pendingRemoval = new Promise<void>((_resolve, reject) => {
+        rejectRemoval = reject;
+      });
+      const removePath = vi.fn<typeof rm>()
+        .mockReturnValueOnce(pendingRemoval)
+        .mockImplementation(rm);
       const scheduler = new ConnectedServiceMaterializedHomeCleanupScheduler({
         baseDir,
         nowMs: () => 10_000,
@@ -244,23 +250,45 @@ describe('ConnectedServiceMaterializedHomeCleanupScheduler', () => {
         path: orphanRoot,
       });
 
-      await expect(scheduler.reconcile()).rejects.toMatchObject({
-        code: 'ETIMEDOUT',
-        operation: 'rm',
-        path: orphanRoot,
+      await expect(scheduler.cleanupPendingMaterializedHomes()).resolves.toEqual([]);
+      await expect(scheduler.reconcile()).resolves.toEqual([]);
+      expect(removePath).toHaveBeenCalledTimes(1);
+      await expectExists(orphanRoot);
+
+      rejectRemoval(Object.assign(new Error('busy'), { code: 'EBUSY' }));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await expect(scheduler.reconcile()).resolves.toEqual([
+        expect.objectContaining({ path: orphanRoot, cleaned: true }),
+      ]);
+      expect(removePath).toHaveBeenCalledTimes(2);
+      await expectMissing(orphanRoot);
+    } finally {
+      await removeTempDir(root);
+    }
+  });
+
+  it('keeps a home refreshed while its retention lookup was pending', async () => {
+    const root = await createTempDir('happier-materialized-home-cleanup-refreshed-');
+    try {
+      const baseDir = join(root, 'materialized');
+      const refreshedHome = await createIdentityRoot(baseDir, 'refreshed-orphan');
+      await touchOld(refreshedHome, 1_000);
+      const getRetainedMaterializationKeys = vi.fn<() => Promise<string[]>>()
+        .mockResolvedValueOnce([])
+        .mockImplementationOnce(async () => {
+          await touchOld(refreshedHome, 10_000);
+          return [];
+        });
+      const scheduler = new ConnectedServiceMaterializedHomeCleanupScheduler({
+        baseDir,
+        nowMs: () => 10_000,
+        orphanTtlMs: 1_000,
+        getLiveMaterializationKeys: () => [],
+        getRetainedMaterializationKeys,
       });
 
-      await expect(scheduler.reconcile()).resolves.toEqual([
-        expect.objectContaining({
-          path: orphanRoot,
-          cleaned: false,
-          abandoned: true,
-          targetKind: 'identity_root',
-        }),
-      ]);
-
-      expect(removePath).toHaveBeenCalledTimes(2);
-      await expectExists(orphanRoot);
+      await expect(scheduler.reconcile()).resolves.toEqual([]);
+      await expectExists(refreshedHome);
     } finally {
       await removeTempDir(root);
     }

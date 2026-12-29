@@ -2068,6 +2068,7 @@ const PluginProjectedUiGenericEntryShapeV2Schema = lazyZodSchema(() => (<T exten
   'generatedOwnerKind',
   'defaultLocale',
   'locales',
+  'resourceIdsByLocale',
   'bundles',
   'digest',
   'families',

@@ -1,5 +1,5 @@
 import { mkdir, readdir, rename } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 import { AGENT_IDS } from '@happier-dev/agents';
 import { ConnectedServiceIdSchema, readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -51,14 +51,6 @@ type ResolveGroupDeletionAuthority = (target: Readonly<{
 }>) => Promise<ConnectedServiceGroupDeletionAuthority>;
 
 type RemoveGroupHomePath = (path: string, options: Readonly<{ recursive: true; force: true }>) => Promise<void>;
-
-function targetKey(input: Readonly<{
-  serviceId: ConnectedServiceId;
-  groupId: string;
-  agentId: CatalogAgentId;
-}>): string {
-  return `${input.serviceId}\0${input.groupId}\0${input.agentId}`;
-}
 
 async function readDirectoryNames(path: string): Promise<ReadonlyArray<string>> {
   try {
@@ -177,7 +169,7 @@ export class ConnectedServiceGroupHomeCleanupScheduler {
       agentId: input.agentId,
     });
     const decision = await this.cleanupQueue.processTarget(
-      targetKey(input),
+      resolve(path),
       { ...input, path },
       async (target, isPending) => this.decideCleanup(target, await resolveAuthority(target), isPending),
     );

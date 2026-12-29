@@ -2277,6 +2277,7 @@ export const es: TranslationStructure = {
     showFinished: "Mostrar finalizadas",
     unknownMachine: "Máquina desconocida",
     failedToLoad: "No se pudieron cargar las ejecuciones",
+    runOn: "Ejecutar en…",
     noMachinesAvailable: "No hay máquinas disponibles.",
     serverTitle: ({ serverId }: { serverId: string }) => `Servidor ${serverId}`,
     machinesSubtitle: "Máquinas",
@@ -9130,6 +9131,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
   },
 
     sessionsList: {
+        sectionTitle: "Sección",
         reminders: sessionReminderTranslations['es'],
     ...sessionListFilterTranslations.es,
     serverHeader: ({ server }: { server: string }) => `Servidor: ${server}`,

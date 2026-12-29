@@ -7853,7 +7853,7 @@ return { nativePasswordTranslations };
 const Domain_navigationPlacementTranslations = (() => {
 type NavigationPlacementTranslation = Shared_navigationPlacementTranslations.NavigationPlacementTranslation;
 
-const navigationPlacementTranslations = { es: { customize: 'Personalizar…', title: 'Navegación', description: 'Elige qué se muestra, va a Más o se oculta. Arrastra para ordenar. Se guarda en este dispositivo.', pinned: 'Fijado', overflow: 'Más', hidden: 'Oculto', reset: 'Restablecer', appRail: 'Barra izquierda', sessionRail: 'Barra de sesión', workspaceRail: 'Barra del espacio de trabajo', sessionTabBar: 'Pestañas del teléfono', phoneLauncher: 'Accesos del teléfono', composer: 'Compositor' } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "es">;
+const navigationPlacementTranslations = { es: { customize: 'Personalizar…', title: 'Navegación', description: 'Elige qué se muestra, va a Más o se oculta. Arrastra para ordenar. Se guarda en este dispositivo.', pinned: 'Fijado', overflow: 'Más', hidden: 'Oculto', reset: 'Restablecer', appRail: 'Barra izquierda', sessionRail: 'Barra de sesión', workspaceRail: 'Barra del espacio de trabajo', sessionTabBar: 'Pestañas del teléfono', phoneLauncher: 'Accesos del teléfono', composer: 'Compositor', composerDescription: 'Cuánto queda, junto a la petición.', shown: 'Visible', inPlus: 'En +', customizeComposer: 'Personalizar compositor…', inField: 'En el campo', alwaysReachable: 'Siempre disponible', stopNote: 'Visible mientras corre un turno', pendingNote: 'En la barra mientras te necesita', menuOnly: 'Se abre desde +', preview: "Ver cambios en archivos", linkedFiles: "Archivos vinculados", attachmentsUnavailable: "La subida de adjuntos no está disponible en este Home o esta compilación.", contextSession: "Sesión", contextNewSession: "Nueva sesión", contextWorkflow: "Flujo de trabajo", contextDiscussion: "Discusión", workflowStepTargets: "Destinos de los pasos" } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "es">;
 
 return { navigationPlacementTranslations };
 })();
@@ -10675,6 +10675,39 @@ const en = Shared_sessionListFilterTranslations.en;
 const translated = Shared_sessionListFilterTranslations.translated;
 
 const sessionListFilterTranslations = { es: translated({
+        spacesSaveAs: "Guardar como espacio…",
+        conditionTitle: "Filtro",
+        conditionClear: "Borrar",
+        conditionAdd: "Añadir filtro",
+        conditionAddSearch: "Filtrar por…",
+        conditionOr: "o",
+        conditionOpIs: "es",
+        conditionOpIsNot: "no es",
+        conditionOpBefore: "antes de",
+        conditionOpAfter: "después de",
+        conditionOpBetween: "entre",
+        conditionUnavailable: "no disponible",
+        conditionRemove: ({ field }: { field: string }) => `Quitar ${field}`,
+        conditionCountPartial: ({ count }: { count: number }) => `${count} cargadas · puede haber más`,
+        conditionNoFields: "Todos los filtros están en uso",
+        conditionWaitingOnYou: "Esperándote",
+        conditionInactiveHidden: "Ocultas",
+        conditionInactiveShown: "Visibles",
+        conditionGroupWork: "Trabajo",
+        conditionGroupPeople: "Personas",
+        conditionGroupKind: "Tipo y tiempo",
+        conditionWhose: "De quién",
+        conditionHome: "Home",
+        conditionSessionsAndRuns: "Sesiones y ejecuciones",
+        conditionCoordinators: "Coordinadores",
+        conditionUnder: "Bajo",
+        conditionBot: "Bot",
+        conditionMachine: "Máquina",
+        conditionAgent: "Agente",
+        conditionOwner: "Propietario",
+        conditionSection: "Sección",
+        conditionBranch: "Rama",
+        conditionUpdated: "Actualizado",
         filtersTitle: 'Filtros de sesiones', filtersSearch: 'Buscar filtros…', filtersShow: 'Mostrar',
         filtersScope: 'Ámbito', filtersShowSessions: 'Sesiones', filtersShowRuns: 'Ejecuciones', filtersShowBoth: 'Ambas',
         filtersShowBothSummary: 'Sesiones y ejecuciones', filtersStartedByNone: 'Ningún iniciador seleccionado',

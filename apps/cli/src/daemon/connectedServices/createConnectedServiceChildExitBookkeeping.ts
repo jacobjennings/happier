@@ -96,16 +96,15 @@ export function createConnectedServiceChildExitBookkeeping(params: Readonly<{
       restartRequestedOnRetirement.delete(trackedSession);
     },
     onTrackedSessionRetired: async ({ pid, trackedSession, respawnScheduled }) => {
+      const pidIsUnowned = !params.pidToTrackedSession.has(pid);
       const wasConnectedServicesRestartRequested =
         restartRequestedOnRetirement.has(trackedSession) ||
-        params.connectedServicesRestartRequestedPids.has(pid);
+        (pidIsUnowned && params.connectedServicesRestartRequestedPids.has(pid));
       restartRequestedOnRetirement.delete(trackedSession);
       const restartWasRequested = wasConnectedServicesRestartRequested || respawnScheduled;
 
-      if (!params.pidToTrackedSession.has(pid)) {
+      if (pidIsUnowned) {
         params.connectedServiceRuntimeRegistry.unregisterPid(pid);
-      }
-      if (wasConnectedServicesRestartRequested && !params.pidToTrackedSession.has(pid)) {
         params.connectedServicesRestartRequestedPids.delete(pid);
       }
 

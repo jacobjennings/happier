@@ -7843,7 +7843,7 @@ return { nativePasswordTranslations };
 const Domain_navigationPlacementTranslations = (() => {
 type NavigationPlacementTranslation = Shared_navigationPlacementTranslations.NavigationPlacementTranslation;
 
-const navigationPlacementTranslations = { 'zh-Hans': { customize: '自定义…', title: '导航', description: '选择保持显示、放入“更多”或隐藏的项目。拖动以排序。保存在此设备上。', pinned: '固定', overflow: '更多', hidden: '隐藏', reset: '重置', appRail: '左侧栏', sessionRail: '会话侧栏', workspaceRail: '工作区侧栏', sessionTabBar: '手机标签栏', phoneLauncher: '手机快捷方式', composer: '输入框' } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "zh-Hans">;
+const navigationPlacementTranslations = { 'zh-Hans': { customize: '自定义…', title: '导航', description: '选择保持显示、放入“更多”或隐藏的项目。拖动以排序。保存在此设备上。', pinned: '固定', overflow: '更多', hidden: '隐藏', reset: '重置', appRail: '左侧栏', sessionRail: '会话侧栏', workspaceRail: '工作区侧栏', sessionTabBar: '手机标签栏', phoneLauncher: '手机快捷方式', composer: '输入框', composerDescription: '在提示词旁显示剩余额度。', shown: '显示', inPlus: '在 + 中', customizeComposer: '自定义输入框…', inField: '在输入框中', alwaysReachable: '始终可用', stopNote: '轮次运行时显示', pendingNote: '需要你处理时显示在栏中', menuOnly: '从 + 打开', preview: "预览文件更改", linkedFiles: "链接的文件", attachmentsUnavailable: "此 Home 或此版本不支持附件上传。", contextSession: "会话", contextNewSession: "新会话", contextWorkflow: "工作流", contextDiscussion: "讨论", workflowStepTargets: "步骤目标" } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "zh-Hans">;
 
 return { navigationPlacementTranslations };
 })();
@@ -10655,6 +10655,39 @@ const en = Shared_sessionListFilterTranslations.en;
 const translated = Shared_sessionListFilterTranslations.translated;
 
 const sessionListFilterTranslations = { zhHans: translated({
+        spacesSaveAs: "保存为空间…",
+        conditionTitle: "筛选",
+        conditionClear: "清除",
+        conditionAdd: "添加筛选",
+        conditionAddSearch: "筛选条件…",
+        conditionOr: "或",
+        conditionOpIs: "是",
+        conditionOpIsNot: "不是",
+        conditionOpBefore: "早于",
+        conditionOpAfter: "晚于",
+        conditionOpBetween: "介于",
+        conditionUnavailable: "不可用",
+        conditionRemove: ({ field }: { field: string }) => `移除${field}`,
+        conditionCountPartial: ({ count }: { count: number }) => `已加载 ${count} · 可能还有更多匹配`,
+        conditionNoFields: "所有筛选均已使用",
+        conditionWaitingOnYou: "等待你",
+        conditionInactiveHidden: "已隐藏",
+        conditionInactiveShown: "显示",
+        conditionGroupWork: "工作",
+        conditionGroupPeople: "人员",
+        conditionGroupKind: "类型和时间",
+        conditionWhose: "归属",
+        conditionHome: "Home",
+        conditionSessionsAndRuns: "会话和运行",
+        conditionCoordinators: "协调者",
+        conditionUnder: "下属",
+        conditionBot: "机器人",
+        conditionMachine: "机器",
+        conditionAgent: "智能体",
+        conditionOwner: "所有者",
+        conditionSection: "分区",
+        conditionBranch: "分支",
+        conditionUpdated: "更新时间",
         filtersTitle: '会话筛选', filtersSearch: '搜索筛选条件…', filtersShow: '显示',
         filtersScope: '范围', filtersShowSessions: '会话', filtersShowRuns: '运行', filtersShowBoth: '两者',
         filtersShowBothSummary: '会话和运行', filtersStartedByNone: '未选择发起者',

@@ -28,10 +28,30 @@ export type ChildExit = {
   code: number | null;
   signal: string | null;
   stderrTail?: string | null;
+  source?: 'child_exit' | 'connected_service_restart_esrch' | 'runtime_refresh_restart_esrch';
 };
 
 function normalizeSessionId(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
+}
+
+function buildExitLogFields(
+  tracked: TrackedSession | undefined,
+  exit: ChildExit,
+): Readonly<{
+  sessionId: string | null;
+  reason: string;
+  code: number | null;
+  signal: string | null;
+  source?: ChildExit['source'];
+}> {
+  return {
+    sessionId: tracked?.happySessionId ?? null,
+    reason: exit.reason,
+    code: exit.code,
+    signal: exit.signal,
+    ...(exit.source ? { source: exit.source } : {}),
+  };
 }
 
 function resolveTrackedMarkerOwnership(tracked: TrackedSession): Readonly<{
@@ -239,29 +259,31 @@ export function createOnChildExited(params: Readonly<{
       return false;
     };
 
-    const finishIfDisplaced = async (trackedSession: TrackedSession): Promise<boolean> => {
-      if (pidToTrackedSession.get(pid) === trackedSession) return false;
+    const tracked = pidToTrackedSession.get(pid);
+    const isCurrentPidOwner = (): boolean => pidToTrackedSession.get(pid) === tracked;
+    const finishIfDisplaced = async (trackedSession: TrackedSession): Promise<void> => {
+      if (isCurrentPidOwner()) return;
       if (!isTrackedStillPresent(trackedSession)) {
         await runPostRetirement(trackedSession, pidToTrackedSession.has(pid));
       }
-      return true;
     };
-
-    const tracked = pidToTrackedSession.get(pid);
     if (exit.reason === 'process-missing' && tracked?.windowsTerminalLaunchCustody) {
       const presence = await classifyTrackedSessionProcessPresence({
         tracked,
         readProcessRunState: params.processPresenceDependencies?.readProcessRunState ?? readProcessRunState,
         readProcessIdentityByPid: params.processPresenceDependencies?.readProcessIdentityByPid ?? readProcessIdentityByPid,
       });
-      if (await finishIfDisplaced(tracked)) return;
+      if (!isCurrentPidOwner()) return await finishIfDisplaced(tracked);
       if (tracked.stopRequestedAtMs === undefined && presence !== 'absent'
         && (presence !== 'present' || !tracked.sessionRunnerPid || tracked.sessionRunnerPid === pid)) {
         logger.infoFile('[DAEMON RUN] Missing Windows dispatcher does not prove runner exit; retaining startup custody', { pid });
         return;
       }
     }
-    logger.debug(`[DAEMON RUN] Removing exited process PID ${pid} from tracking`);
+    logger.debug(
+      `[DAEMON RUN] Removing exited process PID ${pid} from tracking`,
+      buildExitLogFields(tracked, exit),
+    );
     const runnerPid = tracked?.sessionRunnerPid;
     const override = tracked && isExitUnexpectedOverride ? isExitUnexpectedOverride(tracked, exit) : null;
     if (tracked && typeof runnerPid === 'number' && runnerPid !== pid && isPidPresent(runnerPid)) {
@@ -269,7 +291,7 @@ export function createOnChildExited(params: Readonly<{
         await finishIfDisplaced(tracked);
         return;
       }
-      if (await finishIfDisplaced(tracked)) return;
+      if (!isCurrentPidOwner()) return await finishIfDisplaced(tracked);
       const currentRunnerPid = tracked.sessionRunnerPid;
       let canPromoteRunner = typeof currentRunnerPid === 'number' && currentRunnerPid !== pid && isPidPresent(currentRunnerPid);
       if (canPromoteRunner && (tracked.runnerProcessIdentity || tracked.startupCustody)) {
@@ -278,7 +300,7 @@ export function createOnChildExited(params: Readonly<{
           readProcessRunState: params.processPresenceDependencies?.readProcessRunState ?? readProcessRunState,
           readProcessIdentityByPid: params.processPresenceDependencies?.readProcessIdentityByPid ?? readProcessIdentityByPid,
         });
-        if (await finishIfDisplaced(tracked)) return;
+        if (!isCurrentPidOwner()) return await finishIfDisplaced(tracked);
         if (tracked.sessionRunnerPid !== currentRunnerPid || tracked.reportMarkerCustody?.retiring) return;
         if (presence === 'unknown' || presence === 'recoverable_stopped') {
           logger.infoFile('[DAEMON RUN] Runner generation unresolved; retaining wrapper custody', { pid, runnerPid: currentRunnerPid, presence });
@@ -307,6 +329,7 @@ export function createOnChildExited(params: Readonly<{
           },
           onPidPromoted,
         });
+        await finishIfDisplaced(tracked);
         return;
       }
     }
@@ -319,8 +342,7 @@ export function createOnChildExited(params: Readonly<{
       tracked.reportMarkerCustody.retiring = true;
       if (markerCustody) await markerCustody.pending;
       if (startupCustody) await startupCustody.finalization;
-      const isCurrentPidOwner = (): boolean => pidToTrackedSession.get(pid) === tracked;
-      if (await finishIfDisplaced(tracked)) return;
+      if (!isCurrentPidOwner()) return await finishIfDisplaced(tracked);
       try {
         await params.observeSessionScopeExit?.(tracked);
         await tracked.guardStopReceipt?.settle('stopped');
@@ -329,14 +351,14 @@ export function createOnChildExited(params: Readonly<{
         await finishIfDisplaced(tracked);
         return;
       }
-      if (await finishIfDisplaced(tracked)) return;
+      if (!isCurrentPidOwner()) return await finishIfDisplaced(tracked);
       const resourceCleanupStartedAtMs = Date.now();
       const cleanupComplete = await cleanupPidSessionResources({
         pid,
         spawnResourceCleanupByPid,
         sessionAttachCleanupByPid,
       });
-      if (await finishIfDisplaced(tracked)) return;
+      if (!isCurrentPidOwner()) return await finishIfDisplaced(tracked);
       if (!cleanupComplete) return;
       const requester = tracked.requesterSessionRuntimeContext;
       // Consume only this PID's custody once its dependents have finished.
@@ -353,7 +375,7 @@ export function createOnChildExited(params: Readonly<{
         await finishIfDisplaced(tracked);
         return;
       }
-      if (await finishIfDisplaced(tracked)) return;
+      if (!isCurrentPidOwner()) return await finishIfDisplaced(tracked);
       if (typeof tracked.stopRequestedAtMs === 'number') {
         logger.infoFile('[DAEMON STOP] Runner exit resources completed', {
           sessionId: tracked.happySessionId, pid, elapsedMs: Date.now() - resourceCleanupStartedAtMs,
@@ -399,7 +421,7 @@ export function createOnChildExited(params: Readonly<{
           // Startup reconciliation retries owner-local cleanup after an unavailable filesystem/library read.
           logger.warn('[DAEMON RUN] Skill session directory cleanup unavailable', { sessionId: finalSessionId, error });
         }
-        if (await finishIfDisplaced(tracked)) return;
+        if (!isCurrentPidOwner()) return await finishIfDisplaced(tracked);
       }
       if ((shouldReportSessionEnd || tracked.ownerRemainderCapture?.scope === 'subtree') && finalSessionId && params.ownerRemainder) {
         const remainderStartedAtMs = Date.now();
@@ -410,7 +432,7 @@ export function createOnChildExited(params: Readonly<{
             sessionId: finalSessionId, status: remainder.status, elapsedMs: Date.now() - remainderStartedAtMs,
           });
         }
-        if (await finishIfDisplaced(tracked)) return;
+        if (!isCurrentPidOwner()) return await finishIfDisplaced(tracked);
         if (remainder.status !== 'complete') {
           logger.warn('[DAEMON RUN] Runner remainder cleanup incomplete; survivors retained for left-behind observation', {
             sessionId: finalSessionId, status: remainder.status, outcomes: remainder.outcomes,
@@ -551,6 +573,7 @@ export function createOnChildExited(params: Readonly<{
         }
       }
 
+      if (!isCurrentPidOwner()) return await finishIfDisplaced(tracked);
       if (actionableUnexpectedExit && typeof tracked.happySessionId === 'string' && tracked.happySessionId.trim().length > 0) {
         try {
           await retireSessionRunnerOwnedManagedServices?.({
@@ -565,12 +588,14 @@ export function createOnChildExited(params: Readonly<{
             error,
           });
         }
+        if (!isCurrentPidOwner()) return await finishIfDisplaced(tracked);
         try {
           await onUnexpectedExit?.(tracked, exit);
         } catch (error) {
           logger.debug('[DAEMON RUN] Failed to run onUnexpectedExit handler', error);
         }
       }
+      if (!isCurrentPidOwner()) return await finishIfDisplaced(tracked);
       void writeSessionExitReport({
         sessionId: tracked.happySessionId ?? null,
         pid,
@@ -587,7 +612,6 @@ export function createOnChildExited(params: Readonly<{
           stderrTail: exit.stderrTail ?? null,
         },
       }).catch((error) => logger.debug('[DAEMON RUN] Failed to write session exit report', error));
-      if (await finishIfDisplaced(tracked)) return;
       // Durable staging and the retained marker own pending Home publication.
       // A disconnected Machine must not retain a fully cleaned, dead runner in
       // the local inventory or prevent Stop from completing.
@@ -612,6 +636,10 @@ export function createOnChildExited(params: Readonly<{
 
     const existing = inFlightByTrackedSession.get(trackedSession);
     if (existing) {
+      logger.debug(
+        `[DAEMON RUN] Coalescing overlapping exit observation for PID ${pid}`,
+        buildExitLogFields(trackedSession, exit),
+      );
       await existing;
       if (exit.reason !== 'process-missing' && pidToTrackedSession.get(pid) === trackedSession) {
         await handleChildExit(pid, exit);

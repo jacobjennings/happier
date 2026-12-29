@@ -387,6 +387,7 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
         code,
         signal,
         stderrTail,
+        source: 'child_exit',
       });
     }
   });

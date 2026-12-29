@@ -15,6 +15,7 @@ export type { MachineProvisionerNativeExecResultV1 } from '../machineProvisioner
 export { MachineProvisionerNativeExecResultV1Schema } from '../machineProvisioners.js';
 export type { MachineProvisionerNativeIntentV1 } from '../machineProvisioners.js';
 export type { MachineProvisionerNativeOptionFactsV1 } from '../machineProvisioners.js';
+export type { MachineProvisionerNativeReadOutcomeV1 } from './nativeReadObservation.js';
 export type { MachineProvisionerObservationV1 } from '../machineProvisioners.js';
 export { MachineProvisionerObservationV1Schema } from '../machineProvisioners.js';
 export type { MachineProvisionerOptionsResultV1 } from '../machineProvisioners.js';
@@ -31,6 +32,7 @@ export type { MachineProvisionerResourceV1 } from '../machineProvisioners.js';
 export type { MachineProvisionerStoredReaderV1 } from '../machineProvisioners.js';
 export { defineMachineProvisionerReconciliationSchemas } from '../machineProvisioners.js';
 export { defineMachineProvisionerSchemas } from '../machineProvisioners.js';
+export { observeMachineProvisionerNativeRead } from './nativeReadObservation.js';
 export { prepareMachineProvisionerStoredSchemas } from '../machineProvisioners.js';
 
 export type { MachineProvisionerNativeCauseV1, MachineProvisionerDimensionV1, MachineProvisionerDimensionOptionV1, MachineProvisionerSelectionV1, MachineProvisionerOptionSelectorV1, MachineProvisionerConditionalPriceV1, MachineProvisionerOptionConstraintV1, MachineProvisionerSelectionProjectionV1 } from '../machineProvisioners.js';
