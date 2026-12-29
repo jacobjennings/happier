@@ -37,6 +37,7 @@ import {
   SessionMcpSelectionV1Schema,
   ProjectGroupV1Schema,
   SessionRunnerStatusGetRequestV1Schema,
+  FencedStopSessionRequestSchema,
   StopSessionRequestSchema,
   SessionSpawnSourceContextV1Schema,
   getActionSpec,
@@ -2196,6 +2197,22 @@ export function registerMachineRpcHandlers(params: Readonly<{
     const { sessionId, source } = parsed.data;
     const result = normalizeMachineStopSessionResult(await stopSession(sessionId, { source, transport: 'machine_rpc' }));
     logger.debug(`[API MACHINE] Stop session ${sessionId}: ${result.status}`);
+    return result;
+  });
+
+  // Register generation-fenced stop session handler (fail-closed on older daemons)
+  rpcHandlerManager.registerHandler(RPC_METHODS.STOP_SESSION_FENCED, async (params: unknown) => {
+    const parsed = FencedStopSessionRequestSchema.safeParse(params);
+    if (!parsed.success) {
+      throw new Error('Session ID and expectedPublisherGeneration are required');
+    }
+    const { sessionId, expectedPublisherGeneration, source } = parsed.data;
+    const result = normalizeMachineStopSessionResult(await stopSession(sessionId, {
+      source,
+      transport: 'machine_rpc',
+      expectedPublisherGeneration,
+    }));
+    logger.debug(`[API MACHINE] Fenced stop session ${sessionId} (expectedPublisherGeneration=${expectedPublisherGeneration}): ${result.status}`);
     return result;
   });
 

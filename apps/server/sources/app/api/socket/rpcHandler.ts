@@ -216,16 +216,37 @@ function readExplicitMachineStopTargetMismatch(params: Readonly<{
 function readExplicitMachineStopRequest(method: string, value: unknown): Readonly<{
     machineId: string;
     sessionId: string;
+    expectedPublisherGeneration?: number;
 }> | null {
     const machineId = readMachineIdPrefix(method);
-    if (!machineId || method.slice(machineId.length + 1) !== RPC_METHODS.STOP_SESSION) return null;
+    if (!machineId) return null;
+    const unprefixedMethod = method.slice(machineId.length + 1);
+    const isLegacyStop = unprefixedMethod === RPC_METHODS.STOP_SESSION;
+    const isFencedStop = unprefixedMethod === RPC_METHODS.STOP_SESSION_FENCED;
+    if (!isLegacyStop && !isFencedStop) return null;
     // Machine params stay end-to-end encrypted; the authorized session context is
     // the server-readable identity used to fence and finalize the exact publisher.
     if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-    const sessionId = (value as Record<string, unknown>).sessionId;
+    const record = value as Record<string, unknown>;
+    const sessionId = record.sessionId;
     if (typeof sessionId !== "string") return null;
     const trimmedSessionId = sessionId.trim();
     if (!trimmedSessionId || trimmedSessionId.length > MAX_RPC_METHOD_NAME_LENGTH) return null;
+    if (isFencedStop) {
+        const expectedPublisherGeneration = record.expectedPublisherGeneration;
+        if (
+            typeof expectedPublisherGeneration !== "number"
+            || !Number.isSafeInteger(expectedPublisherGeneration)
+            || expectedPublisherGeneration < 1
+        ) {
+            return null;
+        }
+        return {
+            machineId,
+            sessionId: trimmedSessionId,
+            expectedPublisherGeneration,
+        };
+    }
     return { machineId, sessionId: trimmedSessionId };
 }
 
@@ -423,10 +444,15 @@ export function rpcHandler(
 
             let { targetUserId, targetSocket } = targetResolution;
             const explicitMachineStopRequest = readExplicitMachineStopRequest(method, rpcAuthorization);
-            if (method.endsWith(`:${RPC_METHODS.STOP_SESSION}`) && !explicitMachineStopRequest) {
+            if (
+                (method.endsWith(`:${RPC_METHODS.STOP_SESSION}`) || method.endsWith(`:${RPC_METHODS.STOP_SESSION_FENCED}`))
+                && !explicitMachineStopRequest
+            ) {
                 callback?.({
                     ok: false,
-                    error: "Invalid parameters: sessionId is required",
+                    error: method.endsWith(`:${RPC_METHODS.STOP_SESSION_FENCED}`)
+                        ? "Invalid parameters: sessionId and expectedPublisherGeneration are required"
+                        : "Invalid parameters: sessionId is required",
                 });
                 return;
             }
@@ -532,18 +558,29 @@ export function rpcHandler(
                             machineId: explicitMachineStopRequest.machineId,
                             sessionId: explicitMachineStopRequest.sessionId,
                         },
+                        ...(explicitMachineStopRequest.expectedPublisherGeneration !== undefined
+                            ? { expectedPublisherGeneration: BigInt(explicitMachineStopRequest.expectedPublisherGeneration) }
+                            : {}),
                     });
                     if (explicitMachineStopCapture.status === "rejected") {
-                        callback?.(explicitMachineStopCapture.reason === "machine_control_unavailable"
-                            ? {
-                                ok: false,
-                                error: RPC_ERROR_MESSAGES.SESSION_MACHINE_CONTROL_UNAVAILABLE,
-                                errorCode: RPC_ERROR_CODES.SESSION_MACHINE_CONTROL_UNAVAILABLE,
-                            }
-                            : {
-                                ok: false,
-                                error: "Session stop target unavailable",
-                            });
+                        callback?.(
+                            explicitMachineStopCapture.reason === "machine_control_unavailable"
+                                ? {
+                                    ok: false,
+                                    error: RPC_ERROR_MESSAGES.SESSION_MACHINE_CONTROL_UNAVAILABLE,
+                                    errorCode: RPC_ERROR_CODES.SESSION_MACHINE_CONTROL_UNAVAILABLE,
+                                }
+                                : explicitMachineStopCapture.reason === "publisher_generation_changed"
+                                    ? {
+                                        ok: false,
+                                        error: RPC_ERROR_MESSAGES.SESSION_STOP_PRECONDITION_FAILED,
+                                        errorCode: RPC_ERROR_CODES.SESSION_STOP_PRECONDITION_FAILED,
+                                    }
+                                    : {
+                                        ok: false,
+                                        error: "Session stop target unavailable",
+                                    },
+                        );
                         return;
                     }
                 }

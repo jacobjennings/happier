@@ -22,17 +22,40 @@ describe('RPC_METHODS (session runner)', () => {
       .toBe(RPC_METHODS.STOP_SESSION);
     expect(resolveSocketRpcSessionWriteAuthorizationMethod(`machine-1:${RPC_METHODS.STOP_SESSION}`))
       .toBe(RPC_METHODS.STOP_SESSION);
+    expect(resolveSocketRpcSessionWriteAuthorizationMethod(RPC_METHODS.STOP_SESSION_FENCED))
+      .toBe(RPC_METHODS.STOP_SESSION_FENCED);
+    expect(resolveSocketRpcSessionWriteAuthorizationMethod(`machine-1:${RPC_METHODS.STOP_SESSION_FENCED}`))
+      .toBe(RPC_METHODS.STOP_SESSION_FENCED);
     expect(resolveSocketRpcSessionWriteAuthorizationMethod(RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_GET))
       .toBeNull();
     expect(resolveSocketRpcSessionWriteAuthorizationMethod(RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_ALL))
       .toBeNull();
   });
 
-  it('parses restart RPC authorization fail-closed and normalizes session ids', () => {
+  it('parses restart RPC authorization fail-closed and normalizes session ids and optional publisher generation', () => {
     expect(parseSocketRpcAuthorizationContext({ kind: 'session.write', sessionId: ' sess_1 ' })).toEqual({
       kind: 'session.write',
       sessionId: 'sess_1',
     });
+    expect(parseSocketRpcAuthorizationContext({
+      kind: 'session.write',
+      sessionId: ' sess_1 ',
+      expectedPublisherGeneration: 4,
+    })).toEqual({
+      kind: 'session.write',
+      sessionId: 'sess_1',
+      expectedPublisherGeneration: 4,
+    });
+    expect(parseSocketRpcAuthorizationContext({
+      kind: 'session.write',
+      sessionId: 'sess_1',
+      expectedPublisherGeneration: 0,
+    })).toBeNull();
+    expect(parseSocketRpcAuthorizationContext({
+      kind: 'session.write',
+      sessionId: 'sess_1',
+      expectedPublisherGeneration: '4',
+    })).toBeNull();
     expect(parseSocketRpcAuthorizationContext({ kind: 'session.write', sessionId: '' })).toBeNull();
     expect(parseSocketRpcAuthorizationContext({ kind: 'session.read', sessionId: 'sess_1' })).toBeNull();
     expect(parseSocketRpcAuthorizationContext({ kind: 'session.write', sessionId: 'x'.repeat(513) })).toBeNull();

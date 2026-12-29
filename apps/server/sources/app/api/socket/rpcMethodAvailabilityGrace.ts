@@ -34,7 +34,10 @@ const LONG_STARTUP_GRACE_SCOPED_DAEMON_RPC_METHOD_PREFIXES = [
 export function resolveRpcMethodAvailabilityGraceMs(method: string): number {
     const scopeSeparatorIndex = method.indexOf(':');
     const normalizedMethod = scopeSeparatorIndex >= 0 ? method.slice(scopeSeparatorIndex + 1) : method;
-    if (scopeSeparatorIndex >= 0 && normalizedMethod === RPC_METHODS.STOP_SESSION) {
+    if (
+        scopeSeparatorIndex >= 0
+        && (normalizedMethod === RPC_METHODS.STOP_SESSION || normalizedMethod === RPC_METHODS.STOP_SESSION_FENCED)
+    ) {
         return STOP_SESSION_RPC_METHOD_AVAILABILITY_GRACE_MS;
     }
     if (LONG_STARTUP_GRACE_SCOPED_DAEMON_RPC_METHOD_PREFIXES.some((prefix) => normalizedMethod.startsWith(prefix))) {

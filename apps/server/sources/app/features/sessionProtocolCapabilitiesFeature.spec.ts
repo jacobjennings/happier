@@ -12,7 +12,7 @@ describe('session protocol capability payload', () => {
                     conditionalArchiveIdle: { protocolVersion: 1 },
                     conditionalDelete: { protocolVersion: 1 },
                     conditionalDeleteTranscriptSnapshot: { protocolVersion: 1 },
-                    conditionalStop: { protocolVersion: 1 },
+                    conditionalStop: { protocolVersion: 2 },
                 },
             },
         });

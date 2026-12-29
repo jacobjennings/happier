@@ -85,6 +85,7 @@ import {
   SessionConnectedServiceAuthSwitchRpcParamsSchema,
   SessionRunnerRuntimeStateV1Schema,
   SessionRunnerStatusGetRequestV1Schema,
+  FencedStopSessionRequestSchema,
   StopSessionRequestSchema,
   type ConnectedServiceId,
   type ConnectedServiceQuotaSnapshotV1,
@@ -782,6 +783,7 @@ export function createDaemonControlApp({
   requestShutdown,
   beforeShutdown,
   onHappySessionWebhook,
+  onSessionPublisherBinding,
   controlToken,
   handleConnectedServiceRuntimeAuthFailure,
   authorizeConnectedServiceRuntimeAuthFailure,
@@ -814,7 +816,16 @@ export function createDaemonControlApp({
   resolveSpawnSessionByNonce?: (spawnNonce: string) => Promise<SpawnSessionNonceResolution> | SpawnSessionNonceResolution;
   requestShutdown: () => void;
   beforeShutdown?: () => Promise<void>;
-  onHappySessionWebhook: (sessionId: string, metadata: Metadata) => Promise<void> | void;
+  onHappySessionWebhook: (
+    sessionId: string,
+    metadata: Metadata,
+  ) => Promise<void> | void;
+  onSessionPublisherBinding?: (input: Readonly<{
+    sessionId: string;
+    hostPid: number;
+    processInstanceFingerprint: string;
+    publisherGeneration: number;
+  }>) => Promise<{ applied: boolean }> | { applied: boolean };
   controlToken: string;
   // Run-materialization bridge: given a run-scoped selection, the daemon (sole CS owner) resolves +
   // materializes + registers the run PID and returns the env map (paths only, no secrets).
@@ -1177,6 +1188,31 @@ export function createDaemonControlApp({
     }
 
     return { status: 'ok' as const };
+  });
+
+  typed.post('/session-publisher-binding', {
+    schema: {
+      body: z.object({
+        sessionId: z.string().trim().min(1),
+        hostPid: z.number().int().positive(),
+        processInstanceFingerprint: z.string().trim().min(1).max(512),
+        publisherGeneration: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+      }),
+      response: {
+        200: z.object({
+          status: z.literal('ok'),
+          applied: z.boolean(),
+        }),
+        401: authSchema401,
+      },
+    },
+    preHandler: requireAuth,
+  }, async (request) => {
+    const { sessionId, hostPid, processInstanceFingerprint, publisherGeneration } = request.body;
+    const result = onSessionPublisherBinding
+      ? await onSessionPublisherBinding({ sessionId, hostPid, processInstanceFingerprint, publisherGeneration })
+      : { applied: false };
+    return { status: 'ok' as const, applied: result.applied };
   });
 
   typed.post('/connected-service-runtime-auth/failure', {
@@ -1813,6 +1849,26 @@ export function createDaemonControlApp({
     return await stopSession(sessionId, { source, transport: 'local_http' });
   });
 
+  typed.post('/stop-session-fenced', {
+    schema: {
+      body: FencedStopSessionRequestSchema,
+      response: {
+        200: StopSessionResultSchema,
+        401: authSchema401,
+      },
+    },
+    preHandler: requireAuth,
+  }, async (request) => {
+    const { sessionId, expectedPublisherGeneration, source } = request.body;
+
+    logger.debug(`[CONTROL SERVER] Fenced stop session request: ${sessionId} (expectedPublisherGeneration=${expectedPublisherGeneration})`);
+    return await stopSession(sessionId, {
+      source,
+      transport: 'local_http',
+      expectedPublisherGeneration,
+    });
+  });
+
   // Spawn new session
   typed.post('/spawn-session', {
     schema: {
@@ -2272,6 +2328,7 @@ export function startDaemonControlServer({
   requestShutdown,
   beforeShutdown,
   onHappySessionWebhook,
+  onSessionPublisherBinding,
   controlToken,
   handleConnectedServiceRuntimeAuthFailure,
   authorizeConnectedServiceRuntimeAuthFailure,
@@ -2302,7 +2359,16 @@ export function startDaemonControlServer({
   resolveSpawnSessionByNonce?: (spawnNonce: string) => Promise<SpawnSessionNonceResolution> | SpawnSessionNonceResolution;
   requestShutdown: () => void;
   beforeShutdown?: () => Promise<void>;
-  onHappySessionWebhook: (sessionId: string, metadata: Metadata) => Promise<void> | void;
+  onHappySessionWebhook: (
+    sessionId: string,
+    metadata: Metadata,
+  ) => Promise<void> | void;
+  onSessionPublisherBinding?: (input: Readonly<{
+    sessionId: string;
+    hostPid: number;
+    processInstanceFingerprint: string;
+    publisherGeneration: number;
+  }>) => Promise<{ applied: boolean }> | { applied: boolean };
   controlToken: string;
   handleExecutionRunConnectedServiceMaterialize?: (input: Readonly<{
     runId: string;
@@ -2398,6 +2464,7 @@ export function startDaemonControlServer({
       requestShutdown,
       beforeShutdown,
       onHappySessionWebhook,
+      onSessionPublisherBinding,
       controlToken,
       handleConnectedServiceRuntimeAuthFailure,
       authorizeConnectedServiceRuntimeAuthFailure,

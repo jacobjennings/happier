@@ -141,8 +141,8 @@ Auth flows:
     after a relay rollback.
 - `POST /v2/sessions/:sessionId/conditional-stop` (0.2 fork development)
   - Requires a bearer token with `admin` access to the session (missing or
-    unauthorized sessions return `403`). Relays advertise support as
-    `capabilities.session.conditionalStop.protocolVersion: 1` in
+    unauthorized sessions return `403`). Relays advertise fenced support as
+    `capabilities.session.conditionalStop.protocolVersion: 2` in
     `GET /v1/features`. Session detail and list responses expose the additive
     `publisherGeneration` integer alongside `seq` and `pendingVersion`.
   - The strict JSON body is `{ expectedSeq, expectedPendingVersion?, expectedPublisherGeneration? }`.
@@ -170,11 +170,26 @@ Auth flows:
     `pendingVersion`, `publisherGeneration`, and optional `archivedAt`),
     preserving the active session and any queued work.
   - The CLI `happier session conditional-stop <id> --expected-seq <n> [--expected-pending-version <n>] [--expected-publisher-generation <n>] [--json]`
-    checks `/v1/features` before posting to the endpoint. A relay without this
-    capability yields `conditional_stop_unsupported` without a stop request.
-    After the relay commits, the CLI requests a runtime stop by session ID.
-    The generation check covers the relay transaction. A runner that resumes
-    after that transaction can become the target of the subsequent stop.
+    checks `/v1/features` before posting to the endpoint. A relay without
+    `capabilities.session.conditionalStop.protocolVersion >= 2` yields
+    `conditional_stop_unsupported` without a stop POST or daemon call.
+  - When a session publisher registers with the relay, the server emits the
+    `session-publisher-binding` event with `{ sessionId, publisherGeneration }`
+    to the owning runner socket, and the runner reports that generation to its
+    owning daemon (`POST /session-publisher-binding`). The daemon accepts the
+    report after it has registered the same session, runner PID, and process
+    instance. The session marker carries the generation for that process only.
+  - After the relay commits `conditional-stop`, the CLI fences the owning-runner
+    stop on the admitted `publisherGeneration` via machine RPC
+    `stop-session.fenced.v1` (with `expectedPublisherGeneration` carried in both
+    the RPC payload and `SESSION_WRITE` authorization context) or local daemon
+    `POST /stop-session-fenced`. Both the relay RPC gate and the owning daemon
+    fail closed if `publisherGeneration` advanced (`publisher_generation_mismatch`,
+    surfaced by `conditional-stop` as `session_stop_precondition_failed` /
+    `publisher_generation_changed`), if the tracked runner has not attested its
+    generation (`publisher_generation_unattested`), or if the target daemon does
+    not support fenced stops (`target_daemon_unavailable`). A replacement
+    process must report its own generation before it can receive a fenced stop.
 
 Development CLI display-only notices (`session send --kind notice`, also spelled
 `--no-deliver`) reuse the existing committed-message endpoint and informational

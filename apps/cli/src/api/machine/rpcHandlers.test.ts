@@ -307,6 +307,37 @@ describe('registerMachineRpcHandlers', () => {
     expect(stopSession).toHaveBeenCalledWith('session-1', { source: undefined, transport: 'machine_rpc' });
   });
 
+  it('forwards expectedPublisherGeneration on STOP_SESSION_FENCED and rejects malformed requests', async () => {
+    const registered = new Map<string, (params: unknown) => Promise<unknown>>();
+    const stopSession = vi.fn(async () => ({ status: 'stopped' as const }));
+    registerMachineRpcHandlers({
+      rpcHandlerManager: {
+        registerHandler: (method: string, handler: (params: unknown) => Promise<unknown>) => {
+          registered.set(method, handler);
+        },
+      } as any,
+      handlers: {
+        spawnSession: vi.fn(async () => ({ type: 'success', sessionId: 's1' } as const)),
+        stopSession: stopSession as never,
+        requestShutdown: () => {},
+      },
+    });
+
+    await expect(
+      registered.get(RPC_METHODS.STOP_SESSION_FENCED)?.({ sessionId: 'session-1' }),
+    ).resolves.toEqual({ status: 'incomplete', reason: 'publisher_generation_mismatch' });
+    expect(stopSession).not.toHaveBeenCalled();
+
+    await expect(
+      registered.get(RPC_METHODS.STOP_SESSION_FENCED)?.({ sessionId: 'session-1', expectedPublisherGeneration: 7 }),
+    ).resolves.toEqual({ status: 'stopped' });
+    expect(stopSession).toHaveBeenCalledWith('session-1', {
+      source: undefined,
+      transport: 'machine_rpc',
+      expectedPublisherGeneration: 7,
+    });
+  });
+
   it('emits ONE attribution info line per spawn/resume request carrying caller-source fields, never secrets (WAVE-E-F01)', async () => {
     const registered = new Map<string, (params: any) => Promise<any>>();
     const rpcHandlerManager = {

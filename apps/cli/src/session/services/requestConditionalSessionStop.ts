@@ -5,7 +5,7 @@ import {
   type StopSessionRequestSource,
 } from '@happier-dev/protocol';
 import { resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
-import { conditionalStopSession } from '@/session/transport/http/sessionsHttp';
+import { conditionalStopSession, fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { requestSessionStop } from '@/session/services/requestSessionStop';
 
 export type RequestConditionalSessionStopResult =
@@ -41,6 +41,46 @@ export type RequestConditionalSessionStopResult =
     sessionId?: string;
     stopOutcome?: SessionStopOutcome;
   }>;
+
+function readNonNegativeSafeInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+async function readFreshSessionPreconditionFields(params: Readonly<{
+  token: string;
+  sessionId: string;
+}>): Promise<{
+  currentSeq?: number;
+  pendingCount?: number;
+  pendingBlockedCount?: number;
+  pendingVersion?: number;
+  publisherGeneration?: number;
+  archivedAt?: number;
+  active?: boolean;
+} | null> {
+  const fresh = await fetchSessionByIdCompat({
+    token: params.token,
+    sessionId: params.sessionId,
+  }).catch(() => null);
+  if (!fresh) return null;
+  const currentSeq = readNonNegativeSafeInt(fresh.seq);
+  const pendingCount = readNonNegativeSafeInt(fresh.pendingCount);
+  const pendingBlockedCount = readNonNegativeSafeInt((fresh as { pendingBlockedCount?: unknown }).pendingBlockedCount);
+  const pendingVersion = readNonNegativeSafeInt(fresh.pendingVersion);
+  const publisherGeneration = readNonNegativeSafeInt(fresh.publisherGeneration);
+  const archivedAt = typeof fresh.archivedAt === 'number' && Number.isFinite(fresh.archivedAt) && fresh.archivedAt >= 0
+    ? fresh.archivedAt
+    : undefined;
+  return {
+    ...(currentSeq !== undefined ? { currentSeq } : {}),
+    ...(pendingCount !== undefined ? { pendingCount } : {}),
+    ...(pendingBlockedCount !== undefined ? { pendingBlockedCount } : {}),
+    ...(pendingVersion !== undefined ? { pendingVersion } : {}),
+    ...(publisherGeneration !== undefined ? { publisherGeneration } : {}),
+    ...(archivedAt !== undefined ? { archivedAt } : {}),
+    active: fresh.active,
+  };
+}
 
 export async function requestConditionalSessionStop(params: Readonly<{
   credentials: Credentials;
@@ -97,9 +137,77 @@ export async function requestConditionalSessionStop(params: Readonly<{
     };
   }
 
+  const admittedPublisherGeneration = fenceResult.publisherGeneration ?? params.expectedPublisherGeneration;
+
+  // A session that was already inactive with publisherGeneration 0 has never had a
+  // publisher binding; verify it did not acquire one concurrently instead of issuing
+  // an unfenced stop against a newly spawned runtime.
+  if (admittedPublisherGeneration === 0 && fenceResult.alreadyInactive && !fenceResult.wasActive) {
+    const fresh = await readFreshSessionPreconditionFields({
+      token: params.credentials.token,
+      sessionId: resolved.sessionId,
+    });
+    if (!fresh) {
+      return {
+        ok: false,
+        code: 'session_stop_unconfirmed',
+        sessionId: resolved.sessionId,
+        stopOutcome: {
+          status: 'physical_stop_unconfirmed',
+          reason: 'publisher_generation_unattested',
+        },
+      };
+    }
+    if (fresh.publisherGeneration !== 0 || fresh.active === true) {
+      return {
+        ok: false,
+        code: 'session_stop_precondition_failed',
+        reason: 'publisher_generation_changed',
+        sessionId: resolved.sessionId,
+        ...(fresh.currentSeq !== undefined ? { currentSeq: fresh.currentSeq } : {}),
+        ...(fresh.pendingCount !== undefined ? { pendingCount: fresh.pendingCount } : {}),
+        ...(fresh.pendingBlockedCount !== undefined ? { pendingBlockedCount: fresh.pendingBlockedCount } : {}),
+        ...(fresh.pendingVersion !== undefined ? { pendingVersion: fresh.pendingVersion } : {}),
+        ...(fresh.publisherGeneration !== undefined ? { publisherGeneration: fresh.publisherGeneration } : {}),
+        ...(fresh.archivedAt !== undefined ? { archivedAt: fresh.archivedAt } : {}),
+      };
+    }
+    return {
+      ok: true,
+      sessionId: resolved.sessionId,
+      stopped: false,
+      expectedSeq: params.expectedSeq,
+      pendingVersion: fenceResult.pendingVersion,
+      publisherGeneration: 0,
+      wasActive: false,
+      alreadyInactive: true,
+      stopOutcome: {
+        status: 'already_stopped',
+        reason: 'no_runtime_session_inactive',
+      },
+    };
+  }
+
+  if (
+    admittedPublisherGeneration === undefined
+    || !Number.isSafeInteger(admittedPublisherGeneration)
+    || admittedPublisherGeneration < 1
+  ) {
+    return {
+      ok: false,
+      code: 'session_stop_unconfirmed',
+      sessionId: resolved.sessionId,
+      stopOutcome: {
+        status: 'physical_stop_unconfirmed',
+        reason: 'publisher_generation_unattested',
+      },
+    };
+  }
+
   const stopResult = await requestSessionStop({
     credentials: params.credentials,
     idOrPrefix: resolved.sessionId,
+    expectedPublisherGeneration: admittedPublisherGeneration,
     ...(params.source ? { source: params.source } : {}),
   });
   if (!stopResult.ok) {
@@ -116,6 +224,28 @@ export async function requestConditionalSessionStop(params: Readonly<{
   const stopConfirmed = isSessionStopConfirmed(stopResult)
     || stopOutcome?.status === 'stopped_cleanup_incomplete';
   if (!stopConfirmed) {
+    if (
+      stopOutcome?.status === 'physical_stop_unconfirmed'
+      && stopOutcome.reason === 'publisher_generation_mismatch'
+    ) {
+      const fresh = await readFreshSessionPreconditionFields({
+        token: params.credentials.token,
+        sessionId: resolved.sessionId,
+      });
+      return {
+        ok: false,
+        code: 'session_stop_precondition_failed',
+        reason: 'publisher_generation_changed',
+        sessionId: resolved.sessionId,
+        stopOutcome,
+        ...(fresh?.currentSeq !== undefined ? { currentSeq: fresh.currentSeq } : {}),
+        ...(fresh?.pendingCount !== undefined ? { pendingCount: fresh.pendingCount } : {}),
+        ...(fresh?.pendingBlockedCount !== undefined ? { pendingBlockedCount: fresh.pendingBlockedCount } : {}),
+        ...(fresh?.pendingVersion !== undefined ? { pendingVersion: fresh.pendingVersion } : {}),
+        ...(fresh?.publisherGeneration !== undefined ? { publisherGeneration: fresh.publisherGeneration } : {}),
+        ...(fresh?.archivedAt !== undefined ? { archivedAt: fresh.archivedAt } : {}),
+      };
+    }
     return {
       ok: false,
       code: 'session_stop_unconfirmed',
@@ -130,7 +260,7 @@ export async function requestConditionalSessionStop(params: Readonly<{
     stopped: stopResult.stopped,
     expectedSeq: params.expectedSeq,
     pendingVersion: fenceResult.pendingVersion,
-    ...(fenceResult.publisherGeneration !== undefined ? { publisherGeneration: fenceResult.publisherGeneration } : {}),
+    publisherGeneration: admittedPublisherGeneration,
     wasActive: fenceResult.wasActive,
     alreadyInactive: fenceResult.alreadyInactive,
     ...(stopOutcome ? { stopOutcome } : {}),

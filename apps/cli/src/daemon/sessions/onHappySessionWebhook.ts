@@ -17,7 +17,7 @@ import { readProcessRunState } from '../processRunState';
 import type { TrackedSession } from '../types';
 import { hashProcessCommand, writeSessionMarker } from '../sessionRegistry';
 import { buildSessionRunnerRespawnDescriptorV1FromSpawnOptions } from '../processSupervision/sessionRunnerRespawnDescriptor';
-import { readTrackedSessionRunner } from '../sessionRunnerProcessIdentity';
+import { isTrackedSessionRunnerCurrent, readTrackedSessionRunner } from '../sessionRunnerProcessIdentity';
 
 const DEFAULT_PARENT_PID_LOOKUP_TIMEOUT_MS = 1000;
 const PARENT_PID_LOOKUP_TIMEOUT_ENV_KEY = 'HAPPIER_DAEMON_PARENT_PID_LOOKUP_TIMEOUT_MS';
@@ -41,6 +41,7 @@ export function adoptReportedHappySessionId(tracked: TrackedSession, reportedSes
     });
     return currentSessionId;
   }
+  if (currentSessionId !== reportedSessionId) delete tracked.publisherGeneration;
   tracked.happySessionId = reportedSessionId;
   return reportedSessionId;
 }
@@ -51,12 +52,17 @@ export function adoptReportedSessionRunnerIdentity(
   reportedPid: number,
   processInstanceFingerprint?: string,
 ): void {
-  if (tracked.pid === reportedPid && tracked.sessionRunnerPid) return;
-  if (readTrackedSessionRunner(tracked).pid !== reportedPid) {
-    tracked.sessionRunnerPid = reportedPid;
+  if (tracked.pid === reportedPid && tracked.sessionRunnerPid && tracked.sessionRunnerPid !== reportedPid) return;
+  const current = readTrackedSessionRunner(tracked);
+  const changedPid = current.pid !== reportedPid;
+  const changedProcess = current.processInstanceFingerprint && processInstanceFingerprint
+    && current.processInstanceFingerprint !== processInstanceFingerprint;
+  if (changedPid) tracked.sessionRunnerPid = reportedPid;
+  if (changedPid || changedProcess) {
     delete tracked.processCommand;
     delete tracked.processCommandHash;
     delete tracked.processInstanceFingerprint;
+    delete tracked.publisherGeneration;
   }
   if (processInstanceFingerprint) tracked.processInstanceFingerprint = processInstanceFingerprint;
 }
@@ -181,7 +187,10 @@ export function createOnHappySessionWebhook(params: Readonly<{
   readCredentialsFn?: typeof readCredentials;
   onTrackedSessionReady?: (tracked: TrackedSession) => Promise<void> | void;
   onTrackedSessionReported?: (tracked: TrackedSession) => Promise<void> | void;
-}>): (sessionId: string, sessionMetadata: Metadata) => Promise<void> {
+}>): (
+  sessionId: string,
+  sessionMetadata: Metadata,
+) => Promise<void> {
   const {
     pidToTrackedSession,
     pidToAwaiter,
@@ -196,7 +205,10 @@ export function createOnHappySessionWebhook(params: Readonly<{
   const correlateTrackedReport = (pid: number, metadata: Metadata): TrackedSession | null =>
     correlateTrackedSessionReport({ pidToTrackedSession, pidToAwaiter, pid, metadata, getParentPidFn });
 
-  return async (sessionId: string, sessionMetadata: Metadata) => {
+  return async (
+    sessionId: string,
+    sessionMetadata: Metadata,
+  ) => {
     const normalizedPath = expandHomeDirPath(sessionMetadata.path, process.env);
     const normalizedMetadata =
       normalizedPath === sessionMetadata.path ? sessionMetadata : { ...sessionMetadata, path: normalizedPath };
@@ -257,8 +269,12 @@ export function createOnHappySessionWebhook(params: Readonly<{
         trackedForPid.startedBy = 'happy directly - likely by user from terminal';
       }
     } else {
-      trackedForPid = { startedBy: 'happy directly - likely by user from terminal', happySessionId: sessionId,
-        happySessionMetadataFromLocalWebhook: normalizedMetadata, pid };
+      trackedForPid = {
+        startedBy: 'happy directly - likely by user from terminal',
+        happySessionId: sessionId,
+        happySessionMetadataFromLocalWebhook: normalizedMetadata,
+        pid,
+      };
       pidToTrackedSession.set(pid, trackedForPid);
       logger.debug(`[DAEMON RUN] Registered externally-started session ${sessionId}`);
     }
@@ -326,6 +342,7 @@ export function createOnHappySessionWebhook(params: Readonly<{
       if (trackedRunner && processInstanceFingerprint) {
         adoptReportedSessionRunnerIdentity(trackedRunner, pid, processInstanceFingerprint);
       }
+      const reportedRunner = trackedRunner ? readTrackedSessionRunner(trackedRunner) : null;
 
       const storedCredentials =
         trackedForPid?.startedBy === 'daemon' && trackedForPid.spawnOptions
@@ -356,6 +373,11 @@ export function createOnHappySessionWebhook(params: Readonly<{
         metadata: normalizedMetadata,
         ...(respawn ? { respawn } : {}),
         ...(trackedForPid?.activeTurnId ? { activeTurnId: trackedForPid.activeTurnId } : {}),
+        ...(processInstanceFingerprint && trackedRunner && reportedRunner
+          && isTrackedSessionRunnerCurrent(trackedRunner, reportedRunner)
+          && typeof trackedRunner.publisherGeneration === 'number'
+          ? { publisherGeneration: trackedRunner.publisherGeneration }
+          : {}),
       });
     }
   };

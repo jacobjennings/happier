@@ -1,7 +1,7 @@
 import type { Credentials } from '@/persistence';
 import { configuration } from '@/configuration';
 import { notifyTerminalAttachmentRetiredThroughCatalog } from '@/backends/catalog';
-import { stopDaemonSession } from '@/daemon/controlClient';
+import { stopDaemonSession, stopDaemonSessionFenced } from '@/daemon/controlClient';
 import { listSessionMarkers, removeSessionMarker } from '@/daemon/sessionRegistry';
 import { createStopSession } from '@/daemon/sessions/stopSession';
 import {
@@ -49,30 +49,48 @@ type StopSessionAttemptResult = StopSessionResult | Readonly<{
     | 'target_daemon_response_unsupported';
 }>;
 
+type SessionStopRelayObservation = 'inactive_matching' | 'generation_changed' | 'active' | 'unknown';
+
 /**
  * The single liveness observation this owner makes: is the canonical Session
- * row INACTIVE? `null` means the row could not be read at all, which is not a
- * liveness answer.
+ * row INACTIVE (and still on the expected publisher generation when fenced)?
+ * `unknown` means the row (or required generation) could not be read at all,
+ * which is not a liveness answer.
  *
  * The post-stop wait and the confirmed-absent classification below both read
  * THIS fact, so "is it running" has exactly one definition here and no caller
  * forms a second one.
  */
-async function readSessionInactive(params: Readonly<{
+async function readSessionStopRelayObservation(params: Readonly<{
   token: string;
   sessionId: string;
-}>): Promise<boolean | null> {
+  expectedPublisherGeneration?: number;
+}>): Promise<SessionStopRelayObservation> {
   const session = await fetchSessionByIdCompat({
     token: params.token,
     sessionId: params.sessionId,
   }).catch(() => null);
-  return session ? session.active === false : null;
+  if (!session) return 'unknown';
+  if (params.expectedPublisherGeneration !== undefined) {
+    const currentGeneration = typeof session.publisherGeneration === 'number'
+      && Number.isSafeInteger(session.publisherGeneration)
+      && session.publisherGeneration >= 0
+      ? session.publisherGeneration
+      : null;
+    if (currentGeneration === null) return 'unknown';
+    if (currentGeneration !== params.expectedPublisherGeneration) {
+      return 'generation_changed';
+    }
+    return session.active === false ? 'inactive_matching' : 'active';
+  }
+  return session.active === false ? 'inactive_matching' : 'active';
 }
 
 async function stopOutcomeFromAttemptResult(params: Readonly<{
   result: Exclude<StopSessionAttemptResult, { status: 'stopped' }>;
   token: string;
   sessionId: string;
+  expectedPublisherGeneration?: number;
   targetKind?: 'caller_local' | 'owning_machine';
 }>): Promise<SessionStopOutcome> {
   const { result } = params;
@@ -87,8 +105,19 @@ async function stopOutcomeFromAttemptResult(params: Readonly<{
     return SessionStopOutcomeSchema.parse({ status: 'physical_stop_unconfirmed', reason: result.reason });
   }
   if (result.status === 'not_found') {
+    const observation = await readSessionStopRelayObservation({
+      token: params.token,
+      sessionId: params.sessionId,
+      expectedPublisherGeneration: params.expectedPublisherGeneration,
+    });
+    if (observation === 'generation_changed') {
+      return SessionStopOutcomeSchema.parse({
+        status: 'physical_stop_unconfirmed',
+        reason: 'publisher_generation_mismatch',
+      });
+    }
     return resolveSessionStopAbsenceOutcome({
-      sessionInactive: await readSessionInactive({ token: params.token, sessionId: params.sessionId }),
+      sessionInactive: observation === 'inactive_matching' ? true : observation === 'active' ? false : null,
       targetKind: params.targetKind,
     });
   }
@@ -123,20 +152,27 @@ async function stopSessionOnOwningMachine(params: Readonly<{
   credentials: Credentials;
   sessionId: string;
   machineId: string;
+  expectedPublisherGeneration?: number;
   source?: StopSessionRequestSource;
 }>): Promise<StopSessionAttemptResult> {
+  const isFenced = params.expectedPublisherGeneration !== undefined;
   try {
     const rawResult = await callMachineRpc({
       credentials: params.credentials,
       machineId: params.machineId,
-      method: RPC_METHODS.STOP_SESSION,
-      request: { sessionId: params.sessionId, ...(params.source ? { source: params.source } : {}) },
+      method: isFenced ? RPC_METHODS.STOP_SESSION_FENCED : RPC_METHODS.STOP_SESSION,
+      request: {
+        sessionId: params.sessionId,
+        ...(isFenced ? { expectedPublisherGeneration: params.expectedPublisherGeneration } : {}),
+        ...(params.source ? { source: params.source } : {}),
+      },
       // Stop's graceful/forced exit and retirement phases can exceed the generic RPC
       // cutoff. The relay retains its finite forwarding deadline and disconnect guard.
       timeoutMs: null,
       authorization: {
         kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_WRITE,
         sessionId: params.sessionId,
+        ...(isFenced ? { expectedPublisherGeneration: params.expectedPublisherGeneration } : {}),
       },
     });
     const result = StopSessionResultSchema.safeParse(rawResult);
@@ -168,6 +204,9 @@ async function stopSessionOnOwningMachine(params: Readonly<{
         : undefined,
       transportErrorCode: transportErrorCode === 'MACHINE_RPC_TIMEOUT' ? transportErrorCode : undefined,
     });
+    if (rpcErrorCode === RPC_ERROR_CODES.SESSION_STOP_PRECONDITION_FAILED) {
+      return { status: 'incomplete', reason: 'publisher_generation_mismatch' };
+    }
     if (rpcErrorCode === RPC_ERROR_CODES.FORBIDDEN) {
       return { status: 'incomplete', reason: 'target_daemon_forbidden' };
     }
@@ -188,12 +227,21 @@ async function stopSessionOnOwningMachine(params: Readonly<{
 async function waitForSessionStopResult(params: Readonly<{
   token: string;
   sessionId: string;
-}>): Promise<boolean> {
+  expectedPublisherGeneration?: number;
+}>): Promise<'stopped' | 'generation_changed' | 'timeout'> {
   const deadlineMs = Date.now() + resolveSessionControlStopTimeoutMs();
 
   while (Date.now() <= deadlineMs) {
-    if (await readSessionInactive({ token: params.token, sessionId: params.sessionId }) === true) {
-      return true;
+    const observation = await readSessionStopRelayObservation({
+      token: params.token,
+      sessionId: params.sessionId,
+      expectedPublisherGeneration: params.expectedPublisherGeneration,
+    });
+    if (observation === 'inactive_matching') {
+      return 'stopped';
+    }
+    if (observation === 'generation_changed') {
+      return 'generation_changed';
     }
 
     if (Date.now() >= deadlineMs) {
@@ -203,13 +251,14 @@ async function waitForSessionStopResult(params: Readonly<{
     await delay(resolveSessionControlStopPollIntervalMs());
   }
 
-  return false;
+  return 'timeout';
 }
 
 async function stopSessionViaMarkersBestEffort(params: Readonly<{
   credentials: Credentials;
   sessionId: string;
   expectedTerminalAttachmentId?: string;
+  expectedPublisherGeneration?: number;
   source?: StopSessionRequestSource;
 }>): Promise<StopSessionResult> {
   const { sessionId } = params;
@@ -225,6 +274,9 @@ async function stopSessionViaMarkersBestEffort(params: Readonly<{
         startedBy: marker.startedBy ?? 'terminal',
         happySessionId: marker.happySessionId,
         pid: marker.pid,
+        ...(marker.processInstanceFingerprint && typeof marker.publisherGeneration === 'number'
+          ? { publisherGeneration: marker.publisherGeneration }
+          : {}),
         ...(typeof marker.processCommandHash === 'string' ? { processCommandHash: marker.processCommandHash } : {}),
         ...(typeof marker.processInstanceFingerprint === 'string'
           ? { processInstanceFingerprint: marker.processInstanceFingerprint }
@@ -272,7 +324,13 @@ async function stopSessionViaMarkersBestEffort(params: Readonly<{
         terminalMode: attachmentInfo.terminal.mode ?? attachmentInfo.handle.kind,
       });
     },
-  })(sessionId, { source: params.source, transport: 'marker_fallback' });
+  })(sessionId, {
+    source: params.source,
+    transport: 'marker_fallback',
+    ...(params.expectedPublisherGeneration !== undefined
+      ? { expectedPublisherGeneration: params.expectedPublisherGeneration }
+      : {}),
+  });
 }
 
 async function readExactTerminalAttachmentId(sessionId: string): Promise<string | null> {
@@ -285,11 +343,17 @@ async function readExactTerminalAttachmentId(sessionId: string): Promise<string 
     : null;
 }
 
-async function cleanupStoppedSessionMarkersBestEffort(sessionId: string): Promise<void> {
+async function cleanupStoppedSessionMarkersBestEffort(
+  sessionId: string,
+  expectedPublisherGeneration?: number,
+): Promise<void> {
   const markers = await listSessionMarkers();
   await Promise.all(
     markers
-      .filter((marker) => marker.happySessionId === sessionId)
+      .filter((marker) => (
+        marker.happySessionId === sessionId
+        && (expectedPublisherGeneration === undefined || marker.publisherGeneration === expectedPublisherGeneration)
+      ))
       .map((marker) => removeSessionMarker(marker.pid).catch(() => undefined)),
   );
 }
@@ -297,6 +361,7 @@ async function cleanupStoppedSessionMarkersBestEffort(sessionId: string): Promis
 export async function requestSessionStop(params: Readonly<{
   credentials: Credentials;
   idOrPrefix: string;
+  expectedPublisherGeneration?: number;
   source?: StopSessionRequestSource;
 }>): Promise<
   | (Readonly<{ ok: true }> & SessionStopCommandResult)
@@ -311,6 +376,21 @@ export async function requestSessionStop(params: Readonly<{
       ok: false,
       code: resolved.code,
       ...(resolved.candidates ? { candidates: resolved.candidates } : {}),
+    };
+  }
+
+  if (
+    params.expectedPublisherGeneration !== undefined
+    && (!Number.isSafeInteger(params.expectedPublisherGeneration) || params.expectedPublisherGeneration < 1)
+  ) {
+    return {
+      ok: true,
+      sessionId: resolved.sessionId,
+      stopped: false,
+      stopOutcome: {
+        status: 'physical_stop_unconfirmed',
+        reason: 'publisher_generation_mismatch',
+      },
     };
   }
 
@@ -335,6 +415,7 @@ export async function requestSessionStop(params: Readonly<{
         credentials: params.credentials,
         sessionId: resolved.sessionId,
         machineId: owningMachine.machineId,
+        expectedPublisherGeneration: params.expectedPublisherGeneration,
         source: params.source,
       });
       if (physicalStopResult.status !== 'stopped') {
@@ -346,31 +427,56 @@ export async function requestSessionStop(params: Readonly<{
             result: physicalStopResult,
             token: params.credentials.token,
             sessionId: resolved.sessionId,
+            expectedPublisherGeneration: params.expectedPublisherGeneration,
             targetKind: 'owning_machine',
           }),
         };
       }
-      const stopped = await waitForSessionStopResult({
+      const waitResult = await waitForSessionStopResult({
         token: params.credentials.token,
         sessionId: resolved.sessionId,
+        expectedPublisherGeneration: params.expectedPublisherGeneration,
       });
-      return stopped
-        ? { ok: true, sessionId: resolved.sessionId, stopped: true }
-        : {
-            ok: true,
-            sessionId: resolved.sessionId,
-            stopped: false,
-            stopOutcome: {
-              status: 'stopped_projection_unconfirmed',
-              reason: 'relay_inactive_not_observed',
-            },
-          };
+      if (waitResult === 'stopped') {
+        return { ok: true, sessionId: resolved.sessionId, stopped: true };
+      }
+      if (waitResult === 'generation_changed') {
+        return {
+          ok: true,
+          sessionId: resolved.sessionId,
+          stopped: false,
+          stopOutcome: {
+            status: 'physical_stop_unconfirmed',
+            reason: 'publisher_generation_mismatch',
+          },
+        };
+      }
+      return {
+        ok: true,
+        sessionId: resolved.sessionId,
+        stopped: false,
+        stopOutcome: {
+          status: 'stopped_projection_unconfirmed',
+          reason: 'relay_inactive_not_observed',
+        },
+      };
     }
 
     const exactAttachmentIdBeforeDaemonStop = await readExactTerminalAttachmentId(resolved.sessionId);
     let physicalStopResult: StopSessionAttemptResult;
     try {
-      physicalStopResult = await stopDaemonSession(resolved.sessionId, { source: params.source });
+      if (params.expectedPublisherGeneration !== undefined) {
+        const fencedResult = await stopDaemonSessionFenced(
+          resolved.sessionId,
+          params.expectedPublisherGeneration,
+          { source: params.source },
+        );
+        physicalStopResult = fencedResult.status === 'unsupported'
+          ? { status: 'incomplete', reason: 'target_daemon_unavailable' }
+          : fencedResult;
+      } else {
+        physicalStopResult = await stopDaemonSession(resolved.sessionId, { source: params.source });
+      }
     } catch {
       physicalStopResult = { status: 'incomplete', reason: 'transport_ambiguous' };
     }
@@ -384,6 +490,7 @@ export async function requestSessionStop(params: Readonly<{
       physicalStopResult = await stopSessionViaMarkersBestEffort({
         credentials: params.credentials,
         sessionId: resolved.sessionId,
+        expectedPublisherGeneration: params.expectedPublisherGeneration,
         source: params.source,
         ...(mayRunExactAmbiguousFallback && exactAttachmentIdBeforeDaemonStop
           ? { expectedTerminalAttachmentId: exactAttachmentIdBeforeDaemonStop }
@@ -412,6 +519,7 @@ export async function requestSessionStop(params: Readonly<{
           result: physicalStopResult,
           token: params.credentials.token,
           sessionId: resolved.sessionId,
+          expectedPublisherGeneration: params.expectedPublisherGeneration,
         })).status === 'physical_stop_unconfirmed'
       ) {
         physicalStopResult = { status: 'incomplete', reason: 'transport_ambiguous' };
@@ -426,19 +534,35 @@ export async function requestSessionStop(params: Readonly<{
           result: physicalStopResult,
           token: params.credentials.token,
           sessionId: resolved.sessionId,
+          expectedPublisherGeneration: params.expectedPublisherGeneration,
         }),
       };
     }
-    const stopped = await waitForSessionStopResult({
+    const waitResult = await waitForSessionStopResult({
       token: params.credentials.token,
       sessionId: resolved.sessionId,
+      expectedPublisherGeneration: params.expectedPublisherGeneration,
     });
-    if (stopped) {
-      await cleanupStoppedSessionMarkersBestEffort(resolved.sessionId).catch(() => undefined);
+    if (waitResult === 'stopped') {
+      await cleanupStoppedSessionMarkersBestEffort(
+        resolved.sessionId,
+        params.expectedPublisherGeneration,
+      ).catch(() => undefined);
       return {
         ok: true,
         sessionId: resolved.sessionId,
         stopped: true,
+      };
+    }
+    if (waitResult === 'generation_changed') {
+      return {
+        ok: true,
+        sessionId: resolved.sessionId,
+        stopped: false,
+        stopOutcome: {
+          status: 'physical_stop_unconfirmed',
+          reason: 'publisher_generation_mismatch',
+        },
       };
     }
     return {

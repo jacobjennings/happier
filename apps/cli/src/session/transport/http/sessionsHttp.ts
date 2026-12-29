@@ -2,6 +2,7 @@ import axios, { type AxiosResponse } from 'axios';
 import {
   projectSessionMetadataForWire,
   SESSION_CONDITIONAL_ARCHIVE_IDLE_PROTOCOL_VERSION,
+  SESSION_CONDITIONAL_STOP_PROTOCOL_VERSION,
   withConnectedServiceReaderSupport,
   type SessionStoredMessageContent,
   type SessionMessageRole,
@@ -764,7 +765,7 @@ export async function conditionalStopSession(params: Readonly<{
     );
   }
   const conditionalStopCapability = featuresSnapshot.features.capabilities.session?.conditionalStop;
-  if (!conditionalStopCapability || conditionalStopCapability.protocolVersion < 1) {
+  if (!conditionalStopCapability || conditionalStopCapability.protocolVersion < SESSION_CONDITIONAL_STOP_PROTOCOL_VERSION) {
     return { ok: false, code: 'conditional_stop_unsupported' };
   }
 

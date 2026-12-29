@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const resolveSessionIdOrPrefixMock = vi.hoisted(() => vi.fn());
 const conditionalStopSessionMock = vi.hoisted(() => vi.fn());
+const fetchSessionByIdCompatMock = vi.hoisted(() => vi.fn());
 const requestSessionStopMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/session/query/resolveSessionId', () => ({
@@ -10,6 +11,7 @@ vi.mock('@/session/query/resolveSessionId', () => ({
 
 vi.mock('@/session/transport/http/sessionsHttp', () => ({
   conditionalStopSession: conditionalStopSessionMock,
+  fetchSessionByIdCompat: fetchSessionByIdCompatMock,
 }));
 
 vi.mock('@/session/services/requestSessionStop', () => ({
@@ -120,7 +122,7 @@ describe('requestConditionalSessionStop', () => {
     expect(requestSessionStopMock).not.toHaveBeenCalled();
   });
 
-  it('stops the runtime after the relay fence commits', async () => {
+  it('fences requestSessionStop on the admitted publisherGeneration after the relay commits', async () => {
     conditionalStopSessionMock.mockResolvedValue({
       ok: true,
       seq: 3,
@@ -156,7 +158,107 @@ describe('requestConditionalSessionStop', () => {
     expect(requestSessionStopMock).toHaveBeenCalledWith({
       credentials,
       idOrPrefix: 'sess-1',
+      expectedPublisherGeneration: 2,
     });
+  });
+
+  it('maps a post-commit publisher_generation_mismatch stop refusal to session_stop_precondition_failed', async () => {
+    conditionalStopSessionMock.mockResolvedValue({
+      ok: true,
+      seq: 3,
+      pendingVersion: 0,
+      publisherGeneration: 2,
+      wasActive: true,
+      alreadyInactive: false,
+    });
+    requestSessionStopMock.mockResolvedValue({
+      ok: true,
+      sessionId: 'sess-1',
+      stopped: false,
+      stopOutcome: {
+        status: 'physical_stop_unconfirmed',
+        reason: 'publisher_generation_mismatch',
+      },
+    });
+    fetchSessionByIdCompatMock.mockResolvedValue({
+      id: 'sess-1',
+      seq: 3,
+      pendingCount: 1,
+      pendingBlockedCount: 0,
+      pendingVersion: 1,
+      publisherGeneration: 3,
+      active: true,
+      archivedAt: null,
+    });
+
+    const result = await requestConditionalSessionStop({
+      credentials,
+      idOrPrefix: 'sess-1',
+      expectedSeq: 3,
+      expectedPendingVersion: 0,
+      expectedPublisherGeneration: 2,
+    });
+
+    expect(result).toEqual({
+      ok: false,
+      code: 'session_stop_precondition_failed',
+      reason: 'publisher_generation_changed',
+      sessionId: 'sess-1',
+      stopOutcome: {
+        status: 'physical_stop_unconfirmed',
+        reason: 'publisher_generation_mismatch',
+      },
+      currentSeq: 3,
+      pendingCount: 1,
+      pendingBlockedCount: 0,
+      pendingVersion: 1,
+      publisherGeneration: 3,
+    });
+  });
+
+  it('confirms an already-inactive generation-0 session without issuing an unfenced stop', async () => {
+    conditionalStopSessionMock.mockResolvedValue({
+      ok: true,
+      seq: 0,
+      pendingVersion: 0,
+      publisherGeneration: 0,
+      wasActive: false,
+      alreadyInactive: true,
+    });
+    fetchSessionByIdCompatMock.mockResolvedValue({
+      id: 'sess-1',
+      seq: 0,
+      pendingCount: 0,
+      pendingBlockedCount: 0,
+      pendingVersion: 0,
+      publisherGeneration: 0,
+      active: false,
+      archivedAt: null,
+    });
+
+    const result = await requestConditionalSessionStop({
+      credentials,
+      idOrPrefix: 'sess-1',
+      expectedSeq: 0,
+      expectedPendingVersion: 0,
+      expectedPublisherGeneration: 0,
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      sessionId: 'sess-1',
+      stopped: false,
+      expectedSeq: 0,
+      pendingVersion: 0,
+      publisherGeneration: 0,
+      wasActive: false,
+      alreadyInactive: true,
+      stopOutcome: {
+        status: 'already_stopped',
+        reason: 'no_runtime_session_inactive',
+      },
+    });
+    expect(requestSessionStopMock).not.toHaveBeenCalled();
   });
 
   it('returns session_stop_unconfirmed when physical stop is not confirmed', async () => {

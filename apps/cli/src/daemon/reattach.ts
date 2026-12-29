@@ -252,6 +252,9 @@ export function adoptSessionsFromMarkers(params: {
       ...(spawnOptions ? { spawnOptions } : {}),
       ...(vendorResumeId ? { vendorResumeId } : {}),
       ...(marker.activeTurnId ? { activeTurnId: marker.activeTurnId } : {}),
+      ...(marker.processInstanceFingerprint && typeof marker.publisherGeneration === 'number'
+        ? { publisherGeneration: marker.publisherGeneration }
+        : {}),
       pid: marker.pid,
       processCommandHash: currentHash,
       ...(currentProcessInstanceFingerprint ? { processInstanceFingerprint: currentProcessInstanceFingerprint } : {}),

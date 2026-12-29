@@ -25,6 +25,38 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 afterEach(() => { procfsGate.beforeRead = null; });
 
 describe.skipIf(process.platform !== 'linux')('Stop exit confirmation', () => {
+  it('preserves a replacement runner that has taken over a launcher but has not attested its generation', async () => {
+    const runner = spawn(process.execPath, [
+      '-e', "process.send('ready'); setInterval(() => {}, 1000)", '--', '@happier-dev/cli', '--started-by', 'daemon',
+    ], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    const exited = once(runner, 'exit');
+    try {
+      await once(runner, 'message');
+      const runnerPid = runner.pid!;
+      const replacementFingerprint = readProcessInstanceFingerprintSync(runnerPid);
+      expect(replacementFingerprint).toBeTruthy();
+      const session: TrackedSession = {
+        pid: process.pid,
+        startedBy: 'daemon',
+        happySessionId: 'resumed-runner',
+        publisherGeneration: 1,
+      };
+      adoptReportedSessionRunnerIdentity(session, runnerPid, replacementFingerprint!);
+      const stop = createStopSession({
+        pidToTrackedSession: new Map([[session.pid, session]]),
+        readAttachmentState: async () => ({ status: 'absent' }),
+      });
+
+      await expect(stop('resumed-runner', { expectedPublisherGeneration: 1 })).resolves.toEqual({
+        status: 'incomplete', reason: 'publisher_generation_unattested',
+      });
+      expect(await readProcessRunState(runnerPid)).toBe('servable');
+    } finally {
+      if (runner.exitCode === null && runner.signalCode === null) runner.kill('SIGTERM');
+      await exited;
+    }
+  });
+
   it('stops the reported runner and settles its launcher-keyed custody while the launcher is still alive', async () => {
     const idle = "process.send('ready'); setInterval(() => {}, 1000)";
     const launcher = spawn(process.execPath, ['-e', idle], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
