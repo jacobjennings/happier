@@ -307,4 +307,151 @@ describe('ConnectedServiceGroupHomeCleanupScheduler', () => {
       await removeTempDir(root);
     }
   });
+
+  it.each(['deleted', 'exists'] as const)(
+    'shares the pending drain decision when competing cleanup sees the same %s group',
+    async (status) => {
+      const root = await createTempDir('happier-connected-service-group-home-cleanup-concurrent-');
+      try {
+        const home = resolveConnectedServiceGroupHomeDir({
+          activeServerDir: root,
+          serviceId: 'openai-codex',
+          groupId: 'main',
+          agentId: 'codex',
+        });
+        await mkdir(home, { recursive: true });
+        let live = true;
+        let releaseAuthority!: () => void;
+        const authorityGate = new Promise<void>((resolve) => {
+          releaseAuthority = resolve;
+        });
+        let authorityCalls = 0;
+        let removeCalls = 0;
+        const scheduler = new ConnectedServiceGroupHomeCleanupScheduler({
+          activeServerDir: root,
+          hasLiveTarget: () => live,
+          resolveGroupDeletionAuthority: async () => {
+            authorityCalls += 1;
+            await authorityGate;
+            return { status };
+          },
+          removePath: async () => {
+            removeCalls += 1;
+          },
+        });
+
+        await expect(scheduler.scheduleDeletedGroupCleanup({
+          serviceId: 'openai-codex',
+          groupId: 'main',
+          agentId: 'codex',
+        })).resolves.toMatchObject({ cleaned: false, pending: true });
+
+        live = false;
+        const firstDrain = scheduler.cleanupPendingDeletedGroupHomes();
+        const secondDrain = scheduler.cleanupPendingDeletedGroupHomes();
+        const directSchedule = scheduler.scheduleDeletedGroupCleanup({
+          serviceId: 'openai-codex',
+          groupId: 'main',
+          agentId: 'codex',
+        });
+
+        await expect(secondDrain).resolves.toEqual([]);
+        expect(authorityCalls).toBe(1);
+        expect(removeCalls).toBe(0);
+
+        releaseAuthority();
+        const expected = { cleaned: status === 'deleted', path: home };
+        await expect(firstDrain).resolves.toEqual(expected.cleaned ? [expected] : []);
+        await expect(directSchedule).resolves.toEqual(expected);
+        expect(authorityCalls).toBe(1);
+        expect(removeCalls).toBe(expected.cleaned ? 1 : 0);
+      } finally {
+        await removeTempDir(root);
+      }
+    },
+  );
+
+  it('claims targets before awaiting startup reconcile authority so exit drains skip claimed groups and clean unrelated ones', async () => {
+    const root = await createTempDir('happier-connected-service-group-home-cleanup-reconcile-claim-');
+    try {
+      const recreatedHome = resolveConnectedServiceGroupHomeDir({
+        activeServerDir: root,
+        serviceId: 'openai-codex',
+        groupId: 'recreated',
+        agentId: 'codex',
+      });
+      const unrelatedHome = resolveConnectedServiceGroupHomeDir({
+        activeServerDir: root,
+        serviceId: 'openai-codex',
+        groupId: 'unrelated',
+        agentId: 'codex',
+      });
+      await mkdir(recreatedHome, { recursive: true });
+
+      let live = true;
+      let signalReconcileAuthorityStarted!: () => void;
+      const reconcileAuthorityStarted = new Promise<void>((resolve) => {
+        signalReconcileAuthorityStarted = resolve;
+      });
+      let releaseReconcileAuthority!: () => void;
+      const reconcileAuthorityGate = new Promise<void>((resolve) => {
+        releaseReconcileAuthority = resolve;
+      });
+      const authorityCallsByGroup = new Map<string, number>();
+
+      const scheduler = new ConnectedServiceGroupHomeCleanupScheduler({
+        activeServerDir: root,
+        hasLiveTarget: () => live,
+        resolveGroupDeletionAuthority: async ({ groupId }) => {
+          authorityCallsByGroup.set(groupId, (authorityCallsByGroup.get(groupId) ?? 0) + 1);
+          return { status: 'deleted' };
+        },
+      });
+
+      await expect(scheduler.scheduleDeletedGroupCleanup({
+        serviceId: 'openai-codex',
+        groupId: 'recreated',
+        agentId: 'codex',
+      })).resolves.toMatchObject({ cleaned: false, pending: true });
+      await expect(scheduler.scheduleDeletedGroupCleanup({
+        serviceId: 'openai-codex',
+        groupId: 'unrelated',
+        agentId: 'codex',
+      })).resolves.toMatchObject({ cleaned: false, pending: true });
+
+      live = false;
+      // Only recreatedHome is on disk when startup reconcile scans; unrelatedHome is queued as pending.
+      const startupReconcile = scheduler.reconcileDeletedGroupHomes({
+        resolveGroupDeletionAuthority: async ({ groupId }) => {
+          authorityCallsByGroup.set(groupId, (authorityCallsByGroup.get(groupId) ?? 0) + 1);
+          if (groupId === 'recreated') {
+            signalReconcileAuthorityStarted();
+            await reconcileAuthorityGate;
+            return { status: 'exists' };
+          }
+          return { status: 'deleted' };
+        },
+      });
+      await reconcileAuthorityStarted;
+      await mkdir(unrelatedHome, { recursive: true });
+
+      const exitDrain = await scheduler.cleanupPendingDeletedGroupHomes();
+      expect(exitDrain).toEqual([{ cleaned: true, path: unrelatedHome }]);
+      await expect(stat(unrelatedHome)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      const directSchedule = scheduler.scheduleDeletedGroupCleanup({
+        serviceId: 'openai-codex',
+        groupId: 'recreated',
+        agentId: 'codex',
+      });
+
+      releaseReconcileAuthority();
+      await expect(startupReconcile).resolves.toEqual([]);
+      await expect(directSchedule).resolves.toEqual({ cleaned: false, path: recreatedHome });
+      expect(authorityCallsByGroup.get('recreated')).toBe(1);
+      await expect(stat(recreatedHome)).resolves.toBeTruthy();
+    } finally {
+      await removeTempDir(root);
+    }
+  });
 });

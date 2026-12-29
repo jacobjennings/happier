@@ -219,13 +219,19 @@ describe('ConnectedServiceMaterializedHomeCleanupScheduler', () => {
     }
   });
 
-  it('bounds hung path cleanup attempts and then stops retrying the root in the same daemon', async () => {
+  it('times out the waiting sweep while keeping a pending removal exclusive until it settles', async () => {
     const root = await createTempDir('happier-materialized-home-cleanup-timeout-');
     try {
       const baseDir = join(root, 'materialized');
       const orphanRoot = await createIdentityRoot(baseDir, 'hung-orphan', 'codex');
       await touchOld(orphanRoot, 1_000);
-      const removePath = vi.fn(() => new Promise<never>(() => undefined));
+      let rejectRemoval!: (error: Error) => void;
+      const pendingRemoval = new Promise<void>((_resolve, reject) => {
+        rejectRemoval = reject;
+      });
+      const removePath = vi.fn<typeof rm>()
+        .mockReturnValueOnce(pendingRemoval)
+        .mockImplementation(rm);
       const scheduler = new ConnectedServiceMaterializedHomeCleanupScheduler({
         baseDir,
         nowMs: () => 10_000,
@@ -244,23 +250,45 @@ describe('ConnectedServiceMaterializedHomeCleanupScheduler', () => {
         path: orphanRoot,
       });
 
-      await expect(scheduler.reconcile()).rejects.toMatchObject({
-        code: 'ETIMEDOUT',
-        operation: 'rm',
-        path: orphanRoot,
+      await expect(scheduler.cleanupPendingMaterializedHomes()).resolves.toEqual([]);
+      await expect(scheduler.reconcile()).resolves.toEqual([]);
+      expect(removePath).toHaveBeenCalledTimes(1);
+      await expectExists(orphanRoot);
+
+      rejectRemoval(Object.assign(new Error('busy'), { code: 'EBUSY' }));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await expect(scheduler.reconcile()).resolves.toEqual([
+        expect.objectContaining({ path: orphanRoot, cleaned: true }),
+      ]);
+      expect(removePath).toHaveBeenCalledTimes(2);
+      await expectMissing(orphanRoot);
+    } finally {
+      await removeTempDir(root);
+    }
+  });
+
+  it('keeps a home refreshed while its retention lookup was pending', async () => {
+    const root = await createTempDir('happier-materialized-home-cleanup-refreshed-');
+    try {
+      const baseDir = join(root, 'materialized');
+      const refreshedHome = await createIdentityRoot(baseDir, 'refreshed-orphan');
+      await touchOld(refreshedHome, 1_000);
+      const getRetainedMaterializationKeys = vi.fn<() => Promise<string[]>>()
+        .mockResolvedValueOnce([])
+        .mockImplementationOnce(async () => {
+          await touchOld(refreshedHome, 10_000);
+          return [];
+        });
+      const scheduler = new ConnectedServiceMaterializedHomeCleanupScheduler({
+        baseDir,
+        nowMs: () => 10_000,
+        orphanTtlMs: 1_000,
+        getLiveMaterializationKeys: () => [],
+        getRetainedMaterializationKeys,
       });
 
-      await expect(scheduler.reconcile()).resolves.toEqual([
-        expect.objectContaining({
-          path: orphanRoot,
-          cleaned: false,
-          abandoned: true,
-          targetKind: 'identity_root',
-        }),
-      ]);
-
-      expect(removePath).toHaveBeenCalledTimes(2);
-      await expectExists(orphanRoot);
+      await expect(scheduler.reconcile()).resolves.toEqual([]);
+      await expectExists(refreshedHome);
     } finally {
       await removeTempDir(root);
     }
@@ -423,6 +451,239 @@ describe('ConnectedServiceMaterializedHomeCleanupScheduler', () => {
     } finally {
       await removeTempDir(root);
       await removeTempDir(outside);
+    }
+  });
+
+  it('skips claimed materialized homes during overlapping exit and periodic drains while still cleaning unrelated homes', async () => {
+    const root = await createTempDir('happier-materialized-home-cleanup-concurrent-');
+    try {
+      const baseDir = join(root, 'materialized');
+      const claimedRoot = await createIdentityRoot(baseDir, 'csm_claimed', 'codex');
+      await touchOld(claimedRoot, 1_000);
+
+      let signalRemoveStarted!: () => void;
+      const removeStarted = new Promise<void>((resolve) => {
+        signalRemoveStarted = resolve;
+      });
+      let releaseRemove!: () => void;
+      const removeGate = new Promise<void>((resolve) => {
+        releaseRemove = resolve;
+      });
+      const removedPaths: string[] = [];
+
+      const scheduler = new ConnectedServiceMaterializedHomeCleanupScheduler({
+        baseDir,
+        nowMs: () => 10_000,
+        orphanTtlMs: 1_000,
+        attemptTtlMs: 1_000,
+        getLiveMaterializationKeys: () => [],
+        getRetainedMaterializationKeys: async () => [],
+        removePath: async (targetPath, options) => {
+          removedPaths.push(String(targetPath));
+          if (String(targetPath) === claimedRoot) {
+            signalRemoveStarted();
+            await removeGate;
+          }
+          await rm(targetPath, options);
+        },
+      });
+
+      const startupReconcile = scheduler.reconcile();
+      await removeStarted;
+
+      const unrelatedRoot = await createIdentityRoot(baseDir, 'csm_unrelated', 'claude');
+      await touchOld(unrelatedRoot, 1_000);
+
+      const exitDrain = await scheduler.cleanupPendingMaterializedHomes();
+      const periodicDrain = await scheduler.cleanupPendingMaterializedHomes();
+
+      expect(exitDrain).toEqual([
+        expect.objectContaining({ path: unrelatedRoot, cleaned: true, targetKind: 'identity_root' }),
+      ]);
+      expect(periodicDrain).toEqual([]);
+      expect(removedPaths).toEqual([claimedRoot, unrelatedRoot]);
+
+      releaseRemove();
+      await expect(startupReconcile).resolves.toEqual([
+        expect.objectContaining({ path: claimedRoot, cleaned: true, targetKind: 'identity_root' }),
+      ]);
+      expect(removedPaths).toEqual([claimedRoot, unrelatedRoot]);
+      await expectMissing(claimedRoot);
+      await expectMissing(unrelatedRoot);
+    } finally {
+      await removeTempDir(root);
+    }
+  });
+
+  it('shares an active retain decision with an overlapping reconcile so an older eligibility scan cannot remove the home', async () => {
+    const root = await createTempDir('happier-materialized-home-cleanup-retain-claim-');
+    try {
+      const baseDir = join(root, 'materialized');
+      const isolationBaseDir = join(root, 'isolation');
+      const materializationKey = 'run-retain-claim';
+      const targetRoot = join(isolationBaseDir, 'codex', 'execution_run', materializationKey);
+      await mkdir(targetRoot, { recursive: true });
+      await writeFile(join(targetRoot, 'auth.json'), '{"ok":true}', 'utf8');
+      await touchOld(targetRoot, 1_000);
+
+      let signalRecheckStarted!: () => void;
+      const recheckStarted = new Promise<void>((resolve) => {
+        signalRecheckStarted = resolve;
+      });
+      let releaseRecheck!: () => void;
+      const recheckGate = new Promise<void>((resolve) => {
+        releaseRecheck = resolve;
+      });
+      let signalProbeRemoved!: () => void;
+      const probeRemoved = new Promise<void>((resolve) => {
+        signalProbeRemoved = resolve;
+      });
+      let readCount = 0;
+      const removedPaths: string[] = [];
+
+      const scheduler = new ConnectedServiceMaterializedHomeCleanupScheduler({
+        baseDir,
+        isolationBaseDir,
+        nowMs: () => 10_000,
+        orphanTtlMs: 1_000,
+        attemptTtlMs: 1_000,
+        getLiveMaterializationKeys: () => [],
+        getRetainedMaterializationKeys: async () => {
+          readCount += 1;
+          if (readCount === 1) return [];
+          if (readCount === 2) {
+            signalRecheckStarted();
+            await recheckGate;
+            return [materializationKey];
+          }
+          // Simulated stale eligibility reads on the overlapping startup reconcile.
+          return [];
+        },
+        removePath: async (targetPath, options) => {
+          removedPaths.push(String(targetPath));
+          await rm(targetPath, options);
+          if (String(targetPath) !== targetRoot) {
+            signalProbeRemoved();
+          }
+        },
+      });
+
+      const exitSweep = scheduler.cleanupPendingMaterializedHomes();
+      await recheckStarted;
+
+      // Identity roots are always processed before isolation roots, so removing probeRoot
+      // deterministically proves startupReconcile has entered the target loop right before
+      // joining targetRoot's active claim.
+      const probeRoot = await createIdentityRoot(baseDir, 'csm_probe_before_isolation', 'claude');
+      await touchOld(probeRoot, 1_000);
+
+      const startupReconcile = scheduler.reconcile();
+      await probeRemoved;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      releaseRecheck();
+      const retainedTargetResult = expect.objectContaining({
+        path: targetRoot,
+        cleaned: false,
+        retained: true,
+        targetKind: 'isolation_root',
+      });
+      await expect(exitSweep).resolves.toEqual([retainedTargetResult]);
+      await expect(startupReconcile).resolves.toEqual([
+        expect.objectContaining({
+          path: probeRoot,
+          cleaned: true,
+          targetKind: 'identity_root',
+        }),
+        retainedTargetResult,
+      ]);
+      expect(readCount).toBe(4);
+      expect(removedPaths).toEqual([probeRoot]);
+      await expectExists(targetRoot);
+    } finally {
+      await removeTempDir(root);
+    }
+  });
+
+  it('counts failed removal retries once when startup reconcile and exit cleanup overlap on a busy root', async () => {
+    const root = await createTempDir('happier-materialized-home-cleanup-retry-overlap-');
+    try {
+      const baseDir = join(root, 'materialized');
+      const busyAttempt = join(baseDir, '.attempts', 'attempt-busy-overlap');
+      await mkdir(busyAttempt, { recursive: true });
+      await writeFile(join(busyAttempt, 'state.json'), '{"ok":true}', 'utf8');
+      await touchOld(busyAttempt, 1_000);
+
+      let signalRemoveStarted!: () => void;
+      const removeStarted = new Promise<void>((resolve) => {
+        signalRemoveStarted = resolve;
+      });
+      let releaseRemove!: () => void;
+      const removeGate = new Promise<void>((resolve) => {
+        releaseRemove = resolve;
+      });
+      let signalProbeRemoved!: () => void;
+      const probeRemoved = new Promise<void>((resolve) => {
+        signalProbeRemoved = resolve;
+      });
+      let busyRemoveAttempts = 0;
+
+      const scheduler = new ConnectedServiceMaterializedHomeCleanupScheduler({
+        baseDir,
+        nowMs: () => 10_000,
+        orphanTtlMs: 1_000,
+        attemptTtlMs: 1_000,
+        maxCleanupRetries: 2,
+        getLiveMaterializationKeys: () => [],
+        getRetainedMaterializationKeys: async () => [],
+        removePath: async (targetPath, options) => {
+          if (String(targetPath) !== busyAttempt) {
+            await rm(targetPath, options);
+            signalProbeRemoved();
+            return;
+          }
+          busyRemoveAttempts += 1;
+          if (busyRemoveAttempts === 1) {
+            signalRemoveStarted();
+            await removeGate;
+          }
+          throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+        },
+      });
+
+      const firstReconcile = scheduler.reconcile();
+      await removeStarted;
+
+      const overlappingExitDrain = scheduler.cleanupPendingMaterializedHomes();
+      await expect(overlappingExitDrain).resolves.toEqual([]);
+      expect(busyRemoveAttempts).toBe(1);
+
+      // Identity roots are always processed before attempt roots, so probeRoot finishing
+      // deterministically guarantees overlappingReconcile joins busyAttempt's active claim.
+      const probeRoot = await createIdentityRoot(baseDir, 'csm_probe_before_attempt', 'claude');
+      await touchOld(probeRoot, 1_000);
+
+      const overlappingReconcile = scheduler.reconcile();
+      await probeRemoved;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      const failures = Promise.all([
+        expect(firstReconcile).rejects.toMatchObject({ code: 'EBUSY' }),
+        expect(overlappingReconcile).rejects.toMatchObject({ code: 'EBUSY' }),
+      ]);
+      releaseRemove();
+      await failures;
+      expect(busyRemoveAttempts).toBe(1);
+
+      // Still has 1 retry remaining before abandonment.
+      await expect(scheduler.reconcile()).rejects.toMatchObject({ code: 'EBUSY' });
+      expect(busyRemoveAttempts).toBe(2);
+      await expect(scheduler.reconcile()).resolves.toEqual([
+        expect.objectContaining({ path: busyAttempt, cleaned: false, abandoned: true, targetKind: 'attempt_root' }),
+      ]);
+      expect(busyRemoveAttempts).toBe(2);
+    } finally {
+      await removeTempDir(root);
     }
   });
 });

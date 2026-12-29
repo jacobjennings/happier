@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { createOnChildExited } from './onChildExited';
+import type { TrackedSession } from '../types';
 
 async function drainAsyncWork(cycles = 3): Promise<void> {
   for (let index = 0; index < cycles; index += 1) {
@@ -549,6 +550,36 @@ describe('createOnChildExited', () => {
       expect.objectContaining({ sessionId: 'session-orphan' }),
     );
     expect(order).toEqual(['retire', 'respawn']);
+  });
+
+  it('keeps a replacement PID owner when managed-service retirement completes for the old runner', async () => {
+    const pid = 129;
+    const tracked: TrackedSession = { pid, startedBy: 'daemon', happySessionId: 'session-orphan' };
+    const replacement: TrackedSession = { pid, startedBy: 'daemon', happySessionId: 'session-replacement' };
+    const pidToTrackedSession = new Map([[pid, tracked]]);
+    const onUnexpectedExit = vi.fn();
+    const onTrackedSessionRetired = vi.fn();
+    const onChildExited = createOnChildExited({
+      pidToTrackedSession,
+      spawnResourceCleanupByPid: new Map(),
+      sessionAttachCleanupByPid: new Map(),
+      getApiMachineForSessions: () => null,
+      stageObservedExitFn: async () => undefined,
+      retireSessionRunnerOwnedManagedServices: async () => {
+        pidToTrackedSession.set(pid, replacement);
+      },
+      onUnexpectedExit,
+      onTrackedSessionRetired,
+    });
+
+    await onChildExited(pid, { reason: 'process-exited', code: 1, signal: null });
+
+    expect(pidToTrackedSession.get(pid)).toBe(replacement);
+    expect(onUnexpectedExit).not.toHaveBeenCalled();
+    expect(onTrackedSessionRetired).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      trackedSession: tracked,
+      pidOwnershipChanged: true,
+    }));
   });
 
   // A replacement PID still owns those children, so retiring by session id would kill the live
