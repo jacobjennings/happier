@@ -9563,7 +9563,7 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         expect(fencedResume.type).toBe('error');
         await expect(stopSession(sessionId)).resolves.toEqual({
           status: 'incomplete',
-          reason: 'tracked_runner_absent',
+          reason: unreadableExitAttachment ? 'missing_topology_proof' : 'tracked_runner_absent',
         });
         expect(await actualAttachments.readTerminalAttachmentState({ happyHomeDir: fixtureHome, sessionId }))
           .toEqual(stagedAttachment);
