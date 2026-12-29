@@ -1,8 +1,7 @@
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
-import { randomUUID } from 'node:crypto';
 import { hashProcessCommand, processIdentityMatches } from '@happier-dev/cli-common/processInstance';
-import { mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import * as z from 'zod/mini';
@@ -15,6 +14,7 @@ import {
 import { resolveReleaseRingScopedBasename } from '@/cli/runtime/publicReleaseChannel';
 import { processGenerationMatches, readProcessIdentityByPid } from './processIdentity';
 import { withJsonOwnerFileLock } from '@/utils/fs/jsonOwnerFileLock';
+import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 import { AgentSessionStartupInstructionsMarkerV1Schema } from '@happier-dev/protocol/runtime/agentSessionStartupInstructionsV1';
 import { PluginSourceCustodyV1Schema, pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import type { AgentSessionStartupInstructionsMarkerV1, PluginSourceCustodyV1 } from '@happier-dev/protocol';
@@ -217,37 +217,6 @@ async function ensureDir(dir: string): Promise<void> {
   await mkdir(dir, { recursive: true });
 }
 
-async function writeJsonAtomic(filePath: string, value: unknown): Promise<void> {
-  const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
-  try {
-    await writeFile(tmpPath, JSON.stringify(value, null, 2), 'utf-8');
-    try {
-      await rename(tmpPath, filePath);
-    } catch (e) {
-      const err = e as NodeJS.ErrnoException;
-      // On Windows, rename may fail if destination exists.
-      if (err?.code === 'EEXIST' || err?.code === 'EPERM') {
-        try {
-          await unlink(filePath);
-        } catch {
-          // ignore unlink failure (e.g. ENOENT)
-        }
-        await rename(tmpPath, filePath);
-        return;
-      }
-      throw e;
-    }
-  } catch (e) {
-    // Best-effort cleanup to avoid leaving behind orphaned temp files on failure.
-    try {
-      await unlink(tmpPath);
-    } catch {
-      // ignore cleanup failure
-    }
-    throw e;
-  }
-}
-
 export type WriteSessionMarkerOptions = Readonly<{
   preserveConnectedServiceRestartIntent?: boolean;
   preserveActiveTurnId?: boolean;
@@ -327,7 +296,6 @@ async function writeSessionMarkerUnlocked(
   marker: SessionMarkerWriteInput,
   options: WriteSessionMarkerOptions = {},
 ): Promise<void> {
-  await ensureDir(daemonSessionsDir());
   const now = Date.now();
   const filePath = join(daemonSessionsDir(), `pid-${marker.pid}.json`);
 
@@ -984,17 +952,8 @@ async function removeSessionMarkerUnlocked(
   for (const dir of daemonSessionMarkerDirs()) {
     const filePath = join(dir, `pid-${pid}.json`);
     try {
-      let marker: DaemonSessionMarker | null = null;
-      try {
-        const raw = await readFile(filePath, 'utf-8');
-        const parsed = DaemonSessionMarkerStoredReadSchema.safeParse(JSON.parse(raw));
-        if (parsed.success && parsed.data.happyHomeDir === configuration.happyHomeDir) {
-          marker = parsed.data;
-        }
-      } catch {
-        // Marker removal must not be blocked by stale or malformed marker contents.
-      }
       if (ownership) {
+        const marker = await readSessionMarkerFile(filePath, configuration.happyHomeDir);
         if (
           marker?.happySessionId !== ownership.happySessionId
           || (ownership.startedBy !== undefined && marker.startedBy !== ownership.startedBy)
@@ -1018,6 +977,8 @@ async function removeSessionMarkerUnlocked(
     } catch (e) {
       const err = e as NodeJS.ErrnoException;
       if (err?.code !== 'ENOENT') {
+        // Recovery consumers distinguish failed I/O from an absent or reassigned marker.
+        if (ownership) throw e;
         logger.debug(`[sessionRegistry] Failed to remove session marker pid-${pid}.json`, e);
       }
     }
@@ -1211,25 +1172,44 @@ export async function promoteSessionMarkerPid(
   });
 }
 
-export async function readSessionMarkerForPid(pid: number,
-  scope: SessionMarkerReadScope = configuration,
+async function readSessionMarkerFile(filePath: string, happyHomeDir: string): Promise<DaemonSessionMarker | null> {
+  const raw = await readFile(filePath, 'utf-8');
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch (error) {
+    if (error instanceof SyntaxError) return null;
+    throw error;
+  }
+  const parsed = DaemonSessionMarkerStoredReadSchema.safeParse(json);
+  return parsed.success && parsed.data.happyHomeDir === happyHomeDir ? parsed.data : null;
+}
+
+async function findSessionMarkerForPid(
+  pid: number,
+  scope: SessionMarkerReadScope,
+  onReadFailure: 'skip' | 'reject',
 ): Promise<DaemonSessionMarker | null> {
   for (const dir of daemonSessionMarkerDirs(scope)) {
     const filePath = join(dir, `pid-${pid}.json`);
     try {
-      const raw = await readFile(filePath, 'utf-8');
-      const parsed = DaemonSessionMarkerStoredReadSchema.safeParse(JSON.parse(raw));
-      if (parsed.success && parsed.data.happyHomeDir === scope.happyHomeDir) {
-        return parsed.data;
-      }
-    } catch (e) {
-      const err = e as NodeJS.ErrnoException;
-      if (err?.code !== 'ENOENT') {
-        logger.debug(`[sessionRegistry] Could not read session marker pid-${pid}.json`, e);
+      const marker = await readSessionMarkerFile(filePath, scope.happyHomeDir);
+      if (marker) return marker;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        if (onReadFailure === 'reject') throw error;
+        logger.debug(`[sessionRegistry] Could not read session marker pid-${pid}.json`, error);
       }
     }
   }
   return null;
+}
+
+export async function readSessionMarkerForPid(
+  pid: number,
+  scope: SessionMarkerReadScope = configuration,
+): Promise<DaemonSessionMarker | null> {
+  return await findSessionMarkerForPid(pid, scope, 'skip');
 }
 
 export async function markSessionMarkerConnectedServiceRestartIntent(params: Readonly<{
@@ -1257,7 +1237,7 @@ export async function markSessionMarkerConnectedServiceRestartIntent(params: Rea
 
 export async function clearSessionMarkerConnectedServiceRestartIntent(pid: number): Promise<void> {
   await runWithSessionMarkerMutationLock(pid, async () => {
-    const existing = await readSessionMarkerForPid(pid);
+    const existing = await findSessionMarkerForPid(pid, configuration, 'reject');
     if (!existing?.connectedServiceRestartIntent) return;
 
     const {
