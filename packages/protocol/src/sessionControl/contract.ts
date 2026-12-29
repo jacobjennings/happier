@@ -141,6 +141,9 @@ export const SessionControlErrorCodeSchema = lazySchema(() => z.enum([
   'server_unreachable',
   'session_not_found',
   'session_id_ambiguous',
+  'session_lookup_timeout',
+  'session_archive_precondition_failed',
+  'conditional_archive_idle_unsupported',
   'session_active',
   'execution_run_not_found',
   'execution_run_action_not_supported',
@@ -595,15 +598,15 @@ export const SessionArchiveResultSchema = lazySchema(() => z.object({
 }).passthrough());
 export type SessionArchiveResult = z.infer<typeof SessionArchiveResultSchema>;
 
-export const SessionConditionalArchiveResultSchema = lazySchema(() => z.object({
+export const SessionConditionalArchiveIdleResultSchema = lazySchema(() => z.object({
   sessionId: z.string().min(1),
   archivedAt: z.number().int().nonnegative(),
   expectedSeq: z.number().int().nonnegative(),
-  pendingVersion: z.number().int().nonnegative().optional(),
-  wasActive: z.boolean(),
+  pendingVersion: z.number().int().nonnegative(),
+  wasActive: z.literal(false),
   alreadyArchived: z.boolean(),
 }).passthrough());
-export type SessionConditionalArchiveResult = z.infer<typeof SessionConditionalArchiveResultSchema>;
+export type SessionConditionalArchiveIdleResult = z.infer<typeof SessionConditionalArchiveIdleResultSchema>;
 
 export const SessionUnarchiveResultSchema = lazySchema(() => z.object({
   sessionId: z.string().min(1),
@@ -788,9 +791,9 @@ export const SessionArchiveEnvelopeSchema = lazySchema(() => SessionControlEnvel
   data: SessionArchiveResultSchema,
 }));
 
-export const SessionConditionalArchiveEnvelopeSchema = lazySchema(() => SessionControlEnvelopeSuccessSchema.extend({
+export const SessionConditionalArchiveIdleEnvelopeSchema = lazySchema(() => SessionControlEnvelopeSuccessSchema.extend({
   kind: z.literal('session_conditional_archive'),
-  data: SessionConditionalArchiveResultSchema,
+  data: SessionConditionalArchiveIdleResultSchema,
 }));
 
 export const SessionUnarchiveEnvelopeSchema = lazySchema(() => SessionControlEnvelopeSuccessSchema.extend({

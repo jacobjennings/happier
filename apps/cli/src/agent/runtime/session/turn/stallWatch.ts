@@ -1,14 +1,9 @@
 import { logger } from '@/ui/logger';
 
 /**
- * Observe-only turn stall watch for interactive sessions: when a turn is in flight
- * and the provider message stream goes completely silent for longer than the
- * threshold, write exactly one structured file-log notice per silence episode.
- *
- * Deliberately zero recovery actions (no failTurn, no kill, no state change): in a
- * documented incident the provider recovered by itself after 91 minutes, and
- * automatic termination would have destroyed a still-alive turn. This is an
- * observation surface, not a control surface.
+ * Report one notice per provider silence episode. With the default callback
+ * this is a file-log diagnostic. A caller using a notice to settle a turn owns
+ * the provider-specific evidence, timing boundary, and recovery action.
  */
 export const DEFAULT_TURN_STALL_WARN_MS = 15 * 60_000;
 // Node timers overflow above the signed 32-bit delay range on all platforms.

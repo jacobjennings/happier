@@ -43,8 +43,7 @@ export function summarizeSessionRow(params: Readonly<{
   const archivedAt = (params.row as any)?.archivedAt;
   const archivedAtValue = typeof archivedAt === 'number' && Number.isFinite(archivedAt) && archivedAt >= 0 ? archivedAt : archivedAt === null ? null : undefined;
 
-  const seq = (params.row as any)?.seq;
-  const pendingVersion = (params.row as any)?.pendingVersion;
+  const { seq, pendingVersion } = params.row;
 
   return {
     id,

@@ -1,6 +1,7 @@
 import axios, { type AxiosResponse } from 'axios';
 import {
   projectSessionMetadataForWire,
+  SESSION_CONDITIONAL_ARCHIVE_IDLE_PROTOCOL_VERSION,
   withConnectedServiceReaderSupport,
   type SessionStoredMessageContent,
   type SessionMessageRole,
@@ -599,7 +600,7 @@ export async function conditionalArchiveIdleSession(params: Readonly<{
     );
   }
   const capability = featuresSnapshot.features.capabilities.session?.conditionalArchiveIdle;
-  if (!capability || capability.protocolVersion < 1) {
+  if (!capability || capability.protocolVersion < SESSION_CONDITIONAL_ARCHIVE_IDLE_PROTOCOL_VERSION) {
     return { ok: false, code: 'conditional_archive_idle_unsupported' };
   }
 

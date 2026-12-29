@@ -33,7 +33,6 @@ type ConditionalArchiveIdleTxOutcome =
         archivedAt: number;
         pendingVersion: number;
         alreadyArchived: boolean;
-        accountId: string;
         participantCursors: SessionParticipantCursor[];
         badgeAttentionChanged: boolean;
         runtimeActivityProjection: RuntimeActivityUpdateFields;
@@ -60,7 +59,6 @@ class ConditionalArchiveIdleTxRollbackError extends Error {
 
 const SESSION_PRECONDITION_SELECT = {
     id: true,
-    accountId: true,
     seq: true,
     pendingOwnerCount: true,
     pendingCount: true,
@@ -80,7 +78,6 @@ const SESSION_PRECONDITION_SELECT = {
 
 type LoadedSessionRow = {
     id: string;
-    accountId: string;
     seq: number;
     pendingOwnerCount: number;
     pendingCount: number;
@@ -237,7 +234,6 @@ export function registerSessionConditionalArchiveIdleRoute(app: Fastify) {
                         archivedAt: session.archivedAt.getTime(),
                         pendingVersion: session.pendingVersion,
                         alreadyArchived: true,
-                        accountId: session.accountId,
                         participantCursors: [],
                         badgeAttentionChanged: false,
                         runtimeActivityProjection: {},
@@ -276,7 +272,6 @@ export function registerSessionConditionalArchiveIdleRoute(app: Fastify) {
                             archivedAt: current.archivedAt.getTime(),
                             pendingVersion: current.pendingVersion,
                             alreadyArchived: true,
-                            accountId: current.accountId,
                             participantCursors: [],
                             badgeAttentionChanged: false,
                             runtimeActivityProjection: {},
@@ -334,7 +329,6 @@ export function registerSessionConditionalArchiveIdleRoute(app: Fastify) {
                             archivedAt: current.archivedAt.getTime(),
                             pendingVersion: current.pendingVersion,
                             alreadyArchived: true,
-                            accountId: current.accountId,
                             participantCursors: [],
                             badgeAttentionChanged: false,
                             runtimeActivityProjection: {},
@@ -415,7 +409,6 @@ export function registerSessionConditionalArchiveIdleRoute(app: Fastify) {
                     archivedAt,
                     pendingVersion: expectedPendingVersion,
                     alreadyArchived: false,
-                    accountId: session.accountId,
                     participantCursors,
                     badgeAttentionChanged: didSessionActivityBadgeContributionChange(session, {
                         ...session,
@@ -447,7 +440,6 @@ export function registerSessionConditionalArchiveIdleRoute(app: Fastify) {
             });
         }
 
-        activityCache.markSessionInactive(sessionId, res.accountId ?? userId, res.archivedAt);
         if (res.participantCursors.length > 0) {
             await refreshSessionParticipantBadgePushes({
                 badgeAttentionChanged: res.badgeAttentionChanged,
