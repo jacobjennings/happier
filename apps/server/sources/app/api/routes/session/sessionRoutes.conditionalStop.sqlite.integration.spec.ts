@@ -297,7 +297,6 @@ describe("sessionRoutes conditional stop fence (SQLite integration)", () => {
             data: {
                 tag: `tag-${randomUUID()}`,
                 accountId: account.id,
-                machineId: machine.id,
                 encryptionMode: "plain",
                 metadata: "{}",
                 active: true,
