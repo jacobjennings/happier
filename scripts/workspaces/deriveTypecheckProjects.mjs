@@ -129,6 +129,8 @@ export async function deriveTypecheckProjects(packageDir, { sourceNames, testNam
     && !basename(file).includes('.composed.')));
   const testRoots = new Set([...existingTests, ...originalRoots].filter(file => !sharedSet.has(file) && existsSync(file)
     && (existingTests.has(file) || /\.(?:test|spec)\.tsx?$/.test(file)
+      || /(?:^|[\\/])vitestSetup\.[cm]?tsx?$/.test(file)
+      || /(?:^|[\\/])vitest(?:\.[^\\/]+)?\.config\.[cm]?tsx?$/.test(file)
       || file.replaceAll('\\', '/').includes('/__tests__/'))));
   const owned = new Set();
   const results = [];
@@ -208,7 +210,9 @@ export async function deriveTypecheckProjects(packageDir, { sourceNames, testNam
     if (!cache.has(file)) {
       const text = readSource(file);
       if (text === undefined) return;
-      const info = ts.preProcessFile(text, true, true);
+      // The compiler follows require() only in JavaScript files. Following it in
+      // TypeScript adds roots the program never loads (Metro-only dev shims).
+      const info = ts.preProcessFile(text, true, /\.[cm]?jsx?$/.test(file));
       const dependencies = info.importedFiles.flatMap(({ fileName }) => {
         const resolved = ts.resolveModuleName(fileName, file, context.parsed.options, ts.sys, moduleCache(context)).resolvedModule;
         return resolved && authored(resolved) ? [resolve(resolved.resolvedFileName)] : [];
