@@ -37,7 +37,7 @@ export function describeProjectSourceRow(
   source: Pick<ProjectSourceV1, 'repository' | 'defaultRef' | 'subdir'>,
 ): string {
   return [
-    source.repository.repository.nameWithOwner,
+    source.repository?.repository.nameWithOwner,
     source.defaultRef,
     normalizeProjectSourceSubdirV1(source.subdir),
   ]

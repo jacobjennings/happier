@@ -965,6 +965,9 @@ const artifactsBrowserTranslations = { ca: {
         loadFailedTitle: 'No s’han pogut carregar els teus artefactes',
         loadFailedBody: 'Comprova la connexió i torna-ho a provar. No s’ha perdut res.',
         retainedBody: "No s’ha pogut actualitzar. Es mostren els darrers artefactes carregats.",
+        loadingBody: "Encara s’està carregant la resta.",
+        countSoFar: ({ count }) => `${count} carregats fins ara`,
+        noMatchSoFar: ({ query }) => `Encara res no coincideix amb “${query}”`,
         quota: {
             accountTitle: 'L’emmagatzematge d’artefactes és ple',
             documentTitle: 'Massa gran per desar',
@@ -7853,7 +7856,7 @@ return { nativePasswordTranslations };
 const Domain_navigationPlacementTranslations = (() => {
 type NavigationPlacementTranslation = Shared_navigationPlacementTranslations.NavigationPlacementTranslation;
 
-const navigationPlacementTranslations = { ca: { customize: 'Personalitza…', title: 'Navegació', description: 'Tria què és visible, va a Més o queda ocult. Arrossega per ordenar. Es desa en aquest dispositiu.', pinned: 'Fixat', overflow: 'Més', hidden: 'Ocult', reset: 'Restableix', appRail: 'Barra esquerra', sessionRail: 'Barra de sessió', workspaceRail: 'Barra de l’espai de treball', sessionTabBar: 'Pestanyes del telèfon', phoneLauncher: 'Dreceres del telèfon', composer: 'Compositor', composerDescription: 'Quant en queda, al costat de la petició.', shown: 'Visible', inPlus: 'A +', customizeComposer: 'Personalitza el compositor…', inField: 'Al camp', alwaysReachable: 'Sempre accessible', stopNote: 'Visible mentre corre un torn', pendingNote: 'A la barra mentre et necessita', menuOnly: 'S’obre des de +', preview: "Previsualitza els canvis als fitxers", linkedFiles: "Fitxers enllaçats", attachmentsUnavailable: "La pujada d’adjunts no està disponible en aquesta Home o versió.", contextSession: "Sessió", contextNewSession: "Sessió nova", contextWorkflow: "Flux de treball", contextDiscussion: "Discussió", workflowStepTargets: "Destinacions dels passos" } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "ca">;
+const navigationPlacementTranslations = { ca: { customize: 'Personalitza…', title: 'Navegació', description: 'Tria què és visible, va a Més o queda ocult. Arrossega per ordenar. Es desa en aquest dispositiu.', pinned: 'Fixat', overflow: 'Més', hidden: 'Ocult', reset: 'Restableix', appRail: 'Barra esquerra', sessionRail: 'Barra de sessió', workspaceRail: 'Barra de l’espai de treball', sessionTabBar: 'Pestanyes del telèfon', phoneLauncher: 'Dreceres del telèfon', composer: 'Compositor', composerDescription: 'Quant en queda, al costat de la petició.', shown: 'Visible', inPlus: 'A +', customizeComposer: 'Personalitza el compositor…', inField: 'Al camp', alwaysReachable: 'Sempre accessible', stopNote: 'Visible mentre corre un torn', pendingNote: 'A la barra mentre et necessita', menuOnly: 'S’obre des de +', preview: "Previsualitza els canvis als fitxers", linkedFiles: "Fitxers enllaçats", attachmentsUnavailable: "La pujada d’adjunts no està disponible en aquesta Home o versió.", contextSession: "Sessió", contextNewSession: "Sessió nova", contextWorkflow: "Flux de treball", contextDiscussion: "Discussió", workflowStepTargets: "Destinacions dels passos", workflowRunTarget: "Destinació de l’execució" } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "ca">;
 
 return { navigationPlacementTranslations };
 })();

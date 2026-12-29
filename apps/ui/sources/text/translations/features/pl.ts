@@ -965,6 +965,9 @@ const artifactsBrowserTranslations = { pl: {
         loadFailedTitle: 'Nie udało się wczytać artefaktów',
         loadFailedBody: 'Sprawdź połączenie i spróbuj ponownie. Nic nie zostało utracone.',
         retainedBody: "Nie udało się odświeżyć. Wyświetlane są ostatnio wczytane artefakty.",
+        loadingBody: "Reszta nadal się wczytuje.",
+        countSoFar: ({ count }) => `Dotąd wczytano: ${count}`,
+        noMatchSoFar: ({ query }) => `Na razie nic nie pasuje do „${query}”`,
         quota: {
             accountTitle: 'Miejsce na artefakty jest pełne',
             documentTitle: 'Za duży, aby zapisać',
@@ -7871,7 +7874,7 @@ return { nativePasswordTranslations };
 const Domain_navigationPlacementTranslations = (() => {
 type NavigationPlacementTranslation = Shared_navigationPlacementTranslations.NavigationPlacementTranslation;
 
-const navigationPlacementTranslations = { pl: { customize: 'Dostosuj…', title: 'Nawigacja', description: 'Wybierz, co jest widoczne, trafia do Więcej lub jest ukryte. Przeciągnij, aby zmienić kolejność. Zapisano na tym urządzeniu.', pinned: 'Przypięte', overflow: 'Więcej', hidden: 'Ukryte', reset: 'Resetuj', appRail: 'Lewy pasek', sessionRail: 'Pasek sesji', workspaceRail: 'Pasek obszaru roboczego', sessionTabBar: 'Karty telefonu', phoneLauncher: 'Skróty telefonu', composer: 'Kompozytor', composerDescription: 'Ile zostało, obok promptu.', shown: 'Widoczne', inPlus: 'W +', customizeComposer: 'Dostosuj kompozytor…', inField: 'W polu', alwaysReachable: 'Zawsze dostępne', stopNote: 'Widoczne, gdy trwa tura', pendingNote: 'Na pasku, dopóki czeka na ciebie', menuOnly: 'Otwiera się z +', preview: "Pokaż zmiany w plikach", linkedFiles: "Powiązane pliki", attachmentsUnavailable: "Wysyłanie załączników nie jest dostępne w tym Home ani w tej wersji.", contextSession: "Sesja", contextNewSession: "Nowa sesja", contextWorkflow: "Przepływ pracy", contextDiscussion: "Dyskusja", workflowStepTargets: "Cele kroków" } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "pl">;
+const navigationPlacementTranslations = { pl: { customize: 'Dostosuj…', title: 'Nawigacja', description: 'Wybierz, co jest widoczne, trafia do Więcej lub jest ukryte. Przeciągnij, aby zmienić kolejność. Zapisano na tym urządzeniu.', pinned: 'Przypięte', overflow: 'Więcej', hidden: 'Ukryte', reset: 'Resetuj', appRail: 'Lewy pasek', sessionRail: 'Pasek sesji', workspaceRail: 'Pasek obszaru roboczego', sessionTabBar: 'Karty telefonu', phoneLauncher: 'Skróty telefonu', composer: 'Kompozytor', composerDescription: 'Ile zostało, obok promptu.', shown: 'Widoczne', inPlus: 'W +', customizeComposer: 'Dostosuj kompozytor…', inField: 'W polu', alwaysReachable: 'Zawsze dostępne', stopNote: 'Widoczne, gdy trwa tura', pendingNote: 'Na pasku, dopóki czeka na ciebie', menuOnly: 'Otwiera się z +', preview: "Pokaż zmiany w plikach", linkedFiles: "Powiązane pliki", attachmentsUnavailable: "Wysyłanie załączników nie jest dostępne w tym Home ani w tej wersji.", contextSession: "Sesja", contextNewSession: "Nowa sesja", contextWorkflow: "Przepływ pracy", contextDiscussion: "Dyskusja", workflowStepTargets: "Cele kroków", workflowRunTarget: "Cel uruchomienia" } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "pl">;
 
 return { navigationPlacementTranslations };
 })();

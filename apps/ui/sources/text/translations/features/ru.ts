@@ -965,6 +965,9 @@ const artifactsBrowserTranslations = { ru: {
         loadFailedTitle: 'Не удалось загрузить артефакты',
         loadFailedBody: 'Проверьте подключение и повторите попытку. Ничего не потеряно.',
         retainedBody: "Не удалось обновить. Показаны последние загруженные артефакты.",
+        loadingBody: "Остальное ещё загружается.",
+        countSoFar: ({ count }) => `Пока загружено: ${count}`,
+        noMatchSoFar: ({ query }) => `По запросу «${query}» пока ничего не найдено`,
         quota: {
             accountTitle: 'Хранилище артефактов заполнено',
             documentTitle: 'Слишком большой для сохранения',
@@ -7880,7 +7883,7 @@ return { nativePasswordTranslations };
 const Domain_navigationPlacementTranslations = (() => {
 type NavigationPlacementTranslation = Shared_navigationPlacementTranslations.NavigationPlacementTranslation;
 
-const navigationPlacementTranslations = { ru: { customize: 'Настроить…', title: 'Навигация', description: 'Выберите видимые, скрытые пункты и пункты в «Ещё». Перетащите для изменения порядка. Сохраняется на этом устройстве.', pinned: 'Закреплено', overflow: 'Ещё', hidden: 'Скрыто', reset: 'Сбросить', appRail: 'Левая панель', sessionRail: 'Панель сессии', workspaceRail: 'Панель рабочего пространства', sessionTabBar: 'Вкладки телефона', phoneLauncher: 'Ярлыки телефона', composer: 'Поле ввода', composerDescription: 'Сколько осталось — рядом с запросом.', shown: 'На панели', inPlus: 'В +', customizeComposer: 'Настроить поле ввода…', inField: 'В поле', alwaysReachable: 'Всегда доступно', stopNote: 'Видно, пока идёт ход', pendingNote: 'На панели, пока требует вашего внимания', menuOnly: 'Открывается из +', preview: "Просмотреть изменения файлов", linkedFiles: "Связанные файлы", attachmentsUnavailable: "Загрузка вложений недоступна на этом Home или в этой сборке.", contextSession: "Сессия", contextNewSession: "Новая сессия", contextWorkflow: "Рабочий процесс", contextDiscussion: "Обсуждение", workflowStepTargets: "Цели шагов" } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "ru">;
+const navigationPlacementTranslations = { ru: { customize: 'Настроить…', title: 'Навигация', description: 'Выберите видимые, скрытые пункты и пункты в «Ещё». Перетащите для изменения порядка. Сохраняется на этом устройстве.', pinned: 'Закреплено', overflow: 'Ещё', hidden: 'Скрыто', reset: 'Сбросить', appRail: 'Левая панель', sessionRail: 'Панель сессии', workspaceRail: 'Панель рабочего пространства', sessionTabBar: 'Вкладки телефона', phoneLauncher: 'Ярлыки телефона', composer: 'Поле ввода', composerDescription: 'Сколько осталось — рядом с запросом.', shown: 'На панели', inPlus: 'В +', customizeComposer: 'Настроить поле ввода…', inField: 'В поле', alwaysReachable: 'Всегда доступно', stopNote: 'Видно, пока идёт ход', pendingNote: 'На панели, пока требует вашего внимания', menuOnly: 'Открывается из +', preview: "Просмотреть изменения файлов", linkedFiles: "Связанные файлы", attachmentsUnavailable: "Загрузка вложений недоступна на этом Home или в этой сборке.", contextSession: "Сессия", contextNewSession: "Новая сессия", contextWorkflow: "Рабочий процесс", contextDiscussion: "Обсуждение", workflowStepTargets: "Цели шагов", workflowRunTarget: "Цель запуска" } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "ru">;
 
 return { navigationPlacementTranslations };
 })();

@@ -965,6 +965,9 @@ const artifactsBrowserTranslations = { it: {
         loadFailedTitle: 'Impossibile caricare i tuoi artefatti',
         loadFailedBody: 'Controlla la connessione e riprova. Non è andato perso nulla.',
         retainedBody: "Aggiornamento non riuscito. Sono mostrati gli ultimi artefatti caricati.",
+        loadingBody: "Caricamento del resto ancora in corso.",
+        countSoFar: ({ count }) => `${count} caricati finora`,
+        noMatchSoFar: ({ query }) => `Nessuna corrispondenza per “${query}” finora`,
         quota: {
             accountTitle: 'Lo spazio per gli artefatti è pieno',
             documentTitle: 'Troppo grande per essere salvato',
@@ -7853,7 +7856,7 @@ return { nativePasswordTranslations };
 const Domain_navigationPlacementTranslations = (() => {
 type NavigationPlacementTranslation = Shared_navigationPlacementTranslations.NavigationPlacementTranslation;
 
-const navigationPlacementTranslations = { it: { customize: 'Personalizza…', title: 'Navigazione', description: 'Scegli cosa resta visibile, va in Altro o viene nascosto. Trascina per riordinare. Salvato su questo dispositivo.', pinned: 'Fissato', overflow: 'Altro', hidden: 'Nascosto', reset: 'Ripristina', appRail: 'Barra sinistra', sessionRail: 'Barra della sessione', workspaceRail: 'Barra dello spazio di lavoro', sessionTabBar: 'Schede del telefono', phoneLauncher: 'Scorciatoie del telefono', composer: 'Compositore', composerDescription: 'Quanto resta, accanto al prompt.', shown: 'Visibile', inPlus: 'In +', customizeComposer: 'Personalizza il compositore…', inField: 'Nel campo', alwaysReachable: 'Sempre raggiungibile', stopNote: 'Visibile mentre è in corso un turno', pendingNote: 'Nella barra finché ha bisogno di te', menuOnly: 'Si apre da +', preview: "Anteprima delle modifiche ai file", linkedFiles: "File collegati", attachmentsUnavailable: "Il caricamento allegati non è disponibile su questo Home o in questa versione.", contextSession: "Sessione", contextNewSession: "Nuova sessione", contextWorkflow: "Flusso di lavoro", contextDiscussion: "Discussione", workflowStepTargets: "Destinazioni dei passaggi" } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "it">;
+const navigationPlacementTranslations = { it: { customize: 'Personalizza…', title: 'Navigazione', description: 'Scegli cosa resta visibile, va in Altro o viene nascosto. Trascina per riordinare. Salvato su questo dispositivo.', pinned: 'Fissato', overflow: 'Altro', hidden: 'Nascosto', reset: 'Ripristina', appRail: 'Barra sinistra', sessionRail: 'Barra della sessione', workspaceRail: 'Barra dello spazio di lavoro', sessionTabBar: 'Schede del telefono', phoneLauncher: 'Scorciatoie del telefono', composer: 'Compositore', composerDescription: 'Quanto resta, accanto al prompt.', shown: 'Visibile', inPlus: 'In +', customizeComposer: 'Personalizza il compositore…', inField: 'Nel campo', alwaysReachable: 'Sempre raggiungibile', stopNote: 'Visibile mentre è in corso un turno', pendingNote: 'Nella barra finché ha bisogno di te', menuOnly: 'Si apre da +', preview: "Anteprima delle modifiche ai file", linkedFiles: "File collegati", attachmentsUnavailable: "Il caricamento allegati non è disponibile su questo Home o in questa versione.", contextSession: "Sessione", contextNewSession: "Nuova sessione", contextWorkflow: "Flusso di lavoro", contextDiscussion: "Discussione", workflowStepTargets: "Destinazioni dei passaggi", workflowRunTarget: "Destinazione di esecuzione" } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "it">;
 
 return { navigationPlacementTranslations };
 })();
