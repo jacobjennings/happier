@@ -4,7 +4,11 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { createRuntimeArtifactFingerprint, readRuntimeComponentSourceFingerprint } from './runtime_artifact_identity.mjs';
+import {
+  createRuntimeArtifactFingerprint,
+  readRuntimeComponentSourceFingerprint,
+  resolveRuntimeComponentSourcePaths,
+} from './runtime_artifact_identity.mjs';
 import { resolveRuntimeBuildRequestIdentity } from './runtime_build_request_identity.mjs';
 import { createRuntimeSnapshotId } from '../runtime/shared/runtime_snapshot_identity.mjs';
 import { readWorkspaceBuildInputs } from '../utils/fs/workspaceBuildInputs.mjs';
@@ -363,6 +367,139 @@ test('server-only request identity has no web artifact dependency', async () => 
     }),
   });
   assert.equal(result.snapshotId, null);
+});
+
+test('web artifact identity consumes feature policy manifests and effective policy options without reacting to live generated policy output', async (t) => {
+  const repoDir = await mkdtemp(join(tmpdir(), 'runtime-web-feature-policy-'));
+  t.after(() => rm(repoDir, { recursive: true, force: true }));
+  const protocolDir = join(repoDir, 'packages/protocol');
+  const policyDir = join(repoDir, '.github/feature-policy');
+  const previewPolicyPath = join(policyDir, 'preview.json');
+  const productionPolicyPath = join(policyDir, 'production.json');
+  const liveGeneratedPath = join(protocolDir, 'src/features/embeddedFeaturePolicies.generated.ts');
+
+  await mkdir(policyDir, { recursive: true });
+  await writeFile(previewPolicyPath, JSON.stringify({ buildPolicy: { allow: ['preview-a'], deny: [] } }));
+  await writeFile(productionPolicyPath, JSON.stringify({ buildPolicy: { allow: ['prod-a'], deny: [] } }));
+  await mkdir(join(protocolDir, 'src/features'), { recursive: true });
+  await mkdir(join(protocolDir, 'scripts'), { recursive: true });
+  await writeFile(join(protocolDir, 'package.json'), JSON.stringify({ name: '@happier-dev/protocol' }));
+  await writeFile(join(protocolDir, 'src/features/embeddedFeaturePolicy.ts'), 'export const authored = 1;\n');
+  await writeFile(join(protocolDir, 'scripts/generate-embedded-feature-policies.mjs'), 'export {};\n');
+
+  for (const [app, extra] of [
+    ['ui', { dependencies: { '@happier-dev/protocol': '0.0.0' } }],
+    ['server', { dependencies: { '@happier-dev/protocol': '0.0.0' } }],
+    ['cli', { dependencies: { '@happier-dev/protocol': '0.0.0' }, bundledDependencies: ['@happier-dev/protocol'] }],
+  ]) {
+    const dir = join(repoDir, 'apps', app);
+    const sourceRoot = app === 'cli' ? 'src' : 'sources';
+    await mkdir(join(dir, sourceRoot), { recursive: true });
+    await writeFile(join(dir, 'package.json'), JSON.stringify({ name: `@happier-dev/${app}`, ...extra }));
+    await writeFile(join(dir, sourceRoot, 'index.ts'), 'export const entry = 1;\n');
+  }
+
+  const webPaths = resolveRuntimeComponentSourcePaths({ component: 'web', sourceMetadata: { repoDir } });
+  const serverPaths = resolveRuntimeComponentSourcePaths({ component: 'server', sourceMetadata: { repoDir } });
+  const daemonPaths = resolveRuntimeComponentSourcePaths({ component: 'daemon', sourceMetadata: { repoDir } });
+  assert.ok(webPaths.includes(previewPolicyPath), 'web source paths must include preview feature policy manifest');
+  assert.ok(webPaths.includes(productionPolicyPath), 'web source paths must include production feature policy manifest');
+  assert.equal(serverPaths.includes(previewPolicyPath), false, 'server source paths remain on their existing owner');
+  assert.equal(daemonPaths.includes(previewPolicyPath), false, 'daemon source paths remain on their existing owner');
+
+  const readFingerprints = async () => ({
+    web: await readRuntimeComponentSourceFingerprint({ component: 'web', sourceMetadata: { repoDir } }),
+    webSupport: await readRuntimeComponentSourceFingerprint({
+      component: 'web',
+      sourceMetadata: { repoDir },
+      includeRuntimeSupportInputs: true,
+    }),
+    server: await readRuntimeComponentSourceFingerprint({ component: 'server', sourceMetadata: { repoDir } }),
+    daemon: await readRuntimeComponentSourceFingerprint({ component: 'daemon', sourceMetadata: { repoDir } }),
+  });
+
+  const initial = await readFingerprints();
+  await writeFile(liveGeneratedPath, 'export const DEFAULT_EMBEDDED_FEATURE_POLICY_ENV = "preview" as const;\n');
+  const withLiveGenerated = await readFingerprints();
+  assert.equal(withLiveGenerated.web, initial.web, 'creating live generated feature policy must not invalidate web identity');
+  assert.equal(withLiveGenerated.webSupport, initial.webSupport, 'support-included web identity must also ignore live generated policy');
+  assert.notEqual(withLiveGenerated.server, initial.server, 'server identity keeps observing protocol src outputs');
+  assert.notEqual(withLiveGenerated.daemon, initial.daemon, 'daemon identity keeps observing protocol src outputs');
+
+  await writeFile(liveGeneratedPath, 'export const DEFAULT_EMBEDDED_FEATURE_POLICY_ENV = "production" as const; // longer edit\n');
+  const afterLiveEdit = await readFingerprints();
+  assert.equal(afterLiveEdit.web, initial.web, 'editing live generated feature policy must not invalidate web identity');
+  assert.equal(afterLiveEdit.webSupport, initial.webSupport);
+
+  await writeFile(previewPolicyPath, JSON.stringify({ buildPolicy: { allow: ['preview-updated-feature'], deny: [] } }));
+  const afterPreviewPolicyEdit = await readFingerprints();
+  assert.notEqual(afterPreviewPolicyEdit.web, initial.web, 'editing preview policy manifest must invalidate web identity');
+  assert.notEqual(afterPreviewPolicyEdit.webSupport, initial.webSupport);
+  assert.equal(afterPreviewPolicyEdit.server, afterLiveEdit.server, 'policy manifest edit must not invalidate server identity');
+  assert.equal(afterPreviewPolicyEdit.daemon, afterLiveEdit.daemon, 'policy manifest edit must not invalidate daemon identity');
+
+  await writeFile(productionPolicyPath, JSON.stringify({ buildPolicy: { allow: ['production-updated-feature'], deny: [] } }));
+  const afterProductionPolicyEdit = await readFingerprints();
+  assert.notEqual(afterProductionPolicyEdit.web, afterPreviewPolicyEdit.web, 'editing production policy manifest must invalidate web identity');
+
+  await rm(previewPolicyPath);
+  const afterPreviewRemoved = await readFingerprints();
+  assert.notEqual(afterPreviewRemoved.web, afterProductionPolicyEdit.web, 'removing a policy manifest must invalidate web identity');
+
+  const webFp = (env) => createRuntimeArtifactFingerprint({
+    component: 'web',
+    sourceMetadata,
+    componentSourceFingerprint: 'web-source-a',
+    toolchainInputs: toolchainInputs.web,
+    env,
+  });
+  const previewDefault = webFp({});
+  assert.equal(webFp({ HAPPIER_EMBEDDED_POLICY_ENV: '' }), previewDefault);
+  assert.equal(webFp({ HAPPIER_EMBEDDED_POLICY_ENV: 'preview' }), previewDefault);
+  assert.equal(webFp({ HAPPIER_EMBEDDED_POLICY_ENV: 'PREVIEW' }), previewDefault);
+  assert.equal(webFp({ HAPPIER_EMBEDDED_POLICY_ENV: 'unrecognized' }), previewDefault);
+  assert.equal(webFp({ HAPPIER_REQUIRE_FEATURE_POLICY: '0' }), previewDefault);
+  assert.equal(webFp({ HAPPIER_REQUIRE_FEATURE_POLICY: '' }), previewDefault);
+
+  const productionDefault = webFp({ HAPPIER_EMBEDDED_POLICY_ENV: 'production' });
+  assert.notEqual(productionDefault, previewDefault, 'changing effective embedded policy default must change web fingerprint');
+  assert.equal(webFp({ HAPPIER_EMBEDDED_POLICY_ENV: 'prod' }), productionDefault);
+  assert.equal(webFp({ HAPPIER_EMBEDDED_POLICY_ENV: 'stable' }), productionDefault);
+  assert.equal(webFp({ HAPPIER_EMBEDDED_POLICY_ENV: ' PRODUCTION ' }), productionDefault);
+
+  const requiredPreview = webFp({ HAPPIER_REQUIRE_FEATURE_POLICY: '1' });
+  assert.notEqual(requiredPreview, previewDefault, 'enabling required feature policy validation must change web fingerprint');
+  assert.equal(webFp({ HAPPIER_REQUIRE_FEATURE_POLICY: ' 1 ' }), requiredPreview);
+  assert.notEqual(
+    webFp({ HAPPIER_EMBEDDED_POLICY_ENV: 'production', HAPPIER_REQUIRE_FEATURE_POLICY: '1' }),
+    productionDefault,
+  );
+
+  for (const [component, supportArtifactFingerprint] of [
+    ['server', 'server-support-a'],
+    ['daemon', 'daemon-support-a'],
+  ]) {
+    const base = createRuntimeArtifactFingerprint({
+      component,
+      sourceMetadata,
+      componentSourceFingerprint: `${component}-code-a`,
+      supportArtifactFingerprint,
+      toolchainInputs: toolchainInputs[component],
+      env: {},
+    });
+    assert.equal(
+      createRuntimeArtifactFingerprint({
+        component,
+        sourceMetadata,
+        componentSourceFingerprint: `${component}-code-a`,
+        supportArtifactFingerprint,
+        toolchainInputs: toolchainInputs[component],
+        env: { HAPPIER_EMBEDDED_POLICY_ENV: 'production', HAPPIER_REQUIRE_FEATURE_POLICY: '1' },
+      }),
+      base,
+      `${component} artifact fingerprint must not depend on web policy env options`,
+    );
+  }
 });
 
 test('workspace capture admits npm glob shipped files by matching them, not by refusing the package', async (t) => {

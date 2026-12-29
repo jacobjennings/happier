@@ -13,6 +13,7 @@ import {
   exportWebPayloadToArtifactPayloadDir,
   resolveWebExportStagingRootDir,
 } from './build_web_artifact.mjs';
+import { buildRuntimeArtifactComponents } from './build_stack_artifacts.mjs';
 import { readReusableArtifactManifest } from '../runtime/shared/artifact_manifest.mjs';
 import { resolveLatestComponentArtifact } from './resolve_latest_component_artifact.mjs';
 import { pruneComponentArtifacts } from './runtime_retention.mjs';
@@ -166,6 +167,177 @@ test('web publication refreshes authored inputs at a stable captured Metro root 
   assert.equal(readFileSync(join(artifactDir, 'payload', 'chunk.js'), 'utf8'), expectedPayload, 'a failed export preserves the existing artifact');
   assert.deepEqual(readdirSync(join(root, 'artifacts', 'web')), ['target-web'], 'failed export must retire only its private inputs');
   assert.deepEqual(readdirSync(join(root, 'artifacts')), ['web']);
+});
+
+test('Stack web runtime artifact reuse tracks feature policy inputs, ignores live generated policy edits, and enforces required policy validation', async (t) => {
+  const fixture = await createTempFixture(t, { prefix: 'stack-web-policy-reuse-' });
+  const root = fixture.root;
+  const repoDir = fixture.path('repo');
+  const stackBaseDir = fixture.path('producer');
+  const { pluginInput } = await prepareFiniteSourceWebFixture({
+    sourceRepo: fileURLToPath(new URL('../../../../', import.meta.url)),
+    repoDir,
+  });
+  const uiPackagePath = join(repoDir, 'apps/ui/package.json');
+  const uiPackage = JSON.parse(readFileSync(uiPackagePath, 'utf8'));
+  writeFileSync(uiPackagePath, JSON.stringify({
+    ...uiPackage,
+    dependencies: { ...uiPackage.dependencies, '@happier-dev/protocol': '0.0.0' },
+  }));
+  const policyDir = join(repoDir, '.github/feature-policy');
+  const previewPolicyPath = join(policyDir, 'preview.json');
+  const productionPolicyPath = join(policyDir, 'production.json');
+  mkdirSync(policyDir, { recursive: true });
+  writeFileSync(previewPolicyPath, JSON.stringify({ buildPolicy: { allow: ['preview-alpha'], deny: [] } }));
+  writeFileSync(productionPolicyPath, JSON.stringify({ buildPolicy: { allow: ['production-alpha'], deny: [] } }));
+  writeFileSync(
+    pluginInput,
+    [
+      "import { DEFAULT_EMBEDDED_FEATURE_POLICY_ENV, EMBEDDED_FEATURE_BUILD_POLICY_RAW } from '../../../protocol/src/features/embeddedFeaturePolicies.generated.ts';",
+      'export function renderSurface() {',
+      '  return {',
+      '    defaultEnv: DEFAULT_EMBEDDED_FEATURE_POLICY_ENV,',
+      '    previewAllow: EMBEDDED_FEATURE_BUILD_POLICY_RAW.preview.allowRaw,',
+      '    productionAllow: EMBEDDED_FEATURE_BUILD_POLICY_RAW.production.allowRaw,',
+      '  };',
+      '}',
+      '',
+    ].join('\n'),
+  );
+  const liveGeneratedPath = join(repoDir, 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts');
+  rmSync(liveGeneratedPath, { force: true });
+
+  const {
+    HAPPIER_EMBEDDED_POLICY_ENV: _ambientPolicyEnv,
+    HAPPIER_REQUIRE_FEATURE_POLICY: _ambientRequirePolicy,
+    ...cleanProcessEnv
+  } = process.env;
+  const baseEnv = {
+    ...cleanProcessEnv,
+    HAPPIER_STACK_REPO_DIR: repoDir,
+    HAPPIER_STACK_HOME_DIR: join(root, 'home'),
+    HAPPIER_STACK_STORAGE_DIR: join(root, 'stacks'),
+    HAPPIER_STACK_STACK: 'policy-reuse-fixture',
+  };
+  const selection = {
+    components: { web: true, server: false, daemon: false },
+    activateRuntime: false,
+    forceRebuild: false,
+  };
+  let exportCount = 0;
+  const buildWeb = (extraEnv = {}) => buildRuntimeArtifactComponents({
+    rootDir: join(repoDir, 'apps/stack'),
+    stackBaseDir,
+    selection,
+    env: { ...baseEnv, ...extraEnv },
+    prepareBundledPluginPublicationInputsImpl: async () => {},
+    buildSelectedStackArtifactsImpl: async ({ buildComponent }) => ({
+      web: await buildComponent('web', buildWebArtifact, {
+        ensureDepsInstalledImpl: async () => {},
+        expoExecImpl: async ({ args, env }) => {
+          exportCount += 1;
+          const inventory = readFileSync(env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY, 'utf8');
+          const artifacts = runInNewContext(
+            `${inventory.replaceAll('export const ', 'const ')}\nBUNDLED_PLUGIN_UI_APP_ARTIFACTS`,
+            { require: path => path },
+          );
+          const module = { exports: {} };
+          runInNewContext(readFileSync(artifacts[0].files[0].asset, 'utf8'), { module, exports: module.exports });
+          const compiledPolicy = module.exports.renderSurface();
+          const outputDir = args[args.indexOf('--output-dir') + 1];
+          writeFileSync(join(outputDir, 'index.html'), '<script src="./policy.json"></script>');
+          writeFileSync(join(outputDir, 'policy.json'), JSON.stringify(compiledPolicy));
+        },
+      }),
+    }),
+  });
+  const readArtifactPolicy = (result) =>
+    JSON.parse(readFileSync(join(result.artifacts.web.artifactDir, 'payload/policy.json'), 'utf8'));
+
+  const initial = await buildWeb();
+  assert.equal(exportCount, 1);
+  assert.deepEqual(readArtifactPolicy(initial), {
+    defaultEnv: 'preview',
+    previewAllow: 'preview-alpha',
+    productionAllow: 'production-alpha',
+  });
+  assert.equal(existsSync(liveGeneratedPath), false, 'captured build must not create the live generated policy module');
+
+  const reused = await buildWeb({ HAPPIER_EMBEDDED_POLICY_ENV: 'preview' });
+  assert.equal(reused.artifacts.web.artifactDir, initial.artifacts.web.artifactDir);
+  assert.equal(exportCount, 1, 'equivalent embedded default must reuse the existing web runtime artifact');
+
+  const liveSentinel = '// unrelated live generated policy module\n';
+  writeFileSync(liveGeneratedPath, liveSentinel);
+  const afterLiveCreate = await buildWeb();
+  assert.equal(afterLiveCreate.artifacts.web.artifactDir, initial.artifacts.web.artifactDir);
+  assert.equal(exportCount, 1, 'creating the live generated policy module must leave the web artifact reusable');
+
+  const updatedSentinel = '// unrelated live generated policy module with changed bytes\n';
+  writeFileSync(liveGeneratedPath, updatedSentinel);
+  const afterLiveEdit = await buildWeb();
+  assert.equal(afterLiveEdit.artifacts.web.artifactDir, initial.artifacts.web.artifactDir);
+  assert.equal(exportCount, 1, 'editing the live generated policy module must leave the web artifact reusable');
+  assert.equal(readFileSync(liveGeneratedPath, 'utf8'), updatedSentinel);
+
+  writeFileSync(previewPolicyPath, JSON.stringify({ buildPolicy: { allow: ['preview-updated-feature'], deny: [] } }));
+  const afterManifestEdit = await buildWeb();
+  assert.notEqual(afterManifestEdit.artifacts.web.artifactDir, initial.artifacts.web.artifactDir);
+  assert.equal(exportCount, 2, 'editing a policy manifest must rebuild the web runtime artifact');
+  assert.deepEqual(readArtifactPolicy(afterManifestEdit), {
+    defaultEnv: 'preview',
+    previewAllow: 'preview-updated-feature',
+    productionAllow: 'production-alpha',
+  });
+  assert.equal(readFileSync(liveGeneratedPath, 'utf8'), updatedSentinel);
+
+  const productionBuild = await buildWeb({ HAPPIER_EMBEDDED_POLICY_ENV: 'production' });
+  assert.notEqual(productionBuild.artifacts.web.artifactDir, afterManifestEdit.artifacts.web.artifactDir);
+  assert.equal(exportCount, 3, 'changing the embedded default must rebuild the web runtime artifact');
+  assert.deepEqual(readArtifactPolicy(productionBuild), {
+    defaultEnv: 'production',
+    previewAllow: 'preview-updated-feature',
+    productionAllow: 'production-alpha',
+  });
+
+  const productionAliasReuse = await buildWeb({ HAPPIER_EMBEDDED_POLICY_ENV: 'stable' });
+  assert.equal(productionAliasReuse.artifacts.web.artifactDir, productionBuild.artifacts.web.artifactDir);
+  assert.equal(exportCount, 3, 'compiler-equivalent embedded default aliases must reuse the production web artifact');
+
+  writeFileSync(previewPolicyPath, '{invalid-feature-policy-json');
+  const unvalidatedFallback = await buildWeb();
+  assert.equal(exportCount, 4);
+  assert.deepEqual(readArtifactPolicy(unvalidatedFallback), {
+    defaultEnv: 'preview',
+    previewAllow: '',
+    productionAllow: '',
+  });
+  await assert.rejects(
+    buildWeb({ HAPPIER_REQUIRE_FEATURE_POLICY: '1' }),
+    /invalid JSON for preview/,
+    'an existing unvalidated artifact must not bypass HAPPIER_REQUIRE_FEATURE_POLICY=1',
+  );
+  assert.equal(exportCount, 4);
+
+  writeFileSync(previewPolicyPath, JSON.stringify({ buildPolicy: { allow: ['preview-required-valid'], deny: [] } }));
+  const validatedBuild = await buildWeb({ HAPPIER_REQUIRE_FEATURE_POLICY: '1' });
+  assert.equal(exportCount, 5);
+  assert.deepEqual(readArtifactPolicy(validatedBuild), {
+    defaultEnv: 'preview',
+    previewAllow: 'preview-required-valid',
+    productionAllow: 'production-alpha',
+  });
+  const validatedReuse = await buildWeb({ HAPPIER_REQUIRE_FEATURE_POLICY: '1' });
+  assert.equal(validatedReuse.artifacts.web.artifactDir, validatedBuild.artifacts.web.artifactDir);
+  assert.equal(exportCount, 5);
+
+  rmSync(previewPolicyPath);
+  await assert.rejects(
+    buildWeb({ HAPPIER_REQUIRE_FEATURE_POLICY: '1' }),
+    /ENOENT/,
+    'a previously validated artifact must not bypass required-policy validation after a manifest is removed',
+  );
+  assert.equal(exportCount, 5);
 });
 
 test('exportWebPayloadToArtifactPayloadDir exports via project-local staging dir and moves into payload', async () => {

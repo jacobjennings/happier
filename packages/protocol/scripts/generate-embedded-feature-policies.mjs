@@ -1,8 +1,13 @@
 #!/usr/bin/env node
 
+import { realpathSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+export const EMBEDDED_FEATURE_POLICY_DIR_RELATIVE_PATH = '.github/feature-policy';
+export const EMBEDDED_FEATURE_POLICY_MANIFEST_FILES = Object.freeze(['preview.json', 'production.json']);
+export const EMBEDDED_FEATURE_POLICY_GENERATED_RELATIVE_PATH = 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts';
 
 function parseArgs(argv) {
   const kv = new Map();
@@ -26,11 +31,25 @@ function parseArgs(argv) {
   return { kv, flags };
 }
 
-function normalizePolicyEnv(raw) {
+export function normalizeEmbeddedFeaturePolicyEnv(raw) {
   const normalized = String(raw ?? '').trim().toLowerCase();
   if (normalized === 'production' || normalized === 'prod' || normalized === 'stable') return 'production';
   if (normalized === 'preview') return 'preview';
   return null;
+}
+
+export function resolveEmbeddedFeaturePolicyBuildOptions(env = process.env) {
+  return {
+    defaultEnv: normalizeEmbeddedFeaturePolicyEnv(env?.HAPPIER_EMBEDDED_POLICY_ENV) ?? 'preview',
+    requirePolicies: String(env?.HAPPIER_REQUIRE_FEATURE_POLICY ?? '').trim() === '1',
+  };
+}
+
+export function resolveEmbeddedFeaturePolicyInputPaths({
+  repoDir,
+  policyDir = join(repoDir, '.github', 'feature-policy'),
+}) {
+  return EMBEDDED_FEATURE_POLICY_MANIFEST_FILES.map((file) => join(policyDir, file));
 }
 
 function normalizeCsv(list) {
@@ -99,13 +118,9 @@ async function main() {
   const { flags, kv } = parseArgs(process.argv.slice(2));
 
   const policyDir = String(kv.get('--policy-dir') ?? '').trim() || join(repoRoot, '.github', 'feature-policy');
-  const outPath = String(kv.get('--out') ?? '').trim() || join(repoRoot, 'packages', 'protocol', 'src', 'features', 'embeddedFeaturePolicies.generated.ts');
-  const requirePolicies = String(process.env.HAPPIER_REQUIRE_FEATURE_POLICY ?? '').trim() === '1';
-
-  const defaultEnv = normalizePolicyEnv(process.env.HAPPIER_EMBEDDED_POLICY_ENV) ?? 'preview';
-
-  const previewPath = join(policyDir, 'preview.json');
-  const productionPath = join(policyDir, 'production.json');
+  const outPath = String(kv.get('--out') ?? '').trim() || join(repoRoot, EMBEDDED_FEATURE_POLICY_GENERATED_RELATIVE_PATH);
+  const { defaultEnv, requirePolicies } = resolveEmbeddedFeaturePolicyBuildOptions(process.env);
+  const [previewPath, productionPath] = resolveEmbeddedFeaturePolicyInputPaths({ repoDir: repoRoot, policyDir });
 
   let preview;
   let production;
@@ -137,7 +152,19 @@ async function main() {
   await writeFile(outPath, source, 'utf8');
 }
 
-main().catch((error) => {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exit(1);
-});
+function isDirectExecution() {
+  if (!process.argv[1]) return false;
+  const modulePath = fileURLToPath(import.meta.url);
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(modulePath);
+  } catch {
+    return resolve(process.argv[1]) === resolve(modulePath);
+  }
+}
+
+if (isDirectExecution()) {
+  main().catch((error) => {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  });
+}

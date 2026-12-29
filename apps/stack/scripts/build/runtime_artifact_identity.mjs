@@ -21,11 +21,20 @@ import {
   collectHappyCliRuntimePackageDirs,
   createHappyCliRuntimeInputIgnorePath,
 } from '../utils/proc/cli_runtime_inputs.mjs';
-import { readDevReloadWatchChangeSignatureAsync } from '../utils/dev/watchSignature.mjs';
+import { isDevRuntimeReloadIgnoredPath, readDevReloadWatchChangeSignatureAsync } from '../utils/dev/watchSignature.mjs';
 import { createWorkspaceBuildInputIgnorePath, resolveWorkspaceBuildInputWatchPaths } from '../utils/fs/workspaceBuildInputs.mjs';
 import { resolveBundledPluginGeneratorInputPaths } from '../../../cli/scripts/build-owned/bundledPlugins/authoringInputs.mjs';
+import {
+  EMBEDDED_FEATURE_POLICY_GENERATED_RELATIVE_PATH,
+  resolveEmbeddedFeaturePolicyBuildOptions,
+  resolveEmbeddedFeaturePolicyInputPaths,
+} from '../../../../packages/protocol/scripts/generate-embedded-feature-policies.mjs';
 
 const RUNTIME_COMPONENTS = Object.freeze(['web', 'server', 'daemon']);
+
+function isWebExcludedGeneratedFeaturePolicyPath(repoDir, path) {
+  return relative(repoDir, path).replaceAll('\\', '/') === EMBEDDED_FEATURE_POLICY_GENERATED_RELATIVE_PATH;
+}
 
 function normalizeFingerprint(value, label) {
   const fingerprint = String(value ?? '').trim();
@@ -71,8 +80,10 @@ export function createRuntimeComponentSourceIgnorePath({ component, sourceMetada
   const hostDir = join(repoDir, 'apps', component === 'web' ? 'ui' : 'server');
   const packageDirs = collectWorkspaceSourceDirs({ repoDir, hostDir });
   if (component === 'web') packageDirs.push(...collectHappyCliRuntimePackageDirs({ cliDir }).map(({ dir }) => dir));
-  return createWorkspaceBuildInputIgnorePath(packageDirs,
+  const ignorePath = createWorkspaceBuildInputIgnorePath(packageDirs,
     { repoDir, hostDir, includeShippedFiles: true, excludeGeneratedPluginArtifacts });
+  if (component !== 'web') return ignorePath;
+  return (path) => isWebExcludedGeneratedFeaturePolicyPath(repoDir, path) || ignorePath(path);
 }
 
 export function resolveRuntimeComponentSourcePaths({
@@ -111,6 +122,7 @@ export function resolveRuntimeComponentSourcePaths({
         join(hostDir, 'patches'),
         join(hostDir, 'scripts', 'generateBundledPluginUiArtifacts.mjs'),
         ...resolveBundledPluginGeneratorInputPaths({ repoDir }),
+        ...resolveEmbeddedFeaturePolicyInputPaths({ repoDir }),
         ...(includeRuntimeSupportInputs ? resolveHappyCliRuntimeInputPaths({ cliDir: join(repoDir, 'apps/cli'), existsSyncImpl, includeShippedFiles: true, excludeGeneratedPluginArtifacts }) : []),
         join(repoDir, 'scripts', 'workspaces'),
         join(repoDir, 'packages', 'cli-common', 'bundledPluginPublicationPolicy.mjs'),
@@ -137,9 +149,17 @@ export function resolveRuntimeComponentSourcePaths({
 }
 
 async function readSourcePathFingerprint({ component, paths, repoDir, identityRepoDir, includeRuntimeSupportInputs, excludeGeneratedPluginArtifacts, inputEntries }) {
-  let signature = await readDevReloadWatchChangeSignatureAsync(paths, includeRuntimeSupportInputs ? {
-    ignorePath: createRuntimeComponentSourceIgnorePath({ component, sourceMetadata: { repoDir }, excludeGeneratedPluginArtifacts }), portableSymlinks: true,
-  } : undefined);
+  const signatureOptions = includeRuntimeSupportInputs
+    ? {
+        ignorePath: createRuntimeComponentSourceIgnorePath({ component, sourceMetadata: { repoDir }, excludeGeneratedPluginArtifacts }),
+        portableSymlinks: true,
+      }
+    : component === 'web'
+      ? {
+          ignorePath: (path) => isWebExcludedGeneratedFeaturePolicyPath(repoDir, path) || isDevRuntimeReloadIgnoredPath(path),
+        }
+      : undefined;
+  let signature = await readDevReloadWatchChangeSignatureAsync(paths, signatureOptions);
   if (signature && inputEntries) for (const entry of signature.split('\n')) {
     const [path, ...values] = entry.split('\0');
     inputEntries[relative(repoDir, path).replaceAll('\\', '/')] = JSON.stringify(values);
@@ -303,6 +323,13 @@ export function createRuntimeArtifactFingerprint({
   if (stalePackages.length) buildInputs.push(`qaLastGreen=${JSON.stringify(stalePackages
     .map(({ packageName, outputIdentity }) => ({ packageName, outputIdentity }))
     .sort((a, b) => a.packageName.localeCompare(b.packageName)))}`);
+  if (normalizedComponent === 'web') {
+    const { defaultEnv, requirePolicies } = resolveEmbeddedFeaturePolicyBuildOptions(env);
+    buildInputs.push(
+      `embeddedPolicyEnv=${defaultEnv}`,
+      `requireFeaturePolicy=${requirePolicies ? '1' : '0'}`,
+    );
+  }
   if (normalizedComponent === 'server') {
     const defaultServerExternals = SERVER_BINARY_DEFAULT_EXTERNALS.join(',');
     buildInputs.push(
