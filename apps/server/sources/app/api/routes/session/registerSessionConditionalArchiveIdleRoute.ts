@@ -10,14 +10,24 @@ import { buildUpdateSessionUpdate, eventRouter } from "@/app/events/eventRouter"
 import { inTx, type Tx } from "@/storage/inTx";
 import { didSessionActivityBadgeContributionChange } from "@/app/activity/accountActivityBadge";
 import { refreshSessionParticipantBadgePushes } from "@/app/activity/refreshAccountActivityBadgePushes";
+import {
+    buildConditionalSessionSnapshotWhereGuard,
+    CONDITIONAL_SESSION_SNAPSHOT_GUARD_FAILURE_REASONS,
+    CONDITIONAL_SESSION_SNAPSHOT_GUARD_SELECT,
+    evaluateConditionalSessionSnapshotGuardInTx,
+    readConditionalSessionSnapshotSummary,
+    verifyConditionalSessionSnapshotPostWriteInTx,
+    type ConditionalSessionSnapshotGuardFailureReason,
+    type ConditionalSessionSnapshotRow,
+    type ConditionalSessionSnapshotSummary,
+} from "@/app/session/conditionalSessionSnapshotGuard";
 import { writeSessionRuntimeActivityProjectionInTx } from "@/app/session/runtimeActivity/writeProjection";
 import { activityCache } from "@/app/presence/sessionCache";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { type Fastify } from "../../types";
 
 type ConditionalArchiveIdlePreconditionReason =
-    | "seq_changed"
-    | "pending_input_changed"
+    | ConditionalSessionSnapshotGuardFailureReason
     | "active";
 
 type RuntimeActivityUpdateFields = {
@@ -59,12 +69,7 @@ class ConditionalArchiveIdleTxRollbackError extends Error {
 
 const SESSION_PRECONDITION_SELECT = {
     id: true,
-    seq: true,
-    pendingOwnerCount: true,
-    pendingCount: true,
-    pendingBlockedCount: true,
-    pendingVersion: true,
-    pendingActivationRequestId: true,
+    ...CONDITIONAL_SESSION_SNAPSHOT_GUARD_SELECT,
     lastViewedSessionSeq: true,
     pendingPermissionRequestCount: true,
     pendingUserActionRequestCount: true,
@@ -76,24 +81,47 @@ const SESSION_PRECONDITION_SELECT = {
     runtimeActivityRevision: true,
 } as const;
 
-type LoadedSessionRow = {
-    id: string;
-    seq: number;
-    pendingOwnerCount: number;
-    pendingCount: number;
-    pendingBlockedCount: number;
+interface LoadedSessionRow extends ConditionalSessionSnapshotRow {
+    readonly id: string;
+    readonly lastViewedSessionSeq: number | null;
+    readonly pendingPermissionRequestCount: number;
+    readonly pendingUserActionRequestCount: number;
+    readonly active: boolean;
+    readonly archivedAt: Date | null;
+    readonly runtimeActivityState: string;
+    readonly runtimeActivityActiveCount: number;
+    readonly runtimeActivityObservedAt: bigint | null;
+    readonly runtimeActivityRevision: bigint;
+}
+
+function buildActivePreconditionFailure(
+    snapshot: ConditionalSessionSnapshotSummary,
+): ConditionalArchiveIdleTxOutcome {
+    return {
+        ok: false,
+        error: "precondition-failed",
+        reason: "active",
+        seq: snapshot.seq,
+        pendingCount: snapshot.pendingCount,
+        pendingBlockedCount: snapshot.pendingBlockedCount,
+        pendingVersion: snapshot.pendingVersion,
+    };
+}
+
+function buildAlreadyArchivedOutcome(params: Readonly<{
+    archivedAt: Date;
     pendingVersion: number;
-    pendingActivationRequestId: string | null;
-    lastViewedSessionSeq: number | null;
-    pendingPermissionRequestCount: number;
-    pendingUserActionRequestCount: number;
-    active: boolean;
-    archivedAt: Date | null;
-    runtimeActivityState: string;
-    runtimeActivityActiveCount: number;
-    runtimeActivityObservedAt: bigint | null;
-    runtimeActivityRevision: bigint;
-};
+}>): ConditionalArchiveIdleTxOutcome {
+    return {
+        ok: true,
+        archivedAt: params.archivedAt.getTime(),
+        pendingVersion: params.pendingVersion,
+        alreadyArchived: true,
+        participantCursors: [],
+        badgeAttentionChanged: false,
+        runtimeActivityProjection: {},
+    };
+}
 
 async function evaluateIdleArchivePrecondition(params: Readonly<{
     tx: Tx;
@@ -103,65 +131,77 @@ async function evaluateIdleArchivePrecondition(params: Readonly<{
     expectedPendingVersion: number;
 }>): Promise<ConditionalArchiveIdleTxOutcome | null> {
     const { tx, sessionId, session, expectedSeq, expectedPendingVersion } = params;
-    const currentSeq = typeof session.seq === "number" ? session.seq : 0;
-    const pendingCount = typeof session.pendingCount === "number" ? session.pendingCount : 0;
-    const pendingBlockedCount = typeof session.pendingBlockedCount === "number" ? session.pendingBlockedCount : 0;
-    const pendingOwnerCount = typeof session.pendingOwnerCount === "number" ? session.pendingOwnerCount : 0;
-    const pendingVersion = typeof session.pendingVersion === "number" ? session.pendingVersion : 0;
-
-    const newerMessage = await tx.sessionMessage.findFirst({
-        where: { sessionId, seq: { gt: expectedSeq } },
-        orderBy: { seq: "desc" },
-        select: { seq: true },
+    const guard = await evaluateConditionalSessionSnapshotGuardInTx({
+        tx,
+        sessionId,
+        session,
+        expectedSeq,
+        expectedPendingVersion,
+        checkAfterSeq: (snapshot) => {
+            if (session.active || activityCache.isSessionObservedActive(sessionId)) {
+                return buildActivePreconditionFailure(snapshot);
+            }
+            return null;
+        },
     });
-    if (currentSeq !== expectedSeq || newerMessage !== null) {
+    if (!guard.ok) {
+        if (guard.kind === "action") {
+            return guard.failure;
+        }
         return {
             ok: false,
             error: "precondition-failed",
-            reason: "seq_changed",
-            seq: Math.max(currentSeq, newerMessage?.seq ?? 0),
-            pendingCount,
-            pendingBlockedCount,
-            pendingVersion,
-        };
-    }
-
-    if (session.active || activityCache.isSessionObservedActive(sessionId)) {
-        return {
-            ok: false,
-            error: "precondition-failed",
-            reason: "active",
-            seq: currentSeq,
-            pendingCount,
-            pendingBlockedCount,
-            pendingVersion,
-        };
-    }
-
-    const queuedPendingRow = await tx.sessionPendingMessage.findFirst({
-        where: { sessionId, status: "queued" },
-        select: { id: true },
-    });
-    if (
-        pendingCount > 0
-        || pendingBlockedCount > 0
-        || pendingOwnerCount > 0
-        || session.pendingActivationRequestId !== null
-        || queuedPendingRow !== null
-        || pendingVersion !== expectedPendingVersion
-    ) {
-        return {
-            ok: false,
-            error: "precondition-failed",
-            reason: "pending_input_changed",
-            seq: currentSeq,
-            pendingCount: Math.max(pendingCount, queuedPendingRow ? 1 : 0),
-            pendingBlockedCount,
-            pendingVersion,
+            reason: guard.failure.reason,
+            seq: guard.failure.seq,
+            pendingCount: guard.failure.pendingCount,
+            pendingBlockedCount: guard.failure.pendingBlockedCount,
+            pendingVersion: guard.failure.pendingVersion,
         };
     }
 
     return null;
+}
+
+async function resolveIdleArchiveConflictOutcomeInTx(params: Readonly<{
+    tx: Tx;
+    sessionId: string;
+    expectedSeq: number;
+    expectedPendingVersion: number;
+}>): Promise<ConditionalArchiveIdleTxOutcome> {
+    const { tx, sessionId, expectedSeq, expectedPendingVersion } = params;
+    const current = await tx.session.findUnique({
+        where: { id: sessionId },
+        select: SESSION_PRECONDITION_SELECT,
+    });
+    if (!current) {
+        return { ok: false, error: "not-found" };
+    }
+    const failureNow = await evaluateIdleArchivePrecondition({
+        tx,
+        sessionId,
+        session: current,
+        expectedSeq,
+        expectedPendingVersion,
+    });
+    if (failureNow !== null) {
+        return failureNow;
+    }
+    if (current.archivedAt !== null) {
+        return buildAlreadyArchivedOutcome({
+            archivedAt: current.archivedAt,
+            pendingVersion: current.pendingVersion,
+        });
+    }
+    const currentSnapshot = readConditionalSessionSnapshotSummary(current);
+    return {
+        ok: false,
+        error: "precondition-failed",
+        reason: "seq_changed",
+        seq: currentSnapshot.seq,
+        pendingCount: currentSnapshot.pendingCount,
+        pendingBlockedCount: currentSnapshot.pendingBlockedCount,
+        pendingVersion: currentSnapshot.pendingVersion,
+    };
 }
 
 export function registerSessionConditionalArchiveIdleRoute(app: Fastify) {
@@ -188,7 +228,10 @@ export function registerSessionConditionalArchiveIdleRoute(app: Fastify) {
                 404: z.object({ error: z.literal("Session not found") }),
                 409: z.object({
                     error: z.literal("session-archive-precondition-failed"),
-                    reason: z.enum(["seq_changed", "pending_input_changed", "active"]),
+                    reason: z.enum([
+                        ...CONDITIONAL_SESSION_SNAPSHOT_GUARD_FAILURE_REASONS,
+                        "active",
+                    ]),
                     seq: z.number().int().nonnegative(),
                     pendingCount: z.number().int().nonnegative(),
                     pendingBlockedCount: z.number().int().nonnegative(),
@@ -229,15 +272,10 @@ export function registerSessionConditionalArchiveIdleRoute(app: Fastify) {
                 }
 
                 if (session.archivedAt !== null) {
-                    return {
-                        ok: true,
-                        archivedAt: session.archivedAt.getTime(),
+                    return buildAlreadyArchivedOutcome({
+                        archivedAt: session.archivedAt,
                         pendingVersion: session.pendingVersion,
-                        alreadyArchived: true,
-                        participantCursors: [],
-                        badgeAttentionChanged: false,
-                        runtimeActivityProjection: {},
-                    };
+                    });
                 }
 
                 const activityResult = await writeSessionRuntimeActivityProjectionInTx({
@@ -249,148 +287,69 @@ export function registerSessionConditionalArchiveIdleRoute(app: Fastify) {
                     if (activityResult.reason === "not_found") {
                         return { ok: false, error: "not-found" };
                     }
-                    const current = await tx.session.findUnique({
-                        where: { id: sessionId },
-                        select: SESSION_PRECONDITION_SELECT,
-                    });
-                    if (!current) {
-                        return { ok: false, error: "not-found" };
-                    }
-                    const failureNow = await evaluateIdleArchivePrecondition({
+                    return await resolveIdleArchiveConflictOutcomeInTx({
                         tx,
                         sessionId,
-                        session: current,
                         expectedSeq,
                         expectedPendingVersion,
                     });
-                    if (failureNow !== null) {
-                        return failureNow;
-                    }
-                    if (current.archivedAt !== null) {
-                        return {
-                            ok: true,
-                            archivedAt: current.archivedAt.getTime(),
-                            pendingVersion: current.pendingVersion,
-                            alreadyArchived: true,
-                            participantCursors: [],
-                            badgeAttentionChanged: false,
-                            runtimeActivityProjection: {},
-                        };
-                    }
-                    return {
-                        ok: false,
-                        error: "precondition-failed",
-                        reason: "seq_changed",
-                        seq: current.seq,
-                        pendingCount: current.pendingCount,
-                        pendingBlockedCount: current.pendingBlockedCount,
-                        pendingVersion: current.pendingVersion,
-                    };
                 }
 
                 const archivedAtDate = new Date();
                 const transitioned = await tx.session.updateMany({
                     where: {
-                        id: sessionId,
-                        seq: expectedSeq,
+                        ...buildConditionalSessionSnapshotWhereGuard({
+                            sessionId,
+                            expectedSeq,
+                            expectedPendingVersion,
+                        }),
                         archivedAt: null,
                         active: false,
-                        pendingCount: 0,
-                        pendingBlockedCount: 0,
-                        pendingOwnerCount: 0,
-                        pendingActivationRequestId: null,
-                        pendingVersion: expectedPendingVersion,
                     },
                     data: {
                         archivedAt: archivedAtDate,
                     },
                 });
                 if (transitioned.count !== 1) {
-                    const current = await tx.session.findUnique({
-                        where: { id: sessionId },
-                        select: SESSION_PRECONDITION_SELECT,
-                    });
-                    if (!current) {
-                        throw new ConditionalArchiveIdleTxRollbackError({ ok: false, error: "not-found" });
-                    }
-                    const failureNow = await evaluateIdleArchivePrecondition({
-                        tx,
-                        sessionId,
-                        session: current,
-                        expectedSeq,
-                        expectedPendingVersion,
-                    });
-                    if (failureNow !== null) {
-                        throw new ConditionalArchiveIdleTxRollbackError(failureNow);
-                    }
-                    if (current.archivedAt !== null) {
-                        throw new ConditionalArchiveIdleTxRollbackError({
-                            ok: true,
-                            archivedAt: current.archivedAt.getTime(),
-                            pendingVersion: current.pendingVersion,
-                            alreadyArchived: true,
-                            participantCursors: [],
-                            badgeAttentionChanged: false,
-                            runtimeActivityProjection: {},
-                        });
-                    }
-                    throw new ConditionalArchiveIdleTxRollbackError({
-                        ok: false,
-                        error: "precondition-failed",
-                        reason: "seq_changed",
-                        seq: current.seq,
-                        pendingCount: current.pendingCount,
-                        pendingBlockedCount: current.pendingBlockedCount,
-                        pendingVersion: current.pendingVersion,
-                    });
+                    throw new ConditionalArchiveIdleTxRollbackError(
+                        await resolveIdleArchiveConflictOutcomeInTx({
+                            tx,
+                            sessionId,
+                            expectedSeq,
+                            expectedPendingVersion,
+                        }),
+                    );
                 }
 
                 // Re-verify child rows and observed presence inside the transaction after taking
                 // the Session write lock so concurrent message/pending inserts or heartbeat
                 // reactivation under read-committed isolation roll back archival atomically.
-                const [newerAfter, queuedPendingAfter] = await Promise.all([
-                    tx.sessionMessage.findFirst({
-                        where: { sessionId, seq: { gt: expectedSeq } },
-                        orderBy: { seq: "desc" },
-                        select: { seq: true },
-                    }),
-                    tx.sessionPendingMessage.findFirst({
-                        where: { sessionId, status: "queued" },
-                        select: { id: true },
-                    }),
-                ]);
-                if (newerAfter !== null) {
-                    throw new ConditionalArchiveIdleTxRollbackError({
-                        ok: false,
-                        error: "precondition-failed",
-                        reason: "seq_changed",
-                        seq: newerAfter.seq,
-                        pendingCount: 0,
-                        pendingBlockedCount: 0,
-                        pendingVersion: expectedPendingVersion,
-                    });
-                }
-                if (activityCache.isSessionObservedActive(sessionId)) {
-                    throw new ConditionalArchiveIdleTxRollbackError({
-                        ok: false,
-                        error: "precondition-failed",
-                        reason: "active",
-                        seq: expectedSeq,
-                        pendingCount: 0,
-                        pendingBlockedCount: 0,
-                        pendingVersion: expectedPendingVersion,
-                    });
-                }
-                if (queuedPendingAfter !== null) {
-                    throw new ConditionalArchiveIdleTxRollbackError({
-                        ok: false,
-                        error: "precondition-failed",
-                        reason: "pending_input_changed",
-                        seq: expectedSeq,
-                        pendingCount: 1,
-                        pendingBlockedCount: 0,
-                        pendingVersion: expectedPendingVersion,
-                    });
+                const postWriteGuard = await verifyConditionalSessionSnapshotPostWriteInTx({
+                    tx,
+                    sessionId,
+                    expectedSeq,
+                    pendingVersion: expectedPendingVersion,
+                    checkAfterSeq: (snapshot) => {
+                        if (activityCache.isSessionObservedActive(sessionId)) {
+                            return buildActivePreconditionFailure(snapshot);
+                        }
+                        return null;
+                    },
+                });
+                if (!postWriteGuard.ok) {
+                    throw new ConditionalArchiveIdleTxRollbackError(
+                        postWriteGuard.kind === "action"
+                            ? postWriteGuard.failure
+                            : {
+                                ok: false,
+                                error: "precondition-failed",
+                                reason: postWriteGuard.failure.reason,
+                                seq: postWriteGuard.failure.seq,
+                                pendingCount: postWriteGuard.failure.pendingCount,
+                                pendingBlockedCount: postWriteGuard.failure.pendingBlockedCount,
+                                pendingVersion: postWriteGuard.failure.pendingVersion,
+                            },
+                    );
                 }
 
                 const runtimeActivityProjection: RuntimeActivityUpdateFields = activityResult.status === "applied"

@@ -287,6 +287,16 @@ export function createOnChildExited(params: Readonly<{
           });
           throw error;
         }
+        // Resolve the retry/exhaustion decision before hosted terminal-host recovery so
+        // an eligible intended retry still preserves a surviving host while the final
+        // exhausted attempt retires or supervises it once through the existing terminal owner.
+        if (actionableUnexpectedExit) {
+          try {
+            onUnexpectedExit?.(tracked, exit);
+          } catch (e) {
+            logger.debug('[DAEMON RUN] Failed to run onUnexpectedExit handler', e);
+          }
+        }
         if (
           shouldReportSessionEnd
           && hasServerBackedSession
@@ -322,13 +332,6 @@ export function createOnChildExited(params: Readonly<{
               pid,
               error,
             });
-          }
-        }
-        if (actionableUnexpectedExit) {
-          try {
-            onUnexpectedExit?.(tracked, exit);
-          } catch (e) {
-            logger.debug('[DAEMON RUN] Failed to run onUnexpectedExit handler', e);
           }
         }
         void writeSessionExitReport({
