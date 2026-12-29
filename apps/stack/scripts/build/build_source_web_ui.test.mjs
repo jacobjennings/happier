@@ -12,7 +12,7 @@ import { execFileSync } from 'node:child_process';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { runInNewContext } from 'node:vm';
 import { run } from '../utils/proc/proc.mjs';
-import { exportSourceWebUi } from './build_source_web_ui.mjs';
+import { exportSourceWebUi, withSourceWebUiInputs } from './build_source_web_ui.mjs';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { prepareFiniteSourceWebFixture, relocateSourceOwnerImports } from '../testkit/core/source_web_fixture.mjs';
 import { buildNativeAdmissionFixtureEnv, holdNativeAdmissionFixtureMemory, installNativeAdmissionFixture } from '../testkit/core/native_admission_fixture.mjs';
@@ -948,3 +948,110 @@ export async function resolveExpoBin() {
       await Promise.allSettled([pending]);
     }
   });
+
+test('withSourceWebUiInputs isolates channel feature policy generation inside each capture without mutating live source', async context => {
+  const fixture = await createTempFixture(context, { prefix: 'happier-source-web-feature-policy-' });
+  const sourceRepo = fileURLToPath(new URL('../../../../', import.meta.url));
+  const repoDir = fixture.path('repo');
+  const { pluginInput } = await prepareFiniteSourceWebFixture({ sourceRepo, repoDir });
+  const uiPackagePath = join(repoDir, 'apps/ui/package.json');
+  const uiPackage = JSON.parse(await readFile(uiPackagePath, 'utf8'));
+  await writeFile(uiPackagePath, JSON.stringify({
+    ...uiPackage,
+    dependencies: { ...uiPackage.dependencies, '@happier-dev/protocol': '0.0.0' },
+  }));
+  await mkdir(join(repoDir, '.github/feature-policy'), { recursive: true });
+  await writeFile(
+    join(repoDir, '.github/feature-policy/preview.json'),
+    JSON.stringify({ buildPolicy: { allow: ['preview-feature'], deny: [] } }),
+  );
+  await writeFile(
+    join(repoDir, '.github/feature-policy/production.json'),
+    JSON.stringify({ buildPolicy: { allow: ['production-feature'], deny: [] } }),
+  );
+  await writeFile(
+    pluginInput,
+    "import { DEFAULT_EMBEDDED_FEATURE_POLICY_ENV } from '../../../protocol/src/features/embeddedFeaturePolicies.generated.ts';\nexport function renderSurface() { return DEFAULT_EMBEDDED_FEATURE_POLICY_ENV; }\n",
+  );
+  const liveGeneratedPath = join(repoDir, 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts');
+  await rm(liveGeneratedPath, { force: true });
+
+  const baseDir = fixture.path('state');
+  const readCompiledPolicy = async inventoryPath => {
+    const inventory = (await readFile(inventoryPath, 'utf8')).replaceAll('export const ', 'const ');
+    const artifacts = runInNewContext(`${inventory}\nBUNDLED_PLUGIN_UI_APP_ARTIFACTS`, { require: path => path });
+    const module = { exports: {} };
+    runInNewContext(await readFile(artifacts[0].files[0].asset, 'utf8'), { module, exports: module.exports });
+    return module.exports.renderSurface();
+  };
+
+  let previewEntered;
+  const previewInside = new Promise(resolve => { previewEntered = resolve; });
+  let releasePreview;
+  const previewRelease = new Promise(resolve => { releasePreview = resolve; });
+
+  const previewRun = withSourceWebUiInputs(
+    {
+      repoDir,
+      baseDir,
+      env: { ...process.env, HAPPIER_EMBEDDED_POLICY_ENV: 'preview' },
+      signal: context.signal,
+    },
+    async ({ captured, inventoryPath }) => {
+      previewEntered();
+      await previewRelease;
+      const generated = await readFile(join(captured.repoDir, 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts'), 'utf8');
+      const pluginPolicy = await readCompiledPolicy(inventoryPath);
+      return { generated, pluginPolicy };
+    },
+  );
+
+  await Promise.race([previewInside, previewRun]);
+  const productionRun = withSourceWebUiInputs(
+    {
+      repoDir,
+      baseDir,
+      env: { ...process.env, HAPPIER_EMBEDDED_POLICY_ENV: 'production' },
+      signal: context.signal,
+    },
+    async ({ captured, inventoryPath }) => {
+      const generated = await readFile(join(captured.repoDir, 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts'), 'utf8');
+      const pluginPolicy = await readCompiledPolicy(inventoryPath);
+      return { generated, pluginPolicy };
+    },
+  );
+
+  await new Promise(resolve => setTimeout(resolve, 100));
+  await assert.rejects(access(liveGeneratedPath), { code: 'ENOENT' },
+    'overlapping exports must not create the live generated feature policy module');
+  releasePreview();
+
+  const [previewResult, productionResult] = await Promise.all([previewRun, productionRun]);
+  assert.match(previewResult.generated, /DEFAULT_EMBEDDED_FEATURE_POLICY_ENV = "preview"/);
+  assert.match(previewResult.generated, /allowRaw: "preview-feature"/);
+  assert.equal(previewResult.pluginPolicy, 'preview');
+  assert.match(productionResult.generated, /DEFAULT_EMBEDDED_FEATURE_POLICY_ENV = "production"/);
+  assert.match(productionResult.generated, /allowRaw: "production-feature"/);
+  assert.equal(productionResult.pluginPolicy, 'production');
+  await assert.rejects(access(liveGeneratedPath), { code: 'ENOENT' },
+    'neither release export may create the live generated feature policy module');
+
+  const liveSentinel = '// sentinel live generated feature policy\n';
+  await writeFile(liveGeneratedPath, liveSentinel);
+  const rerunProduction = await withSourceWebUiInputs(
+    {
+      repoDir,
+      baseDir,
+      env: { ...process.env, HAPPIER_EMBEDDED_POLICY_ENV: 'production' },
+      signal: context.signal,
+    },
+    async ({ captured, inventoryPath }) => ({
+      generated: await readFile(join(captured.repoDir, 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts'), 'utf8'),
+      pluginPolicy: await readCompiledPolicy(inventoryPath),
+    }),
+  );
+  assert.match(rerunProduction.generated, /DEFAULT_EMBEDDED_FEATURE_POLICY_ENV = "production"/);
+  assert.equal(rerunProduction.pluginPolicy, 'production');
+  assert.equal(await readFile(liveGeneratedPath, 'utf8'), liveSentinel,
+    'finite web capture must leave an existing live generated policy module untouched');
+});

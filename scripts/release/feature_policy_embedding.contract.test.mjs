@@ -102,3 +102,44 @@ test('feature-policy compiler-input check rejects stale output without rewriting
   assert.match(result.stderr || result.stdout, /generate-embedded-feature-policies\.mjs/);
   assert.equal(await readFile(outPath, 'utf8'), staleSource, '--check must not rewrite compiler input');
 });
+
+test('release web bundle delegates embedded feature policy generation to the finite captured owner', async () => {
+  const releaseBuilder = await readFile(
+    join(repoRoot, 'scripts', 'pipeline', 'release', 'build-ui-web-bundle.mjs'),
+    'utf8',
+  );
+  const finiteOwner = await readFile(
+    join(repoRoot, 'apps', 'stack', 'scripts', 'build', 'build_source_web_ui.mjs'),
+    'utf8',
+  );
+
+  assert.equal(
+    releaseBuilder.includes('generate-embedded-feature-policies.mjs'),
+    false,
+    'release web bundle must not generate embeddedFeaturePolicies.generated.ts in the live checkout before capture',
+  );
+  assert.match(
+    releaseBuilder,
+    /resolveEmbeddedPolicyForChannel\(channel\)/,
+    'release web bundle must derive the default embedded policy env from the release channel',
+  );
+  assert.match(
+    releaseBuilder,
+    /HAPPIER_EMBEDDED_POLICY_ENV:/,
+    'release web bundle must forward HAPPIER_EMBEDDED_POLICY_ENV into the finite export',
+  );
+
+  const withInputsIdx = finiteOwner.indexOf('export async function withSourceWebUiInputs(');
+  assert.notEqual(withInputsIdx, -1, 'expected withSourceWebUiInputs export');
+  const withInputsBody = finiteOwner.slice(withInputsIdx);
+  const captureIdx = withInputsBody.indexOf('captureSourceWebBuildInputs(');
+  const generateIdx = withInputsBody.indexOf('generateCapturedEmbeddedFeaturePolicies(');
+  const pluginPrepIdx = withInputsBody.indexOf('prepareSourcePluginUiInventory(');
+  assert.notEqual(captureIdx, -1, 'expected finite capture in withSourceWebUiInputs');
+  assert.notEqual(generateIdx, -1, 'expected captured feature-policy generation in withSourceWebUiInputs');
+  assert.notEqual(pluginPrepIdx, -1, 'expected plugin UI preparation in withSourceWebUiInputs');
+  assert.ok(
+    captureIdx < generateIdx && generateIdx < pluginPrepIdx,
+    'captured feature policy module must be generated after capture and before plugin UI preparation and Metro',
+  );
+});

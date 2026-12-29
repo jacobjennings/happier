@@ -1,8 +1,11 @@
+import { execFile as execFileCallback } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';
+import { promisify } from 'node:util';
 
 import { captureSourceWebBuildInputs, readWorkspacePackages, resolveWorkspaceSource,
   sourceBundleBuildLockPath, setBundleReadOnly, withSourceBundlePublication } from './build_source_runtime.mjs';
@@ -26,6 +29,8 @@ import { readCachedFileDigest } from '../utils/fs/cached_file_digest.mjs';
 import { sourceWebExportArgs } from './sourceWebExportArgs.mjs';
 import { withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
 import { SOURCE_WEB_EXPORT_ADMISSION_CLASS } from '../utils/dev_targets/remote_commands.mjs';
+
+const execFile = promisify(execFileCallback);
 
 /** Stack starts reuse completed account-free exports through source publication.
  * Explicit outputDir callers keep their private finite producer boundary, used
@@ -102,7 +107,7 @@ async function sourceWebBuildOptions({ repoDir, env }) {
   const effective = sourceWebExportEnv(env);
   const options = Object.entries(effective).filter(([key]) =>
     /^(?:EXPO_|HAPPIER_UI_|HAPPIER_APP_|HAPPIER_EXPO_|HAPPIER_TERMINAL_NATIVE_|HAPPIER_ANDROID_|HAPPY_STACKS_|EAS_)/.test(key)
-    || ['APP_ENV', 'NODE_ENV', 'BABEL_ENV', 'CI', 'EX_UPDATES_NATIVE_DEBUG', 'HAPPIER_ENABLE_TERMINAL_NATIVE', 'HAPPIER_SYNC_TUNING_JSON'].includes(key))
+    || ['APP_ENV', 'NODE_ENV', 'BABEL_ENV', 'CI', 'EX_UPDATES_NATIVE_DEBUG', 'HAPPIER_ENABLE_TERMINAL_NATIVE', 'HAPPIER_SYNC_TUNING_JSON', 'HAPPIER_EMBEDDED_POLICY_ENV', 'HAPPIER_REQUIRE_FEATURE_POLICY'].includes(key))
     .filter(([key]) => key !== 'HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY')
     .sort(([left], [right]) => left.localeCompare(right));
   return createHash('sha256').update(JSON.stringify([process.version, process.platform, process.arch, options,
@@ -284,6 +289,18 @@ async function consumeSourceWebUiInputs({ repoDir, baseDir, outputDir, env, sign
   return { built: { uiDir, entrypoint: 'index.html', runtimeMode: 'source' }, captured };
 }
 
+async function generateCapturedEmbeddedFeaturePolicies({ repoDir, env = process.env, signal }) {
+  const generatorPath = join(repoDir, 'packages/protocol/scripts/generate-embedded-feature-policies.mjs');
+  if (!existsSync(generatorPath)) return;
+  const policyDir = join(repoDir, '.github/feature-policy');
+  const outPath = join(repoDir, 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts');
+  await execFile(
+    process.execPath,
+    [generatorPath, '--policy-dir', policyDir, '--out', outPath],
+    { cwd: repoDir, env, signal },
+  );
+}
+
 /** Consume a fresh capture at one context-owned Metro root. Dependency custody
  * belongs to the containing finite producer; capture custody lasts until the
  * consumer has finished reading, while validated compiler candidates remain. */
@@ -299,6 +316,7 @@ export async function withSourceWebUiInputs({ repoDir, baseDir, env = process.en
     await rm(workspace, { recursive: true, force: true });
     try {
       const captured = await captureSourceWebBuildInputs({ repoDir, outputDir: workspace, signal });
+      await generateCapturedEmbeddedFeaturePolicies({ repoDir: captured.repoDir, env, signal });
       await prepareSourcePluginUiInventory({ repoDir, inputRepoDir: captured.repoDir,
         outputDir: contextDir, env, signal, stdoutStream });
       return await consume({ captured, inventoryPath: join(contextDir, 'inputs/inventory.js'), uiProjectDir: captured.uiProjectDir });
