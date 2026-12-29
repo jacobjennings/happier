@@ -1213,6 +1213,12 @@ an explicit fixed machine choice remains an Account preference.
 
 ### Settings alias contraction (0.3 development)
 
+In the v0.3 fork, the Account Settings catalog projects a stored
+`agentInputActionBarLayout: 'collapsed'` to `'auto'`. Reading preserves the raw
+value. Explicit setting writes accept `'auto'`, `'wrap'`, and `'scroll'`. The
+composer resolves `'auto'` to `'wrap'` and uses the existing placement preferences
+for pinned, overflow, and hidden controls.
+
 The canonical Account Settings catalog no longer admits the historical preference
 aliases `viewInline`, `expandTodos`, `usePickerSearch`, `compactSessionView`,
 `compactSessionViewMinimal`, `reviewPromptAnswered`, `reviewPromptLikedApp`,

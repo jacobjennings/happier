@@ -464,14 +464,12 @@ You can change the setting at any time from **Settings → Session → Mobile se
 
 The input layout controls the physical flow of composer action chips.
 
-The layout can:
+In the v0.3 fork, **Auto** and **Wrap** let chips flow onto another row when they run
+out of room. **Scrollable** keeps chips in horizontally scrollable rows. If you had
+chosen **Collapsed**, the setting opens with **Auto** selected.
 
-- wrap chips across rows when there is enough room
-- use horizontally scrollable chip rows
-
-Primary controls and secondary controls stay separated in wrap and scroll layouts.
-In 0.3 development builds, placement controls which chips are shown, in +, or
-hidden; changing wrap/scroll does not move controls between those places.
+Primary and secondary controls stay on separate rails. Placement controls which
+chips are pinned, which appear in the **+** menu, and which are hidden.
 
 Chip density controls whether chips prefer labels, icons, or automatic label hiding.
 

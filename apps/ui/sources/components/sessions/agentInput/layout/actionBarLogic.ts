@@ -1,5 +1,7 @@
+import type { AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
+
 export type AgentInputActionBarLayout = 'wrap' | 'scroll';
-export type AgentInputActionBarLayoutSetting = 'auto' | AgentInputActionBarLayout;
+export type AgentInputActionBarLayoutSetting = AccountSettings['agentInputActionBarLayout'];
 
 export function resolveAgentInputActionBarLayout(
     configuredLayout: AgentInputActionBarLayoutSetting | null | undefined,
