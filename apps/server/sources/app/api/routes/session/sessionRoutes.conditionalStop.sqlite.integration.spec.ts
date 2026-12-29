@@ -22,7 +22,7 @@ function createTestApp() {
     const app = Fastify({ logger: false });
     app.setValidatorCompiler(validatorCompiler);
     app.setSerializerCompiler(serializerCompiler);
-    const typed = app.withTypeProvider<ZodTypeProvider>() as any;
+    const typed = app.withTypeProvider<ZodTypeProvider>();
     enableAuthentication(typed);
     sessionRoutes(typed);
     return trackApp(typed);
