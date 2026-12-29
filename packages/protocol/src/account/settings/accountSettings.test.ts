@@ -40,6 +40,22 @@ describe('background-work attention preference', () => {
   });
 });
 
+describe('composer action-bar layout preference', () => {
+  it('reads retained collapsed as auto without mutating persisted input and admits only live layouts on mutation', () => {
+    expect(accountSettingsParse({}).agentInputActionBarLayout).toBe('auto');
+    const retained = AccountSettingsPersistedObjectSchema.parse(JSON.parse(JSON.stringify({ agentInputActionBarLayout: 'collapsed' })));
+    expect(accountSettingsParse(retained).agentInputActionBarLayout).toBe('auto');
+    expect(retained.agentInputActionBarLayout).toBe('collapsed');
+    expect(ACCOUNT_SETTING_DEFINITIONS.agentInputActionBarLayout.parseStoredValue('collapsed')).toEqual({ success: true, data: 'auto' });
+    expect(ACCOUNT_SETTING_DEFINITIONS.agentInputActionBarLayout.parseMutationValue('collapsed').success).toBe(false);
+    for (const value of ['auto', 'wrap', 'scroll'] as const) {
+      const stored = AccountSettingsPersistedObjectSchema.parse(JSON.parse(JSON.stringify({ agentInputActionBarLayout: value })));
+      expect(accountSettingsParse(stored).agentInputActionBarLayout).toBe(value);
+      expect(ACCOUNT_SETTING_DEFINITIONS.agentInputActionBarLayout.parseMutationValue(value)).toEqual({ success: true, data: value });
+    }
+  });
+});
+
 describe('file Ask target preference', () => {
   it('defaults old Accounts to side runs and preserves an explicit new-session choice', () => {
     expect(accountSettingsParse({}).filesAskWithoutSessionTarget).toBe('detached_run');

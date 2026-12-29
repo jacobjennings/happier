@@ -18,6 +18,7 @@ description: Contribution families that a plugin can declare for projection and 
 | `agents` | AI agent declarations and runtime metadata | custom Agents: `agents.<id>.factory`; declarative ACP: host-owned |
 | `providers` | Model-provider declarations, catalogs, connection facts, and an optional cold managed-runtime facet | ordinary Providers are descriptor-only; a managed Provider uses `providers.<id>.runtime` |
 | `connectedAccountDescriptors` | A plugin-produced account service and authentication modes | `connectedAccountDescriptors.<id>.runtime` |
+| `secretSources` | In unreleased 0.3 source, a Machine-side secret source declared by local id and title | `secretSources.<id>.runtime.acquire` returns the value to the host privately |
 | `backgroundServices` | Daemon-occurrence background work | `backgroundServices[].runner` |
 | `scmHostingProviders` | Remote forge and hosting-service integration | `scmHostingProviders.<id>.runtime` |
 | `scmBackends` | Local repository and working-tree integration | `scmBackends.<id>.runtime` |
