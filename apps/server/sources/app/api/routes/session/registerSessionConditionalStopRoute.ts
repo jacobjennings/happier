@@ -4,16 +4,25 @@ import { checkSessionAccess, requireAccessLevel } from "@/app/share/accessContro
 import { markSessionParticipantsChanged } from "@/app/session/changeTracking/markSessionParticipantsChanged";
 import { buildUpdateSessionUpdate, eventRouter } from "@/app/events/eventRouter";
 import { activityCache } from "@/app/presence/sessionCache";
-import { inTx } from "@/storage/inTx";
+import { inTx, type Tx } from "@/storage/inTx";
 import { didSessionActivityBadgeContributionChange } from "@/app/activity/accountActivityBadge";
 import { refreshSessionParticipantBadgePushes } from "@/app/activity/refreshAccountActivityBadgePushes";
+import {
+    buildConditionalSessionSnapshotWhereGuard,
+    CONDITIONAL_SESSION_SNAPSHOT_GUARD_FAILURE_REASONS,
+    CONDITIONAL_SESSION_SNAPSHOT_GUARD_SELECT,
+    evaluateConditionalSessionSnapshotGuardInTx,
+    readConditionalSessionSnapshotSummary,
+    verifyConditionalSessionSnapshotPostWriteInTx,
+    type ConditionalSessionSnapshotGuardFailureReason,
+    type ConditionalSessionSnapshotRow,
+} from "@/app/session/conditionalSessionSnapshotGuard";
 import { writeSessionRuntimeActivityProjectionInTx } from "@/app/session/runtimeActivity/writeProjection";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { type Fastify } from "../../types";
 
 type ConditionalStopConflictReason =
-    | "seq_changed"
-    | "pending_input_changed"
+    | ConditionalSessionSnapshotGuardFailureReason
     | "publisher_generation_changed"
     | "archived";
 
@@ -52,6 +61,33 @@ class ConditionalStopTxRollbackError extends Error {
     }
 }
 
+const SESSION_CONDITIONAL_STOP_CONFLICT_SELECT = {
+    ...CONDITIONAL_SESSION_SNAPSHOT_GUARD_SELECT,
+    accountId: true,
+    active: true,
+    archivedAt: true,
+    publisherGeneration: true,
+} as const;
+
+const SESSION_CONDITIONAL_STOP_SELECT = {
+    id: true,
+    ...SESSION_CONDITIONAL_STOP_CONFLICT_SELECT,
+    lastViewedSessionSeq: true,
+    pendingPermissionRequestCount: true,
+    pendingUserActionRequestCount: true,
+    runtimeActivityState: true,
+    runtimeActivityActiveCount: true,
+    runtimeActivityObservedAt: true,
+    runtimeActivityRevision: true,
+} as const;
+
+interface ConditionalStopSessionRow extends ConditionalSessionSnapshotRow {
+    readonly accountId: string;
+    readonly active: boolean;
+    readonly archivedAt: Date | null;
+    readonly publisherGeneration: bigint;
+}
+
 function readPublisherGenerationBigInt(value: unknown): bigint {
     if (typeof value === "bigint") {
         return value >= 0n ? value : 0n;
@@ -68,6 +104,94 @@ function toSafePublisherGenerationNumber(value: bigint): number {
         return Number.MAX_SAFE_INTEGER;
     }
     return Number(value);
+}
+
+async function evaluateConditionalStopPreconditionInTx(params: Readonly<{
+    tx: Tx;
+    sessionId: string;
+    session: ConditionalStopSessionRow;
+    expectedSeq: number;
+    expectedPendingVersion?: number;
+    expectedPublisherGenerationBigInt?: bigint;
+}>): Promise<ConditionalStopTxOutcome | null> {
+    const {
+        tx,
+        sessionId,
+        session,
+        expectedSeq,
+        expectedPendingVersion,
+        expectedPublisherGenerationBigInt,
+    } = params;
+    const snapshot = readConditionalSessionSnapshotSummary(session);
+    const currentPublisherGenerationBigInt = readPublisherGenerationBigInt(session.publisherGeneration);
+    const currentPublisherGeneration = toSafePublisherGenerationNumber(currentPublisherGenerationBigInt);
+
+    if (session.archivedAt !== null) {
+        return {
+            ok: false,
+            error: "precondition-failed",
+            reason: "archived",
+            seq: snapshot.seq,
+            pendingCount: snapshot.pendingCount,
+            pendingBlockedCount: snapshot.pendingBlockedCount,
+            pendingVersion: snapshot.pendingVersion,
+            publisherGeneration: currentPublisherGeneration,
+            archivedAt: session.archivedAt.getTime(),
+        };
+    }
+
+    const guard = await evaluateConditionalSessionSnapshotGuardInTx({
+        tx,
+        sessionId,
+        session,
+        expectedSeq,
+        ...(expectedPendingVersion !== undefined ? { expectedPendingVersion } : {}),
+    });
+    if (!guard.ok) {
+        return {
+            ok: false,
+            error: "precondition-failed",
+            reason: guard.failure.reason,
+            seq: guard.failure.seq,
+            pendingCount: guard.failure.pendingCount,
+            pendingBlockedCount: guard.failure.pendingBlockedCount,
+            pendingVersion: guard.failure.pendingVersion,
+            publisherGeneration: currentPublisherGeneration,
+        };
+    }
+
+    if (
+        expectedPublisherGenerationBigInt !== undefined
+        && currentPublisherGenerationBigInt !== expectedPublisherGenerationBigInt
+    ) {
+        return {
+            ok: false,
+            error: "precondition-failed",
+            reason: "publisher_generation_changed",
+            seq: guard.snapshot.seq,
+            pendingCount: guard.snapshot.pendingCount,
+            pendingBlockedCount: guard.snapshot.pendingBlockedCount,
+            pendingVersion: guard.snapshot.pendingVersion,
+            publisherGeneration: currentPublisherGeneration,
+        };
+    }
+
+    if (!session.active) {
+        return {
+            ok: true,
+            accountId: session.accountId,
+            seq: expectedSeq,
+            pendingVersion: guard.snapshot.pendingVersion,
+            publisherGeneration: currentPublisherGeneration,
+            wasActive: false,
+            alreadyInactive: true,
+            participantCursors: [],
+            badgeAttentionChanged: false,
+            runtimeActivityProjection: {},
+        };
+    }
+
+    return null;
 }
 
 export function registerSessionConditionalStopRoute(app: Fastify) {
@@ -95,8 +219,7 @@ export function registerSessionConditionalStopRoute(app: Fastify) {
                 409: z.object({
                     error: z.literal("session-stop-precondition-failed"),
                     reason: z.enum([
-                        "seq_changed",
-                        "pending_input_changed",
+                        ...CONDITIONAL_SESSION_SNAPSHOT_GUARD_FAILURE_REASONS,
                         "publisher_generation_changed",
                         "archived",
                     ]),
@@ -127,140 +250,43 @@ export function registerSessionConditionalStopRoute(app: Fastify) {
             res = await inTx(async (tx): Promise<ConditionalStopTxOutcome> => {
                 const session = await tx.session.findUnique({
                     where: { id: sessionId },
-                    select: {
-                        id: true,
-                        accountId: true,
-                        seq: true,
-                        pendingOwnerCount: true,
-                        pendingCount: true,
-                        pendingBlockedCount: true,
-                        pendingVersion: true,
-                        pendingActivationRequestId: true,
-                        publisherGeneration: true,
-                        lastViewedSessionSeq: true,
-                        pendingPermissionRequestCount: true,
-                        pendingUserActionRequestCount: true,
-                        active: true,
-                        archivedAt: true,
-                        runtimeActivityState: true,
-                        runtimeActivityActiveCount: true,
-                        runtimeActivityObservedAt: true,
-                        runtimeActivityRevision: true,
-                    },
+                    select: SESSION_CONDITIONAL_STOP_SELECT,
                 });
                 if (!session) {
                     return { ok: false, error: "not-found" };
                 }
 
-                const currentSeq = typeof session.seq === "number" ? session.seq : 0;
-                const pendingOwnerCount = typeof session.pendingOwnerCount === "number" ? session.pendingOwnerCount : 0;
-                const pendingCount = typeof session.pendingCount === "number" ? session.pendingCount : 0;
-                const pendingBlockedCount = typeof session.pendingBlockedCount === "number" ? session.pendingBlockedCount : 0;
-                const pendingVersion = typeof session.pendingVersion === "number" ? session.pendingVersion : 0;
-                const currentPublisherGenerationBigInt = readPublisherGenerationBigInt(session.publisherGeneration);
-                const currentPublisherGeneration = toSafePublisherGenerationNumber(currentPublisherGenerationBigInt);
-
-                if (session.archivedAt !== null) {
-                    return {
-                        ok: false,
-                        error: "precondition-failed",
-                        reason: "archived",
-                        seq: currentSeq,
-                        pendingCount,
-                        pendingBlockedCount,
-                        pendingVersion,
-                        publisherGeneration: currentPublisherGeneration,
-                        archivedAt: session.archivedAt.getTime(),
-                    };
-                }
-
-                const newerBefore = await tx.sessionMessage.findFirst({
-                    where: { sessionId, seq: { gt: expectedSeq } },
-                    orderBy: { seq: "desc" },
-                    select: { seq: true },
+                const preflightOutcome = await evaluateConditionalStopPreconditionInTx({
+                    tx,
+                    sessionId,
+                    session,
+                    expectedSeq,
+                    ...(expectedPendingVersion !== undefined ? { expectedPendingVersion } : {}),
+                    ...(expectedPublisherGenerationBigInt !== undefined
+                        ? { expectedPublisherGenerationBigInt }
+                        : {}),
                 });
-                if (currentSeq !== expectedSeq || newerBefore !== null) {
-                    return {
-                        ok: false,
-                        error: "precondition-failed",
-                        reason: "seq_changed",
-                        seq: Math.max(currentSeq, newerBefore?.seq ?? 0),
-                        pendingCount,
-                        pendingBlockedCount,
-                        pendingVersion,
-                        publisherGeneration: currentPublisherGeneration,
-                    };
+                if (preflightOutcome !== null) {
+                    return preflightOutcome;
                 }
 
-                const pendingRowBefore = await tx.sessionPendingMessage.findFirst({
-                    where: { sessionId, status: "queued" },
-                    select: { id: true },
-                });
-                if (
-                    pendingCount > 0
-                    || pendingBlockedCount > 0
-                    || pendingOwnerCount > 0
-                    || session.pendingActivationRequestId !== null
-                    || pendingRowBefore !== null
-                    || (expectedPendingVersion !== undefined && pendingVersion !== expectedPendingVersion)
-                ) {
-                    return {
-                        ok: false,
-                        error: "precondition-failed",
-                        reason: "pending_input_changed",
-                        seq: currentSeq,
-                        pendingCount: Math.max(pendingCount, pendingRowBefore ? 1 : 0),
-                        pendingBlockedCount,
-                        pendingVersion,
-                        publisherGeneration: currentPublisherGeneration,
-                    };
-                }
-
-                if (
-                    expectedPublisherGenerationBigInt !== undefined
-                    && currentPublisherGenerationBigInt !== expectedPublisherGenerationBigInt
-                ) {
-                    return {
-                        ok: false,
-                        error: "precondition-failed",
-                        reason: "publisher_generation_changed",
-                        seq: currentSeq,
-                        pendingCount,
-                        pendingBlockedCount,
-                        pendingVersion,
-                        publisherGeneration: currentPublisherGeneration,
-                    };
-                }
-
-                if (!session.active) {
-                    return {
-                        ok: true,
-                        accountId: session.accountId,
-                        seq: expectedSeq,
-                        pendingVersion,
-                        publisherGeneration: currentPublisherGeneration,
-                        wasActive: false,
-                        alreadyInactive: true,
-                        participantCursors: [],
-                        badgeAttentionChanged: false,
-                        runtimeActivityProjection: {},
-                    };
-                }
+                const snapshot = readConditionalSessionSnapshotSummary(session);
+                const currentPublisherGeneration = toSafePublisherGenerationNumber(
+                    readPublisherGenerationBigInt(session.publisherGeneration),
+                );
 
                 // Deactivate and clear publisherGenerationLastActiveAt (matching closeBinding)
                 // BEFORE updating runtime activity so we hold the session row lock and leave
                 // publisherGeneration unchanged for idempotent retries of the same snapshot.
                 const deactivated = await tx.session.updateMany({
                     where: {
-                        id: sessionId,
-                        seq: expectedSeq,
+                        ...buildConditionalSessionSnapshotWhereGuard({
+                            sessionId,
+                            expectedSeq,
+                            ...(expectedPendingVersion !== undefined ? { expectedPendingVersion } : {}),
+                        }),
                         archivedAt: null,
                         active: true,
-                        pendingCount: 0,
-                        pendingBlockedCount: 0,
-                        pendingOwnerCount: 0,
-                        pendingActivationRequestId: null,
-                        ...(expectedPendingVersion !== undefined ? { pendingVersion: expectedPendingVersion } : {}),
                         ...(expectedPublisherGenerationBigInt !== undefined
                             ? { publisherGeneration: expectedPublisherGenerationBigInt }
                             : {}),
@@ -273,149 +299,54 @@ export function registerSessionConditionalStopRoute(app: Fastify) {
                 if (deactivated.count !== 1) {
                     const current = await tx.session.findUnique({
                         where: { id: sessionId },
-                        select: {
-                            accountId: true,
-                            seq: true,
-                            active: true,
-                            archivedAt: true,
-                            pendingOwnerCount: true,
-                            pendingCount: true,
-                            pendingBlockedCount: true,
-                            pendingVersion: true,
-                            pendingActivationRequestId: true,
-                            publisherGeneration: true,
-                        },
+                        select: SESSION_CONDITIONAL_STOP_CONFLICT_SELECT,
                     });
                     if (!current) {
                         throw new ConditionalStopTxRollbackError({ ok: false, error: "not-found" });
                     }
-                    const currentGenBigInt = readPublisherGenerationBigInt(current.publisherGeneration);
-                    const currentGen = toSafePublisherGenerationNumber(currentGenBigInt);
-                    if (current.archivedAt !== null) {
-                        throw new ConditionalStopTxRollbackError({
-                            ok: false,
-                            error: "precondition-failed",
-                            reason: "archived",
-                            seq: current.seq,
-                            pendingCount: current.pendingCount,
-                            pendingBlockedCount: current.pendingBlockedCount,
-                            pendingVersion: current.pendingVersion,
-                            publisherGeneration: currentGen,
-                            archivedAt: current.archivedAt.getTime(),
-                        });
-                    }
-                    const newerNow = await tx.sessionMessage.findFirst({
-                        where: { sessionId, seq: { gt: expectedSeq } },
-                        orderBy: { seq: "desc" },
-                        select: { seq: true },
+                    const conflictOutcome = await evaluateConditionalStopPreconditionInTx({
+                        tx,
+                        sessionId,
+                        session: current,
+                        expectedSeq,
+                        ...(expectedPendingVersion !== undefined ? { expectedPendingVersion } : {}),
+                        ...(expectedPublisherGenerationBigInt !== undefined
+                            ? { expectedPublisherGenerationBigInt }
+                            : {}),
                     });
-                    if (current.seq !== expectedSeq || newerNow !== null) {
-                        throw new ConditionalStopTxRollbackError({
-                            ok: false,
-                            error: "precondition-failed",
-                            reason: "seq_changed",
-                            seq: Math.max(current.seq, newerNow?.seq ?? 0),
-                            pendingCount: current.pendingCount,
-                            pendingBlockedCount: current.pendingBlockedCount,
-                            pendingVersion: current.pendingVersion,
-                            publisherGeneration: currentGen,
-                        });
+                    if (conflictOutcome !== null) {
+                        throw new ConditionalStopTxRollbackError(conflictOutcome);
                     }
-                    const pendingRowNow = await tx.sessionPendingMessage.findFirst({
-                        where: { sessionId, status: "queued" },
-                        select: { id: true },
-                    });
-                    if (
-                        current.pendingCount > 0
-                        || current.pendingBlockedCount > 0
-                        || current.pendingOwnerCount > 0
-                        || current.pendingActivationRequestId !== null
-                        || pendingRowNow !== null
-                        || (expectedPendingVersion !== undefined && current.pendingVersion !== expectedPendingVersion)
-                    ) {
-                        throw new ConditionalStopTxRollbackError({
-                            ok: false,
-                            error: "precondition-failed",
-                            reason: "pending_input_changed",
-                            seq: current.seq,
-                            pendingCount: Math.max(current.pendingCount, pendingRowNow ? 1 : 0),
-                            pendingBlockedCount: current.pendingBlockedCount,
-                            pendingVersion: current.pendingVersion,
-                            publisherGeneration: currentGen,
-                        });
-                    }
-                    if (
-                        expectedPublisherGenerationBigInt !== undefined
-                        && currentGenBigInt !== expectedPublisherGenerationBigInt
-                    ) {
-                        throw new ConditionalStopTxRollbackError({
-                            ok: false,
-                            error: "precondition-failed",
-                            reason: "publisher_generation_changed",
-                            seq: current.seq,
-                            pendingCount: current.pendingCount,
-                            pendingBlockedCount: current.pendingBlockedCount,
-                            pendingVersion: current.pendingVersion,
-                            publisherGeneration: currentGen,
-                        });
-                    }
-                    if (!current.active) {
-                        throw new ConditionalStopTxRollbackError({
-                            ok: true,
-                            accountId: current.accountId,
-                            seq: expectedSeq,
-                            pendingVersion: current.pendingVersion,
-                            publisherGeneration: currentGen,
-                            wasActive: false,
-                            alreadyInactive: true,
-                            participantCursors: [],
-                            badgeAttentionChanged: false,
-                            runtimeActivityProjection: {},
-                        });
-                    }
+                    const currentSnapshot = readConditionalSessionSnapshotSummary(current);
                     throw new ConditionalStopTxRollbackError({
                         ok: false,
                         error: "precondition-failed",
                         reason: "seq_changed",
-                        seq: current.seq,
-                        pendingCount: current.pendingCount,
-                        pendingBlockedCount: current.pendingBlockedCount,
-                        pendingVersion: current.pendingVersion,
-                        publisherGeneration: currentGen,
+                        seq: currentSnapshot.seq,
+                        pendingCount: currentSnapshot.pendingCount,
+                        pendingBlockedCount: currentSnapshot.pendingBlockedCount,
+                        pendingVersion: currentSnapshot.pendingVersion,
+                        publisherGeneration: toSafePublisherGenerationNumber(
+                            readPublisherGenerationBigInt(current.publisherGeneration),
+                        ),
                     });
                 }
 
-                const newerAfter = await tx.sessionMessage.findFirst({
-                    where: { sessionId, seq: { gt: expectedSeq } },
-                    orderBy: { seq: "desc" },
-                    select: { seq: true },
+                const postWriteGuard = await verifyConditionalSessionSnapshotPostWriteInTx({
+                    tx,
+                    sessionId,
+                    expectedSeq,
+                    pendingVersion: snapshot.pendingVersion,
                 });
-                if (newerAfter !== null) {
+                if (!postWriteGuard.ok) {
                     throw new ConditionalStopTxRollbackError({
                         ok: false,
                         error: "precondition-failed",
-                        reason: "seq_changed",
-                        seq: newerAfter.seq,
-                        pendingCount,
-                        pendingBlockedCount,
-                        pendingVersion,
-                        publisherGeneration: currentPublisherGeneration,
-                    });
-                }
-
-                const pendingRowAfter = await tx.sessionPendingMessage.findFirst({
-                    where: { sessionId, status: "queued" },
-                    select: { id: true },
-                });
-                if (pendingRowAfter !== null) {
-                    throw new ConditionalStopTxRollbackError({
-                        ok: false,
-                        error: "precondition-failed",
-                        reason: "pending_input_changed",
-                        seq: expectedSeq,
-                        pendingCount: Math.max(pendingCount, 1),
-                        pendingBlockedCount,
-                        pendingVersion,
+                        reason: postWriteGuard.failure.reason,
+                        seq: postWriteGuard.failure.seq,
+                        pendingCount: postWriteGuard.failure.pendingCount,
+                        pendingBlockedCount: postWriteGuard.failure.pendingBlockedCount,
+                        pendingVersion: postWriteGuard.failure.pendingVersion,
                         publisherGeneration: currentPublisherGeneration,
                     });
                 }
@@ -431,26 +362,20 @@ export function registerSessionConditionalStopRoute(app: Fastify) {
                     }
                     const current = await tx.session.findUnique({
                         where: { id: sessionId },
-                        select: {
-                            seq: true,
-                            archivedAt: true,
-                            pendingCount: true,
-                            pendingBlockedCount: true,
-                            pendingVersion: true,
-                            publisherGeneration: true,
-                        },
+                        select: SESSION_CONDITIONAL_STOP_CONFLICT_SELECT,
                     });
                     if (!current) {
                         throw new ConditionalStopTxRollbackError({ ok: false, error: "not-found" });
                     }
+                    const currentSnapshot = readConditionalSessionSnapshotSummary(current);
                     throw new ConditionalStopTxRollbackError({
                         ok: false,
                         error: "precondition-failed",
                         reason: current.archivedAt !== null ? "archived" : "seq_changed",
-                        seq: current.seq,
-                        pendingCount: current.pendingCount,
-                        pendingBlockedCount: current.pendingBlockedCount,
-                        pendingVersion: current.pendingVersion,
+                        seq: currentSnapshot.seq,
+                        pendingCount: currentSnapshot.pendingCount,
+                        pendingBlockedCount: currentSnapshot.pendingBlockedCount,
+                        pendingVersion: currentSnapshot.pendingVersion,
                         publisherGeneration: toSafePublisherGenerationNumber(
                             readPublisherGenerationBigInt(current.publisherGeneration),
                         ),
@@ -472,7 +397,7 @@ export function registerSessionConditionalStopRoute(app: Fastify) {
                     ok: true,
                     accountId: session.accountId,
                     seq: expectedSeq,
-                    pendingVersion,
+                    pendingVersion: snapshot.pendingVersion,
                     publisherGeneration: currentPublisherGeneration,
                     wasActive: true,
                     alreadyInactive: false,
