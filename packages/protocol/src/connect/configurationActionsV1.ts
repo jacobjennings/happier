@@ -11,8 +11,9 @@ import {
 } from './qualifiedConnectedAccountProjectionsV4.js';
 import { ConnectedServiceIdSchema, ConnectedServiceProfileIdSchema, ConnectedServiceBindingSelectionV2Schema } from './connectedServiceBindings.js';
 import { ConnectedServiceQuotaRecoveryCreditConsumeResponseV1Schema } from '../sessions/work/state/sessionWorkStateRpc.js';
-import { ConnectedAccountRevokeCommandV1Schema, ConnectedAccountRevokeResponseV1Schema, ConnectedAccountRevokedResponseV1Schema,
+import { ConnectedAccountAuthenticationCommandSchemas, ConnectedAccountRevokeCommandV1Schema, ConnectedAccountRevokeResponseV1Schema, ConnectedAccountRevokedResponseV1Schema,
   ConnectedAccountControlTargetSchema, ConnectedAccountConfigurationTargetSchema } from './connectedAccountDaemonRpcV1.js';
+import { ConnectedServiceCredentialRevisionV1Schema } from './connectedServiceSchemas.js';
 import { ConnectedAccountServiceConfigurationEntryV1Schema } from '../account/settings/connectedAccountServiceConfigurationsV1.js';
 import { PluginConnectedAccountAuthenticationModeV2Schema } from './pluginConnectedAccountAuthenticationV2.js';
 import { ConnectedMetadataCleanupV1Schema } from './connectedAccountPresentationSchemasV1.js';
@@ -52,6 +53,13 @@ const ConfigurationView = z.strictObject({ status: z.enum(['ready', 'configurati
   missingFieldIds: z.array(z.string()) });
 export const CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1 = {
   ...CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_INPUT_SCHEMAS,
+  'connectedServices.accounts.credentials.save': lazyZodSchema(() => z.strictObject({
+    account: asProtocolZod(QualifiedConnectedAccountRefSchema), modeId: ConnectedAccountServiceConfigurationEntryV1Schema.shape.modeId,
+    fields: ConnectedAccountAuthenticationCommandSchemas.submitManual.shape.fields,
+    selectedSecrets: ConnectedAccountAuthenticationCommandSchemas.submitManual.shape.selectedSecrets,
+    displayName: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(512))),
+    expectedCredentialRevision: z.optional(ConnectedServiceCredentialRevisionV1Schema),
+  })),
   'connectedServices.accounts.list': z.strictObject({ service: z.optional(QualifiedConnectedAccountGroupRefSchema.shape.service) }),
   'connectedServices.catalog.list': z.strictObject({}),
   'connectedServices.configuration.get': lazyZodSchema(() => z.union([ConfigurationTarget, MachineConfigurationTarget])),
@@ -107,6 +115,7 @@ export const CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1 = {
 } as const;
 export const CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 = {
   ...CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_OUTPUT_SCHEMAS,
+  'connectedServices.accounts.credentials.save': z.strictObject({ applied: z.literal(true), account: asProtocolZod(QualifiedConnectedAccountRefSchema) }),
   'connectedServices.accounts.list': lazyZodSchema(() => z.strictObject({
     accounts: z.array(z.strictObject({ account: QualifiedConnectedAccountProfileV4Schema, health: z.enum(['healthy', 'attention', 'error']) })),
     pools: z.array(z.strictObject({ pool: QualifiedConnectedAccountGroupV4Schema, health: z.nullable(z.enum(['healthy', 'attention', 'error'])) })),

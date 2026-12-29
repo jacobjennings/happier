@@ -163,6 +163,7 @@ describe('External Session hooks public contract', () => {
         ) as { exports?: Record<string, unknown> };
         expect(packageJson.exports?.['./experimental/sessions']).toBeUndefined();
         expect(packageJson.exports?.['./sessions/external']).toEqual({
+            'happier-source': './src/sessions/external/index.ts',
             default: './dist/sessions/external/index.js',
             types: './dist/sessions/external/index.d.ts',
         });

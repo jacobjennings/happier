@@ -36,7 +36,7 @@ import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { ActionSessionAddressV1Schema } from '../actions/sessionTargetV1.js';
 import { ExecutableParticipantSelectionV1Schema } from '../discussions/executableParticipants.js';
 import { SessionSpawnNewSelectionV2Schema } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
-import { ActionRequestAttributionV1Schema } from '../actions/actionRequestAttributionV1.js';
+import { ActionRequestAttributionV1Schema, ActionRequestRequesterV1Schema } from '../actions/actionRequestAttributionV1.js';
 import { ActionsSettingsV1Schema } from '../actions/actionSettings.js';
 import { ActionRequiredAuthoritySchema, ActionSurfaceSchema } from '../actions/metadata.js';
 import { WorkflowDiscussionOriginV1Schema, WorkflowResultDeliveryV1Schema } from './workflowDestinationsV1.js';
@@ -229,6 +229,11 @@ export const WorkflowAcceptedOriginV1Schema = lazyZodSchema(() => z.strictObject
   originSessionId: zMini.optional(preservedBoundedNfcString(191, 'Session ids')),
   discussion: z.optional(WorkflowDiscussionOriginV1Schema),
   actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
+  /** Host-stamped authenticated starter identity, never inferred from caller prose. */
+  authenticatedStarterV1: z.optional(z.strictObject({
+    requestRef: ActionRequestAttributionV1Schema.shape.requestRef,
+    requester: ActionRequestRequesterV1Schema,
+  })),
   /** Invoking policy for contained effects, never a durable present-person grant. */
   actionPolicy: z.optional(z.strictObject({
     surface: z.optional(z.keyof(ActionSurfaceSchema)),

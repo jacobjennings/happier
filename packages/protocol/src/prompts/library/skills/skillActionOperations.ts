@@ -498,7 +498,8 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
           catch { result = { deleted: true, rulesLeft: true }; } break; }
         case 'skills.install': { const input = inputs[actionId].parse(raw);
           const reach = resolveCreateReachV1({ kind: 'skill', caller, requested: input.where, ctx: { nowMs: nowMs(), newId: port.randomId } }); if (!reach.ok) return reach;
-          if (input.source.kind === 'registry' && port.executeRegistryInstall && (await port.readRegistrySource?.(input.source.sourceId))?.token) {
+          const registrySource = input.source.kind === 'registry' && port.executeRegistryInstall ? await port.readRegistrySource?.(input.source.sourceId) : undefined;
+          if (input.source.kind === 'registry' && port.executeRegistryInstall && registrySource && !('packageContent' in registrySource) && registrySource.token) {
             // Existing where operands carry the resolved rule intent across the
             // transport; no caller provenance or authority is added to the wire.
             const delegated = await port.executeRegistryInstall({ ...input, source: input.source,
@@ -531,6 +532,7 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
             if (item.payload.kind !== 'skill') return fail('unsupported_source');
             if ((item.payload.skill.ref.kind === 'gitTree' ? item.payload.skill.ref.commit : item.payload.skill.ref.digest) !== pointer.version) return fail('registry_version_mismatch');
             const source = await port.readRegistrySource(pointer.sourceId);
+            if ('packageContent' in source) return fail('unsupported_source');
             const primary = await preview(item, { kind: 'registry', registry: { sourceId: pointer.sourceId, itemId: pointer.itemId,
               sourceUrl: source.url, format: source.format, ref: item.payload.skill.ref, importedAt: nowMs() } },
               { sourceId: pointer.sourceId, itemId: pointer.itemId, version: pointer.version });

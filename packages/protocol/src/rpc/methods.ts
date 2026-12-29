@@ -29,6 +29,8 @@ export const RPC_METHODS = {
   MACHINES_REACHABILITY_CONFIGURE: 'machines.reachability.configure',
 
   MACHINES_REACHABILITY_INSPECT: 'machines.reachability.inspect',
+  MACHINE_ADMIN_ACCESS_SET: 'machines.setup.adminAccess.set',
+  MACHINE_ADMIN_ACCESS_INSPECT: 'machines.setup.adminAccess.inspect',
   MACHINE_SETUP_REMOVE: 'machines.setup.remove',
   MACHINE_SETUP_PLAN: 'machines.setup.plan',
 
@@ -139,6 +141,7 @@ export const RPC_METHODS = {
   DAEMON_MCP_SERVERS_DETECT: 'daemon.mcpServers.detect',
   DAEMON_MCP_SERVERS_PREVIEW: 'daemon.mcpServers.preview',
   DAEMON_PROVIDERS_PROBE: 'daemon.providers.probe',
+  DAEMON_PROVIDERS_USAGE_REFRESH: 'daemon.providers.usage.refresh',
   DAEMON_PROVIDERS_MODELS: 'daemon.providers.models',
   DAEMON_PROVIDERS_MODEL_LOAD: 'daemon.providers.model.load',
   DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE: 'daemon.providers.connections.describe',
@@ -184,6 +187,7 @@ export const RPC_METHODS = {
   DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN: 'daemon.plugins.ui.resources.watch.open',
   DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT: 'daemon.plugins.ui.resources.watch.next',
   DAEMON_PLUGIN_UI_RESOURCE_WATCH_CLOSE: 'daemon.plugins.ui.resources.watch.close',
+  MACHINES_REBOOT: 'machines.reboot',
   MACHINES_VITALS_GET: 'machines.vitals.get',
   MACHINES_RESOURCES_POLICY_SET: 'machines.resources.policy.set',
   MACHINES_GUARD_GET: 'machines.guard.get',
@@ -475,6 +479,8 @@ export const RPC_METHODS = {
   DAEMON_LSP_RENAME_APPLY: 'daemon.lsp.rename.apply.v1',
   DAEMON_LSP_FILE_RENAME_APPLY: 'daemon.lsp.fileRename.apply.v1',
   DAEMON_LSP_CODE_ACTION_APPLY: 'daemon.lsp.codeAction.apply.v1',
+  DAEMON_LSP_FORMAT_APPLY: 'daemon.lsp.format.apply.v1',
+  DAEMON_LSP_IMPORTS_ORGANIZE_APPLY: 'daemon.lsp.imports.organize.apply.v1',
   DAEMON_WORKSPACE_FILES_REPLACE_PREVIEW: 'daemon.workspaceFiles.replace.preview.v1',
   DAEMON_WORKSPACE_FILES_REPLACE_APPLY: 'daemon.workspaceFiles.replace.apply.v1',
   STAT_FILE: 'statFile',

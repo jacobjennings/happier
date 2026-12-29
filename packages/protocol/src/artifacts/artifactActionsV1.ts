@@ -36,6 +36,7 @@ export const ArtifactCreateInputV1Schema = lazyZodSchema(() => z.union([
 ]));
 export const ArtifactListInputV1Schema = lazyZodSchema(() => z.strictObject({
   search: z.optional(z.string()), kind: z.optional(z.string().check(z.minLength(1))),
+  kinds: z.optional(z.array(z.string().check(z.minLength(1)))),
   sort: z.optional(z.enum(['updated_desc', 'created_desc', 'title_asc'])),
   limit: z.optional(z.number().check(z.int(), z.positive())), cursor: z.optional(z.string().check(z.minLength(1))),
 }));

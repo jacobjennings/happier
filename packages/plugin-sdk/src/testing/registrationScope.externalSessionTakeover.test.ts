@@ -221,7 +221,7 @@ describe('Agent External Session takeover registration staging', () => {
             throw new Error('Expected Agent External Session takeover snapshot');
         }
         const snapshot = registration.value.externalSessionTakeover;
-        expect(snapshot).not.toBe(contribution);
+        expect(Object.is(snapshot, contribution)).toBe(false);
         expect(snapshot).not.toHaveProperty('ignoredByRegistration');
         expect(snapshot).not.toHaveProperty('authorOnly');
         expect(snapshot).not.toHaveProperty('unknownAccessor');

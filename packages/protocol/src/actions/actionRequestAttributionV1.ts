@@ -6,13 +6,15 @@ import { SessionMessageRefV1Schema } from '../sessions/messages/sessionMessageRe
 import { SessionMessageAccountActorV1Schema, deriveSessionMessageAuthorAccountIdV1 } from '../sessions/messages/sessionMessageAccountActorV1.js';
 import { SessionInputAdmissionReceiptV1Schema, SessionInputAuthoritySchema } from '../sessions/messages/sessionInputAdmission.js';
 
+export const ActionRequestRequesterV1Schema = lazyZodSchema(() => z.strictObject({
+  serverId: SessionMessageRefV1Schema.shape.session.shape.serverId,
+  accountId: SessionMessageAccountActorV1Schema.shape.accountId,
+}));
+
 /** Content-free host projection of one admitted cause. Never execution or approval authority. */
 export const ActionRequestAttributionV1Schema = lazyZodSchema(() => z.strictObject({
   requestRef: z.string().check(z.minLength(1)),
-  requester: z.nullable(z.strictObject({
-    serverId: SessionMessageRefV1Schema.shape.session.shape.serverId,
-    accountId: SessionMessageAccountActorV1Schema.shape.accountId,
-  })),
+  requester: z.nullable(ActionRequestRequesterV1Schema),
   persona: SessionMessageRefV1Schema.shape.session,
   origin: z.nullable(CoordinationMessageRefV1Schema),
 }));

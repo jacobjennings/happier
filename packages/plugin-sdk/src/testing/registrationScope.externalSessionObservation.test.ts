@@ -266,7 +266,7 @@ describe('Agent External Session observation registration staging', () => {
             throw new Error('Expected Agent External Session observation snapshot');
         }
         const snapshot = registration.value.externalSessionObservation;
-        expect(snapshot).not.toBe(contribution);
+        expect(Object.is(snapshot, contribution)).toBe(false);
         expect(snapshot).not.toHaveProperty('ignoredByRegistration');
         expect(snapshot).not.toHaveProperty('unknownAccessor');
 

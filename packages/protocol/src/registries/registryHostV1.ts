@@ -6,7 +6,9 @@ import { createClaudeMarketplaceRegistryAdapterV1 } from './formats/claudeMarket
 import { couldReadWellKnownSkillsV1, readWellKnownSkillsV1 } from './formats/wellKnownSkills.js';
 import { composeCatalogRegistryAdapterV1 } from './formats/composeCatalog.js';
 import type { RegistryDetectedSourceV1,RegistryFetchContextV1,RegistryHttpV1,RegistryFormatAdapterV1 } from './formats/registryFormatAdapterV1.js';
-import { HAPPIER_PICKS_SOURCE_ID,deriveRegistrySourceIdV1,normalizeRegistrySourceUrlV1,resolveLegacyRegistrySourceRefV1,type RegistrySourceV1,type RegistrySourceDescriptorV1 } from './registrySourcesV1.js';
+import { HAPPIER_PICKS_SOURCE_ID,deriveRegistrySourceIdV1,normalizeRegistrySourceUrlV1,resolveLegacyRegistrySourceRefV1,type RegistrySourceV1,type RegistrySourceDescriptorV1,type RegistryRemoteSourceDescriptorV1 } from './registrySourcesV1.js';
+import { readRegistryPackageAppCatalogV1 } from './registryPackageContentV1.js';
+import { listHappierAppCatalogV1, readHappierAppCatalogItemV1 } from './formats/happierAppCatalog.js';
 import { RegistryFetchErrorV1 } from './registryListV1.js';
 import { RegistryItemV1Schema,type RegistryItemPointerV1,type RegistrySkillSourceV1,type RegistryItemV1,type RegistrySkillItemV1,type RegistrySkillContentRefV1 } from './registryItemsV1.js';
 import { deriveMarketplaceSourceId, normalizeMarketplaceSourceUrlV1 } from '../marketplace/marketplaceSourceRegistryV1.js';
@@ -18,6 +20,7 @@ import type { RegistryUpdateCheckResultV1 } from './registryUpdatesV1.js';
 export type RegistryHostDepsV1=Readonly<{
   host:'web'|'native'|'node';http:RegistryHttpV1;signal?:AbortSignal;git?:RegistryFetchContextV1['git'];
   withAppCatalog?:RegistryFetchContextV1['withAppCatalog'];
+  packageContent?:RegistryFetchContextV1['packageContent'];
   readSources:()=>Promise<readonly RegistrySourceDescriptorV1[]>;
   updates?:(filter?:import('zod/mini').infer<typeof REGISTRY_ACTION_INPUT_SCHEMAS_V1['registries.updates.check']>)=>Promise<RegistryUpdateCheckResultV1>;
   mutateSources?:(mutation:RegistrySourcesMutationV1)=>Promise<RegistrySourcesMutationResultV1>;
@@ -31,7 +34,7 @@ class RegistryTransportFailureV1 extends Error {
     super('Registry transport unavailable');
   }
 }
-function adapterFor(source:RegistrySourceV1):RegistryFormatAdapterV1 {
+function adapterFor(source:Pick<RegistrySourceV1,'format'>):RegistryFormatAdapterV1 {
   const adapter=(REGISTRY_FORMAT_ADAPTERS_V1 as Partial<Record<RegistrySourceV1['format'],RegistryFormatAdapterV1>>)[source.format];
   if(!adapter) throw new RegistryFetchErrorV1({state:'newer_format',found:source.format});
   return adapter;
@@ -88,7 +91,7 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
     getText: (...args) => transport(() => deps.http.getText(...args)),
     getBytes: (...args) => transport(() => deps.http.getBytes(...args)),
   };
-  const ctx: RegistryFetchContextV1 = { http, signal: deps.signal, git: deps.git, withAppCatalog: deps.withAppCatalog };
+  const ctx: RegistryFetchContextV1 = { http, signal: deps.signal, git: deps.git, withAppCatalog: deps.withAppCatalog, packageContent: deps.packageContent };
   const viaDaemon = async (request: RegistryFetchRequestV1): Promise<RegistryFetchResponseV1> => {
     const fetch = deps.daemonFetch;
     return fetch
@@ -102,8 +105,14 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
     return source;
   };
   const direct=async(request:Extract<RegistryFetchRequestV1,{sourceId:string}>,source:RegistrySourceDescriptorV1, operationCtx: RegistryFetchContextV1):Promise<RegistryFetchResponseV1>=>{
+    if(!source.kinds.some(kind=>kind===request.kind)) throw new RegistryFetchErrorV1({state:'invalid_source'});
+    if('packageContent' in source) {
+      if(request.op==='files' || request.kind!=='app') throw new RegistryFetchErrorV1({state:'invalid_source'});
+      const { catalog, fetchedAt } = await readRegistryPackageAppCatalogV1(operationCtx, source);
+      if(request.op==='list') return { op:'list', page: listHappierAppCatalogV1({ sourceId: source.id, catalog, fetchedAt, query: request.query }) };
+      return { op:'read', item: RegistryItemV1Schema.parse(readHappierAppCatalogItemV1({ sourceId: source.id, catalog, fetchedAt, itemId: request.itemId, version: request.version, packageContent: source.packageContent })) };
+    }
     const adapter=adapterFor(source);
-    if(!source.kinds.includes(request.kind)) throw new RegistryFetchErrorV1({state:'invalid_source'});
     const formatCtx: RegistryFetchContextV1 = { ...operationCtx, readTargetItem: async target => {
       const descriptor: RegistrySourceDescriptorV1 = { ...target.source, origin: { kind: 'built_in' }, removable: false };
       const targetAdapter = adapterFor(descriptor);
@@ -137,7 +146,7 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
     if(item.summary.problem) throw new RegistryFetchErrorV1({state:'invalid_source'});
     if (item.payload.skill.ref.kind !== 'gitTree') throw new RegistryFetchErrorV1({ state: 'invalid_source' });
     if (source.format === 'happier-catalog' && !readGitHubRepositoryV1(item.payload.skill.ref.repo)) {
-      const target: RegistrySourceDescriptorV1 = { ...source, format: 'git', kinds: ['skill'], url: item.payload.skill.ref.repo,
+      const target: RegistryRemoteSourceDescriptorV1 = { ...source, format: 'git', kinds: ['skill'], url: item.payload.skill.ref.repo,
         path: item.payload.skill.ref.path, ref: item.payload.skill.ref.commit };
       const placement = resolveRegistryFetchPlanV1({ host: deps.host, adapter: githubRegistryAdapterV1, source: target, op: 'files' });
       if (placement[0] === 'daemon') return RegistryFetchResponseV1Schema.parse(await viaDaemon(request));
@@ -147,7 +156,7 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
     const files=await fetchFiles(item.payload.skill,source,operationCtx);
     return {op:'files',files:files.map(file=>({path:file.path,unixMode:file.unixMode,contentBase64:encodeBase64(file.bytes)}))};
   };
-  const fetchFiles=async(skill:RegistrySkillSourceV1,source:RegistrySourceDescriptorV1, operationCtx = ctx):Promise<readonly RegistrySkillFileBytesV1[]>=>{
+  const fetchFiles=async(skill:RegistrySkillSourceV1,source:RegistryRemoteSourceDescriptorV1, operationCtx = ctx):Promise<readonly RegistrySkillFileBytesV1[]>=>{
     if (skill.ref.kind !== 'gitTree') throw new RegistryFetchErrorV1({ state: 'invalid_source' });
     if(!readGitHubRepositoryV1(skill.ref.repo) && operationCtx.git) {
       return operationCtx.git.files(skill,source);
@@ -218,7 +227,7 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
     const result = await deps.mutateSources(mutation);
     if (result.status !== 'updated') throw new Error(result.status === 'conflict' ? 'registry_revision_conflict' : result.reason);
   };
-  const linkSource = async (url: string): Promise<RegistrySourceDescriptorV1> => {
+  const linkSource = async (url: string): Promise<RegistryRemoteSourceDescriptorV1> => {
     const normalized = normalizeRegistrySourceUrlV1(url);
     const detected = await detectRegistrySourceV1(ctx, normalized, 'skill');
     if ('unsupported' in detected) throw new RegistryFetchErrorV1({ state: detected.unsupported === 'needs_token'
@@ -267,7 +276,7 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
         })) });
       }
     }
-    let detectedSource: RegistrySourceDescriptorV1;
+    let detectedSource: RegistryRemoteSourceDescriptorV1;
     try {
       detectedSource = await linkSource(normalized);
     } catch (error) {
@@ -341,7 +350,7 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
     const request = { op: 'linkFiles' as const, url, itemId: item.summary.itemId, version: skill.ref.commit, ref: skill.ref };
     if (readGitHubRepositoryV1(skill.ref.repo)) {
       if (item.summary.problem) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
-      const source: RegistrySourceDescriptorV1 = {
+      const source: RegistryRemoteSourceDescriptorV1 = {
         id: deriveRegistrySourceIdV1(normalizeRegistrySourceUrlV1(url)), title: url, url: skill.ref.repo,
         format: 'git', kinds: ['skill'], path: skill.ref.path, ref: skill.ref.commit,
         enabled: true, addedAt: 0, origin: { kind: 'user' }, removable: true,
@@ -379,7 +388,7 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
     switch (actionId) {
       case 'registries.sources.list': {
         const args = REGISTRY_ACTION_INPUT_SCHEMAS_V1[actionId].parse(value);
-        const sources = (await deps.readSources()).filter(source => !args.kind || source.kinds.includes(args.kind));
+        const sources = (await deps.readSources()).filter(source => !args.kind || source.kinds.some(kind => kind === args.kind));
         const picks = args.kind && args.kind !== 'plugin' && sources.find(source => source.id === HAPPIER_PICKS_SOURCE_ID);
         const page = picks && await fetchRequest({ op: 'list', sourceId: picks.id, kind: args.kind! }, picks);
         output = { sources: page && (page.op !== 'list' || page.page.items.length === 0)
@@ -399,8 +408,8 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
       case 'registries.sources.create': {
         const args = REGISTRY_ACTION_INPUT_SCHEMAS_V1[actionId].parse(value);
         const url = normalizeRegistrySourceUrlV1(args.url);
-        const existing = (await deps.readSources()).find(source => source.url === url
-          || source.format === 'happier-catalog' && normalizeRegistrySourceUrlV1(source.url) === url);
+        const existing = (await deps.readSources()).find(source => !('packageContent' in source) && (source.url === url
+          || source.format === 'happier-catalog' && normalizeRegistrySourceUrlV1(source.url) === url));
         if (existing) {
           output = { source: existing, existing: true };
           break;
@@ -455,7 +464,7 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
       case 'registries.sources.token.set': {
         const args=REGISTRY_ACTION_INPUT_SCHEMAS_V1[actionId].parse(value);
         const source=await sourceById(args.sourceId);
-        if(source.origin.kind!=='user')throw new Error('not_editable');
+        if('packageContent' in source || source.origin.kind!=='user')throw new Error('not_editable');
         if(args.npmRegistryProfileId && source.format!=='happier-catalog')throw new Error('invalid_source_profile');
         if(args.token===undefined && args.npmRegistryProfileId===undefined)throw new Error('invalid_request');
         await mutate({kind:'setToken',...args,sourceId:source.id});
@@ -477,7 +486,7 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
       }
       case 'registries.items.list': {
         const args = REGISTRY_ACTION_INPUT_SCHEMAS_V1[actionId].parse(value);
-        const sources = (await deps.readSources()).filter(source => source.enabled && source.kinds.includes(args.kind)
+        const sources = (await deps.readSources()).filter(source => source.enabled && source.kinds.some(kind => kind === args.kind)
           && (!args.sourceIds || args.sourceIds.includes(source.id)));
         const pages = await Promise.all(sources.map(async source => {
           const response = await fetchRequest({ op: 'list', sourceId: source.id, kind: args.kind, query: args.query, cursor: args.cursor }, source);

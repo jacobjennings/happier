@@ -6,28 +6,19 @@ import { describe, expect, it } from 'vitest';
 
 function readProtocolSourceAliases(
     protocolDir: string,
-    exportsMap: Readonly<Record<string, unknown>>,
+    exportsMap: Readonly<Record<string, Readonly<{
+        'happier-source'?: string;
+    }>>>,
 ): readonly Readonly<{ find: string | RegExp; replacement: string }>[] {
     return Object.entries(exportsMap)
+        .sort(([left], [right]) => right.length - left.length)
         .flatMap(([subpath, target]) => {
-            const distPath = typeof target === 'string'
-                ? target
-                : target && typeof target === 'object' && 'default' in target && typeof target.default === 'string'
-                    ? target.default
-                    : null;
-            if (typeof distPath !== 'string') return [];
-            const replacement = resolve(
-                protocolDir,
-                distPath.replace(/^\.\/dist\//u, './src/').replace(/\.js$/u, '.ts'),
-            );
-            return [{
+            const source = target['happier-source'];
+            return source === undefined ? [] : [{
                 find: subpath === '.' ? /^@happier-dev\/protocol$/u : `@happier-dev/protocol${subpath.slice(1)}`,
-                replacement,
-                sortLength: subpath === '.' ? 0 : subpath.length,
+                replacement: resolve(protocolDir, source),
             }];
-        })
-        .sort((left, right) => right.sortLength - left.sortLength)
-        .map(({ find, replacement }) => ({ find, replacement }));
+        });
 }
 
 describe('External Session takeover browser graph', () => {
@@ -52,11 +43,12 @@ describe('External Session takeover browser graph', () => {
         const protocolPackage = JSON.parse(readFileSync(
             resolve(protocolDir, './package.json'),
             'utf8',
-        )) as { exports?: Record<string, unknown> };
+        )) as { exports: Parameters<typeof readProtocolSourceAliases>[1] };
 
         expect(protocolPackage.exports).toHaveProperty(
             './sessions/metadata/runtime-descriptor',
             {
+                'happier-source': './src/sessions/metadata/runtimeDescriptorV1.ts',
                 types: './dist/sessions/metadata/runtimeDescriptorV1.d.ts',
                 default: './dist/sessions/metadata/runtimeDescriptorV1.js',
             },
@@ -64,6 +56,7 @@ describe('External Session takeover browser graph', () => {
         expect(protocolPackage.exports).toHaveProperty(
             './strings/opaqueIdentifier',
             {
+                'happier-source': './src/strings/opaqueIdentifier.ts',
                 types: './dist/strings/opaqueIdentifier.d.ts',
                 default: './dist/strings/opaqueIdentifier.js',
             },
@@ -78,7 +71,7 @@ describe('External Session takeover browser graph', () => {
                         find: '@happier-dev/cli-common/plugins/registration/scope',
                         replacement: cliCommonRegistrationScope,
                     },
-                    ...readProtocolSourceAliases(protocolDir, protocolPackage.exports ?? {}),
+                    ...readProtocolSourceAliases(protocolDir, protocolPackage.exports),
                 ],
             },
             plugins: [{

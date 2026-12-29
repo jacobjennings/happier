@@ -96,7 +96,7 @@ describe('dynamic resource producer registration', () => {
             throw new Error('Expected the committed dynamic Resource registration');
         }
         const snapshot = registration.value;
-        expect(snapshot).not.toBe(value);
+        expect(Object.is(snapshot, value)).toBe(false);
         expect(snapshot).not.toHaveProperty('authorOnly');
         expect(snapshot).not.toHaveProperty('unknownAccessor');
 

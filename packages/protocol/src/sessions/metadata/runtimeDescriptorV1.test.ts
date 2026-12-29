@@ -14,7 +14,6 @@ import {
   readRuntimeDescriptorV1ForAgent,
   writeRuntimeDescriptorV1ForPersistence,
 } from './runtimeDescriptorV1.js';
-import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 
 describe('runtimeDescriptorV1 aliases', () => {
   it('preserves the explicitly open native recovery bags inside derived stored parents', () => {

@@ -954,7 +954,7 @@ describe('loadRetainedAgentRuntimeLeaf', () => {
       const author = moduleNamespace.externalSessions as Record<string, unknown>;
       const registered = leaf.externalSessions;
       if (!registered) throw new Error('Expected the retained External Sessions companion');
-      expect(registered).not.toBe(author);
+      expect(Object.is(registered, author)).toBe(false);
       expect(registered.resolveSource).not.toBe(author.resolveSource);
       expect(registered).not.toHaveProperty('resolveInternalSourceKind');
       expect(registered).not.toHaveProperty('unreadState');

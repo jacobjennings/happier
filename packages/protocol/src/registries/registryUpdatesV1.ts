@@ -4,6 +4,8 @@ import { resolveLegacyRegistrySourceRefV1, type RegistrySourceDescriptorV1 } fro
 import type { RegistryFetchContextV1, RegistryFormatAdapterV1, RegistryHttpV1 } from './formats/registryFormatAdapterV1.js';
 import { REGISTRY_FORMAT_ADAPTERS_V1 } from './formats/index.js';
 import { compareRegistryContentRefV1, type RegistryUpstreamCheckV1 } from './registryUpstreamV1.js';
+import { readRegistryPackageAppCatalogV1 } from './registryPackageContentV1.js';
+import { latestHappierAppCatalogRefsV1 } from './formats/happierAppCatalog.js';
 export * from './registryUpstreamV1.js';
 
 export async function checkRegistryUpstreamV1(ctx: RegistryFetchContextV1, input: Readonly<{
@@ -15,7 +17,11 @@ export async function checkRegistryUpstreamV1(ctx: RegistryFetchContextV1, input
   const groups = new Map<RegistrySourceDescriptorV1, typeof input.items[number][]>();
   for (const item of input.items) {
     const source = input.sources.find(source => source.id === resolveLegacyRegistrySourceRefV1(item.provenance.sourceId));
-    if (!source?.enabled || source.format !== item.provenance.format || source.url !== item.provenance.sourceUrl) {
+    const matchesSource = source?.enabled && source.format === item.provenance.format && ('packageContent' in source
+      ? item.provenance.ref.kind === 'packageContent' && item.provenance.ref.pluginId === source.packageContent.pluginId
+        && item.provenance.ref.path === source.packageContent.path
+      : source.url === item.provenance.sourceUrl);
+    if (!matchesSource) {
       result.set(item.key, { state: 'unchecked', reason: { state: 'invalid_source' } });
       continue;
     }
@@ -38,9 +44,15 @@ export async function checkRegistryUpstreamV1(ctx: RegistryFetchContextV1, input
   };
   await Promise.all([...groups].map(async ([source, items]) => {
     try {
-      const adapter: RegistryFormatAdapterV1 | undefined = (REGISTRY_FORMAT_ADAPTERS_V1 as Partial<Record<string, RegistryFormatAdapterV1>>)[source.format];
-      if (!adapter) throw new RegistryFetchErrorV1({ state: 'newer_format', found: source.format });
-      const latest = await adapter.latest({ ...ctx, http }, items.map(item => item.provenance), { source });
+      let latest: ReadonlyMap<string, import('./registryItemsV1.js').RegistryContentRefV1 | 'removed'>;
+      if ('packageContent' in source) {
+        const { catalog, fetchedAt } = await readRegistryPackageAppCatalogV1({ ...ctx, http }, source);
+        latest = latestHappierAppCatalogRefsV1({ sourceId: source.id, catalog, fetchedAt, packageContent: source.packageContent, itemIds: items.map(item => item.provenance.itemId) });
+      } else {
+        const adapter: RegistryFormatAdapterV1 | undefined = (REGISTRY_FORMAT_ADAPTERS_V1 as Partial<Record<string, RegistryFormatAdapterV1>>)[source.format];
+        if (!adapter) throw new RegistryFetchErrorV1({ state: 'newer_format', found: source.format });
+        latest = await adapter.latest({ ...ctx, http }, items.map(item => item.provenance), { source });
+      }
       ctx.signal?.throwIfAborted();
       for (const { key, provenance } of items) {
         const ref = latest.get(provenance.itemId);

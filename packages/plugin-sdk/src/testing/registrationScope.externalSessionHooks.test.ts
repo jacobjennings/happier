@@ -155,7 +155,7 @@ describe('Agent External Session hook registration staging', () => {
             throw new Error('Expected Agent External Session hook registration');
         }
         const hooks = registration.value.externalSessionHooks;
-        expect(hooks).not.toBe(contribution);
+        expect(Object.is(hooks, contribution)).toBe(false);
         expect(hooks).not.toHaveProperty('ignoredByRegistration');
         expect(hooks).not.toHaveProperty('authorOnly');
         expect(hooks).not.toHaveProperty('unknownAccessor');
