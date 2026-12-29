@@ -202,7 +202,7 @@ import { bindInactiveSessionControlLaunchScope } from '../spawn/inactiveSessionC
 import { prepareInactiveSessionControlLaunchScope } from '../spawn/prepareInactiveSessionControlLaunchScope';
 import type { ExecutionRunProviderLaunchRequest } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
 import type { RunnerExecutionRunProviderPreparation } from '@/daemon/agentRuntime/runnerExecutionRunProviderLaunch';
-import type { ExternalActionExecutionAuthorizationV1, ComposerRefV1, ConnectedAccountServiceKey, ConnectedServiceBindingsV2, ConnectedServiceCredentialRevisionV1, ConnectedServiceExecutionAuthorityV1, ConnectedServiceId, ConnectedServiceMaterializationIdentityV1, ConnectedServiceUsageSourceV1, ProviderAccountUsageSnapshotV1, MachineSessionTerminalAuthorityV1, QualifiedConnectedAccountServiceRef, ProviderAccountUsageRecordId, RequestAuthFailureOutcomeV1, SessionContinuationResumePromptModeV1, SessionRunnerRestartDisabledReason, SessionRunnerRuntimeStateV1, SessionRunnerRuntimeStatusV2, SessionRunnerStatusGetRequestV1 } from '@happier-dev/protocol';
+import type { ExternalActionExecutionAuthorizationV1, ComposerRefV1, ConnectedAccountServiceKey, ConnectedServiceBindingsV2, ConnectedServiceCredentialRevisionV1, ConnectedServiceExecutionAuthorityV1, ConnectedServiceId, ConnectedServiceMaterializationIdentityV1, ConnectedServiceUsageSourceV1, ProviderAccountUsageSnapshotV1, QualifiedConnectedAccountServiceRef, ProviderAccountUsageRecordId, RequestAuthFailureOutcomeV1, SessionContinuationResumePromptModeV1, SessionRunnerRestartDisabledReason, SessionRunnerRuntimeStateV1, SessionRunnerRuntimeStatusV2, SessionRunnerStatusGetRequestV1 } from '@happier-dev/protocol';
 
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { TeamCredentialErrorCodeV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -476,11 +476,11 @@ import { resolveTrackedSessionCatalogAgentId } from '../sessions/resolveTrackedS
 import { findTrackedSessionByRunnerPid } from '../sessions/sessionReportCorrelation';
 import { resolveTrackedSessionRunnerIdentity } from '../sessions/sessionReportCorrelation';
 import { processGenerationMatches, readProcessIdentityByPid } from '../processIdentity';
+import { createRunnerTerminalSettlement } from '../sessions/runnerTerminalSettlement';
 import {
   clearSessionMarkerConnectedServiceRestartIntent,
   readSessionMarkerForPid,
   removeSessionMarker,
-  removeSessionMarkerIfOwned,
   updateSessionMarkerActiveTurn,
 } from '../sessionRegistry';
 import { promoteForegroundDaemonServiceAuthority } from '../agentRuntime/promoteForegroundDaemonServiceAuthority';
@@ -5038,132 +5038,10 @@ daemonWorkSignal: AbortSignal;
   const transferVersionRuntimeRefreshCompletionWaiter =
     versionRuntimeRefreshAttemptHandoff.transferPid;
   const runnerRespawnScheduledPids = new Set<number>();
-  type CapturedRunnerTerminal =
-    | Readonly<{
-        status: 'captured';
-        sessionId: string;
-        authority: MachineSessionTerminalAuthorityV1;
-      }>
-    | Readonly<{ status: 'already_inactive'; sessionId: string }>
-    | Readonly<{ status: 'unavailable'; sessionId: string }>;
-  type RunnerTerminalCycle = {
-    entriesByPid: Map<
-      number,
-      {
-        tracked: TrackedSession;
-        admission: CapturedRunnerTerminal;
-      }
-    >;
-  };
-  const runnerTerminalCycleBySessionId = new Map<string, RunnerTerminalCycle>();
-  const removeExitedRunnerMarker = async (
-    previousPid: number,
-    sessionId: string,
-    tracked: TrackedSession,
-  ): Promise<void> => {
-    const removed = await removeSessionMarkerIfOwned({
-      pid: previousPid,
-      happySessionId: sessionId,
-      ...(tracked.processCommandHash
-        ? { processCommandHash: tracked.processCommandHash }
-        : {}),
-      ...(tracked.processStartTimeMs !== undefined
-        ? { processStartTimeMs: tracked.processStartTimeMs }
-        : {}),
-      isStillOwned: () => {
-        const current = params.pidToTrackedSession.get(previousPid);
-        return current === undefined || current === tracked;
-      },
-    });
-    if (!removed) {
-      logger.debug(
-        '[DAEMON RUN] Exited runner marker ownership changed before release',
-        {
-          sessionId,
-          previousPid,
-        },
-      );
-    }
-  };
-  const removeRunnerTerminalEntries = async (
-    sessionId: string,
-    entries: ReadonlyArray<
-      readonly [
-        number,
-        {
-          tracked: TrackedSession;
-          admission: CapturedRunnerTerminal;
-        },
-      ]
-    >,
-  ): Promise<void> => {
-    await Promise.all(
-      entries.map(async ([pid, entry]) => {
-        await removeExitedRunnerMarker(pid, sessionId, entry.tracked);
-      }),
-    );
-  };
-  const settleCapturedRunnerTerminal = async (
-    input: Readonly<{
-      sessionId: string;
-      previousPid: number;
-      reason: SessionRunnerRespawnTerminalReason;
-    }>,
-  ): Promise<void> => {
-    const cycle = runnerTerminalCycleBySessionId.get(input.sessionId);
-    if (cycle) runnerTerminalCycleBySessionId.delete(input.sessionId);
-    const entries = cycle ? Array.from(cycle.entriesByPid.entries()) : [];
-    const captured = cycle?.entriesByPid.get(input.previousPid)?.admission;
-    if (input.reason === 'already_running') {
-      await removeRunnerTerminalEntries(input.sessionId, entries);
-      return;
-    }
-    if (!cycle || !captured || captured.status === 'unavailable') {
-      logger.debug(
-        '[DAEMON RUN] Terminal respawn has no captured Session publisher authority; retaining marker for startup recovery',
-        input,
-      );
-      return;
-    }
-    if (captured.status === 'already_inactive') {
-      await removeRunnerTerminalEntries(input.sessionId, entries);
-      return;
-    }
-    const apiMachine = params.getApiMachineForSessions();
-    if (!apiMachine) {
-      logger.debug(
-        '[DAEMON RUN] Machine Session terminal transport unavailable; retaining marker for startup recovery',
-        input,
-      );
-      return;
-    }
-    try {
-      const finalized = await apiMachine.finalizeMachineSessionTerminal({
-        sessionId: captured.sessionId,
-        authority: captured.authority,
-      });
-      if (finalized.status === 'rejected') {
-        logger.debug(
-          '[DAEMON RUN] Machine Session terminal finalize was rejected; retaining marker for startup recovery',
-          {
-            ...input,
-            status: finalized.status,
-            reason: finalized.reason,
-          },
-        );
-        return;
-      }
-      await removeRunnerTerminalEntries(input.sessionId, entries);
-    } catch (error) {
-      logger.debug(
-        '[DAEMON RUN] Machine Session terminal finalize failed; retaining marker for startup recovery',
-        {
-          ...input,
-          error: error instanceof Error ? error.message : String(error),
-        },
-      );
-    }
-  };
+  const runnerTerminalSettlement = createRunnerTerminalSettlement({
+    pidToTrackedSession: params.pidToTrackedSession,
+    getApiMachineForSessions: params.getApiMachineForSessions,
+  });
   const readStartupFailure: NonNullable<Parameters<typeof createSessionRunnerRespawnManager>[0]['readStartupFailure']> =
     async ({ sessionId, trackedSession: tracked, runnerExitCode }) => {
       if (typeof tracked.processStartTimeMs !== 'number'
@@ -5273,27 +5151,10 @@ daemonWorkSignal: AbortSignal;
     onRespawnSuccess: ({ sessionId, previousPid }) => {
       runnerRespawnScheduledPids.delete(previousPid);
       params.connectedServicesRestartRequestedPids.delete(previousPid);
-      const cycle = runnerTerminalCycleBySessionId.get(sessionId);
-      if (cycle) runnerTerminalCycleBySessionId.delete(sessionId);
-      const entries = cycle ? Array.from(cycle.entriesByPid.entries()) : [];
-      void (
-        entries.length > 0
-          ? removeRunnerTerminalEntries(sessionId, entries)
-          : Promise.resolve()
-      ).catch((error) => {
-        logger.debug(
-          '[DAEMON RUN] Failed to release exited runner marker after respawn success',
-          error,
-        );
+      void runnerTerminalSettlement.settleRespawnSuccess({
+        sessionId,
+        previousPid,
       });
-      void clearSessionMarkerConnectedServiceRestartIntent(previousPid).catch(
-        (error) => {
-          logger.debug(
-            '[DAEMON RUN] Failed to clear connected-service restart intent after respawn success',
-            error,
-          );
-        },
-      );
       const next = findTrackedSessionByHappySessionId(
         params.pidToTrackedSession.values(),
         sessionId,
@@ -5306,15 +5167,11 @@ daemonWorkSignal: AbortSignal;
     onRespawnTerminal: ({ sessionId, previousPid, reason, detail }) => {
       runnerRespawnScheduledPids.delete(previousPid);
       params.connectedServicesRestartRequestedPids.delete(previousPid);
-      void settleCapturedRunnerTerminal({ sessionId, previousPid, reason });
-      void clearSessionMarkerConnectedServiceRestartIntent(previousPid).catch(
-        (error) => {
-          logger.debug(
-            '[DAEMON RUN] Failed to clear connected-service restart intent after terminal respawn suppression',
-            error,
-          );
-        },
-      );
+      void runnerTerminalSettlement.settleRespawnTerminal({
+        sessionId,
+        previousPid,
+        reason,
+      });
       settleVersionRuntimeRefreshCompletion(
         sessionId,
         previousPid,
@@ -7461,56 +7318,7 @@ daemonWorkSignal: AbortSignal;
     spawnResourceCleanupByPid: params.spawnResourceCleanupByPid,
     sessionAttachCleanupByPid: params.sessionAttachCleanupByPid,
     getApiMachineForSessions: params.getApiMachineForSessions,
-    beforeUnexpectedExitSettlement: async (tracked) => {
-      const sessionId = normalizeOptionalString(tracked.happySessionId);
-      if (sessionId && tracked.startedBy === 'daemon') {
-        const cycle = runnerTerminalCycleBySessionId.get(sessionId) ?? {
-          entriesByPid: new Map(),
-        };
-        runnerTerminalCycleBySessionId.set(sessionId, cycle);
-        const previousEntry = cycle.entriesByPid.get(tracked.pid);
-        if (previousEntry?.tracked === tracked) {
-          return;
-        }
-        const entry: {
-          tracked: TrackedSession;
-          admission: CapturedRunnerTerminal;
-        } = {
-          tracked,
-          admission: {
-            status: 'unavailable',
-            sessionId,
-          },
-        };
-        cycle.entriesByPid.set(tracked.pid, entry);
-        try {
-          const captured = await params
-            .getApiMachineForSessions()
-            ?.captureMachineSessionTerminal(sessionId);
-          if (captured?.status === 'captured') {
-            entry.admission = {
-              status: 'captured',
-              sessionId: captured.sessionId,
-              authority: captured.authority,
-            };
-          } else if (captured?.status === 'already_inactive') {
-            entry.admission = {
-              status: 'already_inactive',
-              sessionId,
-            };
-          }
-        } catch (error) {
-          logger.debug(
-            '[DAEMON RUN] Failed to capture Session publisher authority before respawn; marker will retain recovery custody',
-            {
-              sessionId,
-              pid: tracked.pid,
-              error: error instanceof Error ? error.message : String(error),
-            },
-          );
-        }
-      }
-    },
+    beforeUnexpectedExitSettlement: runnerTerminalSettlement.captureBeforeUnexpectedExit,
     retireSessionRunnerOwnedManagedServices: async ({ sessionId }) => {
       const retiredPids =
         await managedServiceDurabilityOwner?.retireSessionRunnerOwnedProjections(
@@ -7552,7 +7360,7 @@ daemonWorkSignal: AbortSignal;
         runnerRespawnScheduledPids.add(tracked.pid);
       } else if (disposition === 'ignored' && tracked.happySessionId) {
         runnerRespawnScheduledPids.delete(tracked.pid);
-        void settleCapturedRunnerTerminal({
+        void runnerTerminalSettlement.settleCapturedRunnerTerminal({
           sessionId: tracked.happySessionId,
           previousPid: tracked.pid,
           reason: 'no_restart',
