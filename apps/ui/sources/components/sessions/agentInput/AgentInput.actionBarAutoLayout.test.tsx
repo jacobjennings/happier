@@ -281,6 +281,7 @@ describe('AgentInput (action bar auto layout)', () => {
         layoutMockState.platform = platform;
         layoutMockState.width = 390;
         storageSettings = settingsParse({ ...storageSettings, agentInputActionBarLayout: 'collapsed' });
+        expect(storageSettings.agentInputActionBarLayout).toBe('auto');
         const { AgentInput } = await import('./AgentInput');
         const input = <AgentInput
             value="" placeholder="Type" onChangeText={() => {}} onSend={() => {}}
@@ -367,6 +368,7 @@ describe('AgentInput (action bar auto layout)', () => {
             ...storageSettings,
             agentInputActionBarLayout: 'collapsed',
         });
+        expect(storageSettings.agentInputActionBarLayout).toBe('auto');
         await act(async () => { storage.setState({ settings: storageSettings }); });
         renderRevision += 1;
         await screen.update(render());

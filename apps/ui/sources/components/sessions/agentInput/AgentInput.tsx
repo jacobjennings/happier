@@ -134,6 +134,7 @@ import { PathAndResumeRow } from './layout/PathAndResumeRow';
 import { resolveAgentInputColumn } from './layout/agentInputColumn';
 import { resolveAgentInputFolderChipState, type AgentInputFolderChipState } from './definitions/AgentInputFolderChip';
 import {
+    resolveAgentInputActionBarLayout,
     shouldShowSecondaryControlRow,
     type AgentInputActionBarLayout,
 } from './layout/actionBarLogic';
@@ -1726,7 +1727,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         return 'auto';
     }, [agentInputChipDensity]);
 
-    const effectiveActionBarLayout = agentInputActionBarLayout === 'scroll' ? 'scroll' : 'wrap';
+    const effectiveActionBarLayout = resolveAgentInputActionBarLayout(agentInputActionBarLayout);
 
     React.useEffect(() => {
         props.onComposerActionBarLayoutChange?.(effectiveActionBarLayout);

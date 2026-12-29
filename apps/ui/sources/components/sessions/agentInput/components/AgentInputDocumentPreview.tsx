@@ -13,6 +13,7 @@ import { getAgentInputFieldAccessoryPlacement } from '../controls/agentInputCont
 import { buildAgentInputPlacementDescriptors } from '../controls/buildAgentInputPlacementDescriptors';
 import { resolveAgentInputControlLines, selectComposerPlacementPreferences } from '../controls/resolveAgentInputControlLines';
 import { resolveRenderedExtraActionChipNodes } from '../controls/resolveRenderedExtraActionChipNodes';
+import { resolveAgentInputActionBarLayout } from '../layout/actionBarLogic';
 import { t } from '@/text';
 
 import type {
@@ -170,7 +171,7 @@ export const AgentInputDocumentPreview = React.memo(
     const tint = theme.colors.composer.chipTint;
     const chipDensity = useSetting('agentInputChipDensity');
     // The live row's own rhythm: a narrow window tightens the chip gap, and a scrolling bar never wraps.
-    const actionBarLayout = useSetting('agentInputActionBarLayout');
+    const actionBarLayout = resolveAgentInputActionBarLayout(useSetting('agentInputActionBarLayout'));
     const narrow = useWindowDimensions().width < 420;
     const voiceEnabled = useFeatureEnabled('voice');
     const showLabels = chipDensity !== 'icons';

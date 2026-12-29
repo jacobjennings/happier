@@ -1,3 +1,4 @@
+import type { PluginSecretSourceContributionV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import type { PluginInvocationContext } from './invocation.js';
 
 /** Private acquisition output: never an Action result, catalog snapshot or log. */
@@ -17,6 +18,6 @@ export interface PluginSecretSourceRuntimeV1 {
 }
 
 export type PluginSecretSourceDefinitionV1 = Readonly<{
-    declaration: Readonly<{ title: string }>;
+    declaration: Readonly<Omit<PluginSecretSourceContributionV1, 'id'>>;
     runtime: PluginSecretSourceRuntimeV1;
 }>;

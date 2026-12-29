@@ -763,6 +763,12 @@ export type TranscriptMessageTimestampDisplayMode =
 export const COORDINATOR_KEEP_DEFAULT_VALUES = ['suggest', 'rail_bot', 'list_pin', 'none'] as const;
 export type CoordinatorKeepDefault = typeof COORDINATOR_KEEP_DEFAULT_VALUES[number];
 
+const AgentInputActionBarLayoutSchema = z.enum(['auto', 'wrap', 'scroll']);
+defineStoredReadProjection(AgentInputActionBarLayoutSchema, () => z.pipe(
+    z.transform((raw) => raw === 'collapsed' ? 'auto' : raw),
+    AgentInputActionBarLayoutSchema,
+));
+
 /** Resolve the creation preference after the person selects what this coordinator follows. */
 export function resolveCoordinatorKeepDefault(
     preference: CoordinatorKeepDefault,
@@ -898,7 +904,7 @@ const ACCOUNT_CORE_CATALOG_DEFINITIONS = {
     contextGaugeStyle: accountPreference(z.enum(['gauge', 'text', 'hidden']), 'gauge', 'composer presentation'),
     animatedNumbers: accountPreference(z.boolean(), true, 'motion presentation'),
     agentInputHistoryScope: accountPreference(z.enum(['perSession', 'global']), 'perSession', 'composer history presentation'),
-    agentInputActionBarLayout: accountPreference(z.enum(['auto', 'wrap', 'scroll', 'collapsed']), 'auto', 'composer presentation'),
+    agentInputActionBarLayout: accountPreference(AgentInputActionBarLayoutSchema, 'auto', 'composer presentation'),
     agentInputChipDensity: accountPreference(z.enum(['auto', 'labels', 'icons']), 'auto', 'composer presentation'),
     sessionListDensity: accountPreference((<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform((raw): unknown => raw === 'compact' ? 'cozy' : raw), z.enum(['detailed', 'cozy', 'narrow'])), 'narrow', 'session list presentation'),
     sessionListIdentityDisplay: accountPreference(z.enum(['avatar', 'agentLogo', 'none']), 'agentLogo', 'session list presentation'),
