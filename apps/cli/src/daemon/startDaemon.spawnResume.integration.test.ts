@@ -1103,8 +1103,12 @@ describe('startDaemon spawn resume wiring (integration)', () => {
   let providerCliEnvScope: ReturnType<typeof createEnvKeyScope>;
 
   beforeEach(async () => {
-    providerCliEnvScope = createEnvKeyScope(['HAPPIER_CLAUDE_PATH', 'HAPPIER_CODEX_PATH']);
-    providerCliEnvScope.patch(await createProviderCliFixture(['claude', 'codex']));
+    providerCliEnvScope = createEnvKeyScope(['HAPPIER_CLAUDE_PATH', 'HAPPIER_CODEX_PATH', 'HAPPIER_CODEX_ACP_BIN']);
+    const providerCliFixtureEnv = await createProviderCliFixture(['claude', 'codex']);
+    providerCliEnvScope.patch({
+      ...providerCliFixtureEnv,
+      HAPPIER_CODEX_ACP_BIN: providerCliFixtureEnv.HAPPIER_CODEX_PATH,
+    });
     deliverShutdownWatchdog = undefined;
     firedShutdownTimerWork = [];
     const { getDaemonShutdownWatchdogTimeoutMs } = await import('./shutdownPolicy');
@@ -8358,6 +8362,14 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         };
       });
       restoreDelegates.push(() => processLookup.mockRestore());
+      const readFingerprint = processInstanceBoundary.readProcessInstanceFingerprintSync;
+      const fingerprintSpy = vi.spyOn(processInstanceBoundary, 'readProcessInstanceFingerprintSync')
+        .mockImplementation((pid, options) => (
+          childEventsByPid.has(pid)
+            ? (liveFakePids.has(pid) ? `fixture-pid-${pid}` : null)
+            : readFingerprint(pid, options)
+        ));
+      restoreDelegates.push(() => fingerprintSpy.mockRestore());
       delegateToActual(sessionRunnerActivityBoundaryMocks.readProcessRunState, async (pid) =>
         liveFakePids.has(pid) ? 'servable' : 'dead',
       );
@@ -8602,6 +8614,14 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         };
       });
       restoreDelegates.push(() => processLookup.mockRestore());
+      const readFingerprint = processInstanceBoundary.readProcessInstanceFingerprintSync;
+      const fingerprintSpy = vi.spyOn(processInstanceBoundary, 'readProcessInstanceFingerprintSync')
+        .mockImplementation((pid, options) => (
+          childEventsByPid.has(pid)
+            ? (liveFakePids.has(pid) ? `fixture-pid-${pid}` : null)
+            : readFingerprint(pid, options)
+        ));
+      restoreDelegates.push(() => fingerprintSpy.mockRestore());
       delegateToActual(sessionRunnerActivityBoundaryMocks.readProcessRunState, async (pid) =>
         liveFakePids.has(pid) ? 'servable' : 'dead',
       );
@@ -8656,13 +8676,19 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         throw new Error('Expected stopSession, restartRunner, and webhook handlers to be registered');
       }
 
-      await spawnSession({
+      const initialSpawn = await spawnSession({
         directory: '/tmp',
         backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
         existingSessionId: 'sess_plain',
         token: 't',
         codexBackendMode: 'acp',
       });
+      expect(initialSpawn).toEqual(expect.objectContaining({
+        type: 'success',
+        sessionId: 'sess_plain',
+        runnerAcceptance: 'newly_accepted',
+      }));
+      expect(spawnHappyCLI).toHaveBeenCalledTimes(1);
       await onWebhook('sess_plain', {
         path: '/tmp',
         host: 'test-host',
