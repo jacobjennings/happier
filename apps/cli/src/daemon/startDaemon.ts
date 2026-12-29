@@ -2851,6 +2851,8 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             ? trackedSession.happySessionId.trim()
             : '';
           if (!sessionId) return 'resolved';
+          const ownsDeferredExit = () => deferredHostedTerminalExitBySessionId.get(sessionId) === input;
+          if (fromDeferredExit && (!ownsDeferredExit() || !input.attachmentId)) return 'resolved';
           // Explicit Stop retains custody of hosted attachments (owned v2 and borrowed v3)
           // so stopSession executes the exact explicit_user_stop disposition once instead of
           // racing with exit recovery. Keep the deferred exit in case stopSession needs retry.
@@ -2860,37 +2862,28 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           }
           const terminal = trackedSession.happySessionMetadataFromLocalWebhook?.terminal
             ?? trackedSession.hostedTerminal;
-          const attachmentInfo = await readTerminalAttachmentInfo({
-            happyHomeDir: configuration.happyHomeDir,
-            sessionId,
-          }).catch((error) => {
-            logger.debug('[DAEMON RUN] Preserved runner-exit marker but could not read its terminal attachment', {
-              sessionId,
-              pid,
-              error,
-            });
-            throw error;
-          });
-          if (fromDeferredExit) {
-            if (deferredHostedTerminalExitBySessionId.get(sessionId) !== input || !input.attachmentId) return 'resolved';
-            if (!attachmentInfo) {
-              const state = await readTerminalAttachmentState({ happyHomeDir: configuration.happyHomeDir, sessionId });
-              if (state.status !== 'absent') throw new Error('terminal_attachment_unavailable_after_runner_exit');
-              if (trackedSession.publishedTerminalControlServiceabilityAttachmentLifecycle !== 'borrowed') return 'resolved';
-            }
-            if (attachmentInfo && (attachmentInfo.version === 1 || attachmentInfo.attachmentId !== input.attachmentId)) {
-              return 'resolved';
-            }
-            if (stopSessionInFlightBySessionId.has(sessionId)) return 'deferred_to_stop';
-            if (deferredHostedTerminalExitBySessionId.get(sessionId) !== input) return 'resolved';
-          }
-          const borrowedAttachmentId = trackedSession.publishedTerminalControlServiceabilityAttachmentLifecycle === 'borrowed'
+          const attachmentKey = { happyHomeDir: configuration.happyHomeDir, sessionId };
+          const state = fromDeferredExit ? await readTerminalAttachmentState(attachmentKey) : null;
+          if (state?.status === 'unreadable') throw new Error('terminal_attachment_unavailable_after_runner_exit');
+          const attachmentInfo = state?.status === 'present' ? state.info
+            : state?.status === 'absent' ? null
+            : await readTerminalAttachmentInfo(attachmentKey);
+          const publishedBorrowedAttachmentId = trackedSession.publishedTerminalControlServiceabilityAttachmentLifecycle === 'borrowed'
             ? trackedSession.publishedTerminalControlServiceabilityAttachmentId
-            : attachmentInfo?.version === 3
+            : undefined;
+          if (fromDeferredExit) {
+            if (!ownsDeferredExit()) return 'resolved';
+            const currentAttachmentId = !attachmentInfo ? publishedBorrowedAttachmentId
+              : attachmentInfo.version === 1 ? undefined : attachmentInfo.attachmentId;
+            if (currentAttachmentId !== input.attachmentId) return 'resolved';
+            if (stopSessionInFlightBySessionId.has(sessionId)) return 'deferred_to_stop';
+          }
+          const borrowedAttachmentId = fromDeferredExit && attachmentInfo
+            ? attachmentInfo.version === 3 ? attachmentInfo.attachmentId : undefined
+            : publishedBorrowedAttachmentId ?? (attachmentInfo?.version === 3
               && (!trackedSession.publishedTerminalControlServiceabilityAttachmentId
                 || trackedSession.publishedTerminalControlServiceabilityAttachmentId === attachmentInfo.attachmentId)
-              ? attachmentInfo.attachmentId
-              : undefined;
+              ? attachmentInfo.attachmentId : undefined);
           if (borrowedAttachmentId) {
             const terminalMode = attachmentInfo?.version === 3 && attachmentInfo.attachmentId === borrowedAttachmentId
               ? attachmentInfo.terminal.mode
@@ -2919,7 +2912,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             tracked: trackedSession, pid, happyHomeDir: configuration.happyHomeDir, attachmentInfo,
           });
           if (!candidate) return 'resolved';
-          if (fromDeferredExit && deferredHostedTerminalExitBySessionId.get(sessionId) !== input) return 'resolved';
+          if (fromDeferredExit && !ownsDeferredExit()) return 'resolved';
           if (fromDeferredExit && stopSessionInFlightBySessionId.has(sessionId)) return 'deferred_to_stop';
           registerDisconnectedTerminalHostCandidate({ ...candidate, runnerExitStaged: true });
           await superviseStartupDisconnectedTerminalHosts();

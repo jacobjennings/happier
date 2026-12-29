@@ -7,6 +7,7 @@ import { createServer } from 'node:net';
 import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import psList from 'ps-list';
 
 import { createHttpStatusError } from '@/api/client/httpStatusError';
@@ -6351,6 +6352,7 @@ describe('startDaemon spawn resume wiring (integration)', () => {
       stopSessionMocks.stopSession
         .mockResolvedValueOnce({ status: 'incomplete', reason: 'tracked_runner_absent' })
         .mockResolvedValueOnce({ status: 'incomplete', reason: 'tracked_runner_absent' })
+        .mockResolvedValueOnce({ status: 'incomplete', reason: 'tracked_runner_absent' })
         .mockResolvedValueOnce({ status: 'stopped' });
       sessionRunnerActivityBoundaryMocks.readSessionRunnerLockStatus
         .mockImplementationOnce(async ({ sessionId }) => ({
@@ -6377,13 +6379,28 @@ describe('startDaemon spawn resume wiring (integration)', () => {
       expect(stopSessionMocks.stopSession).toHaveBeenCalledTimes(1);
       expect(stopSessionMocks.createStopSession).toHaveBeenCalledTimes(1);
 
+      // Even after the lock disappears, Stop must refuse preserved-host disposal until
+      // the historical candidate PID positively proves exit in the OS run-state probe.
+      await expect(stopSession('sess_preserved_stop')).resolves.toEqual({
+        status: 'incomplete',
+        reason: 'tracked_runner_absent',
+      });
+      expect(stopSessionMocks.stopSession).toHaveBeenCalledTimes(2);
+      expect(stopSessionMocks.createStopSession).toHaveBeenCalledTimes(1);
+
+      sessionRunnerActivityBoundaryMocks.readProcessRunState.mockResolvedValue('dead');
+
       await expect(stopSession('sess_preserved_stop')).resolves.toEqual({ status: 'stopped' });
-      expect(stopSessionMocks.stopSession).toHaveBeenCalledTimes(3);
+      expect(stopSessionMocks.stopSession).toHaveBeenCalledTimes(4);
       expect(stopSessionMocks.createStopSession).toHaveBeenCalledTimes(2);
       const reconstructedStopInput = stopSessionMocks.createStopSession.mock.calls[1]?.[0];
       expect(Array.from(reconstructedStopInput?.pidToTrackedSession.keys() ?? [])).toEqual([7712]);
+      expect(reconstructedStopInput?.expectedTerminalAttachmentId).toBe(attachmentId);
       expect(reconstructedStopInput?.provenTerminalHostKindsByPid?.get(7712)).toBe('zellij');
       expect(reconstructedStopInput?.requireTerminalTopologyProof).toBe(true);
+      await expect(
+        reconstructedStopInput?.areTrackedRunnersExited?.({ sessionId: 'sess_preserved_stop', trackedPids: [7712] }),
+      ).resolves.toBe(true);
 
       harness.requestShutdown('happier-cli');
       await run;
@@ -9114,7 +9131,60 @@ describe('startDaemon spawn resume wiring (integration)', () => {
             diagnostics: expect.objectContaining({ respawnTerminalReason: 'stop_requested' }),
           }));
           expect(await actualAttachments.readTerminalAttachmentInfo({ happyHomeDir: fixtureHome, sessionId })).toBeNull();
-          expect(updateSessionMetadataWithRetryMock).toHaveBeenCalledTimes(1);
+          // Explicit Stop also invokes no-op recovery cancellation updaters (temporary throttle
+          // and usage-limit recovery) that real updateSessionMetadataWithRetry skips when
+          // unchanged. Verify that exactly one call mutates metadata and performs the exact
+          // attachment-bound serviceability retirement without touching unrelated attachments.
+          const metadataBeforeStop = {
+            flavor: 'codex',
+            codexSessionId: `vendor-${scenario}`,
+            path: '/tmp',
+            terminal: {
+              ...terminal,
+              controlServiceabilityV1: {
+                v: 1,
+                attachmentId,
+                state: 'servable',
+                observedAt: 100,
+              },
+            },
+          };
+          const mutatingMetadataCalls = updateSessionMetadataWithRetryMock.mock.calls
+            .map(([call]) => ({
+              call,
+              sessionId: (call as { sessionId?: string }).sessionId,
+              updated: call.updater(metadataBeforeStop),
+            }))
+            .filter(({ updated }) => !isDeepStrictEqual(updated, metadataBeforeStop));
+          expect(mutatingMetadataCalls).toHaveLength(1);
+          expect(mutatingMetadataCalls[0]?.sessionId).toBe(sessionId);
+          expect(mutatingMetadataCalls[0]?.updated).toEqual({
+            ...metadataBeforeStop,
+            terminal: {
+              ...terminal,
+              controlServiceabilityV1: {
+                v: 1,
+                attachmentId,
+                state: 'unknown',
+                observedAt: expect.any(Number),
+                reason: 'attachment_retired',
+                retired: true,
+              },
+            },
+          });
+          const replacementMetadata = {
+            ...metadataBeforeStop,
+            terminal: {
+              ...terminal,
+              controlServiceabilityV1: {
+                v: 1,
+                attachmentId: `${attachmentId}-replacement`,
+                state: 'servable',
+                observedAt: 200,
+              },
+            },
+          };
+          expect(mutatingMetadataCalls[0]?.call.updater(replacementMetadata)).toEqual(replacementMetadata);
           expect(zellijSpawnCapture.dispose).toHaveBeenCalledTimes(isBorrowed ? 0 : 1);
           if (stopsBetweenRetries) {
             expect(killSpy.mock.calls.filter(([pid, signal]) => Math.abs(pid) === 34_002 && signal !== 0)).toEqual([]);
@@ -9338,6 +9408,25 @@ describe('startDaemon spawn resume wiring (integration)', () => {
           mode: 'zellij' as const,
           zellij: { sessionName: `zellij-${scenario}`, paneId: 'terminal_42', socketDirV1: '/tmp/zellij-test' },
         };
+        const terminalMetadataChanges = (targetAttachmentId: typeof attachmentId) => {
+          const metadata = {
+            flavor: 'codex',
+            codexSessionId: `vendor-${scenario}`,
+            path: '/tmp',
+            terminal: {
+              ...terminal,
+              controlServiceabilityV1: {
+                v: 1,
+                attachmentId: targetAttachmentId,
+                state: 'servable',
+                observedAt: 100,
+              },
+            },
+          };
+          return updateSessionMetadataWithRetryMock.mock.calls
+            .map(([call]) => call.updater(metadata).terminal)
+            .filter((updatedTerminal) => !isDeepStrictEqual(updatedTerminal, metadata.terminal));
+        };
         const writeHostedAttachment = async (
           targetAttachmentId: typeof attachmentId,
           lifecycle: 'owned' | 'borrowed',
@@ -9462,7 +9551,7 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         expect(await actualAttachments.readTerminalAttachmentState({ happyHomeDir: fixtureHome, sessionId }))
           .toEqual(stagedAttachment);
         expect(zellijSpawnCapture.dispose).not.toHaveBeenCalled();
-        expect(updateSessionMetadataWithRetryMock).not.toHaveBeenCalled();
+        expect(terminalMetadataChanges(attachmentId)).toEqual([]);
 
         const fencedResume = await spawnSession({
           directory: '/tmp',
@@ -9479,7 +9568,7 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         expect(await actualAttachments.readTerminalAttachmentState({ happyHomeDir: fixtureHome, sessionId }))
           .toEqual(stagedAttachment);
         expect(zellijSpawnCapture.dispose).not.toHaveBeenCalled();
-        expect(updateSessionMetadataWithRetryMock).not.toHaveBeenCalled();
+        expect(terminalMetadataChanges(attachmentId)).toEqual([]);
 
         // Presence transitions to runner_absent while the historical PID is reused by another process.
         await unlink(lockPath);
@@ -9490,7 +9579,9 @@ describe('startDaemon spawn resume wiring (integration)', () => {
           await expect(stopSession(sessionId)).resolves.toEqual({ status: 'stopped' });
           expect(zellijSpawnCapture.dispose).toHaveBeenCalledTimes(1);
           expect(await actualAttachments.readTerminalAttachmentInfo({ happyHomeDir: fixtureHome, sessionId })).toBeNull();
-          expect(updateSessionMetadataWithRetryMock).toHaveBeenCalledTimes(1);
+          expect(terminalMetadataChanges(attachmentId)).toEqual([expect.objectContaining({
+            controlServiceabilityV1: expect.objectContaining({ attachmentId, retired: true }),
+          })]);
           expect(killSpy.mock.calls.filter(([pid, signal]) => Math.abs(pid) === historicalPid && signal !== 0)).toEqual([]);
         } else if (scenario === 'resume_recovery_resolves_owned_then_stop_after_absence') {
           const resumeAfterAbsence = await spawnSession({
@@ -9503,7 +9594,9 @@ describe('startDaemon spawn resume wiring (integration)', () => {
           expect(resumeAfterAbsence.type).toBe('error');
           expect(await actualAttachments.readTerminalAttachmentInfo({ happyHomeDir: fixtureHome, sessionId }))
             .toEqual(expect.objectContaining({ attachmentId }));
-          expect(updateSessionMetadataWithRetryMock).toHaveBeenCalledTimes(1);
+          expect(terminalMetadataChanges(attachmentId)).toEqual([expect.objectContaining({
+            controlServiceabilityV1: expect.objectContaining({ attachmentId, state: 'recoverable_unservable' }),
+          })]);
           expect(zellijSpawnCapture.dispose).not.toHaveBeenCalled();
 
           await expect(stopSession(sessionId)).resolves.toEqual({ status: 'stopped' });
@@ -9520,7 +9613,9 @@ describe('startDaemon spawn resume wiring (integration)', () => {
           });
           expect(resumeAfterAbsence.type).toBe('success');
           expect(await actualAttachments.readTerminalAttachmentInfo({ happyHomeDir: fixtureHome, sessionId })).toBeNull();
-          expect(updateSessionMetadataWithRetryMock).toHaveBeenCalledTimes(1);
+          expect(terminalMetadataChanges(attachmentId)).toEqual([expect.objectContaining({
+            controlServiceabilityV1: expect.objectContaining({ attachmentId, retired: true }),
+          })]);
           expect(zellijSpawnCapture.dispose).not.toHaveBeenCalled();
           expect(killSpy.mock.calls.filter(([pid, signal]) => Math.abs(pid) === historicalPid && signal !== 0)).toEqual([]);
         } else if (scenario === 'replacement_attachment_untouched_by_stop') {
@@ -9534,7 +9629,7 @@ describe('startDaemon spawn resume wiring (integration)', () => {
           expect(await actualAttachments.readTerminalAttachmentInfo({ happyHomeDir: fixtureHome, sessionId }))
             .toEqual(expect.objectContaining({ attachmentId: replacementAttachmentId }));
           expect(zellijSpawnCapture.dispose).not.toHaveBeenCalled();
-          expect(updateSessionMetadataWithRetryMock).not.toHaveBeenCalled();
+          expect(terminalMetadataChanges(replacementAttachmentId)).toEqual([]);
           expect(killSpy.mock.calls.filter(([pid, signal]) => Math.abs(pid) === historicalPid && signal !== 0)).toEqual([]);
         } else {
           const replacementAttachmentId = actualAttachments.createTerminalAttachmentId();
@@ -9554,7 +9649,7 @@ describe('startDaemon spawn resume wiring (integration)', () => {
           expect(await actualAttachments.readTerminalAttachmentInfo({ happyHomeDir: fixtureHome, sessionId }))
             .toEqual(expect.objectContaining({ attachmentId: replacementAttachmentId }));
           expect(zellijSpawnCapture.dispose).not.toHaveBeenCalled();
-          expect(updateSessionMetadataWithRetryMock).not.toHaveBeenCalled();
+          expect(terminalMetadataChanges(replacementAttachmentId)).toEqual([]);
           expect(killSpy.mock.calls.filter(([pid, signal]) => Math.abs(pid) === historicalPid && signal !== 0)).toEqual([]);
         }
       } finally {
