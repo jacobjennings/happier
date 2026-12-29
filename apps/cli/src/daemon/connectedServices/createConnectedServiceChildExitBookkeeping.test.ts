@@ -37,15 +37,23 @@ describe('createConnectedServiceChildExitBookkeeping', () => {
       'process-missing first, supervised exit overlapping',
       { reason: 'process-missing', code: null, signal: null },
       { reason: 'process-exited', code: 0, signal: null },
+      false,
     ],
     [
       'supervised exit first, process-missing overlapping',
       { reason: 'process-exited', code: 0, signal: null },
       { reason: 'process-missing', code: null, signal: null },
+      false,
+    ],
+    [
+      'Stop takes precedence over a connected-service restart during exit staging',
+      { reason: 'process-missing', code: null, signal: null },
+      { reason: 'process-exited', code: 0, signal: null },
+      true,
     ],
   ] as const)(
     'runs retirement bookkeeping and real home cleanup once across overlapping exits (%s)',
-    async (_label, firstExit, secondExit) => {
+    async (_label, firstExit, secondExit, stopDuringStaging) => {
       const root = await mkdtemp(join(tmpdir(), 'happier-cs-exit-bookkeeping-'));
       try {
         const pid = 41001;
@@ -123,7 +131,7 @@ describe('createConnectedServiceChildExitBookkeeping', () => {
           happySessionId: sessionId,
         };
         const pidToTrackedSession = new Map<number, TrackedSession>([[pid, tracked]]);
-        const connectedServicesRestartRequestedPids = new Set<number>();
+        const connectedServicesRestartRequestedPids = new Set<number>(stopDuringStaging ? [pid] : []);
         const bookkeeping = createConnectedServiceChildExitBookkeeping({
           pidToTrackedSession,
           connectedServicesRestartRequestedPids,
@@ -175,6 +183,7 @@ describe('createConnectedServiceChildExitBookkeeping', () => {
 
         const firstPromise = onChildExited(pid, firstExit);
         await stagingStarted.promise;
+        if (stopDuringStaging) tracked.stopRequestedAtMs = Date.now();
         const secondPromise = onChildExited(pid, secondExit);
 
         releaseStaging.resolve();
@@ -184,6 +193,7 @@ describe('createConnectedServiceChildExitBookkeeping', () => {
         await onChildExited(pid, secondExit);
 
         expect(pidToTrackedSession.has(pid)).toBe(false);
+        expect(connectedServicesRestartRequestedPids.has(pid)).toBe(false);
         expect(unregisterSpy).toHaveBeenCalledTimes(1);
         expect(unregisterSpy).toHaveBeenCalledWith(pid);
         expect(cancelSession).toHaveBeenCalledTimes(1);

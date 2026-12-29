@@ -50,8 +50,10 @@ export function createConnectedServiceChildExitBookkeeping(params: Readonly<{
   const restartRequestedOnRetirement = new WeakSet<TrackedSession>();
 
   const isRestartRequestedForTracked = (trackedSession: TrackedSession): boolean =>
-    restartRequestedOnRetirement.has(trackedSession) ||
-    params.connectedServicesRestartRequestedPids.has(trackedSession.pid);
+    trackedSession.stopRequestedAtMs === undefined && (
+      restartRequestedOnRetirement.has(trackedSession) ||
+      params.connectedServicesRestartRequestedPids.has(trackedSession.pid)
+    );
 
   const captureRestartRequestedForRetirement = (trackedSession: TrackedSession): boolean => {
     const requested = isRestartRequestedForTracked(trackedSession);
@@ -101,7 +103,8 @@ export function createConnectedServiceChildExitBookkeeping(params: Readonly<{
         restartRequestedOnRetirement.has(trackedSession) ||
         (pidIsUnowned && params.connectedServicesRestartRequestedPids.has(pid));
       restartRequestedOnRetirement.delete(trackedSession);
-      const restartWasRequested = wasConnectedServicesRestartRequested || respawnScheduled;
+      const restartWasRequested = trackedSession.stopRequestedAtMs === undefined
+        && (wasConnectedServicesRestartRequested || respawnScheduled);
 
       if (pidIsUnowned) {
         params.connectedServiceRuntimeRegistry.unregisterPid(pid);
