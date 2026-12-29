@@ -17,6 +17,14 @@ import type { AgentInputChipPickerOption } from './components/AgentInputChipPick
 import type { AgentInputContentPopoverConfig } from './components/AgentInputContentPopover';
 import type { AgentInputControlId } from './controls/agentInputControlTypes';
 
+/** Opens the live composer control selected in a document preview. */
+export type AgentInputControlIntent =
+    | 'engine'
+    | 'actionMenu'
+    | 'promptLibrary'
+    | 'dictate'
+    | Readonly<{ chipPopover: string }>;
+
 export type AgentInputExtraActionChipRenderContext = Readonly<{
     chipStyle: (pressed: boolean) => any;
     showLabel: boolean;

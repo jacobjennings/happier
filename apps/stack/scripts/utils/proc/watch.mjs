@@ -1,5 +1,5 @@
 import { watch, readFileSync } from 'node:fs';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 
 function skipWatchSubpathError(error, watchPath, logger) {
   if (!['EACCES', 'ENOENT', 'EPERM'].includes(error?.code)) return false;
@@ -11,10 +11,10 @@ function skipWatchSubpathError(error, watchPath, logger) {
   return true;
 }
 
-function safeWatch(path, handler, { watchImpl, ignorePath, logger, persistent }) {
+function safeWatch(path, handler, { watchImpl, ignorePath, logger, persistent, recursive = true }) {
   let watcher;
   try {
-    watcher = watchImpl(path, { recursive: true, persistent, ...(ignorePath ? { ignore: ignorePath } : {}) }, handler);
+    watcher = watchImpl(path, { recursive, persistent, ...(ignorePath ? { ignore: ignorePath } : {}) }, handler);
   } catch (error) {
     // Retain the non-recursive fallback only for unsupported recursion or a skipped
     // descendant. Resource exhaustion and failure of the watched root are fatal.
@@ -32,12 +32,46 @@ function safeWatch(path, handler, { watchImpl, ignorePath, logger, persistent })
   return watcher;
 }
 
+function watchOptionalFile(path, notify, options) {
+  const directory = dirname(path);
+  const filename = basename(path);
+  const directoryName = basename(directory);
+  const directoryOptions = { ...options, recursive: false, ignorePath: null };
+  let fileDirectoryWatcher = null;
+  const watchFileDirectory = () => {
+    fileDirectoryWatcher?.close();
+    fileDirectoryWatcher = null;
+    try {
+      fileDirectoryWatcher = safeWatch(directory, (eventType, name) => {
+        if (name == null || name === filename) notify(eventType, filename);
+      }, directoryOptions);
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+  };
+  // Arm the stable root first so first installation or directory replacement
+  // can rebind the filtered file watch. Neither watch crawls installed packages.
+  const rootWatcher = safeWatch(dirname(directory), (eventType, name) => {
+    if (name != null && (name !== directoryName || eventType !== 'rename')) return;
+    watchFileDirectory();
+    notify(eventType, filename);
+  }, directoryOptions);
+  try {
+    watchFileDirectory();
+  } catch (error) {
+    rootWatcher?.close();
+    throw error;
+  }
+  return { close() { rootWatcher?.close(); fileDirectoryWatcher?.close(); } };
+}
+
 /**
  * Very small, dependency-free debounced watcher.
  * Intended for dev ergonomics (rebuild/restart), not for correctness-critical logic.
  */
 export function watchDebounced({
   paths,
+  optionalFiles = [],
   debounceMs = 500,
   shouldObserve = null,
   ignorePath = null,
@@ -147,12 +181,13 @@ export function watchDebounced({
     trigger(eventType, filename, { watchPath });
   };
   try {
+    const optionalFilePaths = new Set(optionalFiles);
+    const watchOptions = { watchImpl, ignorePath, logger, persistent };
     for (const p of list) {
-      const w = safeWatch(
-        p,
-        (eventType, filename) => observeNativeEvent(eventType, filename, p),
-        { watchImpl, ignorePath, logger, persistent },
-      );
+      const notify = (eventType, filename) => observeNativeEvent(eventType, filename, p);
+      const w = optionalFilePaths.has(p)
+        ? watchOptionalFile(p, notify, watchOptions)
+        : safeWatch(p, notify, watchOptions);
       if (w) watchers.push(w);
     }
   } catch (error) {

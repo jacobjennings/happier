@@ -4,6 +4,7 @@
 
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   commandExists,
@@ -12,16 +13,141 @@ import {
   parseArgs,
   readVersionFromPackageJson,
   resolveRepoRoot,
-  resolvePnpmCommand,
 } from './lib/binary-release.mjs';
+import { resolveEmbeddedPolicyForChannel } from './lib/public-release-rings.mjs';
 import { createUiWebReleaseArtifacts } from './lib/ui-web-bundle.mjs';
-import { ensureExpoWorkspacePrepared } from '../../../apps/stack/scripts/utils/expo/command.mjs';
 import {
   formatBrowserIrohAssetVerification,
   verifyBrowserIrohAssets,
 } from '../../../apps/ui/tools/iroh/browserIrohAssetPackaging.mjs';
 
+/**
+ * Propagate the stack source-runtime preload so admitted child Node scripts
+ * under `apps/stack` resolve `@happier-dev/*` from source even on a clean
+ * checkout without built package `dist/` outputs. Non-stack children (including
+ * Expo/Metro) ignore this preload.
+ *
+ * @param {string} repoRoot
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {NodeJS.ProcessEnv}
+ */
+function withStackSourceRuntimeBootstrapEnv(repoRoot, env) {
+  const bootstrapPath = join(repoRoot, 'apps', 'stack', 'bin', 'localSourceRuntimeBootstrap.mjs');
+  const option = `--import=${JSON.stringify(bootstrapPath)}`;
+  const existing = String(env.NODE_OPTIONS ?? '').trim();
+  if (existing.includes(option)) return { ...env };
+  return {
+    ...env,
+    NODE_OPTIONS: [existing, option].filter(Boolean).join(' '),
+  };
+}
+
+/**
+ * Strip any ambient plugin-UI inventory path and establish release defaults
+ * without overriding caller-supplied release environment variables.
+ *
+ * @param {string} repoRoot
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {NodeJS.ProcessEnv}
+ */
+function buildReleaseWebExportBaseEnv(repoRoot, env) {
+  const { HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: _ambientInventory, ...cleanEnv } = env;
+  return withStackSourceRuntimeBootstrapEnv(repoRoot, {
+    ...cleanEnv,
+    CI: cleanEnv.CI ?? '1',
+    EXPO_UNSTABLE_WEB_MODAL: '1',
+  });
+}
+
+/**
+ * Export the release web bundle through the finite source owner.
+ *
+ * Runs inside one admitted finite producer so authored-source capture, captured
+ * embedded feature-policy generation, private plugin-UI inventory preparation,
+ * and Metro export share one dependency custody boundary and one immutable
+ * captured source tree. Later source edits belong to the next explicit export.
+ *
+ * @param {{
+ *   repoRoot: string,
+ *   distDir: string,
+ *   env?: NodeJS.ProcessEnv,
+ * }} input
+ */
+async function exportCapturedReleaseWebUi({ repoRoot, distDir, env = process.env }) {
+  const [
+    { exportCapturedWebUi },
+    { withBuildInputDependencies },
+    { getDefaultAutostartPaths },
+  ] = await Promise.all([
+    import('../../../apps/stack/scripts/build/build_source_web_ui.mjs'),
+    import('../../../scripts/workspaces/buildInputConvergence.mjs'),
+    import('../../../apps/stack/scripts/utils/paths/paths.mjs'),
+  ]);
+
+  const baseEnv = buildReleaseWebExportBaseEnv(repoRoot, env);
+
+  await withBuildInputDependencies({ sourceDir: repoRoot, env: baseEnv }, async (dependencyEnv) => {
+    await exportCapturedWebUi({
+      repoDir: repoRoot,
+      baseDir: getDefaultAutostartPaths(dependencyEnv).baseDir,
+      kind: 'ui-export-release-bundle',
+      outputDir: distDir,
+      env: dependencyEnv,
+      exportEnv: {
+        ...dependencyEnv,
+        CI: dependencyEnv.CI ?? '1',
+        EXPO_UNSTABLE_WEB_MODAL: '1',
+      },
+      stdoutStream: process.stderr,
+      allowClearCache: true,
+      includeSourceMaps: false,
+    });
+  });
+}
+
+/**
+ * Run the finite release web export inside one admitted producer process so
+ * capture, plugin-UI preparation, and Metro share one admission envelope and
+ * dependency custody without holding custody across admission waits.
+ *
+ * @param {{
+ *   repoRoot: string,
+ *   distDir: string,
+ *   env?: NodeJS.ProcessEnv,
+ * }} input
+ */
+async function exportReleaseWebUi({ repoRoot, distDir, env = process.env }) {
+  const [{ runSourceBuildCommand }, { SOURCE_WEB_EXPORT_ADMISSION_CLASS }] = await Promise.all([
+    import('../../../apps/stack/scripts/utils/proc/runSourceBuildCommand.mjs'),
+    import('../../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs'),
+  ]);
+  const workerEnv = buildReleaseWebExportBaseEnv(repoRoot, env);
+  await runSourceBuildCommand({
+    repoDir: repoRoot,
+    scriptPath: fileURLToPath(import.meta.url),
+    args: ['--export-worker', JSON.stringify({ repoRoot, distDir })],
+    cwd: repoRoot,
+    env: workerEnv,
+    admissionClass: SOURCE_WEB_EXPORT_ADMISSION_CLASS,
+    captureStdout: false,
+    captureStderr: true,
+    stdoutStream: process.stderr,
+  });
+}
+
 async function main() {
+  const exportWorkerIndex = process.argv.indexOf('--export-worker');
+  if (exportWorkerIndex !== -1) {
+    const payload = JSON.parse(String(process.argv[exportWorkerIndex + 1] ?? ''));
+    console.log = (...values) => console.error(...values);
+    await exportCapturedReleaseWebUi({
+      repoRoot: resolve(String(payload.repoRoot ?? resolveRepoRoot())),
+      distDir: resolve(String(payload.distDir ?? '')),
+      env: process.env,
+    });
+    return;
+  }
+
   const repoRoot = resolveRepoRoot();
   const { kv, flags } = parseArgs(process.argv.slice(2));
 
@@ -30,6 +156,7 @@ async function main() {
   }
 
   const channel = normalizeChannel(kv.get('--channel'));
+  const embeddedPolicy = resolveEmbeddedPolicyForChannel(channel);
   const version = String(kv.get('--version') ?? '').trim()
     || readVersionFromPackageJson(join(repoRoot, 'apps', 'ui', 'package.json'));
 
@@ -50,15 +177,16 @@ async function main() {
   let result;
   try {
     if (!skipBuild) {
-      const env = { ...process.env, CI: process.env.CI ?? '1', EXPO_UNSTABLE_WEB_MODAL: '1' };
-      await ensureExpoWorkspacePrepared({ projectDir: join(repoRoot, 'apps', 'ui'), env });
-
-      const pnpm = resolvePnpmCommand({});
-      await execOrThrow(
-        pnpm.cmd,
-        [...pnpm.args, '--dir', 'apps/ui', 'exec', 'expo', 'export', '--platform', 'web', '--output-dir', distDir],
-        { cwd: repoRoot, env },
-      );
+      await exportReleaseWebUi({
+        repoRoot,
+        distDir,
+        env: {
+          ...process.env,
+          CI: process.env.CI ?? '1',
+          EXPO_UNSTABLE_WEB_MODAL: '1',
+          HAPPIER_EMBEDDED_POLICY_ENV: String(process.env.HAPPIER_EMBEDDED_POLICY_ENV ?? '').trim() || embeddedPolicy,
+        },
+      });
 
       // Lane 06 A8: the browser Iroh SharedWorker and the generated wasm-bindgen
       // boundary are staged into THIS build's web output, after the export
@@ -101,7 +229,9 @@ async function main() {
   console.log(JSON.stringify({ ...result, channel }, null, 2));
 }
 
-main().catch((error) => {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exit(1);
-});
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  main().catch((error) => {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  });
+}

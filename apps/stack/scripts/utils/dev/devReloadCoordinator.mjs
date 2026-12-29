@@ -98,6 +98,7 @@ export async function prepareSourceComponent({ repoDir, target, prepare, signal,
   const paths = await resolveSourceComponentWatchPaths({ repoDir, target });
   return await prepareDevComponent({
     enabled: true, target, descriptors: [{ id: `source:${target}`, target, paths }],
+    optionalFiles: [resolveDependencyRefreshMarkerPath(repoDir)],
     prepare, signal, logger, pollIntervalMs: resolveDevReloadPollIntervalMs(env),
   });
 }
@@ -106,6 +107,7 @@ export async function prepareDevComponent({
   enabled = false,
   target,
   descriptors,
+  optionalFiles,
   prepare,
   signal,
   logger = console,
@@ -119,6 +121,7 @@ export async function prepareDevComponent({
   const prepared = new Promise((resolve, reject) => { complete = resolve; fail = reject; });
   const coordinator = startDevReloadCoordinator({
     descriptors: descriptors.map((descriptor) => ({ ...descriptor, target })),
+    optionalFiles,
     executors: [{
       target,
       async build() {
@@ -292,6 +295,7 @@ export function startDevReloadCoordinator(
     enabled = true,
     descriptors,
     executors,
+    optionalFiles = [],
     debounceMs = 500,
     pollIntervalMs = 0,
     persistent = true,
@@ -792,6 +796,7 @@ export function startDevReloadCoordinator(
     watcher = observeChanges ? watchDebouncedImpl({
       persistent,
       paths: watchPaths,
+      optionalFiles: optionalFiles.map(path => resolve(path)),
       debounceMs,
       ignorePath: isDevRuntimeReloadIgnoredPath,
       logger,

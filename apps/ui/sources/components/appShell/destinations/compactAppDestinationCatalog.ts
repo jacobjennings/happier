@@ -1414,59 +1414,115 @@ export function useDestinationInstanceTitles(
     }, [catalog, entries, storedTitles, missingTitles, settingsTitles, workspaceRefs, sessionEntries, sessionTitles, discussionEntries, discussionTitles, workspace?.destinationTitles]);
 }
 
+type DestinationInstanceTitleSourceRecord = {
+    title: string | null;
+    listeners: Set<() => void>;
+    source: DocumentTabTitleSource;
+};
+
+function createDestinationInstanceTitleSourceRecord(initialTitle: string | null): DestinationInstanceTitleSourceRecord {
+    const listeners = new Set<() => void>();
+    const record: DestinationInstanceTitleSourceRecord = {
+        title: initialTitle,
+        listeners,
+        source: {
+            getSnapshot: () => record.title,
+            subscribe: (listener: () => void) => {
+                listeners.add(listener);
+                return () => { listeners.delete(listener); };
+            },
+        },
+    };
+    return record;
+}
+
 /**
  * Per-key reactive title sources over {@link useDestinationInstanceTitles}. Each tab key retains
- * one stable {@link DocumentTabTitleSource} whose listeners fire only when that key's title changes.
+ * one stable {@link DocumentTabTitleSource} whose listeners fire only after commit when that key's
+ * title changes. Render stays pure: committed snapshots and records mutate only in
+ * `useLayoutEffect`, so discarded or double-invoked renders cannot leak a speculative snapshot or
+ * erase a pending notification.
  */
 export function useDestinationInstanceTitleSources(
     catalog: readonly CompactAppDestination[],
     entries: readonly DestinationInstanceTitleEntry[],
 ): ReadonlyMap<string, DocumentTabTitleSource> {
     const titles = useDestinationInstanceTitles(catalog, entries);
-    const recordsRef = React.useRef(new Map<string, {
-        title: string | null;
-        listeners: Set<() => void>;
-        source: DocumentTabTitleSource;
-    }>());
-    const changedListenersRef = React.useRef<Array<() => void>>([]);
-    const sources = React.useMemo(() => {
-        const next = new Map<string, DocumentTabTitleSource>();
-        const toNotify: Array<() => void> = [];
-        for (const entry of entries) {
-            const title = titles.get(entry.key) ?? null;
-            let record = recordsRef.current.get(entry.key);
-            if (!record) {
-                const listeners = new Set<() => void>();
-                const created = {
-                    title,
-                    listeners,
-                    source: {
-                        getSnapshot: () => created.title,
-                        subscribe: (listener: () => void) => {
-                            listeners.add(listener);
-                            return () => { listeners.delete(listener); };
-                        },
-                    },
-                };
-                recordsRef.current.set(entry.key, created);
-                record = created;
-            } else if (record.title !== title) {
-                record.title = title;
-                for (const listener of record.listeners) toNotify.push(listener);
+    const committedRecordsRef = React.useRef(new Map<string, DestinationInstanceTitleSourceRecord>());
+    const committedSourcesRef = React.useRef<ReadonlyMap<string, DocumentTabTitleSource> | null>(null);
+
+    const { sources, pendingNewRecords } = React.useMemo(() => {
+        const committedRecords = committedRecordsRef.current;
+        const committedSources = committedSourcesRef.current;
+
+        if (committedSources !== null) {
+            let sameKeys = true;
+            const seenKeys = new Set<string>();
+            for (const entry of entries) {
+                if (!committedRecords.has(entry.key)) {
+                    sameKeys = false;
+                    break;
+                }
+                seenKeys.add(entry.key);
             }
-            next.set(entry.key, record.source);
+            if (sameKeys && seenKeys.size === committedRecords.size) {
+                return { sources: committedSources, pendingNewRecords: null };
+            }
         }
-        for (const key of [...recordsRef.current.keys()]) {
-            if (!next.has(key)) recordsRef.current.delete(key);
+
+        const nextSources = new Map<string, DocumentTabTitleSource>();
+        const nextPending = new Map<string, DestinationInstanceTitleSourceRecord>();
+        for (const entry of entries) {
+            if (nextSources.has(entry.key)) continue;
+            const committed = committedRecords.get(entry.key);
+            if (committed) {
+                nextSources.set(entry.key, committed.source);
+            } else {
+                const created = createDestinationInstanceTitleSourceRecord(titles.get(entry.key) ?? null);
+                nextPending.set(entry.key, created);
+                nextSources.set(entry.key, created.source);
+            }
         }
-        changedListenersRef.current = toNotify;
-        return next;
+        return { sources: nextSources, pendingNewRecords: nextPending };
     }, [entries, titles]);
+
     React.useLayoutEffect(() => {
-        const pending = changedListenersRef.current;
-        if (pending.length === 0) return;
-        changedListenersRef.current = [];
-        for (const listener of pending) listener();
-    }, [sources]);
+        const committedRecords = committedRecordsRef.current;
+        const activeKeys = new Set<string>();
+        const toNotify: Array<readonly [DestinationInstanceTitleSourceRecord, () => void]> = [];
+
+        for (const entry of entries) {
+            if (activeKeys.has(entry.key)) continue;
+            activeKeys.add(entry.key);
+            const nextTitle = titles.get(entry.key) ?? null;
+            const committed = committedRecords.get(entry.key);
+            if (committed) {
+                if (committed.title !== nextTitle) {
+                    committed.title = nextTitle;
+                    for (const listener of committed.listeners) toNotify.push([committed, listener]);
+                }
+                continue;
+            }
+            const pending = pendingNewRecords?.get(entry.key);
+            if (pending) {
+                const changed = pending.title !== nextTitle;
+                pending.title = nextTitle;
+                committedRecords.set(entry.key, pending);
+                if (changed) {
+                    for (const listener of pending.listeners) toNotify.push([pending, listener]);
+                }
+            }
+        }
+
+        for (const key of [...committedRecords.keys()]) {
+            if (!activeKeys.has(key)) committedRecords.delete(key);
+        }
+        committedSourcesRef.current = sources;
+
+        for (const [record, listener] of toNotify) {
+            if (record.listeners.has(listener)) listener();
+        }
+    }, [entries, titles, sources, pendingNewRecords]);
+
     return sources;
 }

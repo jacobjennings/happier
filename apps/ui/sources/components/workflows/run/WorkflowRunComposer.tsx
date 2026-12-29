@@ -351,14 +351,7 @@ export function WorkflowRunComposer(props: WorkflowRunComposerProps): React.Reac
                 </FieldItem>;
             })}</View>,
         })]),
-    ].map((chip) => ({
-        ...chip,
-        ...(chip.key === 'workflow-start-definition' ? { controlId: 'workflow' as const }
-            : chip.key === 'workflow-start-inputs' ? { controlId: 'workflowInputs' as const }
-                : chip.key === 'workflow-start-roles' ? { controlId: 'workflowRoles' as const }
-                    : chip.key === 'workflow-start-targets' ? { controlId: 'workflowTargets' as const }
-                        : chip.key === 'workflow-start-visibility' ? { controlId: 'sessionAccess' as const } : {}),
-    })), [changeText, changeValue, main, missing, missingFields, inputPresentation, prefix, props.extraActionChips, props.machineId, props.directory, props.pending,
+    ], [changeText, changeValue, main, missing, missingFields, inputPresentation, prefix, props.extraActionChips, props.machineId, props.directory, props.pending,
         props.preview, props.serverId, props.optionsConsumer, props.pickAgentParticipant, values, locked, props.workflowChip, props.workflowName, rawTextValues, remaining,
         acceptedRepeat, props.definition, props.materializedLeaves, roleDraft.onChange, roleDraft.retry, roleDraft.status, roleIds, roleOverrides,
         visibility.teams, visibility.onChange, visibilityLabel, visibleTeamId, workflowLabel]);
@@ -387,10 +380,6 @@ export function WorkflowRunComposer(props: WorkflowRunComposerProps): React.Reac
                         voiceAffordance="none"
                         autocompleteKinds={EMPTY_AUTOCOMPLETE_KINDS}
                         autocompleteSuggestions={EMPTY_AUTOCOMPLETE_SUGGESTIONS}
-                        barControlIds={[...new Set([
-                            ...chips.flatMap((chip) => chip.controlId ? [chip.controlId] : []),
-                            ...(props.authoringControls ? ['machine' as const, 'path' as const] : []),
-                        ])]}
                         extraActionChips={chips}
                     />
                 </PluginContextualResourceStoreProvider>

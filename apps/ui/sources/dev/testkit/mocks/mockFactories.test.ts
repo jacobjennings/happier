@@ -1040,6 +1040,15 @@ describe('UI testkit mock factories', () => {
         expect(mock.useSessionLastMobileSurface('session-a')).toBeNull();
         expect(mock.useProjectLastMobileSurface('workspace-a')).toBeNull();
         expect(mock.useArtifacts()).toEqual([]);
+        expect(mock.useArtifactsLoaded('inboxOpen')).toBe(true);
+        const inboxHydration = mock.useInboxArtifactBodyHydration([], null, null);
+        expect(inboxHydration).toEqual({ pending: false, failed: false, retry: expect.any(Function) });
+        expect(mock.useInboxArtifactBodyHydration([], null, null)).toBe(inboxHydration);
+        expect('useInboxApprovalBodyHydration' in mock).toBe(false);
+        expect(mock.storage.getState().artifacts).toEqual({});
+        expect(mock.storage.getState().artifactsLoaded).toBe(false);
+        expect(mock.storage.getState().artifactInventoryKindsLoaded).toEqual([]);
+        expect(mock.storage.getState().artifactInventoryKindsPartial).toEqual([]);
         expect(mock.useOpenApprovalArtifactsForSession({ serverId: 'home-a', sessionId: 'session-a' })).toEqual([]);
         expect(mock.useEnabledAutomationsCountForSession('session-a')).toBe(0);
         const reducerState = mock.useSessionMessagesReducerState('session-a');
