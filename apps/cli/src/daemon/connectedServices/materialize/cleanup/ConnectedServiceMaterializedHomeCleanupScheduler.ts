@@ -18,7 +18,6 @@ type MaterializedHomeCleanupTarget = Readonly<{
   targetKind: MaterializedHomeCleanupTargetKind;
   segment: string;
   path: string;
-  mtimeMs: number;
   baseDir: string;
 }>;
 
@@ -62,6 +61,10 @@ type RetainedSegmentsSnapshot = Readonly<{
   retainedKeys: ReadonlySet<string>;
   identityDeletionAuthority: 'confirmed' | 'unavailable';
 }>;
+
+type TargetContainmentStatus = 'contained' | 'missing' | 'unsafe' | 'too_recent';
+type PathCleanupResult = ConnectedServiceMaterializedHomeCleanupResult | null;
+type HoldPathForMutation = (mutation: Promise<void>) => void;
 
 function normalizeFileOperationTimeoutMs(value: number | undefined): number {
   if (value === undefined) return DEFAULT_FILE_OPERATION_TIMEOUT_MS;
@@ -162,6 +165,7 @@ export class ConnectedServiceMaterializedHomeCleanupScheduler {
   readonly #sanitizeRetainedMaterializedHome: ConnectedServiceRetainedMaterializedHomeSanitizer | null;
   readonly #failedAttemptsByPath = new Map<string, number>();
   readonly #abandonedPaths = new Set<string>();
+  readonly #inFlightPaths = new Map<string, Promise<PathCleanupResult>>();
 
   constructor(private readonly deps: Readonly<{
     baseDir: string;
@@ -228,7 +232,6 @@ export class ConnectedServiceMaterializedHomeCleanupScheduler {
           targetKind: 'identity_root',
           segment: entry.name,
           path: entry.path,
-          mtimeMs,
           baseDir: this.#baseDir,
         });
       }
@@ -247,7 +250,7 @@ export class ConnectedServiceMaterializedHomeCleanupScheduler {
               const mtimeMs = await readDirectoryMtimeMs(entry.path, this.#fileOperationTimeoutMs);
               if (mtimeMs === null || nowMs - mtimeMs < this.#orphanTtlMs) continue;
               targets.push({ targetKind: 'isolation_root', segment: entry.name, path: entry.path,
-                mtimeMs, baseDir: this.deps.isolationBaseDir });
+                baseDir: this.deps.isolationBaseDir });
             }
           }
         }
@@ -263,7 +266,6 @@ export class ConnectedServiceMaterializedHomeCleanupScheduler {
         targetKind: 'attempt_root',
         segment: entry.name,
         path: entry.path,
-        mtimeMs,
         baseDir: this.#baseDir,
       });
     }
@@ -275,18 +277,25 @@ export class ConnectedServiceMaterializedHomeCleanupScheduler {
     if (!sanitize) return;
     await Promise.all(Array.from(retainedSnapshot.retainedSegments, async (segment) => {
       const homeRootDir = join(this.#baseDir, segment);
-      await runFileOperationWithTimeout({
-        operation: 'sanitizeRetainedHome',
-        path: homeRootDir,
-        timeoutMs: this.#fileOperationTimeoutMs,
-        run: async () => {
-          await sanitize(homeRootDir);
-        },
-      }).catch(() => undefined);
+      const key = resolve(homeRootDir);
+      if (this.#inFlightPaths.has(key)) return;
+      await this.#claimPath(key, async (holdPathForMutation) => {
+        await runFileOperationWithTimeout({
+          operation: 'sanitizeRetainedHome',
+          path: homeRootDir,
+          timeoutMs: this.#fileOperationTimeoutMs,
+          run: () => {
+            const mutation = Promise.resolve().then(() => sanitize(homeRootDir));
+            holdPathForMutation(mutation);
+            return mutation;
+          },
+        }).catch(() => undefined);
+        return { targetKind: 'identity_root', path: homeRootDir, cleaned: false, retained: true };
+      });
     }));
   }
 
-  async #isContainedDirectory(path: string, baseDir: string): Promise<boolean> {
+  async #checkContainedDirectory(path: string, baseDir: string, minimumAgeMs?: number): Promise<TargetContainmentStatus> {
     try {
       const targetStat = await runFileOperationWithTimeout({
         operation: 'lstat',
@@ -294,7 +303,8 @@ export class ConnectedServiceMaterializedHomeCleanupScheduler {
         timeoutMs: this.#fileOperationTimeoutMs,
         run: async () => await lstat(path),
       });
-      if (!targetStat.isDirectory() || targetStat.isSymbolicLink()) return false;
+      if (!targetStat.isDirectory() || targetStat.isSymbolicLink()) return 'unsafe';
+      if (minimumAgeMs !== undefined && this.#nowMs() - targetStat.mtimeMs < minimumAgeMs) return 'too_recent';
       const [baseRealPath, targetRealPath] = await Promise.all([
         runFileOperationWithTimeout({
           operation: 'realpath',
@@ -310,12 +320,25 @@ export class ConnectedServiceMaterializedHomeCleanupScheduler {
         }),
       ]);
       const rel = relative(baseRealPath, targetRealPath);
-      return rel.length > 0 && !rel.startsWith('..') && !isAbsolute(rel)
+      const contained = rel.length > 0 && !rel.startsWith('..') && !isAbsolute(rel)
         && rel === relative(resolve(baseDir), resolve(path));
+      return contained ? 'contained' : 'unsafe';
     } catch (error) {
-      if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return false;
+      if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return 'missing';
       throw error;
     }
+  }
+
+  async #isContainedDirectory(path: string, baseDir: string): Promise<boolean> {
+    return (await this.#checkContainedDirectory(path, baseDir)) === 'contained';
+  }
+
+  #isLiveIdentityTarget(target: MaterializedHomeCleanupTarget): boolean {
+    if (target.targetKind === 'attempt_root') return false;
+    const liveKeys = new Set(this.deps.getLiveMaterializationKeys());
+    if (liveKeys.has(target.segment)) return true;
+    return target.targetKind === 'identity_root'
+      && normalizeMaterializationKeys(liveKeys).has(target.segment);
   }
 
   async #isRetainedIdentityTarget(target: MaterializedHomeCleanupTarget): Promise<boolean> {
@@ -342,8 +365,12 @@ export class ConnectedServiceMaterializedHomeCleanupScheduler {
     });
   }
 
-  async #removeTarget(target: MaterializedHomeCleanupTarget): Promise<ConnectedServiceMaterializedHomeCleanupResult> {
-    if (this.#abandonedPaths.has(target.path)) {
+  async #removeTarget(
+    target: MaterializedHomeCleanupTarget,
+    key: string,
+    holdPathForMutation: HoldPathForMutation,
+  ): Promise<ConnectedServiceMaterializedHomeCleanupResult | null> {
+    if (this.#abandonedPaths.has(key)) {
       return {
         targetKind: target.targetKind,
         path: target.path,
@@ -359,7 +386,12 @@ export class ConnectedServiceMaterializedHomeCleanupScheduler {
         retained: true,
       };
     }
-    if (!await this.#isContainedDirectory(target.path, target.baseDir)) {
+    const minimumAgeMs = target.targetKind === 'attempt_root' ? this.#attemptTtlMs : this.#orphanTtlMs;
+    const containment = await this.#checkContainedDirectory(target.path, target.baseDir, minimumAgeMs);
+    if (containment === 'missing' || containment === 'too_recent') {
+      return null;
+    }
+    if (containment === 'unsafe' || this.#isLiveIdentityTarget(target)) {
       return {
         targetKind: target.targetKind,
         path: target.path,
@@ -367,41 +399,77 @@ export class ConnectedServiceMaterializedHomeCleanupScheduler {
         retained: true,
       };
     }
-    try {
-      await runFileOperationWithTimeout({
-        operation: 'rm',
-        path: target.path,
-        timeoutMs: this.#fileOperationTimeoutMs,
-        run: async () => await this.#removePath(target.path, { recursive: true, force: true }),
-      });
-      this.#failedAttemptsByPath.delete(target.path);
-      this.#abandonedPaths.delete(target.path);
-      return {
-        targetKind: target.targetKind,
-        path: target.path,
-        cleaned: true,
-      };
-    } catch (error) {
-      const attempts = (this.#failedAttemptsByPath.get(target.path) ?? 0) + 1;
-      this.#failedAttemptsByPath.set(target.path, attempts);
-      if (attempts >= this.#maxCleanupRetries) {
-        this.#abandonedPaths.add(target.path);
-      }
-      throw error;
-    }
+    await runFileOperationWithTimeout({
+      operation: 'rm',
+      path: target.path,
+      timeoutMs: this.#fileOperationTimeoutMs,
+      run: () => {
+        const mutation = (async () => {
+          try {
+            await this.#removePath(target.path, { recursive: true, force: true });
+            this.#failedAttemptsByPath.delete(key);
+            this.#abandonedPaths.delete(key);
+          } catch (error) {
+            const attempts = (this.#failedAttemptsByPath.get(key) ?? 0) + 1;
+            this.#failedAttemptsByPath.set(key, attempts);
+            if (attempts >= this.#maxCleanupRetries) this.#abandonedPaths.add(key);
+            throw error;
+          }
+        })();
+        holdPathForMutation(mutation);
+        return mutation;
+      },
+    });
+    return { targetKind: target.targetKind, path: target.path, cleaned: true };
   }
 
-  async reconcile(): Promise<ReadonlyArray<ConnectedServiceMaterializedHomeCleanupResult>> {
+  #claimPath(key: string, run: (holdPathForMutation: HoldPathForMutation) => Promise<PathCleanupResult>): Promise<PathCleanupResult> {
+    let mutation: Promise<void> | undefined;
+    const release = () => { this.#inFlightPaths.delete(key); };
+    const result = Promise.resolve().then(() => run((pending) => { mutation = pending; })).finally(() => {
+      if (!mutation) {
+        release();
+        return;
+      }
+      // A caller's timeout cannot cancel filesystem I/O or plugin sanitization.
+      // Keep the path claimed until the mutation settles, and let later sweeps move on.
+      this.#inFlightPaths.set(key, Promise.resolve(null));
+      void mutation.then(release, release);
+    });
+    this.#inFlightPaths.set(key, result);
+    return result;
+  }
+
+  async #processTarget(
+    target: MaterializedHomeCleanupTarget,
+    onInFlight: 'join' | 'skip',
+  ): Promise<ConnectedServiceMaterializedHomeCleanupResult | null> {
+    const key = resolve(target.path);
+    const active = this.#inFlightPaths.get(key);
+    if (active) {
+      return onInFlight === 'join' ? await active : null;
+    }
+    return await this.#claimPath(key, (holdPathForMutation) => this.#removeTarget(target, key, holdPathForMutation));
+  }
+
+  async #runSweep(
+    onInFlight: 'join' | 'skip',
+  ): Promise<ReadonlyArray<ConnectedServiceMaterializedHomeCleanupResult>> {
     const retainedSnapshot = await this.#readRetainedSegments();
     await this.#sanitizeRetainedMaterializedHomes(retainedSnapshot);
     const results: ConnectedServiceMaterializedHomeCleanupResult[] = [];
     for (const target of await this.#listCleanupTargets(retainedSnapshot)) {
-      results.push(await this.#removeTarget(target));
+      const result = await this.#processTarget(target, onInFlight);
+      if (result) results.push(result);
     }
     return results;
   }
 
+  async reconcile(): Promise<ReadonlyArray<ConnectedServiceMaterializedHomeCleanupResult>> {
+    return await this.#runSweep('join');
+  }
+
   async cleanupPendingMaterializedHomes(): Promise<ReadonlyArray<ConnectedServiceMaterializedHomeCleanupResult>> {
-    return await this.reconcile();
+    return await this.#runSweep('skip');
   }
 }

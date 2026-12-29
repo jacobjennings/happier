@@ -2226,6 +2226,7 @@ const enRuns = {
   showFinished: 'Show finished',
   unknownMachine: 'Unknown machine',
   failedToLoad: 'Failed to load runs',
+  runOn: "Run on…",
   noMachinesAvailable: 'No machines available.',
   serverTitle: ({ serverId }: { serverId: string }) => `Server ${serverId}`,
   machinesSubtitle: 'Machines',
@@ -10800,6 +10801,7 @@ const enSessionTags = {
 };
 
 const enSessionsList = {
+  sectionTitle: "Section",
   reminders: sessionReminderTranslations['en'],
   ...sessionListFilterTranslations.en,
   serverHeader: ({ server }: { server: string }) => `Server: ${server}`,

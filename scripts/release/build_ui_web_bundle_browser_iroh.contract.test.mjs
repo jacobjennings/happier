@@ -170,7 +170,11 @@ async function createReleaseWebBundleFixture(t) {
   const uiPackage = JSON.parse(await readFile(uiPackageJsonPath, 'utf8'));
   await writeFile(
     uiPackageJsonPath,
-    `${JSON.stringify({ ...uiPackage, version: '0.3.0-fixture' }, null, 2)}\n`,
+    `${JSON.stringify({
+      ...uiPackage,
+      version: '0.3.0-fixture',
+      dependencies: { ...uiPackage.dependencies, '@happier-dev/protocol': '0.0.0' },
+    }, null, 2)}\n`,
     'utf8',
   );
 
@@ -219,6 +223,8 @@ if (inventoryPath) {
 
 const layoutPath = join(cwd, 'sources', 'app', '_layout.tsx');
 const capturedLayout = existsSync(layoutPath) ? readFileSync(layoutPath, 'utf8') : null;
+const policyPath = join(cwd, '../../packages/protocol/src/features/embeddedFeaturePolicies.generated.ts');
+const embeddedPolicySource = existsSync(policyPath) ? readFileSync(policyPath, 'utf8') : null;
 const irohPresentBeforeExport = outputDir ? existsSync(join(outputDir, 'vendor', 'iroh')) : null;
 
 appendFileSync(
@@ -233,6 +239,7 @@ appendFileSync(
     compiledPluginIds,
     compiledPluginSurface,
     capturedLayout,
+    embeddedPolicySource,
     irohPresentBeforeExport,
     env: {
       CI: process.env.CI ?? null,
@@ -407,18 +414,21 @@ test('release ui web bundle end-to-end packaging contract', async (t) => {
         'utf8',
       );
 
+      const livePolicyPath = join(fixture.repoDir, 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts');
+      const livePolicySentinel = 'export const DEFAULT_EMBEDDED_FEATURE_POLICY_ENV = "live-sentinel" as const;\n';
+      await writeFile(livePolicyPath, livePolicySentinel, 'utf8');
+
       const outDir = join(fixture.root, 'out-explicit-dist');
       const runResult = await fixture.run(
-        ['--channel', 'preview', '--dist-dir', 'dist/custom-release-out', '--out-dir', outDir],
+        ['--channel', 'production', '--dist-dir', 'dist/custom-release-out', '--out-dir', outDir],
         {
           HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: ambientInventoryPath,
-          APP_ENV: 'preview',
-          EXPO_UPDATES_CHANNEL: 'preview',
-          EXPO_APP_SCHEME: 'happier-preview',
+          APP_ENV: 'production',
+          EXPO_UPDATES_CHANNEL: 'production',
+          EXPO_APP_SCHEME: 'happier',
           EXPO_PUBLIC_SENTRY_RELEASE: 'happier-web@0.3.0-fixture',
-          EXPO_PUBLIC_RELEASE_MARKER: 'release-preview-marker',
-          EXPO_PUBLIC_HAPPIER_SERVER_URL: 'https://preview.happier.dev',
-          HAPPIER_EMBEDDED_POLICY_ENV: 'preview',
+          EXPO_PUBLIC_RELEASE_MARKER: 'release-production-marker',
+          EXPO_PUBLIC_HAPPIER_SERVER_URL: 'https://app.happier.dev',
           HAPPIER_STACK_EXPO_CLEAR_CACHE: '1',
           HAPPIER_STACK_EXPO_EXPORT_MAX_WORKERS: '2',
           HAPPIER_UI_EXPORT_SOURCE_MAPS: '1',
@@ -432,7 +442,7 @@ test('release ui web bundle end-to-end packaging contract', async (t) => {
       );
 
       const result = JSON.parse(runResult.stdout);
-      assert.equal(result.channel, 'preview');
+      assert.equal(result.channel, 'stable');
       assert.equal(result.version, '0.3.0-fixture');
       assert.equal(result.artifacts.length, 1);
 
@@ -494,13 +504,15 @@ test('release ui web bundle end-to-end packaging contract', async (t) => {
       // Verify release env is preserved (not overwritten by Stack web export defaults).
       assert.equal(expoObs.env.CI, '1');
       assert.equal(expoObs.env.EXPO_UNSTABLE_WEB_MODAL, '1');
-      assert.equal(expoObs.env.APP_ENV, 'preview');
-      assert.equal(expoObs.env.EXPO_UPDATES_CHANNEL, 'preview');
-      assert.equal(expoObs.env.EXPO_APP_SCHEME, 'happier-preview');
+      assert.equal(expoObs.env.APP_ENV, 'production');
+      assert.equal(expoObs.env.EXPO_UPDATES_CHANNEL, 'production');
+      assert.equal(expoObs.env.EXPO_APP_SCHEME, 'happier');
       assert.equal(expoObs.env.EXPO_PUBLIC_SENTRY_RELEASE, 'happier-web@0.3.0-fixture');
-      assert.equal(expoObs.env.EXPO_PUBLIC_RELEASE_MARKER, 'release-preview-marker');
-      assert.equal(expoObs.env.EXPO_PUBLIC_HAPPIER_SERVER_URL, 'https://preview.happier.dev');
-      assert.equal(expoObs.env.HAPPIER_EMBEDDED_POLICY_ENV, 'preview');
+      assert.equal(expoObs.env.EXPO_PUBLIC_RELEASE_MARKER, 'release-production-marker');
+      assert.equal(expoObs.env.EXPO_PUBLIC_HAPPIER_SERVER_URL, 'https://app.happier.dev');
+      assert.equal(expoObs.env.HAPPIER_EMBEDDED_POLICY_ENV, 'production');
+      assert.match(expoObs.embeddedPolicySource ?? '', /DEFAULT_EMBEDDED_FEATURE_POLICY_ENV\s*=\s*"production"/u);
+      assert.equal(await readFile(livePolicyPath, 'utf8'), livePolicySentinel);
       assert.ok(
         expoObs.env.__UNSAFE_EXPO_HOME_DIRECTORY?.startsWith(fixture.expectedStateRoot),
         `expected isolated Expo home under ${fixture.expectedStateRoot}, got ${expoObs.env.__UNSAFE_EXPO_HOME_DIRECTORY}`,
@@ -529,7 +541,7 @@ test('release ui web bundle end-to-end packaging contract', async (t) => {
       assert.equal(expoObs.irohPresentBeforeExport, false);
       assert.equal(irohObs.outputDir, expectedDistDir);
       assert.equal(irohObs.indexHtmlExists, true);
-      assert.ok(String(irohObs.appJs ?? '').includes('release-preview-marker'));
+      assert.ok(String(irohObs.appJs ?? '').includes('release-production-marker'));
       assert.equal(irohObs.envCi, '1');
       assert.equal(
         existsSync(join(fixture.repoDir, 'apps', 'ui', 'public', 'vendor', 'iroh')),
@@ -538,7 +550,7 @@ test('release ui web bundle end-to-end packaging contract', async (t) => {
       );
 
       // Verify the packaged tarball consumes the intended dist and staged browser Iroh assets.
-      assertTarballContainsBundle(result.artifacts[0].path, '0.3.0-fixture', 'release-preview-marker');
+      assertTarballContainsBundle(result.artifacts[0].path, '0.3.0-fixture', 'release-production-marker');
     },
   );
 

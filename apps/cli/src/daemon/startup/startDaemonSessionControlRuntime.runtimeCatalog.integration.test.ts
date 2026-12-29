@@ -23089,9 +23089,19 @@ describe('startDaemonSessionControlRuntime', () => {
         expect(commitSessionStoredMessageMock).toHaveBeenCalledTimes(1);
     });
 
-    it('retries pending connected-service home cleanup after child exit', async () => {
+    it('retries pending connected-service home cleanup once when a tracked child retires', async () => {
         const cleanupPendingDeletedGroupHomes = vi.fn(async () => []);
         const cleanupPendingMaterializedHomes = vi.fn(async () => []);
+        const pidToTrackedSession = new Map<number, TrackedSession>([
+            [
+                12345,
+                {
+                    pid: 12345,
+                    startedBy: 'daemon',
+                    happySessionId: 'PID-12345',
+                },
+            ],
+        ]);
         const runtime = await startDaemonSessionControlRuntime({
             machineId: 'machine-1',
             credentials: {
@@ -23103,7 +23113,7 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
+            pidToTrackedSession,
             pidToAwaiter: new Map(),
             pidToSpawnResultResolver: new Map(),
             pidToSpawnWebhookTimeout: new Map(),
@@ -23124,9 +23134,11 @@ describe('startDaemonSessionControlRuntime', () => {
         });
 
         await runtime.onChildExited(12345, { reason: 'process-exited', code: 0, signal: null });
+        await runtime.onChildExited(12345, { reason: 'process-missing', code: null, signal: null });
 
         expect(cleanupPendingDeletedGroupHomes).toHaveBeenCalledOnce();
         expect(cleanupPendingMaterializedHomes).toHaveBeenCalledOnce();
+        await runtime.stopControlServer();
     });
 
     it('allows native-to-connected Gemini switches through restart rematerialization', async () => {

@@ -7843,7 +7843,7 @@ return { nativePasswordTranslations };
 const Domain_navigationPlacementTranslations = (() => {
 type NavigationPlacementTranslation = Shared_navigationPlacementTranslations.NavigationPlacementTranslation;
 
-const navigationPlacementTranslations = { 'zh-Hans': { customize: '自定义…', title: '导航', description: '选择保持显示、放入“更多”或隐藏的项目。拖动以排序。保存在此设备上。', pinned: '固定', overflow: '更多', hidden: '隐藏', reset: '重置', appRail: '左侧栏', sessionRail: '会话侧栏', workspaceRail: '工作区侧栏', sessionTabBar: '手机标签栏', phoneLauncher: '手机快捷方式', composer: '输入框' } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "zh-Hans">;
+const navigationPlacementTranslations = { 'zh-Hans': { customize: '自定义…', title: '导航', description: '选择保持显示、放入“更多”或隐藏的项目。拖动以排序。保存在此设备上。', pinned: '固定', overflow: '更多', hidden: '隐藏', reset: '重置', appRail: '左侧栏', sessionRail: '会话侧栏', workspaceRail: '工作区侧栏', sessionTabBar: '手机标签栏', phoneLauncher: '手机快捷方式', composer: '输入框', composerDescription: '在提示词旁显示剩余额度。', shown: '显示', inPlus: '在 + 中', customizeComposer: '自定义输入框…', inField: '在输入框中', alwaysReachable: '始终可用', stopNote: '轮次运行时显示', pendingNote: '需要你处理时显示在栏中', menuOnly: '从 + 打开', preview: "预览文件更改", linkedFiles: "链接的文件", attachmentsUnavailable: "此 Home 或此版本不支持附件上传。", contextSession: "会话", contextNewSession: "新会话", contextWorkflow: "工作流", contextDiscussion: "讨论", workflowStepTargets: "步骤目标" } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "zh-Hans">;
 
 return { navigationPlacementTranslations };
 })();

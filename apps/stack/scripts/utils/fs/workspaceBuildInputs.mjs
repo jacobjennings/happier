@@ -149,7 +149,7 @@ export async function readSourceComponentBuildInputs({ repoDir, component }) {
       sourceRoots: component === 'daemon' && path === 'apps/ui' ? ['scripts'] : SOURCE_ROOTS,
       additionalInputPaths: root === repoDir ? ['apps/cli/scripts/buildPublication.mjs',
         'apps/cli/scripts/build-owned/bundledPluginMembership.ts',
-        ...(component === 'expo' ? ['patches'] : []),
+        ...(component === 'expo' ? ['patches', '.github/feature-policy'] : []),
         // This collector imports the generator's path owner even when the
         // component closure does not otherwise include CLI tooling.
         'apps/cli/scripts/build-owned/bundledPlugins/projectionPaths.mjs',
@@ -169,6 +169,11 @@ export async function readSourceComponentBuildInputs({ repoDir, component }) {
       // Retained checkout databases are data, never compiler inputs.
       if (path === 'apps/server' && input.startsWith('prisma/')
         && !/\.(?:prisma|sql)$/.test(input) && !input.endsWith('/migration_lock.toml')) continue;
+      // Finite web captures generate this channel-specific module inside the
+      // capture from `.github/feature-policy`; live checkout writes must not
+      // leak into captured inputs or source identity.
+      if (component === 'expo' && path === 'packages/protocol'
+        && input === 'src/features/embeddedFeaturePolicies.generated.ts') continue;
       files.add(relative(repoDir, resolve(root, input)).split(sep).join('/'));
     }
     for (const input of resolveWorkspaceBuildInputWatchPaths(root, { ...options, inputPaths: inputs })) watchPaths.add(input);

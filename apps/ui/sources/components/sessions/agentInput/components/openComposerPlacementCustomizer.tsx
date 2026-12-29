@@ -5,7 +5,7 @@ import type {
   NavigationPlacementItem,
 } from '@/components/ui/navigation/NavigationPlacementCustomizer';
 import { Modal } from '@/modal';
-import { readCurrentAppShellPluginUiProjection, readCurrentAppShellPluginUiTranslationRuntime } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { buildPluginComposerPlacementDefinitions } from '@/components/plugins/actions/pluginComposerPlacement';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -76,14 +76,9 @@ export function openComposerPlacementCustomizer(
     ? readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true })
     : null;
   const locale = getPreferredLanguage();
-  const runtime = readCurrentAppShellPluginUiTranslationRuntime(projection);
-  const resolve = createPluginLocalizedTextResolver({ projection, runtime, locale });
-  const demandedPlugins = new Set<string>();
-  let admittedDefinitions = [
-    ...buildPluginComposerPlacementDefinitions(projection, { locale, localize: (pluginId, value) => {
-      if (typeof value === 'object' && value !== null && 'key' in value) demandedPlugins.add(pluginId);
-      return resolve(pluginId, value);
-    } }),
+  const resolve = createPluginLocalizedTextResolver({ projection, locale });
+  const admittedDefinitions = [
+    ...buildPluginComposerPlacementDefinitions(projection, { locale, localize: resolve }),
     ...buildConfiguredActionShortcutPlacementDefinitions(scope
       ? listAgentInputActionChipActionIds(getStorage().getState())
       : []),
@@ -102,14 +97,6 @@ export function openComposerPlacementCustomizer(
       import('@/agents/registry/agentUiBehavior/nativeComposerPlacement'),
     ]).then(
       async ([{ ComposerPlacementCustomizer }, { readNativeAgentComposerPlacementDefinitions }]) => {
-        if (runtime) {
-          await Promise.all([...demandedPlugins].map(pluginId => runtime.demand(pluginId, locale)));
-          admittedDefinitions = [
-            ...buildPluginComposerPlacementDefinitions(projection, { locale, localize: resolve }),
-            ...buildConfiguredActionShortcutPlacementDefinitions(scope
-              ? listAgentInputActionChipActionIds(getStorage().getState()) : []),
-          ];
-        }
         if (accountLifetime && !accountLifetime.isCurrent()) return;
         const context = options.context ?? 'session';
         const groups = buildAgentInputPlacementCatalogGroups({

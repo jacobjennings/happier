@@ -7843,7 +7843,7 @@ return { nativePasswordTranslations };
 const Domain_navigationPlacementTranslations = (() => {
 type NavigationPlacementTranslation = Shared_navigationPlacementTranslations.NavigationPlacementTranslation;
 
-const navigationPlacementTranslations = { 'zh-Hant': { customize: '自訂…', title: '導覽', description: '選擇保持顯示、放入「更多」或隱藏的項目。拖曳以排序。儲存在此裝置上。', pinned: '固定', overflow: '更多', hidden: '隱藏', reset: '重設', appRail: '左側欄', sessionRail: '工作階段側欄', workspaceRail: '工作區側欄', sessionTabBar: '手機分頁列', phoneLauncher: '手機捷徑', composer: '輸入框' } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "zh-Hant">;
+const navigationPlacementTranslations = { 'zh-Hant': { customize: '自訂…', title: '導覽', description: '選擇保持顯示、放入「更多」或隱藏的項目。拖曳以排序。儲存在此裝置上。', pinned: '固定', overflow: '更多', hidden: '隱藏', reset: '重設', appRail: '左側欄', sessionRail: '工作階段側欄', workspaceRail: '工作區側欄', sessionTabBar: '手機分頁列', phoneLauncher: '手機捷徑', composer: '輸入框', composerDescription: '在提示詞旁顯示剩餘額度。', shown: '顯示', inPlus: '在 + 中', customizeComposer: '自訂輸入框…', inField: '在輸入框中', alwaysReachable: '一律可用', stopNote: '回合執行時顯示', pendingNote: '需要你處理時顯示在列中', menuOnly: '從 + 開啟', preview: "預覽檔案變更", linkedFiles: "連結的檔案", attachmentsUnavailable: "此 Home 或此版本不支援附件上傳。", contextSession: "工作階段", contextNewSession: "新工作階段", contextWorkflow: "工作流程", contextDiscussion: "討論", workflowStepTargets: "步驟目標" } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "zh-Hant">;
 
 return { navigationPlacementTranslations };
 })();

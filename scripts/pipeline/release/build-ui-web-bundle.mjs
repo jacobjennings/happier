@@ -2,12 +2,9 @@
 
 // @ts-check
 
-import { execFile as execFileCallback } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';
 
 import {
   commandExists,
@@ -17,13 +14,12 @@ import {
   readVersionFromPackageJson,
   resolveRepoRoot,
 } from './lib/binary-release.mjs';
+import { resolveEmbeddedPolicyForChannel } from './lib/public-release-rings.mjs';
 import { createUiWebReleaseArtifacts } from './lib/ui-web-bundle.mjs';
 import {
   formatBrowserIrohAssetVerification,
   verifyBrowserIrohAssets,
 } from '../../../apps/ui/tools/iroh/browserIrohAssetPackaging.mjs';
-
-const execFile = promisify(execFileCallback);
 
 /**
  * Propagate the stack source-runtime preload so admitted child Node scripts
@@ -66,10 +62,10 @@ function buildReleaseWebExportBaseEnv(repoRoot, env) {
 /**
  * Export the release web bundle through the finite source owner.
  *
- * Runs inside one admitted finite producer so authored-source capture, private
- * plugin-UI inventory preparation, and Metro export share one dependency
- * custody boundary and one immutable captured source tree. Later source edits
- * belong to the next explicit export.
+ * Runs inside one admitted finite producer so authored-source capture, captured
+ * embedded feature-policy generation, private plugin-UI inventory preparation,
+ * and Metro export share one dependency custody boundary and one immutable
+ * captured source tree. Later source edits belong to the next explicit export.
  *
  * @param {{
  *   repoRoot: string,
@@ -91,20 +87,6 @@ async function exportCapturedReleaseWebUi({ repoRoot, distDir, env = process.env
   const baseEnv = buildReleaseWebExportBaseEnv(repoRoot, env);
 
   await withBuildInputDependencies({ sourceDir: repoRoot, env: baseEnv }, async (dependencyEnv) => {
-    const embeddedFeaturePolicyScript = join(
-      repoRoot,
-      'packages',
-      'protocol',
-      'scripts',
-      'generate-embedded-feature-policies.mjs',
-    );
-    if (existsSync(embeddedFeaturePolicyScript)) {
-      await execFile(process.execPath, [embeddedFeaturePolicyScript], {
-        cwd: repoRoot,
-        env: dependencyEnv,
-      });
-    }
-
     await exportCapturedWebUi({
       repoDir: repoRoot,
       baseDir: getDefaultAutostartPaths(dependencyEnv).baseDir,
@@ -174,6 +156,7 @@ async function main() {
   }
 
   const channel = normalizeChannel(kv.get('--channel'));
+  const embeddedPolicy = resolveEmbeddedPolicyForChannel(channel);
   const version = String(kv.get('--version') ?? '').trim()
     || readVersionFromPackageJson(join(repoRoot, 'apps', 'ui', 'package.json'));
 
@@ -197,7 +180,12 @@ async function main() {
       await exportReleaseWebUi({
         repoRoot,
         distDir,
-        env: { ...process.env, CI: process.env.CI ?? '1', EXPO_UNSTABLE_WEB_MODAL: '1' },
+        env: {
+          ...process.env,
+          CI: process.env.CI ?? '1',
+          EXPO_UNSTABLE_WEB_MODAL: '1',
+          HAPPIER_EMBEDDED_POLICY_ENV: String(process.env.HAPPIER_EMBEDDED_POLICY_ENV ?? '').trim() || embeddedPolicy,
+        },
       });
 
       // Lane 06 A8: the browser Iroh SharedWorker and the generated wasm-bindgen

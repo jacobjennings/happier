@@ -2116,6 +2116,7 @@ export const ru: TranslationStructure = {
     showFinished: "Показывать завершённые",
     unknownMachine: "Неизвестная машина",
     failedToLoad: "Не удалось загрузить запуски",
+    runOn: "Запустить на…",
     noMachinesAvailable: "Нет доступных машин.",
     groupLabel: ({ groupId }: { groupId: string }) => `Группа ${groupId}`,
     serverTitle: ({ serverId }: { serverId: string }) => `Сервер ${serverId}`,
@@ -7609,6 +7610,7 @@ export const ru: TranslationStructure = {
   },
 
     sessionsList: {
+        sectionTitle: "Раздел",
         reminders: sessionReminderTranslations['ru'],
     ...sessionListFilterTranslations.ru,
     serverHeader: ({ server }: { server: string }) => `Сервер: ${server}`,

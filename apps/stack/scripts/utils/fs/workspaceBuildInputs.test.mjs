@@ -125,3 +125,45 @@ test('source plugin UI inputs admit shipped author Resources and exclude their g
   await writeFile(join(root, '.happier-plugin/plugin.json'), 'generated-output-changed');
   assert.equal(await readBuildInputIdentity({ sourceDir: fixture.root, files }), changed);
 });
+
+test('source web inputs capture feature policy manifests and exclude live generated feature policy output', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-source-web-feature-policy-inputs-' });
+  await writeFile(fixture.path('package.json'), '{}');
+  await mkdir(fixture.path('.github/feature-policy'), { recursive: true });
+  const previewPolicy = '.github/feature-policy/preview.json';
+  const productionPolicy = '.github/feature-policy/production.json';
+  await writeFile(fixture.path(previewPolicy), '{"buildPolicy":{"allow":[],"deny":[]}}\n');
+  await writeFile(fixture.path(productionPolicy), '{"buildPolicy":{"allow":[],"deny":[]}}\n');
+  await mkdir(fixture.path('apps/ui'), { recursive: true });
+  await writeFile(fixture.path('apps/ui/package.json'), JSON.stringify({
+    name: '@happier-dev/ui',
+    dependencies: { '@happier-dev/protocol': '0.0.0' },
+  }));
+  await mkdir(fixture.path('packages/protocol/src/features'), { recursive: true });
+  await mkdir(fixture.path('packages/protocol/scripts'), { recursive: true });
+  await writeFile(fixture.path('packages/protocol/package.json'), JSON.stringify({
+    name: '@happier-dev/protocol',
+    exports: { './features/embeddedFeaturePolicy': { 'happier-source': './src/features/embeddedFeaturePolicy.ts' } },
+  }));
+  await writeFile(fixture.path('packages/protocol/scripts/generate-embedded-feature-policies.mjs'), 'export {};\n');
+  const liveGenerated = 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts';
+  await writeFile(fixture.path(liveGenerated), 'export const DEFAULT_EMBEDDED_FEATURE_POLICY_ENV = "preview" as const;\n');
+
+  const inputs = await readSourceComponentBuildInputs({ repoDir: fixture.root, component: 'expo' });
+  assert.ok(inputs.files.includes(previewPolicy), 'preview feature policy manifest must be captured');
+  assert.ok(inputs.files.includes(productionPolicy), 'production feature policy manifest must be captured');
+  assert.ok(inputs.files.includes('packages/protocol/scripts/generate-embedded-feature-policies.mjs'),
+    'protocol policy generator must be captured');
+  assert.equal(inputs.files.includes(liveGenerated), false,
+    'live generated feature policy module must not leak into finite web inputs');
+  assert.ok(inputs.watchPaths.includes(fixture.path('.github/feature-policy')),
+    'feature policy directory must be watched for source changes');
+
+  const identity = await readBuildInputIdentity({ sourceDir: fixture.root, files: inputs.files });
+  await writeFile(fixture.path(liveGenerated), 'export const DEFAULT_EMBEDDED_FEATURE_POLICY_ENV = "production" as const;\n');
+  assert.equal(await readBuildInputIdentity({ sourceDir: fixture.root, files: inputs.files }), identity,
+    'mutating the live generated policy module must not change finite web input identity');
+  await writeFile(fixture.path(productionPolicy), '{"buildPolicy":{"allow":["voice"],"deny":[]}}\n');
+  assert.notEqual(await readBuildInputIdentity({ sourceDir: fixture.root, files: inputs.files }), identity,
+    'editing a feature policy manifest must invalidate finite web input identity');
+});
