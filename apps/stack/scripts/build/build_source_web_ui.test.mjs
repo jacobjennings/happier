@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { access, chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { watch } from 'node:fs';
+import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { createRequire } from 'node:module';
@@ -14,7 +15,7 @@ import { run } from '../utils/proc/proc.mjs';
 import { exportSourceWebUi } from './build_source_web_ui.mjs';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { prepareFiniteSourceWebFixture, relocateSourceOwnerImports } from '../testkit/core/source_web_fixture.mjs';
-import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from '../testkit/core/native_admission_fixture.mjs';
+import { buildNativeAdmissionFixtureEnv, holdNativeAdmissionFixtureMemory, installNativeAdmissionFixture } from '../testkit/core/native_admission_fixture.mjs';
 import { captureSourceWebBuildInputs, readWorkspacePackages, setBundleReadOnly, withSourceBundlePublication } from './build_source_runtime.mjs';
 import { ensureExpoWorkspacePrepared, hasUsableExpoWorkspaceLastGreen, withExpoPreparationEnv } from '../utils/expo/command.mjs';
 import { runNodeCapture } from '../testkit/core/run_node_capture.mjs';
@@ -85,6 +86,8 @@ test('captured Metro crawls workspace-local installed dependencies', async t => 
 test('source preparation observes the first dependency publication with native events', { timeout: 10_000 }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-web-first-dependency-publication-' });
   await writeFile(fixture.path('package.json'), '{}');
+  await writeFile(fixture.path('pnpm-lock.yaml'), 'lockfileVersion: 9.0\n');
+  await writeFile(fixture.path('pnpm-workspace.yaml'), 'packages: []\n');
   const marker = resolveDependencyRefreshMarkerPath(fixture.root);
   const publication = { identity: 'first-installed-tree' };
   const failure = Promise.withResolvers();
@@ -351,8 +354,9 @@ await writeFile(join(web,'app.js'),'globalThis.debug = '+JSON.stringify(process.
     env: { ...env, HAPPIER_STACK_REPO_DIR: repoDir, HAPPIER_STACK_HOME_DIR: fixture.path('home') },
     // Installation is the package-manager boundary. Capture, SDK preparation,
     // finite admission, Expo execution and artifact publication remain real.
-    ensureDepsInstalledImpl: async (_dir, _label, options) => await options.onDependenciesReady(),
-    runUiPostinstallImpl: () => {} });
+    ensureDepsInstalledImpl: async (_dir, _label, { env }) => {
+      assert.equal(env.HAPPIER_UI_POSTINSTALL_DEPENDENCIES_ONLY, '0');
+    } });
   assert.equal(await exports(), 10);
   assert.match(await readFile(join(artifact.artifactDir, 'payload/app.js'), 'utf8'), /"0"/);
   assert.deepEqual(await readdir(fixture.path('artifacts/web')), ['finite']);
@@ -537,7 +541,9 @@ test('source exports reuse transforms across captures and refresh changed module
         delete requireFromCapture.cache[configPath];
         const config = requireFromCapture(configPath);
         config.cacheStores = [new ObservedFileStore({ root: fixture.path('transforms') })];
-        config.maxWorkers = 1;
+        // Metro uses in-process transforms with one worker. Expo's Babel config
+        // cache would then point at a capture removed by the preceding test.
+        config.maxWorkers = 2;
         const transformer = new Transformer(config, { getOrComputeSha1: async file => {
           const content = await readFile(file);
           return { sha1: createHash('sha1').update(content).digest('hex'), content };
@@ -832,31 +838,14 @@ test('source web export uses fresh private source projections and one-shot origi
 
 test('source web export admits its complete finite capture before consumption and reuses custody for Expo',
   { skip: process.platform !== 'linux', timeout: 180000 }, async (context) => {
-    const fixture = await createTempFixture(context, { prefix: 'happier-source-expo-admission-', registerCleanup: false });
-    let pending;
-    context.after(async () => { await Promise.allSettled([pending]); await fixture.cleanup(); });
+    const fixture = await createTempFixture(context, { prefix: 'happier-source-expo-admission-' });
     const native = await installNativeAdmissionFixture({ root: fixture.root });
     const sourceRepo = fileURLToPath(new URL('../../../../', import.meta.url));
     const repoDir = fixture.path('repo');
     const { uiInput, uiSource, pluginInput, toolInput, toolDigest } = await prepareFiniteSourceWebFixture({ sourceRepo, repoDir });
     const outputDir = fixture.path('export');
-    const available = fixture.path('available-memory');
-    const lowMemoryObserved = fixture.path('low-memory-observed');
     const executed = fixture.path('expo-executed');
-    await writeFile(available, '5242880');
     await mkdir(fixture.path('bin'));
-    await writeFile(fixture.path('bin/awk'), `#!/bin/sh
-case "$*" in
-  */proc/meminfo*)
-    available=$(/bin/cat '${available}')
-    printf '%s 16777216\\n' "$available"
-    [ "$available" -ne 5242880 ] || printf 'observed' > '${lowMemoryObserved}'
-    ;;
-  */proc/loadavg*|*/proc/pressure/*) printf '0\\n' ;;
-  *) exec /usr/bin/awk "$@" ;;
-esac
-`);
-    await chmod(fixture.path('bin/awk'), 0o755);
     const expo = fixture.path('bin/expo');
     const expoScript = fixture.path('expo.mjs');
     await writeFile(expo, `#!/bin/sh\nexec '${process.execPath}' '${expoScript}' "$@"\n`);
@@ -864,12 +853,14 @@ esac
     await writeFile(expoScript, `
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {mkdirSync,readFileSync,readdirSync,writeFileSync} from 'node:fs';
+import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {runInNewContext} from 'node:vm';
+import {requestAdmissionSample} from ${JSON.stringify(pathToFileURL(native.admissionClientPath).href)};
 const root=${JSON.stringify(native.admissionRoot)};
-const token=process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN;
-const owner=token && join(root,'owners',token.replace(':','-'));
+assert.equal(process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT,root);
+assert.ok(process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT);
+const admission=await requestAdmissionSample(root);
 const capturedRepo=resolve(process.cwd(),'../..');
 assert.equal(readFileSync(join(capturedRepo,'apps/ui/sources/app/_layout.tsx'),'utf8'),${JSON.stringify(uiSource)});
 assert.equal(createHash('sha256').update(readFileSync(join(capturedRepo,${JSON.stringify(toolInput)}))).digest('hex'),${JSON.stringify(toolDigest)});
@@ -879,7 +870,12 @@ assert.deepEqual(Array.from(artifacts,artifact=>artifact.pluginId),['happier.adm
 const module={exports:{}};
 runInNewContext(readFileSync(artifacts[0].files[0].asset,'utf8'),{module,exports:module.exports});
 assert.equal(module.exports.renderSurface(),'captured-plugin-input');
-writeFileSync(${JSON.stringify(executed)},JSON.stringify({className:owner ? readFileSync(join(owner,'class'),'utf8').trim() : null, owners:readdirSync(join(root,'owners')).length,cwd:process.cwd()}));
+writeFileSync(${JSON.stringify(executed)},JSON.stringify({
+  floorKiB:Number(process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_FLOOR_KIB),
+  reservedMemoryKiB:admission.reservedMemoryKiB,
+  activeCount:admission.activeCount,
+  cwd:process.cwd(),
+}));
 const output=process.argv[process.argv.indexOf('--output-dir')+1];
 mkdirSync(output);writeFileSync(join(output,'index.html'),'<!doctype html><script src="./app.js"></script>');
 writeFileSync(join(output,'app.js'),'globalThis.ready=true;');
@@ -909,47 +905,46 @@ export async function resolveExpoBin() {
     });
     await writeFile(publicOwner, source);
     const { exportSourceWebUi: exportWithOsFixture } = await import(pathToFileURL(publicOwner));
-    const env = { ...buildNativeAdmissionFixtureEnv(), PATH: `${fixture.path('bin')}:/usr/bin:/bin`,
+    const env = { ...buildNativeAdmissionFixtureEnv(),
       HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_STACK_EXPO_EXPORT_MAX_WORKERS: '1' };
-    await mkdir(join(native.admissionRoot, 'waiters'), { recursive: true });
-    await mkdir(join(native.admissionRoot, 'owners'), { recursive: true });
-    const watcher = watch(join(native.admissionRoot, 'waiters'));
-    context.after(() => watcher.close());
-    const pressureWatcher = watch(fixture.root);
-    context.after(() => pressureWatcher.close());
-    const observedPressure = new Promise((resolve, reject) => {
-      pressureWatcher.on('error', reject);
-      pressureWatcher.on('change', (_event, filename) => {
-        if (filename === 'low-memory-observed') { pressureWatcher.close(); resolve(); }
-      });
+    const pressure = await holdNativeAdmissionFixtureMemory(context, native, {
+      totalKiB: 64 * 1024 * 1024, availableKiB: 5 * 1024 * 1024,
     });
-    const queued = new Promise((resolve, reject) => {
-      watcher.on('error', reject);
-      watcher.on('change', async () => {
-        try {
-          if ((await readFile(available, 'utf8')) === '5242880'
-            && (await readdir(join(native.admissionRoot, 'waiters'))).length) {
-            watcher.close();
-            resolve('queued');
-          }
-        } catch (error) { reject(error); }
+    const cancellation = new AbortController();
+    const signal = AbortSignal.any([context.signal, cancellation.signal]);
+    const watcher = watch(native.resourceSamplesPath);
+    const sampled = once(watcher, 'change', { signal });
+    const baseDir = fixture.path('expo-state');
+    const pending = exportWithOsFixture({ repoDir, baseDir, outputDir, env, signal });
+    try {
+      await Promise.race([
+        sampled,
+        pending.then(() => assert.fail('finite capture started before host admission')),
+      ]);
+      const blocked = await native.brokerStatus();
+      assert.equal(blocked.waitingCount, 1);
+      assert.equal(blocked.activeCount, 1, 'only the memory-pressure fixture holds a slot while the capture waits');
+      await assert.rejects(access(join(baseDir, 'source-web/workspace')), { code: 'ENOENT' });
+      await assert.rejects(access(executed), { code: 'ENOENT' });
+      await withDependencyRefreshLock({ installDir: repoDir, env, signal }, async () => {});
+      await pressure.release();
+      await pending;
+      const observed = JSON.parse(await readFile(executed, 'utf8'));
+      assert.ok(observed.floorKiB > resolveHeavyweightMemoryFloorKiB('validation'),
+        'the real Expo tree must retain the measured export envelope');
+      assert.deepEqual(observed, {
+        floorKiB: observed.floorKiB,
+        reservedMemoryKiB: observed.floorKiB,
+        activeCount: 1,
+        cwd: fixture.path('expo-state/source-web/workspace/apps/ui'),
       });
-    });
-    pending = exportWithOsFixture({ repoDir, baseDir: fixture.path('expo-state'), outputDir, env, signal: context.signal });
-    void pending.catch(() => {});
-    assert.equal(await Promise.race([queued, pending.then(() => 'finished')]), 'queued',
-      'finite capture must wait for host memory before reading installed bytes');
-    await observedPressure;
-    await assert.rejects(access(executed), { code: 'ENOENT' });
-    assert.deepEqual(await readdir(join(native.admissionRoot, 'owners')), [], 'no capacity is reserved while queued');
-    await withDependencyRefreshLock({ installDir: repoDir, env, signal: context.signal }, async () => {});
-    await writeFile(available, '16777216');
-    await pending;
-    const observed = JSON.parse(await readFile(executed, 'utf8'));
-    assert.ok(resolveHeavyweightMemoryFloorKiB(observed.className) > resolveHeavyweightMemoryFloorKiB('validation'),
-      'the real Expo tree must retain the measured export envelope rather than validation');
-    assert.deepEqual({ owners: observed.owners, cwd: observed.cwd },
-      { owners: 1, cwd: fixture.path('expo-state/source-web/workspace/apps/ui') });
-    assert.deepEqual(await readdir(join(native.admissionRoot, 'owners')), []);
-    assert.deepEqual(await readdir(join(native.admissionRoot, 'waiters')), []);
+      const idle = await native.brokerStatus();
+      assert.equal(idle.activeCount, 0);
+      assert.equal(idle.waitingCount, 0);
+    } finally {
+      cancellation.abort();
+      watcher.close();
+      await pressure.release();
+      await Promise.allSettled([pending]);
+    }
   });
