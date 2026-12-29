@@ -63,6 +63,7 @@ import {
 } from '../connect/connectedAccountPurposes.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { PluginLocalizedStringV2Schema } from '../plugins/contributions/publicTypes.js';
+import { ProviderAccountUsageSnapshotV1Schema } from '../connect/providerAccountUsagePrimitives.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
 import { TeamCredentialSourceBindingV1Schema } from '../teams/credentials/sourceBindingV1.js';
 import { TeamCredentialResourceTestApplicationRequestV1Schema } from '../teams/credentials/externalProviderApiV1.js';
@@ -207,6 +208,23 @@ export const DaemonProviderModelsResponseV1Schema = lazyZodSchema(() => z.discri
   z.strictObject({ status: z.literal('error'), error: ProviderErrorV1Schema }),
 ]));
 export type DaemonProviderModelsResponseV1 = z.infer<typeof DaemonProviderModelsResponseV1Schema>;
+
+export const DaemonProviderUsageRefreshRequestV1Schema = ProviderRpcIdentityV1Schema;
+export type DaemonProviderUsageRefreshRequestV1 = z.infer<typeof DaemonProviderUsageRefreshRequestV1Schema>;
+
+export const ProviderUsageSourceResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({ sourceId: ProviderLocalIdSchema, status: z.literal('ok'), snapshot: ProviderAccountUsageSnapshotV1Schema }),
+  z.strictObject({ sourceId: ProviderLocalIdSchema, status: z.literal('not_configured') }),
+  z.strictObject({ sourceId: ProviderLocalIdSchema, status: z.literal('error'), error: ProviderErrorV1Schema }),
+]));
+export type ProviderUsageSourceResultV1 = z.infer<typeof ProviderUsageSourceResultV1Schema>;
+
+export const DaemonProviderUsageRefreshResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('success'), sources: z.array(ProviderUsageSourceResultV1Schema) }),
+  z.strictObject({ status: z.literal('error'), error: ProviderErrorV1Schema }),
+  z.strictObject({ status: z.literal('not_supported') }),
+]));
+export type DaemonProviderUsageRefreshResponseV1 = z.infer<typeof DaemonProviderUsageRefreshResponseV1Schema>;
 
 export const DaemonProviderProbeResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({
@@ -638,6 +656,7 @@ export const DaemonProviderConnectionsDescribeResponseV1Schema = lazyZodSchema((
       credential: z.nullable(z.strictObject({
         required: z.boolean(),
         keyUrl: z.optional(ProviderHttpsUrlSchema),
+        authorityDescription: z.optional(PluginLocalizedStringV2Schema),
       })),
       endpointTemplates: z._default(z.array(z.strictObject({
         id: ProviderEndpointOverrideV1Schema.shape.endpointTemplateId,

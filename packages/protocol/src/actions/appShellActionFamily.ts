@@ -13,7 +13,7 @@ import { SessionQuestionContextV1Schema } from '../sessions/permissions/question
 import type { ActionExecutorContext } from './executor/types.js';
 
 /** One host-enforced Account admission for private notices and headless Inbox reads. */
-export function readNoticeInboxAccountIdV1(context: ActionExecutorContext): string | null {
+export function readNoticeInboxAccountIdV1(context: ActionExecutorContext, intent: 'acknowledge' | 'read' = 'acknowledge'): string | null {
   const accountId = context.expectedAccountId ?? context.runtimeAccountId;
   if (!accountId || context.externalActionCredential || context.rpcSessionAuthorization
     || context.runtimeAccountId && context.runtimeAccountId !== accountId) return null;
@@ -22,9 +22,14 @@ export function readNoticeInboxAccountIdV1(context: ActionExecutorContext): stri
   // CLI root is not an API credential or authority over a foreign custodian.
   if (binding && (!('authentication' in binding) || binding.accountId !== accountId
     || binding.custodianAccountId !== accountId)) return null;
+  // Trusted plugins may read exact private evidence in their host-admitted
+  // Account. This does not grant Inbox acknowledgement or producer writes.
+  if (intent === 'read' && context.surface === 'plugin' && context.authority === 'account_automation'
+    && context.actionCaller?.kind === 'plugin') return accountId;
   const host = context.actionCaller === undefined || context.actionCaller.kind === 'host';
   if (host && (context.surface === 'ui' && context.authority === 'present_user'
-    || context.surface === 'voice' && context.authority === 'account_automation')) return accountId;
+    || context.surface === 'voice' && (context.authority === 'account_automation'
+      || context.authority === 'present_user'))) return accountId;
   return (context.surface === 'cli' || context.surface === 'agent' || context.surface === 'mcp')
     && (context.authority === 'account_automation' || context.authority === 'present_user')
     && context.runtimeAccountId === accountId && (host || context.actionCaller?.kind === 'session') ? accountId : null;

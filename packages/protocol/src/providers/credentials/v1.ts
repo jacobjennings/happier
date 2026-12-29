@@ -5,6 +5,7 @@ import { ProviderLocalIdSchema } from '../ids.js';
 import { PROVIDER_WIRE_PROTOCOL_LIMITS_V1, ProviderWireProtocolSchema } from '../capabilities/v1.js';
 import { normalizeProviderCredentialHeaderName, normalizeProviderQueryParameterName } from '../safety/headers.js';
 import { ProviderHttpsUrlSchema } from '../httpsUrlSchema.js';
+import { PluginLocalizedStringV2Schema } from '../../plugins/contributions/publicTypes.js';
 
 export const ProviderCredentialFormatV1Schema = lazyZodSchema(() => z.union([
   z.literal('raw'),
@@ -91,6 +92,7 @@ export const ProviderApiKeyCredentialRequirementV1Schema = lazyZodSchema(() => z
   slotId: z._default(z.literal('apiKey'), 'apiKey'),
   required: z._default(z.boolean(), true),
   keyUrl: z.optional(ProviderHttpsUrlSchema),
+  authorityDescription: z.optional(PluginLocalizedStringV2Schema),
   transports: z.array(ProviderCredentialTransportV1Schema).check(z.minLength(1), z.maxLength(16)),
 }).check(z.superRefine((value, ctx) => {
   addProviderCredentialTransportIssues(value.transports, ctx);

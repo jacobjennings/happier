@@ -21,6 +21,7 @@ export type SessionVisualAdmissionV1 = Readonly<{
   effectiveItem: SessionSurfaceItemV1;
   effectiveNetwork?: Readonly<{ network: 'none' | 'origins' | 'open'; networkOrigins: readonly string[] }>;
   networkOffNotice: boolean;
+  networkCreationApprovalRequired: boolean;
 }>;
 
 function reviewedCapabilitiesDigest(item: SessionSurfaceItemV1, capabilities: NormalizedUiSurfaceCapabilityRequestV1) {
@@ -136,11 +137,13 @@ export async function readSessionVisualAdmissionV1(
     || !sameStrictJsonValue(capabilities.networkOrigins, beforeCapabilities.networkOrigins));
   const networkRequested = capabilities.network !== 'none';
   const effective = resolveSessionVisualEffectiveCapabilitiesV1(capabilities, { isCreate, networkSetting });
+  const networkCreationApprovalRequired = isCreate && networkRequested && networkSetting === 'ask';
   const safety = !copySource && ownSession && ownCreated && (isCreate || previous?.revision === request.expectedItemRevision)
     && item.data.source.kind !== 'walkthrough' && capabilities.actions.length === 0 && !networkChanged
-    && !(isCreate && networkRequested && networkSetting === 'ask') ? 'safe' : 'danger';
+    && !networkCreationApprovalRequired ? 'safe' : 'danger';
   return { input: { ...request, reviewedVisual: reviewed }, safety,
     effectiveItem: persistEffectivePolicy(item.data, effective),
     ...(usesInheritedWidgetNetwork(item.data) ? {} : { effectiveNetwork: { network: effective.network, networkOrigins: effective.networkOrigins } }),
-    networkOffNotice: isCreate && networkSetting === 'off' && networkRequested };
+    networkOffNotice: isCreate && networkSetting === 'off' && networkRequested,
+    networkCreationApprovalRequired };
 }

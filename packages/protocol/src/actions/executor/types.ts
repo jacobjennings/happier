@@ -1,4 +1,6 @@
 import type { SessionStopIntent } from '../../sessions/metadata/sessionExplicitStopV1.js';
+import type { ScmWalkthroughQuestionMetaV1 } from '../../sessions/messages/sessionMessageMeta.js';
+import type { ProjectPagesListInputV1, ProjectPagesListOutputV1 } from '../projectActionFamily.js';
 import type { DeploymentPublishResultV1, DeploymentPrepareInputV1, DeploymentPrepareResultV1 } from '../../deployments/deploymentActionsV1.js';
 import type { DeploymentTemplateInstantiateResultV1 } from '../../deployments/deploymentActionsV1.js';
 import type { DeploymentTemplateInstantiateInputV1 } from '../../deployments/deploymentActionsV1.js';
@@ -79,13 +81,14 @@ import type {
   ProjectSourcesUpdateInputV1, ProjectSourcesDeleteInputV1,
   ProjectSourcesListOutputV1, ProjectSourcesReadOutputV1, ProjectSourcesCreateOutputV1,
   ProjectSourcesUpdateOutputV1, ProjectSourcesDeleteOutputV1,
+  ProjectSourcesMoveToTeamInputV1, ProjectSourcesMoveToTeamOutputV1,
 } from '../../projects/sources/projectSourceV1.js';
 import type { SessionAuthoringOpenV1, SessionAuthoringOpenResultV1 } from '../../plugins/ui/hostApiRequests.js';
 import type { MachineAddSshActionId, MachinePageActionId, MachinePageActionInput } from '../specs/machineConnection.js';
 import type { MachineAccessActionId } from '../specs/machine/access.js';
 import type { MachineVitalsActionId, MachineVitalsActionInput } from '../specs/machineVitals.js';
 import type { MachineTerminalActionId, MachineTerminalActionInput } from '../specs/machineTerminal.js';
-import type { HomeConnectInputSchema, HomeConnectOutputSchema, HomeReconnectInputSchema, HomeReconnectOutputSchema, MachineAddCommandInputSchema, MachineAddCommandOutputSchema, MachinePairingCreateInputSchema, MachinePairingCreateOutputSchema, MachineTerminalOpenInputSchema, MachineTerminalListInputSchema } from '../specs/machineConnection.js';
+import type { HomeConnectInputSchema, HomeConnectOutputSchema, HomeReconnectInputSchema, HomeReconnectOutputSchema, MachineAddCommandInputSchema, MachineAddCommandOutputSchema, MachineManagedInstallationRespondInputSchema, MachineAddLocalStartInputSchema, MachinePairingCreateInputSchema, MachinePairingCreateOutputSchema, MachineTerminalOpenInputSchema, MachineTerminalListInputSchema } from '../specs/machineConnection.js';
 import type {
   DaemonAgentInstallStartRequest, DaemonAgentInstallStartResponse,
   DaemonAgentInstallReadRequest, DaemonAgentInstallReadResponse,
@@ -420,8 +423,10 @@ export type ScmActionExecute = (args: Readonly<{
     input: unknown,
     options?: Readonly<{
       requiredContributedActionDangerLevel?: 'safe';
+      scmRefineInputAuthorization?: ExternalActionExecutionAuthorizationV1;
       /** Host-composed question shown instead of its evidence-bearing Agent prompt. */
       sessionMessageDisplayText?: string;
+      sessionMessageScmWalkthroughQuestion?: ScmWalkthroughQuestionMetaV1;
     }>,
   ) => Promise<ActionExecuteResult>;
 }>) => Promise<unknown>;
@@ -483,6 +488,7 @@ export type ActionWorkflowRunCaller = Readonly<{
   authorization: WorkflowAcceptedAuthorizationV1;
   /** Host-owned contained invitation; the Workflow retains ordinary Session startup. */
   discussionModelReservation?: Readonly<{ discussionId: string; participantSlotId: string; policySurface?: keyof ActionSurfaces }>;
+  authenticatedStarterV1?: NonNullable<import('../../workflows/workflowDefinitionV1.js').WorkflowAcceptedOriginV1['authenticatedStarterV1']>;
 }>;
 
 export type ActionCaller =
@@ -837,6 +843,12 @@ export type ActionExecutorContext = Readonly<{
   agentStartWorkDepth?: number;
   /** Canonical selected child role ceiling, not an Action request field. */
   agentStartWorkspaceWrites?: 'allow' | 'deny';
+  /** Host-verified Session address invariant for exact client open/dispatch checks. */
+  expectedSessionAddress?: import('../sessionTargetV1.js').ActionSessionAddressV1;
+  /** Host-attached walkthrough question metadata for SCM session.message.send. */
+  sessionMessageScmWalkthroughQuestion?: ScmWalkthroughQuestionMetaV1;
+  /** Marks interactive UI/approval presentation unavailable for headless execution. */
+  interactivePresentation?: 'unavailable';
 
   /**
    * Opaque host-private permission-store binding for an in-process detached
@@ -1860,6 +1872,7 @@ export type ActionExecutorDeps = Readonly<{
     /** The current deciding invocation, not the immutable native effect's authority. */
     context: ActionExecutorContext;
     requestId?: string;
+    onReplayDispatched?: (dispatched?: boolean) => void;
     signal?: AbortSignal;
   }>) => Promise<ActionExecuteResult | null>;
   /**
@@ -1883,6 +1896,7 @@ export type ActionExecutorDeps = Readonly<{
   projectSourcesCreate?: (input: ProjectSourcesCreateInputV1, context: ActionExecutorContext) => Promise<ProjectSourcesCreateOutputV1 | ActionExecuteFailure>;
   projectSourcesUpdate?: (input: ProjectSourcesUpdateInputV1, context: ActionExecutorContext) => Promise<ProjectSourcesUpdateOutputV1 | ActionExecuteFailure>;
   projectSourcesDelete?: (input: ProjectSourcesDeleteInputV1, context: ActionExecutorContext) => Promise<ProjectSourcesDeleteOutputV1 | ActionExecuteFailure>;
+  projectSourcesMoveToTeam?: (input: ProjectSourcesMoveToTeamInputV1, context: ActionExecutorContext) => Promise<ProjectSourcesMoveToTeamOutputV1 | ActionExecuteFailure>;
   /**
    * The Account's persisted project registry, each row carrying the resolved
    * hosting provider and worktrees its SCM working snapshot already holds.
@@ -1895,6 +1909,7 @@ export type ActionExecutorDeps = Readonly<{
    * different words in front of a reader.
    */
   projectsList?: (args: Readonly<{ serverId?: string; machineId?: string; limit?: number; includeHidden?: boolean }>, context?: ActionExecutorContext) => Promise<unknown>;
+  projectsPagesList?: (args: ProjectPagesListInputV1, context?: ActionExecutorContext) => Promise<ProjectPagesListOutputV1 | ActionExecuteFailure>;
   /**
    * The Account's opened checkouts as complete refs, for the typed Checkout input's choices. It reads the same
    * private Project rows and admission as `projectsList`, and answers a failure envelope when they are not admitted.
@@ -1902,6 +1917,7 @@ export type ActionExecutorDeps = Readonly<{
   projectWorkspaceRefs?: (args: Readonly<{ serverId?: string }>, context?: ActionExecutorContext) => Promise<unknown>;
   projectsContextUpdate?: (args: ProjectContextUpdateInputV1, context?: ActionExecutorContext) => Promise<ProjectContextUpdateOutputV1>;
   projectsVisibilitySet?: (args: import('../../projects/projectVisibilityV1.js').ProjectVisibilitySetInputV1, context?: ActionExecutorContext) => Promise<import('../../projects/projectVisibilityV1.js').ProjectVisibilitySetOutputV1>;
+  projectsOrganizationUpdate?: (args: import('../../projects/projectOrganizationV1.js').ProjectOrganizationUpdateInputV1, context?: ActionExecutorContext) => Promise<import('../../projects/projectOrganizationV1.js').ProjectOrganizationUpdateOutputV1>;
   projectsWorkspaceUpdate?: (args: import('../../projects/projectWorkspaceActionsV1.js').ProjectWorkspaceUpdateInputV1, context?: ActionExecutorContext) => Promise<import('../../projects/projectWorkspaceActionsV1.js').ProjectWorkspaceUpdateOutputV1>;
   projectsWorkspaceForget?: (args: import('../../projects/projectWorkspaceActionsV1.js').ProjectWorkspaceForgetInputV1, context?: ActionExecutorContext) => Promise<import('../../projects/projectWorkspaceActionsV1.js').ProjectWorkspaceForgetOutputV1>;
   promptInvocationsList?: (args: Readonly<{ limit?: number; signal?: AbortSignal }>) => Promise<unknown>;
@@ -1911,6 +1927,8 @@ export type ActionExecutorDeps = Readonly<{
   homeReconnect?: (input: z.infer<typeof HomeReconnectInputSchema>, context: ActionExecutorContext) => Promise<z.infer<typeof HomeReconnectOutputSchema> | ActionExecuteFailure>;
   machineAddCommand?: (input: z.infer<typeof MachineAddCommandInputSchema>, context: ActionExecutorContext) => Promise<z.infer<typeof MachineAddCommandOutputSchema> | ActionExecuteFailure>;
   machineAddSshTaskAction?: (actionId: MachineAddSshActionId, input: unknown, context: ActionExecutorContext) => Promise<unknown>;
+  machineManagedInstallationRespond?: (input: z.infer<typeof MachineManagedInstallationRespondInputSchema>, context: ActionExecutorContext) => Promise<unknown>;
+  machineAddLocalStart?: (input: z.infer<typeof MachineAddLocalStartInputSchema>, context: ActionExecutorContext) => Promise<unknown>;
   localDaemonServiceAction?: (actionId: LocalDaemonServiceActionId, input: unknown, context: ActionExecutorContext) => Promise<unknown>;
   machinePairingCreate?: (input: z.infer<typeof MachinePairingCreateInputSchema>, context: ActionExecutorContext) => Promise<z.infer<typeof MachinePairingCreateOutputSchema> | ActionExecuteFailure>;
   machinePageAction?: (request: Readonly<{ actionId: MachinePageActionId; input: MachinePageActionInput; context: ActionExecutorContext }>) => Promise<unknown>;
@@ -1955,7 +1973,7 @@ export type ActionExecutorDeps = Readonly<{
   workspaceFilesSearch?: (args: PublicActionInputById['workspace.files.search'], context: ActionExecutorContext) => Promise<DaemonWorkspaceFileSearchResponse | ActionExecuteFailure>;
   languageIntelligenceQuery?: (args: Readonly<{ machineId: string; request: DaemonLspQueryRequest }>, context: ActionExecutorContext) => Promise<DaemonLspQueryResponse | ActionExecuteFailure>;
   languageIntelligenceRestart?: (args: Readonly<{ machineId: string; request: DaemonLspRestartRequest }>, context: ActionExecutorContext) => Promise<DaemonLspRestartResponse | ActionExecuteFailure>;
-  languageIntelligenceApply?: (args: Readonly<{ machineId: string; request: DaemonLspApplyRequest; actionId: 'code.rename.apply' | 'code.file.rename.apply' | 'code.codeAction.apply' }>, context: ActionExecutorContext) => Promise<DaemonLspApplyResponse | ActionApprovalRequestCreatedResult | ActionExecuteFailure>;
+  languageIntelligenceApply?: (args: Readonly<{ machineId: string; request: DaemonLspApplyRequest; actionId: 'code.rename.apply' | 'code.file.rename.apply' | 'code.codeAction.apply' | 'code.format.apply' | 'code.imports.organize' }>, context: ActionExecutorContext) => Promise<DaemonLspApplyResponse | ActionApprovalRequestCreatedResult | ActionExecuteFailure>;
   workspaceFilesReplacePreview?: (args: WorkspaceFilesReplacePreviewActionInput, context: ActionExecutorContext) => Promise<DaemonWorkspaceFileReplacePreviewResponse | ActionExecuteFailure>;
   workspaceFilesReplace?: (args: WorkspaceFilesReplaceActionInput, context: ActionExecutorContext) => Promise<WorkspaceFilesReplaceActionOutput | ActionApprovalRequestCreatedResult | ActionExecuteFailure>;
   machineAgentInstallStart?: (args: DaemonAgentInstallStartRequest & { machineId: string; serverId?: string; signal?: AbortSignal }) => Promise<DaemonAgentInstallStartResponse | ActionExecuteFailure>;
@@ -2057,7 +2075,7 @@ export type ActionExecutorDeps = Readonly<{
     signal?: AbortSignal;
   } & (
     | { reply: SessionMessageExplicitReplyV1; reviewDecision?: never }
-    | { reviewDecision: Extract<SessionMessageReplyAccountMutationV1, { kind: 'discussion_review' }>; reply?: never }
+    | { reviewDecision: Extract<SessionMessageReplyAccountMutationV1, { kind: 'discussion_review' | 'discussion_publication' }>; reply?: never }
   )>) => Promise<unknown>;
   sessionExchangeControl?: (args: Readonly<{
     context: ActionExecutorContext;
@@ -2074,7 +2092,7 @@ export type ActionExecutorDeps = Readonly<{
     serverId?: string | null;
     signal?: AbortSignal;
   }>) => Promise<string | null>;
-  sessionApprovalReviewerSet?: (args: Readonly<{ context: ActionExecutorContext; sessionId: string; enabled: boolean; serverId?: string | null }>) => Promise<unknown>;
+  sessionApprovalReviewerSet?: (args: Readonly<{ context: ActionExecutorContext; sessionId: string; enabled: boolean | null; serverId?: string | null }>) => Promise<unknown>;
   /**
    * `session.attention.set` host port (ORC R-10). It writes the existing attention-standing route
    * for the exact Home and returns that route's `{ standing }` payload; it adds no store of its own.
@@ -2103,6 +2121,10 @@ export type ActionExecutorDeps = Readonly<{
   }>) => Promise<unknown>;
   sessionPendingWithdraw?: (args: Readonly<{
     sessionId: string; localId: string; serverId?: string; targetExecutionRunId?: string;
+    context: ActionExecutorContext;
+  }>) => Promise<unknown>;
+  sessionPendingEdit?: (args: Readonly<{
+    input: import('../specs/session/pendingEdit.js').SessionPendingEditInputV1;
     context: ActionExecutorContext;
   }>) => Promise<unknown>;
   sessionPendingActionSet?: (args: Readonly<import('../../sessions/pending/pendingRequestedActionV1.js').SessionPendingActionSetInputV1 & {
@@ -2433,9 +2455,9 @@ export type ActionExecutorDeps = Readonly<{
     limit?: number | null;
     serverId?: string | null;
   }>) => Promise<ApprovalQueueListResultV1>;
-  approvalsCreate?: (args: Readonly<{ request: ApprovalRequest; serverId?: string | null }>) => Promise<{ artifactId: string }>;
+  approvalsCreate?: (args: Readonly<{ request: ApprovalRequest; serverId?: string | null }>) => Promise<{ artifactId: string; request?: ApprovalRequest }>;
   approvalsGet?: (args: Readonly<{ artifactId: string; serverId?: string | null }>) => Promise<ApprovalRequest | TargetActionApprovalRequestV1 | null>;
-  approvalsUpdate?: (args: Readonly<{ artifactId: string; request: ApprovalRequest; serverId?: string | null; context?: ActionExecutorContext }>) => Promise<{ ok: true } | { ok: false; errorCode: string; error: string }>;
+  approvalsUpdate?: (args: Readonly<{ artifactId: string; request: ApprovalRequest; expectedStatus?: ApprovalRequest['status']; serverId?: string | null; context?: ActionExecutorContext }>) => Promise<{ ok: true } | { ok: false; errorCode: string; error: string }>;
   /** Code-only host diagnostic for best-effort retirement after an already-confirmed effect. */
   recordApprovalRetirementWarning?: (warning: Readonly<{ artifactId?: string; code: string }>) => void | Promise<void>;
   /** Host-owned Home identity preparation, demanded only when constructing an approval origin. Never serialized. */
@@ -2593,7 +2615,7 @@ export type ActionExecutorDeps = Readonly<{
     folderId?: string | null;
     tags?: readonly string[];
     signal?: AbortSignal;
-  }>) => Promise<unknown>;
+  }>, context?: ActionExecutorContext) => Promise<unknown>;
   promptBundleUpdate?: (args: PromptBundleUpdateActionInputV1 & Readonly<{ signal?: AbortSignal }>) => Promise<unknown>;
   promptRegistryInstall?: (args: Readonly<{
     machineId: string;
@@ -2848,6 +2870,15 @@ export type ActionExecutorDeps = Readonly<{
   updatesAction?: (args: Readonly<{
     actionId: UpdatesActionId; input: unknown; context: ActionExecutorContext;
   }>) => Promise<unknown>;
+  /** Host-owned shared saved-secret reveal; plaintext never enters observation records. */
+  savedSecretRevealAction?: (args: Readonly<{
+    input: import('../../account/settings/savedSecretResourceActionsV1.js').SharedSavedSecretRevealInputV1;
+    context: ActionExecutorContext;
+  }>) => Promise<unknown>;
+  /** The answering client's platform external URL opener. */
+  externalUrlOpen?: (args: Readonly<{ url: string; signal?: AbortSignal }>) => Promise<
+    Readonly<{ status: 'opened' }> | ActionExecuteFailure
+  >;
   /** The answering client's platform clipboard boundary; copied text never enters observation records. */
   clipboardWrite?: (args: Readonly<{ text: string; signal?: AbortSignal }>) => Promise<
     z.infer<typeof ClipboardWriteResultSchema> | ActionExecuteFailure
@@ -3123,7 +3154,14 @@ export type ActionExecutorDeps = Readonly<{
    * When true, the executor will create an approval request instead of executing the action.
    * Host-admitted UI defaults are resolved against the hook's current persisted policy.
    */
-  isActionApprovalRequired?: (actionId: ActionId, ctx: ActionExecutorContext, input?: unknown, defaultUiConfirmation?: boolean) => boolean;
+  isActionApprovalRequired?: (
+    actionId: ActionId,
+    ctx: ActionExecutorContext,
+    input?: unknown,
+    defaultUiConfirmation?: boolean,
+    approvedOperation?: Pick<WorkflowApprovedOperationV1, 'parent' | 'steps'> | null,
+    approvalScope?: import('../actionSettings.js').ActionApprovalScopeV1,
+  ) => boolean;
 
   // Server routing resolver (optional)
   resolveServerIdForSessionId?: (sessionId: string) => string | null;

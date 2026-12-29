@@ -290,6 +290,7 @@ export async function resolveInputOptions(params: Readonly<{
   result: readonly InputOption[];
   optionsSourceId?: null;
   modelCatalog?: NonNullable<PublicActionResultById['action.options.resolve']['modelCatalog']>;
+  machineRecipeDetails?: NonNullable<PublicActionResultById['action.options.resolve']['machineRecipeDetails']>;
 }>> {
   const { deps, ctx, actionId, optionsSourceId } = params;
   const sameHome = params.sameHome ?? areServerProfileIdentifiersEquivalent;

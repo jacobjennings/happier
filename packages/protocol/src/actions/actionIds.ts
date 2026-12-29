@@ -1,4 +1,6 @@
 import { MACHINE_ADMIN_ACCESS_ACTION_IDS } from '../machines/adminAccessActionIdsV1.js';
+import { MACHINE_REBOOT_ACTION_IDS } from '../machines/rebootActionIdsV1.js';
+import { EXTERNAL_LINK_ACTION_IDS } from './externalLinkActionIdsV1.js';
 import { MACHINE_AGENT_ISOLATION_ACTION_IDS } from './specs/machine/agentIsolationActionIdsV1.js';
 import { MACHINE_SERVICE_ACTION_IDS } from '../local/services/actionIdsV1.js';
 import { DEPLOYMENT_ACTION_IDS_V1 } from '../deployments/deploymentActionIdsV1.js';
@@ -85,6 +87,7 @@ import { PUBLIC_PROFILE_ACTION_IDS_V1 } from '../account/publicProfileActionIds.
 
 export const WORKFLOW_ACTION_IDS_V1 = [
   'workflow.validate', 'workflow.run.start', 'workflow.run.list', 'workflow.run.summaries', 'workflow.run.get', 'workflow.run.wait',
+  'workflow.run.read_state.set',
   'workflow.run.pause', 'workflow.run.resume', 'workflow.run.cancel', 'workflow.run.invocations.list',
   'workflow.run.invocations.get', 'workflow.run.invocations.retry', 'workflow.run.delete',
   'workflow.run.invocations.publish_draft', 'workflow.run.invocations.complete_review',
@@ -212,6 +215,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   app_updates: APP_UPDATE_ACTION_IDS,
   updates: UPDATES_ACTION_IDS,
   clipboard: CLIPBOARD_ACTION_IDS,
+  external_links: EXTERNAL_LINK_ACTION_IDS,
   home_hub_layout: ['home.hub.layout.get', 'home.hub.layout.update', 'home.reachNudge.dismiss'],
   machine_agent_install: [
     'machines.agents.install',
@@ -220,7 +224,8 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'machines.agents.install.cancel',
   ],
   machine_agent_sign_in: ['machines.agents.signIn.start', 'machines.agents.signIn.status', 'machines.agents.signIn.cancel', 'machines.agents.signIn.restart'],
-  machine_connection: ['homes.connect', 'homes.reconnect', 'machines.add.command', 'machines.pairing.create', ...MACHINE_PAGE_ACTION_IDS, ...MACHINE_TERMINAL_ACTION_IDS, ...MACHINE_ADD_SSH_ACTION_IDS, ...MACHINE_MANAGED_INSTALLATION_ACTION_IDS],
+  machine_connection: ['homes.connect', 'homes.reconnect', 'machines.add.command', 'machines.add.local.start', 'machines.pairing.create', ...MACHINE_PAGE_ACTION_IDS, ...MACHINE_TERMINAL_ACTION_IDS, ...MACHINE_ADD_SSH_ACTION_IDS, ...MACHINE_MANAGED_INSTALLATION_ACTION_IDS],
+  machine_reboot: MACHINE_REBOOT_ACTION_IDS,
   local_daemon_services: [...LOCAL_DAEMON_SERVICE_ACTION_IDS, ...MACHINE_SERVICE_ACTION_IDS],
   machine_access: MACHINE_ACCESS_ACTION_IDS,
   machine_work_summary: MACHINE_WORK_SUMMARY_ACTION_IDS,
@@ -301,6 +306,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'session.update.post',
   ],
   session_control: [
+    'session.pending.edit',
     'session.pending.action.set',
     'session.pending.resetStart.set',
     'session.pending.resetStart.cancel',
@@ -356,6 +362,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   ],
   intent_start: [
     'review.start',
+    'review.apply',
     'review.walkthrough',
     'review.explain_findings',
     'subagents.plan.start',
@@ -547,6 +554,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'browser.control.handBack',
     'browser.view.open',
     'browser.view.openExternal',
+    'browser.view.openDevtools',
     'browser.view.close',
     'browser.view.focus',
     'browser.target.set',
@@ -580,6 +588,11 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'browser.context.annotation.attachComment',
     'browser.context.annotation.attachStroke',
     'browser.context.annotation.attachStyleIntent',
+    'browser.context.annotation.addDraftTarget',
+    'browser.context.annotation.addDraftRegion',
+    'browser.context.annotation.addDraftStroke',
+    'browser.context.annotation.removeDraftTarget',
+    'browser.context.annotation.setDraftComment',
     'browser.context.annotation.attachDraft',
     'browser.context.attachToComposer',
     'browser.context.attachToAgentTurn',

@@ -19,6 +19,7 @@ export const CONNECTED_SERVICE_CONFIGURATION_ACTION_IDS_V1 = [
   'connectedServices.configuration.replace',
   'connectedServices.billing.open',
   'connectedServices.subscription.price.set',
+  'connectedServices.accounts.credentials.save',
   'connectedServices.accounts.list',
   'connectedServices.catalog.list',
   'connectedServices.accounts.rename',

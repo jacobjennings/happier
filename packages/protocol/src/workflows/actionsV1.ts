@@ -539,6 +539,16 @@ export const WorkflowDefinitionExportResultV1Schema = lazyZodSchema(() => z.stri
   metadata: WorkflowDefinitionMetadataV1Schema, document: WorkflowDocumentV1Schema, json: z.string(),
 }));
 
+export const WorkflowRunReadStateSetRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  runId: WorkflowRunIdV1Schema,
+  revision: z.number().check(z.int(), z.nonnegative()),
+  failedAt: z.string().check(z.iso.datetime()),
+}));
+export const WorkflowRunReadStateSetResultV1Schema = lazyZodSchema(() => z.strictObject({
+  runId: WorkflowRunIdV1Schema,
+  attentionSeenFailureAt: z.nullable(z.string().check(z.iso.datetime())),
+}));
+
 export { WORKFLOW_ACTION_IDS_V1, type WorkflowActionIdV1 };
 
 export const WorkflowActionInputSchemasV1 = {
@@ -547,6 +557,7 @@ export const WorkflowActionInputSchemasV1 = {
   'workflow.run.list': WorkflowRunListRequestV1Schema,
   'workflow.run.summaries': WorkflowRunSummariesRequestV1Schema,
   'workflow.run.get': WorkflowRunGetRequestV1Schema,
+  'workflow.run.read_state.set': WorkflowRunReadStateSetRequestV1Schema,
   'workflow.run.wait': WorkflowRunWaitRequestV1Schema,
   'workflow.run.pause': WorkflowRunPauseRequestV1Schema,
   'workflow.run.resume': WorkflowResumeInputV1Schema,
@@ -583,6 +594,7 @@ export const WorkflowActionOutputSchemasV1 = {
   'workflow.run.list': WorkflowRunListResultV1Schema,
   'workflow.run.summaries': WorkflowRunSummariesResultV1Schema,
   'workflow.run.get': WorkflowRunGetResultV1Schema,
+  'workflow.run.read_state.set': WorkflowRunReadStateSetResultV1Schema,
   'workflow.run.wait': WorkflowRunWaitResultV1Schema,
   'workflow.run.pause': WorkflowRunControlResultV1Schema,
   'workflow.run.resume': WorkflowRunControlResultV1Schema,
@@ -622,6 +634,8 @@ export type WorkflowRunListRequestV1 = z.infer<typeof WorkflowRunListRequestV1Sc
 export type WorkflowRunListResultV1 = z.infer<typeof WorkflowRunListResultV1Schema>;
 export type WorkflowRunGetRequestV1 = z.infer<typeof WorkflowRunGetRequestV1Schema>;
 export type WorkflowRunGetResultV1 = z.infer<typeof WorkflowRunGetResultV1Schema>;
+export type WorkflowRunReadStateSetRequestV1 = z.infer<typeof WorkflowRunReadStateSetRequestV1Schema>;
+export type WorkflowRunReadStateSetResultV1 = z.infer<typeof WorkflowRunReadStateSetResultV1Schema>;
 export type WorkflowRunWaitRequestV1 = z.infer<typeof WorkflowRunWaitRequestV1Schema>;
 export type WorkflowRunWaitConditionV1 = z.infer<typeof WorkflowRunWaitConditionV1Schema>;
 export type WorkflowRunWaitSnapshotV1 = z.infer<typeof WorkflowRunWaitSnapshotV1Schema>;

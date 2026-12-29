@@ -246,7 +246,7 @@ export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
       const sources = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.list'].parse(await ports.registryActionExecute({
         actionId: 'registries.sources.list', input: { kind: 'mcpServer' }, context }));
       const source = sources.sources.find(source => source.id === pointer.sourceId && source.enabled);
-      if (!source) throw Object.assign(new Error('Registry source unavailable'), { code: 'registry_unavailable' });
+      if (!source || 'packageContent' in source) throw Object.assign(new Error('Registry source unavailable'), { code: 'registry_unavailable' });
       const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(await ports.registryActionExecute({
         actionId: 'registries.items.read', input: { kind: 'mcpServer', ...pointer }, context }));
       if (item.payload.kind !== 'mcpServer' || item.summary.problem || item.summary.itemId !== pointer.itemId || item.summary.version !== pointer.version)
