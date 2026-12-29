@@ -428,7 +428,7 @@ import { createLocalPageTitleEnricher } from '../local/services/inventory/pageTi
 import type { LocalServicePreviewRoutes } from '../local/services/preview/routes';
 import { createLocalServicePublicPreviewServerRoutes } from '../local/services/public/routes';
 import { resolveHostedWebStaticAssetLifecycleSource } from '../local/services/plugins/staticAssets/source';
-import { createOnChildExited } from '../sessions/onChildExited';
+import { createOnChildExited, type ChildExit } from '../sessions/onChildExited';
 import type { SkillStore } from '@/prompts/skills/store/skillStore';
 import type { SkillUsageRecorder } from '@/prompts/skills/store/skillUsage';
 import { resolveRecoveredSpawnNonceAdmission } from '../spawn/recoveredSpawnNonceAdmission';
@@ -1460,7 +1460,7 @@ export async function startDaemonSessionControlRuntime(
     }>;
     onChildExited: (
       pid: number,
-      exit: { reason: string; code: number | null; signal: string | null },
+      exit: ChildExit,
     ) => Promise<void>;
     onTrackedSessionHealthy: (tracked: TrackedSession) => Promise<void>;
     controlPort: number;
@@ -3101,7 +3101,7 @@ daemonWorkSignal: AbortSignal;
   });
   let onChildExited: (
     pid: number,
-    exit: { reason: string; code: number | null; signal: string | null },
+    exit: ChildExit,
   ) => Promise<void> = async () => {};
   let releaseExecutionRunAuthorityForRunnerExit: (
     input: Readonly<{
@@ -3132,8 +3132,8 @@ daemonWorkSignal: AbortSignal;
       });
     },
     resolveProviderPreparation: (request, context) => resolveRunnerProviderPreparation(request, context) });
-  let observeConnectedServiceRestartProcessMissing:
-    | ((tracked: TrackedSession) => void)
+  let observePlannedRestartProcessMissing:
+    | ((tracked: TrackedSession, pid: number, source: NonNullable<ChildExit['source']>) => void)
     | null = null;
   type PendingRequestAuthSourceCutover = {
     sessionId: string;
@@ -5650,8 +5650,9 @@ daemonWorkSignal: AbortSignal;
             onProcessAlreadyMissing: signalInput.onProcessAlreadyMissing,
           });
         },
-        observeProcessMissing:
-          observeConnectedServiceRestartProcessMissing ?? undefined,
+        observeProcessMissing: observePlannedRestartProcessMissing
+          ? (tracked, pid) => observePlannedRestartProcessMissing?.(tracked, pid, 'connected_service_restart_esrch')
+          : undefined,
         clearRestartIntentForPid: clearConnectedServiceRestartIntentForPid,
         onSignalFailureLogMessage: input.onSignalFailureLogMessage,
         logDebug: (message, payload) => logger.debug(message, payload),
@@ -5746,8 +5747,9 @@ daemonWorkSignal: AbortSignal;
           onProcessAlreadyMissing: signalInput.onProcessAlreadyMissing,
         });
       },
-      observeProcessMissing:
-        observeConnectedServiceRestartProcessMissing ?? undefined,
+      observeProcessMissing: observePlannedRestartProcessMissing
+        ? (tracked, pid) => observePlannedRestartProcessMissing?.(tracked, pid, 'runtime_refresh_restart_esrch')
+        : undefined,
       onSignalFailureLogMessage:
         '[DAEMON RUN] Failed to restart session-runner for runtime refresh',
       logDebug: (message, payload) => logger.debug(message, payload),
@@ -7795,46 +7797,18 @@ daemonWorkSignal: AbortSignal;
       void queueHostedWebStaticAssetSync('session_exit');
     }
   };
-  observeConnectedServiceRestartProcessMissing = (tracked) => {
-    const exit = { reason: 'process-missing', code: null, signal: null };
-    try {
-      onChildExited(tracked.pid, exit);
-      return;
-    } catch (error) {
+  observePlannedRestartProcessMissing = (tracked, pid, source) => {
+    if (params.pidToTrackedSession.get(pid) !== tracked) return;
+    void onChildExited(pid, {
+      reason: 'process-missing',
+      code: null,
+      signal: null,
+      source,
+    }).catch((error) => {
       logger.warn(
-        '[DAEMON RUN] Failed to observe connected-service restart process exit through child-exit path',
+        '[DAEMON RUN] Failed to observe missing process during planned runner restart',
         error,
       );
-    }
-    const spawnCleanup = params.spawnResourceCleanupByPid.get(tracked.pid);
-    if (spawnCleanup) {
-      params.spawnResourceCleanupByPid.delete(tracked.pid);
-      try {
-        spawnCleanup();
-      } catch (error) {
-        logger.debug(
-          '[DAEMON RUN] Failed to run spawn cleanup after connected-service restart process disappeared',
-          error,
-        );
-      }
-    }
-    const attachCleanup = params.sessionAttachCleanupByPid.get(tracked.pid);
-    if (attachCleanup) {
-      params.sessionAttachCleanupByPid.delete(tracked.pid);
-      void attachCleanup().catch((error) => {
-        logger.debug(
-          '[DAEMON RUN] Failed to run attach cleanup after connected-service restart process disappeared',
-          error,
-        );
-      });
-    }
-    params.pidToTrackedSession.delete(tracked.pid);
-    notifySessionLiveWorkChanged();
-    params.connectedServicesRestartRequestedPids.delete(tracked.pid);
-    connectedServiceRuntimeRegistry.unregisterPid(tracked.pid);
-    sessionRunnerRespawnManager.handleUnexpectedExit(tracked, exit, {
-      forceRestart: true,
-      ...(tracked.plannedRestartReason ? { restartReason: tracked.plannedRestartReason } : {}),
     });
   };
   const stopSession = async (
