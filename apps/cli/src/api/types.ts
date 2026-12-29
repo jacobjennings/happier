@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { UsageSchema } from '@/api/usage'
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload as ProtocolSocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc'
-import { CliUpdateFactsSchema, SentFromSchema } from '@happier-dev/protocol'
+import { CliUpdateFactsSchema, SentFromSchema, SESSION_PUBLISHER_BINDING_EVENT } from '@happier-dev/protocol'
 import type { ExecutionRunPublicState } from '@happier-dev/protocol'
 import type {
   AcpConfigOptionOverridesV1,
@@ -21,6 +21,7 @@ import type {
   SessionTerminalMetadata,
   SessionMessageRole,
   ProviderSessionInfoV1,
+  SessionPublisherBindingEvent,
   SessionRuntimeActivityState,
   SessionTranscriptObservationV1,
   SessionTranscriptObservationAckV1,
@@ -162,6 +163,7 @@ export interface ServerToClientEvents {
   update: (data: Update) => void
   session: (data: SessionBroadcast) => void
   'server:restarting': (data: { retryAfterMs?: number }) => void
+  [SESSION_PUBLISHER_BINDING_EVENT]: (data: SessionPublisherBindingEvent) => void
   [SOCKET_RPC_EVENTS.REQUEST]: (data: SocketRpcRequestPayload, callback: (response: unknown) => void) => void
   [SOCKET_RPC_EVENTS.CANCEL]: (data: { requestId: string }) => void
   [SOCKET_RPC_EVENTS.REGISTERED]: (data: { method: string }) => void

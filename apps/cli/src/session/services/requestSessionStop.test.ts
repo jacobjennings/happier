@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   resolveSessionIdOrPrefix: vi.fn(),
   callMachineRpc: vi.fn(),
   stopDaemonSession: vi.fn(),
+  stopDaemonSessionFenced: vi.fn(),
   listSessionMarkers: vi.fn(),
   removeSessionMarker: vi.fn(),
   fetchSessionByIdCompat: vi.fn(),
@@ -29,6 +30,7 @@ vi.mock('@/session/transport/rpc/machineRpc', () => ({
 
 vi.mock('@/daemon/controlClient', () => ({
   stopDaemonSession: mocks.stopDaemonSession,
+  stopDaemonSessionFenced: mocks.stopDaemonSessionFenced,
 }));
 
 vi.mock('@/daemon/sessionRegistry', () => ({
@@ -864,4 +866,95 @@ describe('requestSessionStop marker fallback', () => {
       });
     },
   );
+
+  it('routes fenced owning-machine stop through stop-session.fenced.v1 with generation authorization', async () => {
+    mocks.resolveSessionIdOrPrefix.mockResolvedValue({
+      ok: true,
+      sessionId: 'sess-fenced',
+      rawSession: { id: 'sess-fenced', active: false, machineId: 'machine-owning-session', publisherGeneration: 4 },
+    });
+    mocks.callMachineRpc.mockResolvedValue({ status: 'stopped' });
+    mocks.fetchSessionByIdCompat.mockResolvedValue({
+      id: 'sess-fenced',
+      active: false,
+      publisherGeneration: 4,
+    });
+
+    const { requestSessionStop } = await import('./requestSessionStop');
+
+    await expect(requestSessionStop({
+      credentials,
+      idOrPrefix: 'sess-fenced',
+      expectedPublisherGeneration: 4,
+    })).resolves.toEqual({
+      ok: true,
+      sessionId: 'sess-fenced',
+      stopped: true,
+    });
+
+    expect(mocks.callMachineRpc).toHaveBeenCalledWith(expect.objectContaining({
+      machineId: 'machine-owning-session',
+      method: 'stop-session.fenced.v1',
+      request: { sessionId: 'sess-fenced', expectedPublisherGeneration: 4 },
+      authorization: {
+        kind: 'session.write',
+        sessionId: 'sess-fenced',
+        expectedPublisherGeneration: 4,
+      },
+    }));
+    expect(mocks.stopDaemonSession).not.toHaveBeenCalled();
+    expect(mocks.stopDaemonSessionFenced).not.toHaveBeenCalled();
+  });
+
+  it('fails closed without unfenced fallback when local daemon does not support fenced stop', async () => {
+    mocks.resolveSessionIdOrPrefix.mockResolvedValue({
+      ok: true,
+      sessionId: 'sess-fenced-local',
+      rawSession: { id: 'sess-fenced-local', active: false, publisherGeneration: 2 },
+    });
+    mocks.stopDaemonSessionFenced.mockResolvedValue({ status: 'unsupported' });
+
+    const { requestSessionStop } = await import('./requestSessionStop');
+
+    await expect(requestSessionStop({
+      credentials,
+      idOrPrefix: 'sess-fenced-local',
+      expectedPublisherGeneration: 2,
+    })).resolves.toEqual({
+      ok: true,
+      sessionId: 'sess-fenced-local',
+      stopped: false,
+      stopOutcome: { status: 'physical_stop_unconfirmed', reason: 'target_daemon_unavailable' },
+    });
+
+    expect(mocks.stopDaemonSession).not.toHaveBeenCalled();
+    expect(mocks.listSessionMarkers).not.toHaveBeenCalled();
+  });
+
+  it('reports publisher_generation_mismatch when fenced not_found observes a newer relay generation', async () => {
+    mocks.resolveSessionIdOrPrefix.mockResolvedValue({
+      ok: true,
+      sessionId: 'sess-fenced-superseded',
+      rawSession: { id: 'sess-fenced-superseded', active: false, machineId: 'machine-owning-session', publisherGeneration: 2 },
+    });
+    mocks.callMachineRpc.mockResolvedValue({ status: 'not_found' });
+    mocks.fetchSessionByIdCompat.mockResolvedValue({
+      id: 'sess-fenced-superseded',
+      active: false,
+      publisherGeneration: 3,
+    });
+
+    const { requestSessionStop } = await import('./requestSessionStop');
+
+    await expect(requestSessionStop({
+      credentials,
+      idOrPrefix: 'sess-fenced-superseded',
+      expectedPublisherGeneration: 2,
+    })).resolves.toEqual({
+      ok: true,
+      sessionId: 'sess-fenced-superseded',
+      stopped: false,
+      stopOutcome: { status: 'physical_stop_unconfirmed', reason: 'publisher_generation_mismatch' },
+    });
+  });
 });

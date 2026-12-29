@@ -73,6 +73,45 @@ describe('authorizeMachineRpcRequest', () => {
     });
   });
 
+  it('rejects fenced Stop without matching server-provided publisherGeneration authorization', () => {
+    expect(authorizeMachineRpcRequest({
+      method: `machine-1:${RPC_METHODS.STOP_SESSION_FENCED}`,
+      params: { sessionId: 's1', expectedPublisherGeneration: 2 },
+    })).toEqual({
+      ok: false,
+      error: 'Forbidden',
+      errorCode: RPC_ERROR_CODES.FORBIDDEN,
+    });
+
+    expect(authorizeMachineRpcRequest({
+      method: `machine-1:${RPC_METHODS.STOP_SESSION_FENCED}`,
+      params: { sessionId: 's1', expectedPublisherGeneration: 2 },
+      authorization: { kind: 'session.write', sessionId: 's1' },
+    })).toEqual({
+      ok: false,
+      error: 'Forbidden',
+      errorCode: RPC_ERROR_CODES.FORBIDDEN,
+    });
+
+    expect(authorizeMachineRpcRequest({
+      method: `machine-1:${RPC_METHODS.STOP_SESSION_FENCED}`,
+      params: { sessionId: 's1', expectedPublisherGeneration: 2 },
+      authorization: { kind: 'session.write', sessionId: 's1', expectedPublisherGeneration: 3 },
+    })).toEqual({
+      ok: false,
+      error: 'Forbidden',
+      errorCode: RPC_ERROR_CODES.FORBIDDEN,
+    });
+  });
+
+  it('allows fenced Stop when sessionId and expectedPublisherGeneration match server authorization', () => {
+    expect(authorizeMachineRpcRequest({
+      method: `machine-1:${RPC_METHODS.STOP_SESSION_FENCED}`,
+      params: { sessionId: 's1', expectedPublisherGeneration: 2 },
+      authorization: { kind: 'session.write', sessionId: 's1', expectedPublisherGeneration: 2 },
+    })).toEqual({ ok: true });
+  });
+
   it('rejects a Session Agent transition with no server-provided edit proof', () => {
     expect(authorizeMachineRpcRequest({
       method: `machine-1:${RPC_METHODS.SESSION_AGENT_TRANSITION}`,

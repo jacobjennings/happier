@@ -42,6 +42,7 @@ import {
 export type StopSessionOptions = Readonly<{
   source?: StopSessionRequestSource;
   transport?: 'machine_rpc' | 'local_http' | 'internal' | 'marker_fallback';
+  expectedPublisherGeneration?: number;
 }>;
 
 function mapDispositionFailureReason(
@@ -108,13 +109,18 @@ async function forceKillTrackedRunner(params: Readonly<{
   trackingPid: number;
   expectedSession: TrackedSession;
   expectedRunner: ReturnType<typeof readTrackedSessionRunner>;
+  expectedPublisherGeneration?: number;
   pidToTrackedSession: ReadonlyMap<number, TrackedSession>;
   normalizedSessionId: string;
   logPidReuseRefusal: (message: string) => void;
   recordKillAudit: typeof recordTerminalHostKillAudit;
 }>): Promise<boolean> {
   const isCurrent = () => params.pidToTrackedSession.get(params.trackingPid) === params.expectedSession
-    && isTrackedSessionRunnerCurrent(params.expectedSession, params.expectedRunner);
+    && isTrackedSessionRunnerCurrent(params.expectedSession, params.expectedRunner)
+    && (
+      params.expectedPublisherGeneration === undefined
+      || params.expectedSession.publisherGeneration === params.expectedPublisherGeneration
+    );
   const runner = resolveTrackedSessionRunnerSignalTarget(params.expectedSession);
   if (!runner || !isCurrent()) {
     params.logPidReuseRefusal(
@@ -259,6 +265,29 @@ export function createStopSession(params: Readonly<{
       }
     }
 
+    const expectedPublisherGeneration = options.expectedPublisherGeneration;
+    if (expectedPublisherGeneration !== undefined) {
+      if (isPidFallback) {
+        return incompleteStopSession('invalid_session_id');
+      }
+      if (pidsToStop.some((pid) => {
+        const session = expectedByTrackingPid.get(pid)?.session;
+        return typeof session?.publisherGeneration === 'number'
+          && session.publisherGeneration !== expectedPublisherGeneration;
+      })) {
+        logWarning(
+          `[DAEMON RUN] Refusing fenced stop for session ${normalizedSessionId} (tracked runner publisherGeneration does not match expected ${expectedPublisherGeneration})`,
+        );
+        return incompleteStopSession('publisher_generation_mismatch');
+      }
+      if (pidsToStop.some((pid) => typeof expectedByTrackingPid.get(pid)?.session.publisherGeneration !== 'number')) {
+        logWarning(
+          `[DAEMON RUN] Refusing fenced stop for session ${normalizedSessionId} (tracked runner publisherGeneration is not yet attested)`,
+        );
+        return incompleteStopSession('publisher_generation_unattested');
+      }
+    }
+
     const readAttachmentInfo = params.readAttachmentInfo ?? readTerminalAttachmentInfo;
     const readAttachmentState = params.readAttachmentState
       ?? (params.readAttachmentInfo
@@ -387,6 +416,14 @@ export function createStopSession(params: Readonly<{
     };
 
     if (pidsToStop.length === 0) {
+      if (expectedPublisherGeneration !== undefined) {
+        if (attachmentInfo) {
+          logWarning(`[DAEMON RUN] Refusing fenced stop terminal attachment action without exact tracked-runner proof for session ${normalizedSessionId}`);
+          return incompleteStopSession('tracked_runner_absent');
+        }
+        logger.debug(`[DAEMON RUN] Session ${normalizedSessionId} not found for fenced stop (expectedPublisherGeneration=${expectedPublisherGeneration})`);
+        return { status: 'not_found' };
+      }
       if (attachmentInfo?.version === 1) {
         return await retireLegacyAttachmentAfterPositiveDeath(attachmentInfo, {
           runnerExitProven: false,
@@ -438,7 +475,13 @@ export function createStopSession(params: Readonly<{
     const isTrackedCandidateCurrent = (trackingPid: number): boolean => {
       const expected = expectedByTrackingPid.get(trackingPid);
       const current = pidToTrackedSession.get(trackingPid);
-      return Boolean(expected && current === expected.session && isTrackedSessionRunnerCurrent(current, expected.runner));
+      if (!expected || current !== expected.session || !isTrackedSessionRunnerCurrent(current, expected.runner)) {
+        return false;
+      }
+      if (expectedPublisherGeneration !== undefined && current.publisherGeneration !== expectedPublisherGeneration) {
+        return false;
+      }
+      return true;
     };
     const observeRunnersAlreadyExited = async (trackedPids: readonly number[]) => Boolean(
       params.areTrackedRunnersExited && trackedPids.every(isTrackedCandidateCurrent)
@@ -556,6 +599,16 @@ export function createStopSession(params: Readonly<{
     }
     const runnersWithStopDisposition = new Set([...signaledPids, ...confirmedExitedPids]);
     if (runnersWithStopDisposition.size !== pidsToStop.length) {
+      if (
+        expectedPublisherGeneration !== undefined
+        && pidsToStop.some((pid) => {
+          const current = pidToTrackedSession.get(pid);
+          return typeof current?.publisherGeneration === 'number'
+            && current.publisherGeneration !== expectedPublisherGeneration;
+        })
+      ) {
+        return incompleteStopSession('publisher_generation_mismatch');
+      }
       logWarning(`[DAEMON RUN] Stop signaling was incomplete for session ${normalizedSessionId}`);
       return incompleteStopSession('runner_signal_incomplete');
     }
@@ -585,6 +638,7 @@ export function createStopSession(params: Readonly<{
           trackingPid: pid,
           expectedSession: expected.session,
           expectedRunner: expected.runner,
+          expectedPublisherGeneration,
           pidToTrackedSession,
           normalizedSessionId,
           logPidReuseRefusal,
@@ -614,12 +668,22 @@ export function createStopSession(params: Readonly<{
 
     // A reported runner can be promoted to its own tracking key while Stop is waiting.
     // A newly tracked or promoted runner needs its own positive exit observation before host retirement.
-    if ([...pidToTrackedSession].some(([pid, session]) =>
+    const newlyTrackedForSession = [...pidToTrackedSession].filter(([pid, session]) =>
       !isTrackedCandidateCurrent(pid)
       && (session.happySessionId === normalizedSessionId
         || session.spawnOptions?.existingSessionId === normalizedSessionId
         || pidsToStop.some((trackingPid) => expectedByTrackingPid.get(trackingPid)?.runner.pid === pid)),
-    )) {
+    );
+    if (newlyTrackedForSession.length > 0) {
+      if (
+        expectedPublisherGeneration !== undefined
+        && newlyTrackedForSession.some(([, session]) =>
+          typeof session.publisherGeneration === 'number'
+          && session.publisherGeneration !== expectedPublisherGeneration,
+        )
+      ) {
+        return incompleteStopSession('publisher_generation_mismatch');
+      }
       return incompleteStopSession('runner_signal_incomplete');
     }
 

@@ -26,6 +26,15 @@ function readSessionIdFromParams(params: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function readExpectedPublisherGenerationFromParams(params: unknown): number | null {
+  if (!params || typeof params !== 'object') return null;
+  const generation = (params as { expectedPublisherGeneration?: unknown }).expectedPublisherGeneration;
+  if (typeof generation !== 'number' || !Number.isSafeInteger(generation) || generation < 1) {
+    return null;
+  }
+  return generation;
+}
+
 export function authorizeMachineRpcRequest(
   request: MachineRpcAuthorizationRequest,
 ): MachineRpcAuthorizationResult {
@@ -56,6 +65,21 @@ export function authorizeMachineRpcRequest(
       error: RPC_ERROR_MESSAGES.FORBIDDEN,
       errorCode: RPC_ERROR_CODES.FORBIDDEN,
     };
+  }
+  if (sessionWriteMethod === RPC_METHODS.STOP_SESSION_FENCED) {
+    const authorizedGeneration = authorization?.expectedPublisherGeneration ?? null;
+    const requestGeneration = readExpectedPublisherGenerationFromParams(request.params);
+    if (
+      authorizedGeneration === null
+      || requestGeneration === null
+      || requestGeneration !== authorizedGeneration
+    ) {
+      return {
+        ok: false,
+        error: RPC_ERROR_MESSAGES.FORBIDDEN,
+        errorCode: RPC_ERROR_CODES.FORBIDDEN,
+      };
+    }
   }
 
   return { ok: true };

@@ -2597,9 +2597,11 @@ sequenceDiagram
 `startDaemonControlServer()` (`src/daemon/controlServer.ts`) runs an HTTP server on `127.0.0.1` and exposes:
 - `/list` (list active sessions)
 - `/stop-session`
+- `/stop-session-fenced` (generation-fenced session stop)
 - `/spawn-session`
 - `/stop` (shutdown daemon)
 - `/session-started` (session self-report)
+- `/session-publisher-binding` (runner publisher-generation attestation)
 
 The CLI talks to this server via `controlClient.ts`, using a port stored in `daemon.state.json`.
 

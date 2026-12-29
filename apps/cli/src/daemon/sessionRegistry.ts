@@ -49,6 +49,7 @@ const DaemonSessionMarkerSchema = lazySchema(() => z.object({
     reason: z.string().trim().min(1),
   }).optional(),
   activeTurnId: z.string().trim().min(1).max(512).optional(),
+  publisherGeneration: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
 }));
 
 export type DaemonSessionMarker = z.infer<typeof DaemonSessionMarkerSchema>;
@@ -179,12 +180,20 @@ async function writeSessionMarkerUnlocked(
     && existingMarkerFromDisk?.happySessionId === marker.happySessionId
       ? existingMarkerFromDisk.terminalHostHealth
       : undefined;
+  const preservedPublisherGeneration =
+    existingMarkerFromDisk?.happySessionId === marker.happySessionId
+    && typeof existingMarkerFromDisk.publisherGeneration === 'number'
+      ? marker.publisherGeneration === undefined
+        ? existingMarkerFromDisk.publisherGeneration
+        : Math.max(existingMarkerFromDisk.publisherGeneration, marker.publisherGeneration)
+      : marker.publisherGeneration;
   const payload: DaemonSessionMarker = DaemonSessionMarkerSchema.parse({
     ...marker,
     ...(preservedConnectedServiceRestartIntent
       ? { connectedServiceRestartIntent: preservedConnectedServiceRestartIntent }
       : {}),
     ...(preservedTerminalHostHealth ? { terminalHostHealth: preservedTerminalHostHealth } : {}),
+    ...(preservedPublisherGeneration !== undefined ? { publisherGeneration: preservedPublisherGeneration } : {}),
     ...(marker.metadata === undefined
       ? {}
       : { metadata: withoutMirroredReplaySeedText(marker.metadata) }),
@@ -220,6 +229,33 @@ export async function updateSessionMarkerActiveTurn(params: Readonly<{
     await writeSessionMarkerUnlocked({
       ...rest,
       ...(params.activeTurnId ? { activeTurnId: params.activeTurnId } : {}),
+    });
+    return true;
+  });
+}
+
+export async function updateSessionMarkerPublisherGeneration(params: Readonly<{
+  pid: number;
+  sessionId: string;
+  publisherGeneration: number;
+}>): Promise<boolean> {
+  return await runWithSessionMarkerMutationLock(params.pid, async () => {
+    const existing = await readSessionMarkerForPid(params.pid);
+    if (!existing || existing.happySessionId !== params.sessionId) return false;
+
+    const nextGeneration = typeof existing.publisherGeneration === 'number'
+      ? Math.max(existing.publisherGeneration, params.publisherGeneration)
+      : params.publisherGeneration;
+    if (existing.publisherGeneration === nextGeneration) return true;
+
+    const {
+      happyHomeDir: _happyHomeDir,
+      updatedAt: _updatedAt,
+      ...rest
+    } = existing;
+    await writeSessionMarkerUnlocked({
+      ...rest,
+      publisherGeneration: nextGeneration,
     });
     return true;
   });

@@ -40,6 +40,30 @@ describe('sessionControl.sessionsHttp.conditionalStopSession', () => {
     }));
   });
 
+  it('fails closed without POSTing when the relay only advertises unfenced protocolVersion 1', async () => {
+    observeServerFeaturesSnapshotMock.mockResolvedValueOnce({
+      status: 'ready',
+      features: {
+        capabilities: {
+          session: {
+            conditionalStop: { protocolVersion: 1 },
+          },
+        },
+      },
+    });
+    const postSpy = vi.spyOn(axios, 'post');
+
+    const result = await conditionalStopSession({
+      token: 'tok-1',
+      sessionId: 'sess-1',
+      expectedSeq: 3,
+      expectedPublisherGeneration: 2,
+    });
+
+    expect(result).toEqual({ ok: false, code: 'conditional_stop_unsupported' });
+    expect(postSpy).not.toHaveBeenCalled();
+  });
+
   it('fails closed without POSTing when /v1/features is unsupported on an older relay', async () => {
     observeServerFeaturesSnapshotMock.mockResolvedValueOnce({
       status: 'unsupported',
@@ -63,7 +87,7 @@ describe('sessionControl.sessionsHttp.conditionalStopSession', () => {
       features: {
         capabilities: {
           session: {
-            conditionalStop: { protocolVersion: 1 },
+            conditionalStop: { protocolVersion: 2 },
           },
         },
       },
@@ -118,7 +142,7 @@ describe('sessionControl.sessionsHttp.conditionalStopSession', () => {
       features: {
         capabilities: {
           session: {
-            conditionalStop: { protocolVersion: 1 },
+            conditionalStop: { protocolVersion: 2 },
           },
         },
       },

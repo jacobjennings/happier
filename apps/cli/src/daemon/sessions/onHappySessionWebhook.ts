@@ -181,7 +181,11 @@ export function createOnHappySessionWebhook(params: Readonly<{
   readCredentialsFn?: typeof readCredentials;
   onTrackedSessionReady?: (tracked: TrackedSession) => Promise<void> | void;
   onTrackedSessionReported?: (tracked: TrackedSession) => Promise<void> | void;
-}>): (sessionId: string, sessionMetadata: Metadata) => Promise<void> {
+}>): (
+  sessionId: string,
+  sessionMetadata: Metadata,
+  options?: Readonly<{ publisherGeneration?: number }>,
+) => Promise<void> {
   const {
     pidToTrackedSession,
     pidToAwaiter,
@@ -196,7 +200,11 @@ export function createOnHappySessionWebhook(params: Readonly<{
   const correlateTrackedReport = (pid: number, metadata: Metadata): TrackedSession | null =>
     correlateTrackedSessionReport({ pidToTrackedSession, pidToAwaiter, pid, metadata, getParentPidFn });
 
-  return async (sessionId: string, sessionMetadata: Metadata) => {
+  return async (
+    sessionId: string,
+    sessionMetadata: Metadata,
+    options?: Readonly<{ publisherGeneration?: number }>,
+  ) => {
     const normalizedPath = expandHomeDirPath(sessionMetadata.path, process.env);
     const normalizedMetadata =
       normalizedPath === sessionMetadata.path ? sessionMetadata : { ...sessionMetadata, path: normalizedPath };
@@ -222,6 +230,12 @@ export function createOnHappySessionWebhook(params: Readonly<{
     // Check if we already have this PID (daemon-spawned)
     const isPlaceholderSessionId = isPidPlaceholderSessionId(sessionId);
     let trackedForPid = correlateTrackedReport(pid, normalizedMetadata);
+    const reportedPublisherGeneration =
+      typeof options?.publisherGeneration === 'number'
+      && Number.isSafeInteger(options.publisherGeneration)
+      && options.publisherGeneration >= 1
+        ? options.publisherGeneration
+        : undefined;
     const startReportMarkerWork = (): void => {
       if (!trackedForPid) return;
       const backendTarget = trackedForPid.spawnOptions?.backendTarget;
@@ -250,6 +264,11 @@ export function createOnHappySessionWebhook(params: Readonly<{
     if (trackedForPid) {
       adoptReportedSessionRunnerIdentity(trackedForPid, pid);
       adoptReportedHappySessionId(trackedForPid, sessionId);
+      if (reportedPublisherGeneration !== undefined) {
+        trackedForPid.publisherGeneration = typeof trackedForPid.publisherGeneration === 'number'
+          ? Math.max(trackedForPid.publisherGeneration, reportedPublisherGeneration)
+          : reportedPublisherGeneration;
+      }
       trackedForPid.happySessionMetadataFromLocalWebhook = normalizedMetadata;
       if (trackedForPid.startedBy !== 'daemon' && trackedForPid.reattachedFromDiskMarker) {
         trackedForPid.startedBy = normalizedMetadata.startedBy ?? trackedForPid.startedBy;
@@ -257,8 +276,13 @@ export function createOnHappySessionWebhook(params: Readonly<{
         trackedForPid.startedBy = 'happy directly - likely by user from terminal';
       }
     } else {
-      trackedForPid = { startedBy: 'happy directly - likely by user from terminal', happySessionId: sessionId,
-        happySessionMetadataFromLocalWebhook: normalizedMetadata, pid };
+      trackedForPid = {
+        startedBy: 'happy directly - likely by user from terminal',
+        happySessionId: sessionId,
+        happySessionMetadataFromLocalWebhook: normalizedMetadata,
+        ...(reportedPublisherGeneration !== undefined ? { publisherGeneration: reportedPublisherGeneration } : {}),
+        pid,
+      };
       pidToTrackedSession.set(pid, trackedForPid);
       logger.debug(`[DAEMON RUN] Registered externally-started session ${sessionId}`);
     }
@@ -356,6 +380,9 @@ export function createOnHappySessionWebhook(params: Readonly<{
         metadata: normalizedMetadata,
         ...(respawn ? { respawn } : {}),
         ...(trackedForPid?.activeTurnId ? { activeTurnId: trackedForPid.activeTurnId } : {}),
+        ...(typeof trackedForPid?.publisherGeneration === 'number'
+          ? { publisherGeneration: trackedForPid.publisherGeneration }
+          : {}),
       });
     }
   };

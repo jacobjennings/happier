@@ -17,6 +17,15 @@ export const StopSessionRequestSchema = lazySchema(() => z.object({
   source: StopSessionRequestSourceSchema.optional().catch(undefined),
 }));
 
+export const FencedStopSessionRequestSchema = lazySchema(() => z.object({
+  sessionId: z.string().trim().min(1),
+  expectedPublisherGeneration: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+  // Malformed optional diagnostics must not prevent an otherwise valid Stop.
+  source: StopSessionRequestSourceSchema.optional().catch(undefined),
+}));
+
+export type FencedStopSessionRequest = z.infer<typeof FencedStopSessionRequestSchema>;
+
 export const StopSessionIncompleteReasonSchema = lazySchema(() => z.enum([
   'invalid_session_id',
   'legacy_attachment',
@@ -32,6 +41,8 @@ export const StopSessionIncompleteReasonSchema = lazySchema(() => z.enum([
   'destroy_failed',
   'terminal_control_serviceability_retirement_failed',
   'terminal_attachment_descriptor_retirement_failed',
+  'publisher_generation_mismatch',
+  'publisher_generation_unattested',
 ]));
 
 export type StopSessionIncompleteReason = z.infer<typeof StopSessionIncompleteReasonSchema>;

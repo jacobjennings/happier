@@ -164,6 +164,7 @@ import { recoverStrandedTerminalControlServiceability } from './sessions/recover
 import { waitForVisibleConsoleSessionWebhook } from './sessions/visibleConsoleSpawnWaiter';
 import { createStopSession, type StopSessionOptions } from './sessions/stopSession';
 import {
+  incompleteStopSession,
   isTerminalHostPhysicallyRetiredStopResult,
   type StopSessionResult,
 } from './sessions/stopSessionContract';
@@ -241,6 +242,7 @@ import {
   readSessionMarkerForPid,
   refreshSessionMarkerRespawn,
   removeSessionMarker,
+  updateSessionMarkerPublisherGeneration,
   writeSessionMarker,
 } from './sessionRegistry';
 import {
@@ -2362,6 +2364,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           });
         };
         const stopSessionInFlightBySessionId = new Map<string, Promise<StopSessionResult>>();
+        const stopSessionInFlightGenerationBySessionId = new Map<string, number | null>();
         const completedStopSessionIds = new Set<string>();
         const physicallyRetiredTerminalAttachmentIdBySessionId = new Map<string, string>();
         let terminalHostAdaptersPromise: ReturnType<typeof createDefaultTerminalHostRegistry> | null = null;
@@ -2869,8 +2872,61 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
 
         const connectedServicesRestartRequestedPids = new Set<number>();
 
+        const pendingPublisherGenerationByPid = new Map<number, Readonly<{ sessionId: string; publisherGeneration: number }>>();
+        const onSessionPublisherBinding = async (input: Readonly<{
+          sessionId: string;
+          hostPid: number;
+          publisherGeneration: number;
+        }>): Promise<{ applied: boolean }> => {
+          const normalizedSessionId = input.sessionId.trim();
+          if (!normalizedSessionId || !Number.isSafeInteger(input.publisherGeneration) || input.publisherGeneration < 1) {
+            return { applied: false };
+          }
+          let matched: TrackedSession | null = pidToTrackedSession.get(input.hostPid) ?? null;
+          if (!matched) {
+            for (const candidate of pidToTrackedSession.values()) {
+              if (candidate.sessionRunnerPid === input.hostPid) {
+                matched = candidate;
+                break;
+              }
+            }
+          }
+          if (!matched) {
+            const prior = pendingPublisherGenerationByPid.get(input.hostPid);
+            if (!prior || prior.sessionId !== normalizedSessionId || input.publisherGeneration > prior.publisherGeneration) {
+              pendingPublisherGenerationByPid.set(input.hostPid, {
+                sessionId: normalizedSessionId,
+                publisherGeneration: input.publisherGeneration,
+              });
+            }
+            return { applied: true };
+          }
+          const trackedSessionId = typeof matched.happySessionId === 'string' ? matched.happySessionId.trim() : '';
+          if (trackedSessionId && !/^PID-\d+$/.test(trackedSessionId) && trackedSessionId !== normalizedSessionId) {
+            logger.warn('[DAEMON RUN] Ignoring mismatched session publisher binding', {
+              hostPid: input.hostPid,
+              trackedSessionId,
+              reportedSessionId: normalizedSessionId,
+              publisherGeneration: input.publisherGeneration,
+            });
+            return { applied: false };
+          }
+          matched.publisherGeneration = typeof matched.publisherGeneration === 'number'
+            ? Math.max(matched.publisherGeneration, input.publisherGeneration)
+            : input.publisherGeneration;
+          completedStopSessionIds.delete(normalizedSessionId);
+          await updateSessionMarkerPublisherGeneration({
+            pid: input.hostPid,
+            sessionId: normalizedSessionId,
+            publisherGeneration: matched.publisherGeneration,
+          }).catch((error) => {
+            logger.debug('[DAEMON RUN] Failed to persist publisher generation on session marker', error);
+          });
+          return { applied: true };
+        };
+
         // Handle webhook from happy session reporting itself
-        const onHappySessionWebhook = createOnHappySessionWebhook({
+        const onHappySessionWebhookCore = createOnHappySessionWebhook({
           pidToTrackedSession,
           pidToAwaiter,
           onTrackedSessionReady: async (tracked) => {
@@ -2902,6 +2958,32 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             await publishTrackedTerminalControlServiceability(tracked);
           },
         });
+        const onHappySessionWebhook = async (
+          sessionId: string,
+          sessionMetadata: Metadata,
+          options?: Readonly<{ publisherGeneration?: number }>,
+        ): Promise<void> => {
+          const normalizedSessionId = typeof sessionId === 'string' ? sessionId.trim() : '';
+          if (normalizedSessionId && !/^PID-\d+$/.test(normalizedSessionId)) {
+            completedStopSessionIds.delete(normalizedSessionId);
+          }
+          const hostPid = typeof sessionMetadata?.hostPid === 'number' ? sessionMetadata.hostPid : null;
+          let resolvedGeneration = options?.publisherGeneration;
+          if (hostPid !== null) {
+            const pending = pendingPublisherGenerationByPid.get(hostPid);
+            if (pending && pending.sessionId === normalizedSessionId) {
+              pendingPublisherGenerationByPid.delete(hostPid);
+              resolvedGeneration = resolvedGeneration !== undefined
+                ? Math.max(resolvedGeneration, pending.publisherGeneration)
+                : pending.publisherGeneration;
+            }
+          }
+          await onHappySessionWebhookCore(
+            sessionId,
+            sessionMetadata,
+            resolvedGeneration !== undefined ? { publisherGeneration: resolvedGeneration } : undefined,
+          );
+        };
         const resolveCanonicalTrackedSessionId = (pid: number): string => {
           const session = pidToTrackedSession.get(pid);
           const sessionId = typeof session?.happySessionId === 'string' ? session.happySessionId.trim() : '';
@@ -5800,17 +5882,51 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
 
         const stopSession = async (sessionId: string, options: StopSessionOptions = {}): Promise<StopSessionResult> => {
           const normalizedSessionId = String(sessionId ?? '').trim();
+          const expectedPublisherGeneration = options.expectedPublisherGeneration;
+          const stopGenerationKey = expectedPublisherGeneration ?? null;
           logger.infoFile('[DAEMON STOP] Received Stop', {
             event: 'session_stop_received',
             sessionId: normalizedSessionId,
             requestSource: options.source ?? null,
             requestTransport: options.transport ?? 'internal',
+            ...(expectedPublisherGeneration !== undefined ? { expectedPublisherGeneration } : {}),
           });
-          const existingStop = stopSessionInFlightBySessionId.get(normalizedSessionId);
-          if (existingStop) return await existingStop;
+          while (true) {
+            const existingStop = stopSessionInFlightBySessionId.get(normalizedSessionId);
+            if (!existingStop) break;
+            if (stopSessionInFlightGenerationBySessionId.get(normalizedSessionId) === stopGenerationKey) {
+              return await existingStop;
+            }
+            await existingStop.catch(() => undefined);
+          }
 
           const operation = Promise.resolve().then(async (): Promise<StopSessionResult> => {
             const stopStartedAtMs = Date.now();
+            if (expectedPublisherGeneration !== undefined) {
+              const matchedTracked: TrackedSession[] = [];
+              for (const tracked of pidToTrackedSession.values()) {
+                const happySessionId = typeof tracked.happySessionId === 'string' ? tracked.happySessionId.trim() : '';
+                const existingSessionId =
+                  tracked.spawnOptions && typeof (tracked.spawnOptions as { existingSessionId?: unknown }).existingSessionId === 'string'
+                    ? String((tracked.spawnOptions as { existingSessionId: string }).existingSessionId).trim()
+                    : '';
+                if (happySessionId === normalizedSessionId || existingSessionId === normalizedSessionId) {
+                  matchedTracked.push(tracked);
+                }
+              }
+              if (matchedTracked.length === 0) {
+                return await stopSessionCore(normalizedSessionId, options);
+              }
+              if (matchedTracked.some((tracked) =>
+                typeof tracked.publisherGeneration === 'number'
+                && tracked.publisherGeneration !== expectedPublisherGeneration
+              )) {
+                return incompleteStopSession('publisher_generation_mismatch');
+              }
+              if (matchedTracked.some((tracked) => typeof tracked.publisherGeneration !== 'number')) {
+                return incompleteStopSession('publisher_generation_unattested');
+              }
+            }
             sessionRunnerRespawnManager.markStopRequested(normalizedSessionId, { reason: 'daemon_stop_session', requestedAtMs: Date.now() });
             for (const tracked of pidToTrackedSession.values()) {
               if (tracked.happySessionId !== normalizedSessionId) continue;
@@ -5881,7 +5997,8 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               });
             }
             if (
-              trackedStopResult.status !== 'incomplete'
+              expectedPublisherGeneration !== undefined
+              || trackedStopResult.status !== 'incomplete'
               || trackedStopResult.reason !== 'tracked_runner_absent'
             ) {
               return trackedStopResult;
@@ -5943,20 +6060,28 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             return disconnectedStopResult;
           }).then((result): StopSessionResult => {
             if (result.status === 'stopped') {
-              completedStopSessionIds.add(normalizedSessionId);
+              if (expectedPublisherGeneration === undefined) {
+                completedStopSessionIds.add(normalizedSessionId);
+              }
               return result;
             }
-            if (result.status === 'not_found' && completedStopSessionIds.has(normalizedSessionId)) {
+            if (
+              expectedPublisherGeneration === undefined
+              && result.status === 'not_found'
+              && completedStopSessionIds.has(normalizedSessionId)
+            ) {
               return { status: 'stopped' };
             }
             return result;
           });
           stopSessionInFlightBySessionId.set(normalizedSessionId, operation);
+          stopSessionInFlightGenerationBySessionId.set(normalizedSessionId, stopGenerationKey);
           try {
             return await operation;
           } finally {
             if (stopSessionInFlightBySessionId.get(normalizedSessionId) === operation) {
               stopSessionInFlightBySessionId.delete(normalizedSessionId);
+              stopSessionInFlightGenerationBySessionId.delete(normalizedSessionId);
             }
           }
         };
@@ -6863,6 +6988,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
       requestShutdown: () => requestShutdown('happier-cli'),
       beforeShutdown,
       onHappySessionWebhook,
+      onSessionPublisherBinding,
       controlToken,
       handleExecutionRunConnectedServiceMaterialize: async (input) => {
         return await executionRunConnectedServicesBridge.materialize({

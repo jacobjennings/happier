@@ -175,7 +175,7 @@ function resolveDaemonControlTimeoutMs(path: string, options: DaemonControlReque
 
   // Runner exit and terminal retirement belong to the daemon Stop lifecycle. An
   // explicitly supplied caller timeout/signal still applies above and at fetch.
-  if (path === '/stop-session') return null;
+  if (path === '/stop-session' || path === '/stop-session-fenced') return null;
 
   if (path === '/spawn-session') {
     const rawSpawnTimeout = process.env[DAEMON_SPAWN_HTTP_TIMEOUT_ENV_KEY];
@@ -478,11 +478,28 @@ function throwDaemonConnectedServiceRefreshErrorIfPresent(result: unknown): void
 export async function notifyDaemonSessionStarted(
   sessionId: string,
   metadata: Metadata,
-  options: DaemonControlRequestOptions = {},
+  options: DaemonControlRequestOptions & { publisherGeneration?: number } = {},
 ): Promise<{ error?: string } | any> {
+  const { publisherGeneration, ...requestOptions } = options;
   return await daemonPost('/session-started', {
     sessionId,
     metadata,
+    ...(typeof publisherGeneration === 'number' ? { publisherGeneration } : {}),
+  }, requestOptions);
+}
+
+export async function notifyDaemonSessionPublisherBinding(
+  params: Readonly<{
+    sessionId: string;
+    hostPid: number;
+    publisherGeneration: number;
+  }>,
+  options: DaemonControlRequestOptions = {},
+): Promise<{ status?: 'ok'; applied?: boolean; error?: string } | any> {
+  return await daemonPost('/session-publisher-binding', {
+    sessionId: params.sessionId,
+    hostPid: params.hostPid,
+    publisherGeneration: params.publisherGeneration,
   }, options);
 }
 
@@ -843,6 +860,30 @@ export async function stopDaemonSession(
 ): Promise<StopSessionResult> {
   const { source, ...requestOptions } = options;
   const result = await daemonPost('/stop-session', { sessionId, ...(source ? { source } : {}) }, requestOptions);
+  return StopSessionResultSchema.parse(result);
+}
+
+export type StopDaemonSessionFencedResult =
+  | StopSessionResult
+  | Readonly<{ status: 'unsupported' }>;
+
+export async function stopDaemonSessionFenced(
+  sessionId: string,
+  expectedPublisherGeneration: number,
+  options: DaemonControlRequestOptions & { source?: StopSessionRequestSource } = {},
+): Promise<StopDaemonSessionFencedResult> {
+  const { source, ...requestOptions } = options;
+  const result = await daemonPost('/stop-session-fenced', {
+    sessionId,
+    expectedPublisherGeneration,
+    ...(source ? { source } : {}),
+  }, requestOptions);
+  const errorMessage = typeof (result as { error?: unknown } | null)?.error === 'string'
+    ? (result as { error: string }).error
+    : '';
+  if (errorMessage.includes('/stop-session-fenced') && errorMessage.includes('HTTP 404')) {
+    return { status: 'unsupported' };
+  }
   return StopSessionResultSchema.parse(result);
 }
 

@@ -10,13 +10,23 @@ describe('projectMachineRpcTransportAcknowledgement', () => {
       result: { status: 'stopped' },
     })).toEqual({ kind: 'session.stop', status: 'stopped' });
 
+    expect(projectMachineRpcTransportAcknowledgement({
+      method: `machine-1:${RPC_METHODS.STOP_SESSION_FENCED}`,
+      result: { status: 'stopped' },
+    })).toEqual({ kind: 'session.stop', status: 'stopped' });
+
     for (const result of [
       { status: 'requested' },
       { status: 'not_found' },
       { status: 'incomplete', reason: 'runner_exit_timeout' },
+      { status: 'incomplete', reason: 'publisher_generation_mismatch' },
     ]) {
       expect(projectMachineRpcTransportAcknowledgement({
         method: `machine-1:${RPC_METHODS.STOP_SESSION}`,
+        result,
+      })).toBeNull();
+      expect(projectMachineRpcTransportAcknowledgement({
+        method: `machine-1:${RPC_METHODS.STOP_SESSION_FENCED}`,
         result,
       })).toBeNull();
     }
