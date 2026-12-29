@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import { configuration, reloadConfiguration } from '@/configuration';
 import type { StoredCredentials } from '@/persistence';
+import * as sessionExitReports from '@/session/diagnostics/sessionExitReport';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { ConnectedServiceGroupHomeCleanupScheduler } from '../connectedServices/homes/ConnectedServiceGroupHomeCleanupScheduler';
@@ -14,6 +15,7 @@ import { ConnectedServiceMaterializedHomeCleanupScheduler } from '../connectedSe
 import { normalizeMaterializationKeyForPath } from '../connectedServices/materialize/normalizeMaterializationKeyForPath';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 import { createDaemonSessionMutationCustody } from '../connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
+import * as sessionRegistry from '../sessionRegistry';
 import type { TrackedSession } from '../types';
 import { startDaemonSessionControlRuntime } from './startDaemonSessionControlRuntime';
 
@@ -34,6 +36,20 @@ function createDeferred<T = void>() {
 
 async function expectMissing(path: string): Promise<void> {
   await expect(access(path)).rejects.toMatchObject({ code: 'ENOENT' });
+}
+
+function observeExitFileEffects(): () => Promise<void> {
+  const retireMarker = vi.spyOn(sessionRegistry, 'removeSessionMarkerIfOwned');
+  const clearRestartIntent = vi.spyOn(sessionRegistry, 'clearSessionMarkerConnectedServiceRestartIntent');
+  const writeExitReport = vi.spyOn(sessionExitReports, 'writeSessionExitReport');
+  return async () => {
+    // These operations can outlive onChildExited and still hold or acquire a filesystem lock.
+    await Promise.all([
+      ...retireMarker.mock.results.map(({ value }) => value),
+      ...clearRestartIntent.mock.results.map(({ value }) => value),
+      ...writeExitReport.mock.results.map(({ value }) => value),
+    ]);
+  };
 }
 
 const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
@@ -82,6 +98,7 @@ function createTerminalApiMachineProvider(): () => ApiMachineClient {
 
 describe('startDaemonSessionControlRuntime connected-service exit bookkeeping', () => {
   it('runs retirement bookkeeping, startup resolution, agent runtime cleanup, and real home cleanup once across overlapping exits', async () => {
+    const waitForExitFileEffects = observeExitFileEffects();
     const home = await mkdtemp(join(tmpdir(), 'happier-runtime-exit-bookkeeping-'));
     envScope.patch({ HAPPIER_HOME_DIR: home });
     reloadConfiguration();
@@ -248,11 +265,13 @@ describe('startDaemonSessionControlRuntime connected-service exit bookkeeping', 
     } finally {
       await runtime.stopControlServer();
       await mutationCustody.close();
+      await waitForExitFileEffects();
       await rm(home, { recursive: true, force: true });
     }
   });
 
   it('preserves startup admission, agent runtime custody, and restart intent across wrapper promotion until the promoted runner retires', async () => {
+    const waitForExitFileEffects = observeExitFileEffects();
     const home = await mkdtemp(join(tmpdir(), 'happier-runtime-wrapper-promotion-'));
     envScope.patch({ HAPPIER_HOME_DIR: home });
     reloadConfiguration();
@@ -366,11 +385,13 @@ describe('startDaemonSessionControlRuntime connected-service exit bookkeeping', 
       killSpy.mockRestore();
       await runtime.stopControlServer();
       await mutationCustody.close();
+      await waitForExitFileEffects();
       await rm(home, { recursive: true, force: true });
     }
   });
 
   it('preserves replacement runtime custody when PID ownership changes during exit observation', async () => {
+    const waitForExitFileEffects = observeExitFileEffects();
     const home = await mkdtemp(join(tmpdir(), 'happier-runtime-pid-displacement-'));
     envScope.patch({ HAPPIER_HOME_DIR: home });
     reloadConfiguration();
@@ -465,6 +486,7 @@ describe('startDaemonSessionControlRuntime connected-service exit bookkeeping', 
     } finally {
       await runtime.stopControlServer();
       await mutationCustody.close();
+      await waitForExitFileEffects();
       await rm(home, { recursive: true, force: true });
     }
   });
