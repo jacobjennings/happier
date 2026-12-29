@@ -15204,7 +15204,6 @@ daemonWorkSignal: AbortSignal;
                   ...(fallbackTurnId ? { fallbackTurnId } : {}),
                   trackedActiveTurnId,
                   markerWriteFailed:
-                    shouldSettleFallbackTerminalInDeferralQueue ||
                     markerWriteThrew ||
                     turnCustody?.status === 'ignored_marker_not_updated',
                 });

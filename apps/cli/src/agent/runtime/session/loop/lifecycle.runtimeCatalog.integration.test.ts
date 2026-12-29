@@ -1641,6 +1641,35 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
       },
     );
   });
+
+  it('keeps a rejected prompt transcript failure from publishing a native turn fallback', async () => {
+    const base = createLifecycleParams();
+    const enqueue = vi.mocked(base.session.enqueueSessionTurnMutation!);
+    enqueue.mockImplementation(async (mutation) => {
+      if (mutation.action === 'fail') throw new Error('Outbox write failed');
+    });
+    const notifyDaemonConnectedServiceTurnLifecycleFn = vi.fn<NotifyDaemonConnectedServiceTurnLifecycleFn>(async (input) => ({
+      status: 'continue',
+      turnCustody: { status: 'recorded', activeTurnId: input.turnId ?? null },
+    }));
+
+    await runSessionLoopLifecycle({
+      ...base,
+      opts: { ...base.opts, startedBy: 'daemon' },
+      deps: {
+        ...base.deps,
+        notifyDaemonConnectedServiceTurnLifecycleFn,
+        runPermissionModePromptLoopFn: async ({ onPromptFailure }) => {
+          await onPromptFailure?.(new Error('Prompt rejected before native dispatch'));
+        },
+      },
+    });
+
+    expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ action: 'fail' }));
+    expect(notifyDaemonConnectedServiceTurnLifecycleFn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ event: 'task_started', turnId: expect.any(String) }),
+    );
+  });
 });
 
 describe('runSessionLoopLifecycle runtime transcript projection', () => {

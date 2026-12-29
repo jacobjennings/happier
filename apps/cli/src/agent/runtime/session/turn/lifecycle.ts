@@ -176,6 +176,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             terminalStatus?: 'completed' | 'failed';
         }>,
         failedEvent?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>,
+        canPublishFallback = true,
     ): void {
         const enqueue = params.session.enqueueSessionTurnMutation;
         if (!enqueue) return;
@@ -242,7 +243,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             if (mutationTurnId && turnsWithMarkerButNoAcceptedBegin.has(mutationTurnId)) {
                 if (acceptedLifecycle) {
                     turnsWithMarkerButNoAcceptedBegin.delete(mutationTurnId);
-                    await publishTurnLifecycleFallback(acceptedLifecycle);
+                    if (canPublishFallback) await publishTurnLifecycleFallback(acceptedLifecycle);
                 }
                 return;
             }
@@ -251,7 +252,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                 admission = await enqueueResolvedMutation();
             } catch {
                 recordPublicationFailure(mutation, 'mutation_failed');
-                if (acceptedLifecycle) {
+                if (acceptedLifecycle && canPublishFallback) {
                     await publishTurnLifecycleFallback(acceptedLifecycle);
                 }
                 return;
@@ -273,7 +274,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
         });
     }
 
-    const lifecycle: SessionTurnLifecycle = {
+    const lifecycle = {
         async confirmSessionOpened() {
             await acceptedLifecycleTail;
             try {
@@ -302,13 +303,14 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             return activeTurnId !== null;
         },
 
-        async failTurn(input) {
-            if (activeTurnId === null && input.allocateWhenIdle !== true) return false;
+        async failTurn(input): Promise<boolean> {
+            const syntheticFailure = activeTurnId === null;
+            if (syntheticFailure && input.allocateWhenIdle !== true) return false;
             const turnId = activeTurnId ?? `session-turn:${randomUUID()}`;
             const emittedAtMs = typeof input.occurredAt === 'number' && Number.isSafeInteger(input.occurredAt)
                 ? input.occurredAt
                 : Date.now();
-            if (activeTurnId === null) {
+            if (syntheticFailure) {
                 lifecycle.observeRuntimeEvent({
                     sequence: 0,
                     sessionId: params.session.sessionId,
@@ -337,12 +339,12 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                         ...(input.issue.agentTurnId ? { agentTurnId: input.issue.agentTurnId } : {}),
                     },
                 },
-            });
+            }, { syntheticFailure });
             await lifecycle.drainAcceptedLifecycle();
             return true;
         },
 
-        observeRuntimeEvent(event) {
+        observeRuntimeEvent(event: AgentSessionRuntimeEvent, options?: { syntheticFailure: boolean }): void {
             if (event.sessionId !== params.session.sessionId) return;
 
             if (event.kind === 'turn-start') {
@@ -450,6 +452,8 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                     } satisfies RuntimeSessionTurnMutationV1,
                     { event: 'assistant_message_end', turnId: event.turnId, terminalStatus: 'failed' },
                     event,
+                    // An idle failure can allocate a transcript turn without starting native work.
+                    !options?.syntheticFailure,
                 );
                 if (activeTurnId === event.turnId) {
                     params.onTurnFactsChanged?.({ turnId: event.turnId, facts: null });
@@ -485,7 +489,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                 activeTurnId = null;
             }
         },
-    };
+    } satisfies SessionTurnLifecycle;
     return lifecycle;
 }
 

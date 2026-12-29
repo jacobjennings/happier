@@ -140,7 +140,6 @@ type SessionTurnState = {
     version: number;
     inFlight: boolean;
     activeTurnId: string | null;
-    activeTurnRequiresCorrelation: boolean;
     lastClosedTurnId: string | null;
     retainedTurnIdAfterMarkerFailure?: string | null;
     lastEvent: ConnectedServiceTurnLifecycleEvent | null;
@@ -314,7 +313,6 @@ export function createConnectedServiceSwitchDeferralQueue(
             version: 0,
             inFlight: false,
             activeTurnId: null,
-            activeTurnRequiresCorrelation: false,
             lastClosedTurnId: null,
             lastEvent: null,
             hasProviderActivityThisTurn: false,
@@ -752,7 +750,7 @@ export function createConnectedServiceSwitchDeferralQueue(
             return { status: 'mismatch', activeTurnId: state.stagedAdmission.turnId };
         }
         if (correlationTurnId === null) {
-            if (state?.activeTurnRequiresCorrelation || activeTurnId !== null) {
+            if (activeTurnId !== null) {
                 return { status: 'mismatch', activeTurnId };
             }
             return { status: 'boundary', activeTurnId };
@@ -895,7 +893,6 @@ export function createConnectedServiceSwitchDeferralQueue(
                 state.lastClosedTurnId = state.activeTurnId ?? trackedActiveTurnId ?? state.lastClosedTurnId;
                 delete state.retainedTurnIdAfterMarkerFailure;
                 state.activeTurnId = null;
-                state.activeTurnRequiresCorrelation = false;
                 state.inFlight = false;
                 state.lastEvent = input.event;
                 state.forcedSwitchInterruptedLiveTurn = false;
@@ -916,7 +913,6 @@ export function createConnectedServiceSwitchDeferralQueue(
             const sameLiveTurn = state.inFlight && nextActiveTurnId !== null && state.activeTurnId === nextActiveTurnId;
             state.version += 1;
             state.activeTurnId = nextActiveTurnId;
-            state.activeTurnRequiresCorrelation = nextActiveTurnId !== null;
             delete state.retainedTurnIdAfterMarkerFailure;
             state.inFlight = true;
             state.lastEvent = input.event;
@@ -962,7 +958,6 @@ export function createConnectedServiceSwitchDeferralQueue(
         state.lastEvent = input.event;
         state.inFlight = false;
         state.activeTurnId = null;
-        state.activeTurnRequiresCorrelation = false;
         const provisional = state.provisionalForcedBoundary;
         if (provisional && !provisional.committed) {
             // The turn reached its real terminal boundary before signal admission/commit, so this
@@ -1035,7 +1030,6 @@ export function createConnectedServiceSwitchDeferralQueue(
                 state.awaitingTaskStartedTurnId = null;
                 state.inFlight = false;
                 state.activeTurnId = null;
-                state.activeTurnRequiresCorrelation = false;
                 state.hasProviderActivityThisTurn = false;
             }
         } else {
