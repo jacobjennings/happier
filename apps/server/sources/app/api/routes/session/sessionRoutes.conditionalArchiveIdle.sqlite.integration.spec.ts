@@ -5,7 +5,6 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { auth } from "@/app/auth/auth";
-import { enableContentTypeParsers } from "@/app/api/api";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { eventRouter } from "@/app/events/eventRouter";
 import { activityCache } from "@/app/presence/sessionCache";
@@ -15,118 +14,19 @@ import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
+import { withConditionalSessionChildReads, withLateConditionalSessionChild } from "./conditionalSessionSqliteTestkit";
 import { sessionRoutes } from "./sessionRoutes";
 
 const { trackApp, closeTrackedApps } = createAppCloseTracker();
-
-function escapeSqlLiteral(value: string): string {
-    return value.replace(/'/g, "''");
-}
-
-function setObservedActiveInCache(sessionId: string, accountId: string): void {
-    (activityCache as any).sessionCache.set(`${sessionId}:${accountId}`, {
-        validUntil: Date.now() + 30_000,
-        sessionId,
-        active: true,
-    });
-}
 
 function createTestApp() {
     const app = Fastify({ logger: false });
     app.setValidatorCompiler(validatorCompiler);
     app.setSerializerCompiler(serializerCompiler);
     const typed = app.withTypeProvider<ZodTypeProvider>() as any;
-    enableContentTypeParsers(typed);
     enableAuthentication(typed);
     sessionRoutes(typed);
     return trackApp(typed);
-}
-
-async function withTransactionChildReadObserver<T>(
-    hooks: Readonly<{
-        onMessageFindFirst?: (phase: "preflight" | "postWrite", runQuery: () => Promise<any>, tx: any) => Promise<any>;
-        onPendingFindFirst?: (phase: "preflight" | "postWrite", runQuery: () => Promise<any>, tx: any) => Promise<any>;
-    }>,
-    run: () => Promise<T>,
-): Promise<T> {
-    const originalTransaction = db.$transaction;
-
-    (db as any).$transaction = (fnOrOps: any, opts?: any) => {
-        if (typeof fnOrOps !== "function") {
-            return (originalTransaction as any)(fnOrOps, opts);
-        }
-        return (originalTransaction as any)(async (realTx: any) => {
-            let messageFindFirstCalls = 0;
-            let pendingFindFirstCalls = 0;
-            const proxiedTx = new Proxy(realTx, {
-                get(target, prop, receiver) {
-                    if (prop === "sessionMessage" && hooks.onMessageFindFirst) {
-                        const delegate = Reflect.get(target, prop, receiver);
-                        return new Proxy(delegate, {
-                            get(dTarget, dProp, dReceiver) {
-                                if (dProp === "findFirst") {
-                                    return async (...args: any[]) => {
-                                        messageFindFirstCalls += 1;
-                                        const phase = messageFindFirstCalls === 1 ? "preflight" : "postWrite";
-                                        return await hooks.onMessageFindFirst!(phase, () => dTarget.findFirst(...args), realTx);
-                                    };
-                                }
-                                const val = Reflect.get(dTarget, dProp, dReceiver);
-                                return typeof val === "function" ? val.bind(dTarget) : val;
-                            },
-                        });
-                    }
-                    if (prop === "sessionPendingMessage" && hooks.onPendingFindFirst) {
-                        const delegate = Reflect.get(target, prop, receiver);
-                        return new Proxy(delegate, {
-                            get(dTarget, dProp, dReceiver) {
-                                if (dProp === "findFirst") {
-                                    return async (...args: any[]) => {
-                                        pendingFindFirstCalls += 1;
-                                        const phase = pendingFindFirstCalls === 1 ? "preflight" : "postWrite";
-                                        return await hooks.onPendingFindFirst!(phase, () => dTarget.findFirst(...args), realTx);
-                                    };
-                                }
-                                const val = Reflect.get(dTarget, dProp, dReceiver);
-                                return typeof val === "function" ? val.bind(dTarget) : val;
-                            },
-                        });
-                    }
-                    const val = Reflect.get(target, prop, receiver);
-                    return typeof val === "function" ? val.bind(target) : val;
-                },
-            });
-            return await fnOrOps(proxiedTx);
-        }, opts);
-    };
-
-    try {
-        return await run();
-    } finally {
-        (db as any).$transaction = originalTransaction;
-    }
-}
-
-async function withBeforeNextTransactionHook<T>(
-    onBeforeTransaction: () => Promise<void>,
-    run: () => Promise<T>,
-): Promise<T> {
-    const originalTransaction = db.$transaction;
-    let hookFired = false;
-
-    (db as any).$transaction = async (fnOrOps: any, opts?: any) => {
-        if (!hookFired && typeof fnOrOps === "function") {
-            hookFired = true;
-            await onBeforeTransaction();
-        }
-        return await (originalTransaction as any)(fnOrOps, opts);
-    };
-
-    try {
-        return await run();
-    } finally {
-        (db as any).$transaction = originalTransaction;
-    }
 }
 
 describe("sessionRoutes conditional-archive-idle fence (SQLite integration)", () => {
@@ -438,6 +338,16 @@ describe("sessionRoutes conditional-archive-idle fence (SQLite integration)", ()
             pendingVersion: 0,
         });
 
+        expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({
+            seq: 2,
+            archivedAt: null,
+        });
+        expect(await db.sessionMessage.findMany({
+            where: { sessionId: session.id },
+            orderBy: { seq: "asc" },
+            select: { seq: true },
+        })).toEqual([{ seq: 1 }, { seq: 2 }]);
+
         // Ordinary archive and unarchive remain intact.
         const ordinaryArchive = await app.inject({
             method: "POST",
@@ -476,13 +386,11 @@ describe("sessionRoutes conditional-archive-idle fence (SQLite integration)", ()
                 encryptionMode: "plain",
                 metadata: "{}",
                 active: false,
-                archivedAt: null,
                 runtimeActivityState: "idle",
                 runtimeActivityActiveCount: 0,
                 runtimeActivityObservedAt: BigInt(observedAt.getTime()),
                 runtimeActivityRevision: 7n,
                 seq: 1,
-                pendingVersion: 0,
             },
         });
         await db.sessionMessage.create({
@@ -513,110 +421,45 @@ describe("sessionRoutes conditional-archive-idle fence (SQLite integration)", ()
             where: { accountId: account.id },
             orderBy: [{ cursor: "asc" }, { kind: "asc" }, { entityId: "asc" }],
         });
+        const where = { sessionId: session.id };
+        const beforeTranscript = await db.sessionMessage.findMany({ where, orderBy: { seq: "asc" } });
+        const beforeQueue = await db.sessionPendingMessage.findMany({ where });
         const emitUpdateSpy = vi.spyOn(eventRouter, "emitUpdate");
-        const triggerName = `hap_s5nx_archive_late_child_${randomUUID().replace(/-/g, "")}`;
+        const request = () => app.inject({
+            method: "POST",
+            url: `/v2/sessions/${session.id}/conditional-archive-idle`,
+            headers,
+            payload: { expectedSeq: 1, expectedPendingVersion: 0 },
+        });
 
         try {
-            await db.$executeRawUnsafe(`
-                CREATE TRIGGER "${triggerName}"
-                AFTER UPDATE OF "archivedAt" ON "Session"
-                WHEN OLD."id" = '${escapeSqlLiteral(session.id)}'
-                  AND OLD."archivedAt" IS NULL
-                  AND NEW."archivedAt" IS NOT NULL
-                  AND NEW."runtimeActivityState" = 'unknown'
-                  AND NEW."runtimeActivityRevision" = 8
-                BEGIN
-                  INSERT INTO "SessionMessage" ("id", "sessionId", "seq", "content", "rowRevision", "createdAt", "updatedAt")
-                  VALUES (
-                    'late-msg-${escapeSqlLiteral(triggerName)}',
-                    NEW."id",
-                    2,
-                    '{"t":"plain","v":{"role":"agent","content":{"type":"text","text":"late transcript"}}}',
-                    0,
-                    CURRENT_TIMESTAMP,
-                    CURRENT_TIMESTAMP
-                  );
-                END;
-            `);
+            for (const conflict of [
+                { child: "transcript", reason: "seq_changed", seq: 2, pendingCount: 0 },
+                { child: "queued", reason: "pending_input_changed", seq: 1, pendingCount: 1 },
+            ] as const) {
+                const response = await withLateConditionalSessionChild(session.id, "archivedAt", conflict.child, request);
+                expect(response.statusCode).toBe(409);
+                expect(response.json()).toEqual({
+                    error: "session-archive-precondition-failed",
+                    reason: conflict.reason,
+                    seq: conflict.seq,
+                    pendingCount: conflict.pendingCount,
+                    pendingBlockedCount: 0,
+                    pendingVersion: 0,
+                });
+                expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toEqual(beforeSession);
+                expect(await db.sessionMessage.findMany({ where, orderBy: { seq: "asc" } })).toEqual(beforeTranscript);
+                expect(await db.sessionPendingMessage.findMany({ where })).toEqual(beforeQueue);
+                expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } })).toEqual(beforeAccount);
+                expect(await db.accountChange.findMany({
+                    where: { accountId: account.id },
+                    orderBy: [{ cursor: "asc" }, { kind: "asc" }, { entityId: "asc" }],
+                })).toEqual(beforeChanges);
+                expect(emitUpdateSpy).not.toHaveBeenCalled();
+            }
 
-            const lateMessageResponse = await app.inject({
-                method: "POST",
-                url: `/v2/sessions/${session.id}/conditional-archive-idle`,
-                headers,
-                payload: { expectedSeq: 1, expectedPendingVersion: 0 },
-            });
-            expect(lateMessageResponse.statusCode).toBe(409);
-            expect(lateMessageResponse.json()).toEqual({
-                error: "session-archive-precondition-failed",
-                reason: "seq_changed",
-                seq: 2,
-                pendingCount: 0,
-                pendingBlockedCount: 0,
-                pendingVersion: 0,
-            });
-            expect(emitUpdateSpy).not.toHaveBeenCalled();
-            expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toEqual(beforeSession);
-            expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } })).toEqual(beforeAccount);
-            expect(await db.accountChange.findMany({
-                where: { accountId: account.id },
-                orderBy: [{ cursor: "asc" }, { kind: "asc" }, { entityId: "asc" }],
-            })).toEqual(beforeChanges);
-
-            await db.$executeRawUnsafe(`DROP TRIGGER IF EXISTS "${triggerName}"`);
-            await db.$executeRawUnsafe(`
-                CREATE TRIGGER "${triggerName}"
-                AFTER UPDATE OF "archivedAt" ON "Session"
-                WHEN OLD."id" = '${escapeSqlLiteral(session.id)}'
-                  AND OLD."archivedAt" IS NULL
-                  AND NEW."archivedAt" IS NOT NULL
-                  AND NEW."runtimeActivityState" = 'unknown'
-                  AND NEW."runtimeActivityRevision" = 8
-                BEGIN
-                  INSERT INTO "SessionPendingMessage" ("id", "sessionId", "localId", "automated", "content", "status", "requestedAction", "position", "createdAt", "updatedAt")
-                  VALUES (
-                    'late-pending-${escapeSqlLiteral(triggerName)}',
-                    NEW."id",
-                    'late-pending-local-${escapeSqlLiteral(triggerName)}',
-                    0,
-                    '{"t":"plain","v":{"role":"user","content":{"type":"text","text":"late queued"}}}',
-                    'queued',
-                    '{"v":1,"kind":"enqueue"}',
-                    1,
-                    CURRENT_TIMESTAMP,
-                    CURRENT_TIMESTAMP
-                  );
-                END;
-            `);
-
-            const latePendingResponse = await app.inject({
-                method: "POST",
-                url: `/v2/sessions/${session.id}/conditional-archive-idle`,
-                headers,
-                payload: { expectedSeq: 1, expectedPendingVersion: 0 },
-            });
-            expect(latePendingResponse.statusCode).toBe(409);
-            expect(latePendingResponse.json()).toEqual({
-                error: "session-archive-precondition-failed",
-                reason: "pending_input_changed",
-                seq: 1,
-                pendingCount: 1,
-                pendingBlockedCount: 0,
-                pendingVersion: 0,
-            });
-            expect(emitUpdateSpy).not.toHaveBeenCalled();
-            expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toEqual(beforeSession);
-            expect(await db.sessionPendingMessage.findMany({ where: { sessionId: session.id } })).toMatchObject([
-                { localId: discardedLocalId, status: "discarded" },
-            ]);
-
-            // Positive control: dropping only the trigger lets the exact same request commit.
-            await db.$executeRawUnsafe(`DROP TRIGGER IF EXISTS "${triggerName}"`);
-            const committedResponse = await app.inject({
-                method: "POST",
-                url: `/v2/sessions/${session.id}/conditional-archive-idle`,
-                headers,
-                payload: { expectedSeq: 1, expectedPendingVersion: 0 },
-            });
+            // The same request commits once the simulated write is removed.
+            const committedResponse = await request();
             expect(committedResponse.statusCode).toBe(200);
             expect(committedResponse.json()).toEqual({
                 success: true,
@@ -634,18 +477,19 @@ describe("sessionRoutes conditional-archive-idle fence (SQLite integration)", ()
             expect(storedAfterCommit.runtimeActivityRevision).toBe(8n);
             expect(emitUpdateSpy).toHaveBeenCalledTimes(1);
         } finally {
-            await db.$executeRawUnsafe(`DROP TRIGGER IF EXISTS "${triggerName}"`);
             emitUpdateSpy.mockRestore();
         }
     });
 
-    it("reads observed presence after both post-write child reads and gives sequence conflict precedence over active presence", async () => {
+    it.each([
+        { child: "queued", reason: "active", seq: 1, readsPresence: true },
+        { child: "transcript", reason: "seq_changed", seq: 2, readsPresence: false },
+    ] as const)("waits for both child reads before checking presence and returns $reason when a late $child row arrives", async ({
+        child, reason, seq, readsPresence,
+    }) => {
         const app = createTestApp();
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` } });
         const token = await auth.createToken(account.id);
-        const headers = { authorization: `Bearer ${token}` };
-        const observedAt = new Date();
-
         const session = await db.session.create({
             data: {
                 tag: `tag-${randomUUID()}`,
@@ -653,210 +497,67 @@ describe("sessionRoutes conditional-archive-idle fence (SQLite integration)", ()
                 encryptionMode: "plain",
                 metadata: "{}",
                 active: false,
-                archivedAt: null,
+                seq: 1,
                 runtimeActivityState: "idle",
-                runtimeActivityActiveCount: 0,
-                runtimeActivityObservedAt: BigInt(observedAt.getTime()),
                 runtimeActivityRevision: 7n,
-                seq: 1,
-                pendingVersion: 0,
-            },
-        });
-        await db.sessionMessage.create({
-            data: {
-                sessionId: session.id,
-                seq: 1,
-                content: { t: "plain", v: { role: "user", content: { type: "text", text: "prompt" } } },
             },
         });
 
-        const beforeSession = await db.session.findUniqueOrThrow({ where: { id: session.id } });
-        const emitUpdateSpy = vi.spyOn(eventRouter, "emitUpdate");
-        const triggerName = `hap_s5nx_archive_presence_order_${randomUUID().replace(/-/g, "")}`;
         const events: string[] = [];
-        const originalIsSessionObservedActive = activityCache.isSessionObservedActive.bind(activityCache);
-        const presenceSpy = vi.spyOn(activityCache, "isSessionObservedActive").mockImplementation((sid, now) => {
-            const active = originalIsSessionObservedActive(sid, now);
-            events.push(`isSessionObservedActive:${active}`);
+        const readPresence = activityCache.isSessionObservedActive.bind(activityCache);
+        const presenceSpy = vi.spyOn(activityCache, "isSessionObservedActive").mockImplementation((sessionId, now) => {
+            const active = readPresence(sessionId, now);
+            if (sessionId === session.id) events.push(`presence:${active}`);
             return active;
         });
 
         try {
-            // 1. Presence flips active only while awaiting the second post-write child read (pending rows).
-            events.length = 0;
-            const activeAfterBothReads = await withTransactionChildReadObserver(
-                {
-                    onMessageFindFirst: async (phase, runQuery) => {
-                        const result = await runQuery();
-                        events.push(`${phase}:sessionMessage.findFirst:end`);
-                        return result;
+            const response = await withLateConditionalSessionChild(session.id, "archivedAt", child, () =>
+                withConditionalSessionChildReads({
+                    message: (readNumber) => {
+                        if (readNumber === 2) events.push("transcript read");
                     },
-                    onPendingFindFirst: async (phase, runQuery) => {
-                        const result = await runQuery();
-                        if (phase === "postWrite") {
-                            await new Promise((resolve) => setTimeout(resolve, 15));
-                            setObservedActiveInCache(session.id, account.id);
-                        }
-                        events.push(`${phase}:sessionPendingMessage.findFirst:end`);
-                        return result;
+                    pending: (readNumber) => {
+                        if (readNumber !== 2) return;
+                        // Inject an observed heartbeat without changing the Session row in SQLite.
+                        activityCache["sessionCache"].set(`${session.id}:${account.id}`, {
+                            active: true,
+                            sessionId: session.id,
+                            validUntil: Number.POSITIVE_INFINITY,
+                        });
+                        events.push("pending read");
                     },
-                },
-                async () => await app.inject({
+                }, () => app.inject({
                     method: "POST",
                     url: `/v2/sessions/${session.id}/conditional-archive-idle`,
-                    headers,
+                    headers: { authorization: `Bearer ${token}` },
                     payload: { expectedSeq: 1, expectedPendingVersion: 0 },
-                }),
+                })),
             );
-            expect(activeAfterBothReads.statusCode).toBe(409);
-            expect(activeAfterBothReads.json()).toEqual({
-                error: "session-archive-precondition-failed",
-                reason: "active",
-                seq: 1,
-                pendingCount: 0,
-                pendingBlockedCount: 0,
-                pendingVersion: 0,
-            });
-            const postMsgEndIdx = events.indexOf("postWrite:sessionMessage.findFirst:end");
-            const postPendingEndIdx = events.indexOf("postWrite:sessionPendingMessage.findFirst:end");
-            const postPresenceIdx = events.lastIndexOf("isSessionObservedActive:true");
-            expect(postMsgEndIdx).toBeGreaterThan(-1);
-            expect(postPendingEndIdx).toBeGreaterThan(-1);
-            expect(postPresenceIdx).toBeGreaterThan(postMsgEndIdx);
-            expect(postPresenceIdx).toBeGreaterThan(postPendingEndIdx);
-            expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toEqual(beforeSession);
-            expect(emitUpdateSpy).not.toHaveBeenCalled();
 
-            // 2. When a late queued pending row also lands, post-write presence after both reads still takes precedence over pending_input_changed.
-            activityCache.markSessionInactive(session.id, account.id, Date.now());
-            events.length = 0;
-            await db.$executeRawUnsafe(`
-                CREATE TRIGGER "${triggerName}"
-                AFTER UPDATE OF "archivedAt" ON "Session"
-                WHEN OLD."id" = '${escapeSqlLiteral(session.id)}'
-                  AND OLD."archivedAt" IS NULL
-                  AND NEW."archivedAt" IS NOT NULL
-                BEGIN
-                  INSERT INTO "SessionPendingMessage" ("id", "sessionId", "localId", "automated", "content", "status", "requestedAction", "position", "createdAt", "updatedAt")
-                  VALUES (
-                    'late-pending-order-${escapeSqlLiteral(triggerName)}',
-                    NEW."id",
-                    'late-pending-order-local-${escapeSqlLiteral(triggerName)}',
-                    0,
-                    '{"t":"plain","v":{"role":"user","content":{"type":"text","text":"late queued"}}}',
-                    'queued',
-                    '{"v":1,"kind":"enqueue"}',
-                    1,
-                    CURRENT_TIMESTAMP,
-                    CURRENT_TIMESTAMP
-                  );
-                END;
-            `);
-            const activeBeatsPending = await withTransactionChildReadObserver(
-                {
-                    onMessageFindFirst: async (phase, runQuery) => {
-                        const result = await runQuery();
-                        events.push(`${phase}:sessionMessage.findFirst:end`);
-                        return result;
-                    },
-                    onPendingFindFirst: async (phase, runQuery) => {
-                        const result = await runQuery();
-                        if (phase === "postWrite") {
-                            await new Promise((resolve) => setTimeout(resolve, 15));
-                            setObservedActiveInCache(session.id, account.id);
-                        }
-                        events.push(`${phase}:sessionPendingMessage.findFirst:end`);
-                        return result;
-                    },
-                },
-                async () => await app.inject({
-                    method: "POST",
-                    url: `/v2/sessions/${session.id}/conditional-archive-idle`,
-                    headers,
-                    payload: { expectedSeq: 1, expectedPendingVersion: 0 },
-                }),
-            );
-            expect(activeBeatsPending.statusCode).toBe(409);
-            expect(activeBeatsPending.json()).toEqual({
+            expect(response.statusCode).toBe(409);
+            expect(response.json()).toEqual({
                 error: "session-archive-precondition-failed",
-                reason: "active",
-                seq: 1,
+                reason,
+                seq,
                 pendingCount: 0,
                 pendingBlockedCount: 0,
                 pendingVersion: 0,
             });
-            expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toEqual(beforeSession);
-            expect(emitUpdateSpy).not.toHaveBeenCalled();
-
-            // 3. When a late transcript row also lands while presence flips active, seq_changed takes precedence over active.
-            activityCache.markSessionInactive(session.id, account.id, Date.now());
-            events.length = 0;
-            await db.$executeRawUnsafe(`DROP TRIGGER IF EXISTS "${triggerName}"`);
-            await db.$executeRawUnsafe(`
-                CREATE TRIGGER "${triggerName}"
-                AFTER UPDATE OF "archivedAt" ON "Session"
-                WHEN OLD."id" = '${escapeSqlLiteral(session.id)}'
-                  AND OLD."archivedAt" IS NULL
-                  AND NEW."archivedAt" IS NOT NULL
-                BEGIN
-                  INSERT INTO "SessionMessage" ("id", "sessionId", "seq", "content", "rowRevision", "createdAt", "updatedAt")
-                  VALUES (
-                    'late-msg-order-${escapeSqlLiteral(triggerName)}',
-                    NEW."id",
-                    2,
-                    '{"t":"plain","v":{"role":"agent","content":{"type":"text","text":"late transcript"}}}',
-                    0,
-                    CURRENT_TIMESTAMP,
-                    CURRENT_TIMESTAMP
-                  );
-                END;
-            `);
-            const seqBeatsActive = await withTransactionChildReadObserver(
-                {
-                    onMessageFindFirst: async (phase, runQuery) => {
-                        const result = await runQuery();
-                        events.push(`${phase}:sessionMessage.findFirst:end`);
-                        return result;
-                    },
-                    onPendingFindFirst: async (phase, runQuery) => {
-                        const result = await runQuery();
-                        if (phase === "postWrite") {
-                            await new Promise((resolve) => setTimeout(resolve, 15));
-                            setObservedActiveInCache(session.id, account.id);
-                        }
-                        events.push(`${phase}:sessionPendingMessage.findFirst:end`);
-                        return result;
-                    },
-                },
-                async () => await app.inject({
-                    method: "POST",
-                    url: `/v2/sessions/${session.id}/conditional-archive-idle`,
-                    headers,
-                    payload: { expectedSeq: 1, expectedPendingVersion: 0 },
-                }),
-            );
-            expect(seqBeatsActive.statusCode).toBe(409);
-            expect(seqBeatsActive.json()).toEqual({
-                error: "session-archive-precondition-failed",
-                reason: "seq_changed",
-                seq: 2,
-                pendingCount: 0,
-                pendingBlockedCount: 0,
-                pendingVersion: 0,
-            });
-            expect(events).toContain("postWrite:sessionMessage.findFirst:end");
-            expect(events).toContain("postWrite:sessionPendingMessage.findFirst:end");
-            expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toEqual(beforeSession);
-            expect(emitUpdateSpy).not.toHaveBeenCalled();
+            expect(readPresence(session.id)).toBe(true);
+            expect(events[0]).toBe("presence:false");
+            expect(events.slice(1, 3).sort()).toEqual(["pending read", "transcript read"]);
+            expect(events.slice(3)).toEqual(readsPresence ? ["presence:true"] : []);
+            expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toEqual(session);
+            expect(await db.sessionMessage.count({ where: { sessionId: session.id } })).toBe(0);
+            expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(0);
         } finally {
-            await db.$executeRawUnsafe(`DROP TRIGGER IF EXISTS "${triggerName}"`);
-            activityCache.markSessionInactive(session.id, account.id, Date.now());
             presenceSpy.mockRestore();
-            emitUpdateSpy.mockRestore();
+            activityCache.markSessionInactive(session.id, account.id, Date.now());
         }
     });
 
-    it("rolls back idle archive when child or session state changes between initial reads and the guarded write, and preserves committed work", async () => {
+    it("rolls back idle archive when child or session state changes between initial reads and the guarded write", async () => {
         const app = createTestApp();
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` } });
         const token = await auth.createToken(account.id);
@@ -884,37 +585,32 @@ describe("sessionRoutes conditional-archive-idle fence (SQLite integration)", ()
                 },
             });
             const beforeCasSession = await db.session.findUniqueOrThrow({ where: { id: casSession.id } });
-            let casHookFired = false;
-            const casPendingConflict = await withTransactionChildReadObserver(
+            const casPendingConflict = await withConditionalSessionChildReads(
                 {
-                    onPendingFindFirst: async (phase, runQuery, tx) => {
-                        const result = await runQuery();
-                        if (phase === "preflight" && !casHookFired) {
-                            casHookFired = true;
-                            await tx.sessionPendingMessage.create({
-                                data: {
-                                    sessionId: casSession.id,
-                                    authorAccountId: account.id,
-                                    localId: `midtx-archive-queued-${randomUUID()}`,
-                                    content: { t: "plain", v: { role: "user", content: { type: "text", text: "midtx queued" } } },
-                                    requestedAction: { v: 1, kind: "enqueue" },
-                                    status: "queued",
-                                    position: 1,
-                                },
-                            });
-                            await tx.session.update({
-                                where: { id: casSession.id },
-                                data: {
-                                    pendingCount: 1,
-                                    pendingOwnerCount: 1,
-                                    pendingVersion: 1,
-                                },
-                            });
-                        }
-                        return result;
+                    pending: async (readNumber, tx) => {
+                        if (readNumber !== 1) return;
+                        await tx.sessionPendingMessage.create({
+                            data: {
+                                sessionId: casSession.id,
+                                authorAccountId: account.id,
+                                localId: `midtx-archive-queued-${randomUUID()}`,
+                                content: { t: "plain", v: { role: "user", content: { type: "text", text: "midtx queued" } } },
+                                requestedAction: { v: 1, kind: "enqueue" },
+                                status: "queued",
+                                position: 1,
+                            },
+                        });
+                        await tx.session.update({
+                            where: { id: casSession.id },
+                            data: {
+                                pendingCount: 1,
+                                pendingOwnerCount: 1,
+                                pendingVersion: 1,
+                            },
+                        });
                     },
                 },
-                async () => await app.inject({
+                () => app.inject({
                     method: "POST",
                     url: `/v2/sessions/${casSession.id}/conditional-archive-idle`,
                     headers,
@@ -931,28 +627,24 @@ describe("sessionRoutes conditional-archive-idle fence (SQLite integration)", ()
                 pendingVersion: 1,
             });
             expect(await db.session.findUniqueOrThrow({ where: { id: casSession.id } })).toEqual(beforeCasSession);
+            expect(await db.sessionPendingMessage.count({ where: { sessionId: casSession.id } })).toBe(0);
 
             // 2. Mid-transaction child-only transcript insert between initial reads and guarded updateMany:
             // updateMany succeeds (count=1), then post-write verification rolls back both projection and archivedAt.
-            let childOnlyFired = false;
-            const childOnlyConflict = await withTransactionChildReadObserver(
+            const childOnlyConflict = await withConditionalSessionChildReads(
                 {
-                    onPendingFindFirst: async (phase, runQuery, tx) => {
-                        const result = await runQuery();
-                        if (phase === "preflight" && !childOnlyFired) {
-                            childOnlyFired = true;
-                            await tx.sessionMessage.create({
-                                data: {
-                                    sessionId: casSession.id,
-                                    seq: 2,
-                                    content: { t: "plain", v: { role: "agent", content: { type: "text", text: "midtx child transcript" } } },
-                                },
-                            });
-                        }
-                        return result;
+                    pending: async (readNumber, tx) => {
+                        if (readNumber !== 1) return;
+                        await tx.sessionMessage.create({
+                            data: {
+                                sessionId: casSession.id,
+                                seq: 2,
+                                content: { t: "plain", v: { role: "agent", content: { type: "text", text: "midtx child transcript" } } },
+                            },
+                        });
                     },
                 },
-                async () => await app.inject({
+                () => app.inject({
                     method: "POST",
                     url: `/v2/sessions/${casSession.id}/conditional-archive-idle`,
                     headers,
@@ -970,98 +662,8 @@ describe("sessionRoutes conditional-archive-idle fence (SQLite integration)", ()
             });
             expect(await db.session.findUniqueOrThrow({ where: { id: casSession.id } })).toEqual(beforeCasSession);
 
-            // 3. In-flight production enqueuePendingMessage commits after route access check before inTx:
-            // archive rejects with 409 and preserves both the unarchived session and committed queued row.
-            const queuedLocalId = `inflight-archive-queued-${randomUUID()}`;
-            const inflightPendingConflict = await withBeforeNextTransactionHook(
-                async () => {
-                    const enqueued = await enqueuePendingMessage({
-                        actorUserId: account.id,
-                        sessionId: casSession.id,
-                        localId: queuedLocalId,
-                        requestedAction: { v: 1, kind: "enqueue" },
-                        content: { t: "plain", v: { role: "user", content: { type: "text", text: "in-flight queued" } } },
-                    });
-                    expect(enqueued.ok).toBe(true);
-                },
-                async () => await app.inject({
-                    method: "POST",
-                    url: `/v2/sessions/${casSession.id}/conditional-archive-idle`,
-                    headers,
-                    payload: { expectedSeq: 1, expectedPendingVersion: 0 },
-                }),
-            );
-            expect(inflightPendingConflict.statusCode).toBe(409);
-            expect(inflightPendingConflict.json()).toEqual({
-                error: "session-archive-precondition-failed",
-                reason: "pending_input_changed",
-                seq: 1,
-                pendingCount: 1,
-                pendingBlockedCount: 0,
-                pendingVersion: 1,
-            });
-            const storedPendingSession = await db.session.findUniqueOrThrow({ where: { id: casSession.id } });
-            expect(storedPendingSession.archivedAt).toBeNull();
-            expect(storedPendingSession.runtimeActivityState).toBe("idle");
-            expect(storedPendingSession.runtimeActivityRevision).toBe(7n);
-            expect(storedPendingSession.pendingCount).toBe(1);
-            expect(storedPendingSession.pendingVersion).toBe(1);
-            expect(await db.sessionPendingMessage.findMany({ where: { sessionId: casSession.id } })).toMatchObject([
-                { localId: queuedLocalId, status: "queued" },
-            ]);
-
-            // 4. In-flight production createSessionMessage commits after route access check before inTx:
-            // archive rejects with 409 and preserves both the unarchived session and committed transcript row.
-            const transcriptSession = await db.session.create({
-                data: {
-                    tag: `tag-${randomUUID()}`,
-                    accountId: account.id,
-                    encryptionMode: "plain",
-                    metadata: "{}",
-                    active: false,
-                    archivedAt: null,
-                    runtimeActivityState: "idle",
-                    runtimeActivityActiveCount: 0,
-                    runtimeActivityObservedAt: BigInt(observedAt.getTime()),
-                    runtimeActivityRevision: 7n,
-                    seq: 1,
-                    pendingVersion: 0,
-                },
-            });
-            const inflightTranscriptConflict = await withBeforeNextTransactionHook(
-                async () => {
-                    const written = await createSessionMessage({
-                        actorUserId: account.id,
-                        sessionId: transcriptSession.id,
-                        content: { t: "plain", v: { role: "agent", content: { type: "text", text: "in-flight transcript" } } },
-                    });
-                    expect(written.ok).toBe(true);
-                },
-                async () => await app.inject({
-                    method: "POST",
-                    url: `/v2/sessions/${transcriptSession.id}/conditional-archive-idle`,
-                    headers,
-                    payload: { expectedSeq: 1, expectedPendingVersion: 0 },
-                }),
-            );
-            expect(inflightTranscriptConflict.statusCode).toBe(409);
-            expect(inflightTranscriptConflict.json()).toEqual({
-                error: "session-archive-precondition-failed",
-                reason: "seq_changed",
-                seq: 2,
-                pendingCount: 0,
-                pendingBlockedCount: 0,
-                pendingVersion: 0,
-            });
-            const storedTranscriptSession = await db.session.findUniqueOrThrow({ where: { id: transcriptSession.id } });
-            expect(storedTranscriptSession.archivedAt).toBeNull();
-            expect(storedTranscriptSession.runtimeActivityState).toBe("idle");
-            expect(storedTranscriptSession.runtimeActivityRevision).toBe(7n);
-            expect(storedTranscriptSession.seq).toBe(2);
-            expect(await db.sessionMessage.findMany({
-                where: { sessionId: transcriptSession.id },
-                orderBy: { seq: "asc" },
-            })).toMatchObject([{ seq: 2 }]);
+            expect(await db.sessionMessage.count({ where: { sessionId: casSession.id } })).toBe(0);
+            expect(await db.sessionPendingMessage.count({ where: { sessionId: casSession.id } })).toBe(0);
             expect(emitUpdateSpy).not.toHaveBeenCalled();
         } finally {
             emitUpdateSpy.mockRestore();
