@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -18,7 +19,42 @@ function readProtocolExports(): Record<string, PackageExportTarget> {
     return parsed.exports ?? {};
 }
 
+function findDuplicateJsonObjectKeys(raw: string, fileName: string): string[] {
+    const sourceFile = ts.parseJsonText(fileName, raw);
+    const duplicates: string[] = [];
+    const visit = (node: ts.Node, path: readonly string[]): void => {
+        if (ts.isObjectLiteralExpression(node)) {
+            const seen = new Set<string>();
+            for (const property of node.properties) {
+                if (!ts.isPropertyAssignment(property)) continue;
+                const key = ts.isStringLiteral(property.name) || ts.isIdentifier(property.name)
+                    ? property.name.text
+                    : property.name.getText(sourceFile);
+                const fullKey = path.length > 0 ? `${path.join('.')}.${key}` : key;
+                if (seen.has(key)) {
+                    duplicates.push(fullKey);
+                } else {
+                    seen.add(key);
+                }
+                visit(property.initializer, [...path, key]);
+            }
+            return;
+        }
+        ts.forEachChild(node, (child) => {
+            visit(child, path);
+        });
+    };
+    visit(sourceFile, []);
+    return duplicates;
+}
+
 describe('Protocol package runtime contracts', () => {
+    it('declares each package.json object key once so export targets cannot drift', () => {
+        const packageJsonPath = resolve(packageDir, 'package.json');
+        const raw = readFileSync(packageJsonPath, 'utf8');
+        expect(findDuplicateJsonObjectKeys(raw, packageJsonPath)).toEqual([]);
+    });
+
     it('keeps external Action response limits under one browser-safe owner', async () => {
         const [api, limits] = await Promise.all([
             import('@happier-dev/protocol/actions/externalActionApi'),
