@@ -1,0 +1,10 @@
+{
+  "suites": [
+    {
+      "name": "release-web-capture",
+      "host": "wb1",
+      "setup": "npm exec --yes --package=\"node@$(cat .node-version)\" -- sh -ec 'export PATH=\"$PWD/.harness-toolchain/bin:$PATH\"; npm_config_prefix=\"$PWD/.harness-toolchain\" node scripts/ci/setup-pnpm.mjs; CI=1 HAPPIER_INSTALL_SCOPE=ui SHARP_IGNORE_GLOBAL_LIBVIPS=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip REDISMS_DISABLE_POSTINSTALL=1 pnpm install --frozen-lockfile --prefer-offline; node packages/protocol/scripts/generate-embedded-feature-policies.mjs'",
+      "command": "HAPPIER_FEATURE_POLICY_ENV= npm exec --yes --package=\"node@$(cat .node-version)\" -- node --import ./packages/cli-common/registerSourceRuntime.mjs --test --test-concurrency=1 scripts/release/build_ui_web_bundle_browser_iroh.contract.test.mjs apps/stack/scripts/build/sourceWebExportArgs.test.mjs apps/stack/scripts/build/build_source_web_ui.test.mjs apps/stack/scripts/build/build_web_artifact.test.mjs"
+    }
+  ]
+}

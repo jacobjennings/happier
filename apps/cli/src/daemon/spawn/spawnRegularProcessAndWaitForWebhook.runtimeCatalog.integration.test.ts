@@ -1773,6 +1773,7 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
       code: 1,
       signal: null,
       stderrTail: expect.stringContaining('fatal: missing configured provider runtime'),
+      source: 'child_exit',
     }));
   });
 

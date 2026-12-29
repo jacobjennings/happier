@@ -687,6 +687,18 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
               throw new Error('Daemon did not record exact turn marker custody');
             }
           },
+          onTurnLifecycleFallback: async (input) => {
+            await notifyDaemonConnectedServiceTurnLifecycleFn({
+              sessionId: params.session.sessionId,
+              ...input,
+              ...(process.env[HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]
+                ? {
+                    connectedServiceSelectionsEnvRaw:
+                      process.env[HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY],
+                  }
+                : {}),
+            });
+          },
         }
       : {}),
   });

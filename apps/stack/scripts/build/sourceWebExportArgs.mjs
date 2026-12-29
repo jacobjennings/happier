@@ -8,8 +8,13 @@ export function sourceWebExportDiagnosticEnv(env) {
     HAPPIER_STACK_EXPO_EXPORT_MAX_WORKERS: env.HAPPIER_STACK_EXPO_EXPORT_MAX_WORKERS ?? '' };
 }
 
-export function sourceWebExportArgs(env, outputDir) {
-  return applyExpoExportMaxWorkersArgs(['export', '--platform', 'web',
-    ...(env.HAPPIER_UI_EXPORT_SOURCE_MAPS === '1' ? ['--source-maps'] : []),
-    ...(outputDir ? ['--output-dir', outputDir] : [])], env);
+export function sourceWebExportArgs(env, outputDir, { includeSourceMaps = true, clearCache = false } = {}) {
+  return applyExpoExportMaxWorkersArgs([
+    'export',
+    '--platform',
+    'web',
+    ...(includeSourceMaps && env.HAPPIER_UI_EXPORT_SOURCE_MAPS === '1' ? ['--source-maps'] : []),
+    ...(outputDir ? ['--output-dir', outputDir] : []),
+    ...(clearCache ? ['-c'] : []),
+  ], env);
 }

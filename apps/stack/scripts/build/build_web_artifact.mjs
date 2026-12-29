@@ -9,11 +9,10 @@ import { withBuildInputDependencies } from '../../../../scripts/workspaces/build
 import { getComponentDir } from '../utils/paths/paths.mjs';
 import { getDefaultAutostartPaths } from '../utils/paths/paths.mjs';
 import { ensureExpoIsolationEnv, getExpoStatePaths, resolveExpoTmpDir, wantsExpoClearCache } from '../utils/expo/expo.mjs';
-import { resolveExpoBin, applyExpoExportMaxWorkersArgs } from '../utils/expo/command.mjs';
-import { applyExpoNodeHeapEnv } from '../utils/expo/expoNodeHeapEnv.mjs';
 import { runSourceBuildCommand } from '../utils/proc/runSourceBuildCommand.mjs';
 import { SOURCE_WEB_EXPORT_ADMISSION_CLASS } from '../utils/dev_targets/remote_commands.mjs';
-import { withSourceWebUiInputs } from './build_source_web_ui.mjs';
+import { runCapturedWebUiExpoExport, withSourceWebUiInputs } from './build_source_web_ui.mjs';
+import { sourceWebExportArgs } from './sourceWebExportArgs.mjs';
 import { precompressUiWebAssets } from './precompress_ui_web_assets.mjs';
 import { pathExists } from '../utils/fs/fs.mjs';
 import { buildStackWebExportEnv } from '../utils/ui/ui_export_env.mjs';
@@ -21,10 +20,13 @@ import { artifactPayloadDir, readArtifactManifest, readReusableArtifactManifest,
 import { assertWebArtifactPayload } from '../runtime/shared/web_payload.mjs';
 
 async function runPreparedWebExport({ dir, args, env, repoDir = join(dir, '../..') }) {
-  const exportEnv = applyExpoNodeHeapEnv({ ...env, CI: '1', EXPO_UNSTABLE_WEB_MODAL: '1' });
-  await runSourceBuildCommand({ repoDir, cwd: dir,
-    command: await resolveExpoBin(dir), args: applyExpoExportMaxWorkersArgs(args, exportEnv),
-    env: exportEnv, admissionClass: SOURCE_WEB_EXPORT_ADMISSION_CLASS, captureStdout: false, stdoutStream: process.stderr });
+  await runCapturedWebUiExpoExport({
+    repoDir,
+    uiProjectDir: dir,
+    args,
+    env: { ...env, CI: '1', EXPO_UNSTABLE_WEB_MODAL: '1' },
+    expoBinDir: dir,
+  });
 }
 
 export async function ensureWebUiDependencies({
@@ -134,14 +136,10 @@ export async function exportWebPayloadToArtifactPayloadDir({
     await expoExecImpl({
       dir: uiDir,
       repoDir,
-      args: [
-        'export',
-        '--platform',
-        'web',
-        '--output-dir',
-        stagingDir,
-        ...(wantsExpoClearCache({ env }) ? ['-c'] : []),
-      ],
+      args: sourceWebExportArgs(env, stagingDir, {
+        includeSourceMaps: false,
+        clearCache: wantsExpoClearCache({ env }),
+      }),
       env,
       ensureDepsLabel: 'happier-ui',
     });
