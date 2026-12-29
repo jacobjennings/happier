@@ -25,6 +25,7 @@ import type {
 } from './registryUiBehavior';
 import type { PermissionPromptProtocol } from './registryCore';
 import { createBooleanOptionActionChip } from './agentUiBehavior/booleanOptionActionChip';
+import type { BooleanOptionActionChipDefinition } from './agentUiBehavior/booleanOptionChipPlacement';
 import {
     createUiProjectionDiagnostic,
     isRecord,
@@ -1380,21 +1381,27 @@ function createNewSessionActionChipsBehaviorFromComponents(
     const slots = readComponentSlots(components)
         .filter((slot) => slot.slot === 'newSession.agentInputExtraActionChips');
     if (slots.length === 0) return undefined;
+    const definitions = slots.flatMap((slot): readonly BooleanOptionActionChipDefinition[] => {
+        const chip = readBooleanOptionChipDescriptor(slot, diagnostics);
+        if (!chip) return [];
+        return [{
+            key: readString(slot.id) ?? chip.optionStateKey,
+            optionStateKey: chip.optionStateKey,
+            iconName: chip.iconName,
+            onLabelKey: chip.onLabelKey,
+            offLabelKey: chip.offLabelKey,
+        }];
+    });
 
     return {
+        agentInputExtraActionChipDefinitions: definitions,
         getAgentInputExtraActionChips: ({ agentOptionState, setAgentOptionState }) => {
             const chips: AgentInputExtraActionChip[] = [];
-            for (const slot of slots) {
-                const chipDescriptor = readBooleanOptionChipDescriptor(slot, diagnostics);
-                if (!chipDescriptor) continue;
+            for (const definition of definitions) {
                 chips.push(createBooleanOptionActionChip({
-                    key: readString(slot.id) ?? chipDescriptor.optionStateKey,
-                    optionStateKey: chipDescriptor.optionStateKey,
-                    iconName: chipDescriptor.iconName,
-                    onLabelKey: chipDescriptor.onLabelKey,
-                    offLabelKey: chipDescriptor.offLabelKey,
-                    value: agentOptionState?.[chipDescriptor.optionStateKey] === true,
-                    setValue: (value) => setAgentOptionState(chipDescriptor.optionStateKey, value),
+                    ...definition,
+                    value: agentOptionState?.[definition.optionStateKey] === true,
+                    setValue: (value) => setAgentOptionState(definition.optionStateKey, value),
                 }));
             }
             return chips;

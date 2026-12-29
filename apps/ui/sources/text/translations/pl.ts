@@ -2115,6 +2115,7 @@ export const pl: TranslationStructure = {
         showFinished: "Pokaż zakończone",
         unknownMachine: "Nieznana maszyna",
         failedToLoad: "Nie udało się wczytać uruchomień",
+        runOn: "Uruchom na…",
         noMachinesAvailable: "Brak dostępnych maszyn.",
         groupLabel: ({ groupId }: { groupId: string }) => `Grupa ${groupId}`,
         serverTitle: ({ serverId }: { serverId: string }) => `Serwer ${serverId}`,
@@ -8964,6 +8965,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
   },
 
     sessionsList: {
+        sectionTitle: "Sekcja",
         reminders: sessionReminderTranslations['pl'],
     ...sessionListFilterTranslations.pl,
     serverHeader: ({ server }: { server: string }) => `Serwer: ${server}`,

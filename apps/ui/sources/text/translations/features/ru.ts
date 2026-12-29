@@ -7880,7 +7880,7 @@ return { nativePasswordTranslations };
 const Domain_navigationPlacementTranslations = (() => {
 type NavigationPlacementTranslation = Shared_navigationPlacementTranslations.NavigationPlacementTranslation;
 
-const navigationPlacementTranslations = { ru: { customize: 'Настроить…', title: 'Навигация', description: 'Выберите видимые, скрытые пункты и пункты в «Ещё». Перетащите для изменения порядка. Сохраняется на этом устройстве.', pinned: 'Закреплено', overflow: 'Ещё', hidden: 'Скрыто', reset: 'Сбросить', appRail: 'Левая панель', sessionRail: 'Панель сессии', workspaceRail: 'Панель рабочего пространства', sessionTabBar: 'Вкладки телефона', phoneLauncher: 'Ярлыки телефона', composer: 'Поле ввода' } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "ru">;
+const navigationPlacementTranslations = { ru: { customize: 'Настроить…', title: 'Навигация', description: 'Выберите видимые, скрытые пункты и пункты в «Ещё». Перетащите для изменения порядка. Сохраняется на этом устройстве.', pinned: 'Закреплено', overflow: 'Ещё', hidden: 'Скрыто', reset: 'Сбросить', appRail: 'Левая панель', sessionRail: 'Панель сессии', workspaceRail: 'Панель рабочего пространства', sessionTabBar: 'Вкладки телефона', phoneLauncher: 'Ярлыки телефона', composer: 'Поле ввода', composerDescription: 'Сколько осталось — рядом с запросом.', shown: 'На панели', inPlus: 'В +', customizeComposer: 'Настроить поле ввода…', inField: 'В поле', alwaysReachable: 'Всегда доступно', stopNote: 'Видно, пока идёт ход', pendingNote: 'На панели, пока требует вашего внимания', menuOnly: 'Открывается из +', preview: "Просмотреть изменения файлов", linkedFiles: "Связанные файлы", attachmentsUnavailable: "Загрузка вложений недоступна на этом Home или в этой сборке.", contextSession: "Сессия", contextNewSession: "Новая сессия", contextWorkflow: "Рабочий процесс", contextDiscussion: "Обсуждение", workflowStepTargets: "Цели шагов" } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "ru">;
 
 return { navigationPlacementTranslations };
 })();
@@ -10696,6 +10696,39 @@ const en = Shared_sessionListFilterTranslations.en;
 const translated = Shared_sessionListFilterTranslations.translated;
 
 const sessionListFilterTranslations = { ru: translated({
+        spacesSaveAs: "Сохранить как пространство…",
+        conditionTitle: "Фильтр",
+        conditionClear: "Очистить",
+        conditionAdd: "Добавить фильтр",
+        conditionAddSearch: "Фильтровать по…",
+        conditionOr: "или",
+        conditionOpIs: "—",
+        conditionOpIsNot: "не",
+        conditionOpBefore: "до",
+        conditionOpAfter: "после",
+        conditionOpBetween: "между",
+        conditionUnavailable: "недоступно",
+        conditionRemove: ({ field }: { field: string }) => `Убрать: ${field}`,
+        conditionCountPartial: ({ count }: { count: number }) => `Загружено ${count} · могут быть ещё`,
+        conditionNoFields: "Все фильтры уже используются",
+        conditionWaitingOnYou: "Ждёт вас",
+        conditionInactiveHidden: "Скрыты",
+        conditionInactiveShown: "Показаны",
+        conditionGroupWork: "Работа",
+        conditionGroupPeople: "Люди",
+        conditionGroupKind: "Тип и время",
+        conditionWhose: "Чьи",
+        conditionHome: "Home",
+        conditionSessionsAndRuns: "Сессии и запуски",
+        conditionCoordinators: "Координаторы",
+        conditionUnder: "Под",
+        conditionBot: "Бот",
+        conditionMachine: "Машина",
+        conditionAgent: "Агент",
+        conditionOwner: "Владелец",
+        conditionSection: "Раздел",
+        conditionBranch: "Ветка",
+        conditionUpdated: "Обновлено",
         filtersTitle: 'Фильтры сессий', filtersSearch: 'Поиск фильтров…', filtersShow: 'Показывать',
         filtersScope: 'Охват', filtersShowSessions: 'Сессии', filtersShowRuns: 'Запуски', filtersShowBoth: 'Оба',
         filtersShowBothSummary: 'Сессии и запуски', filtersStartedByNone: 'Инициаторы не выбраны',

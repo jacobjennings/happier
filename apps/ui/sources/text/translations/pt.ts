@@ -2312,6 +2312,7 @@ export const pt: TranslationStructure = {
     showFinished: "Mostrar finalizadas",
     unknownMachine: "Máquina desconhecida",
     failedToLoad: "Falha ao carregar execuções",
+    runOn: "Executar em…",
     noMachinesAvailable: "Nenhuma máquina disponível.",
     groupLabel: ({ groupId }: { groupId: string }) => `Grupo ${groupId}`,
     serverTitle: ({ serverId }: { serverId: string }) => `Servidor ${serverId}`,
@@ -9236,6 +9237,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
   },
 
     sessionsList: {
+        sectionTitle: "Secção",
         reminders: sessionReminderTranslations['pt'],
     ...sessionListFilterTranslations.pt,
     serverHeader: ({ server }: { server: string }) => `Servidor: ${server}`,

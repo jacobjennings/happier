@@ -14,13 +14,38 @@ if (!pin) throw new Error('Root packageManager must pin an exact pnpm version wi
 const [, version, integrity] = pin;
 const temporaryDir = mkdtempSync(join(tmpdir(), 'happier-setup-pnpm-'));
 
-function run(invocation, stdio = 'inherit', cwd = repoDir) {
+function run(invocation, stdio = 'inherit', cwd = repoDir, env = process.env) {
   return execFileSync(invocation.command, invocation.args, {
     cwd,
+    env,
     stdio,
     encoding: 'utf8',
     ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
   });
+}
+
+function resolvePackedArchiveFilename(packed, expectedVersion) {
+  // npm 11 and earlier emit an array of tarball records; npm 12 emits an object
+  // keyed by package name (for example { pnpm: { filename, ... } }).
+  const records = Array.isArray(packed)
+    ? packed
+    : packed && typeof packed === 'object'
+      ? (typeof packed.filename === 'string' ? [packed] : Object.values(packed))
+      : [];
+  const match = records.find(
+    record => record && typeof record === 'object'
+      && typeof record.filename === 'string'
+      && record.filename.length > 0
+      && !/[\\/]/.test(record.filename)
+      && record.filename !== '.'
+      && record.filename !== '..'
+      && (record.name === undefined || record.name === 'pnpm')
+      && (record.version === undefined || record.version === expectedVersion),
+  );
+  if (!match) {
+    throw new Error(`npm pack did not report an archive filename for pnpm@${expectedVersion}`);
+  }
+  return match.filename;
 }
 
 function installedVersionMatches() {
@@ -39,7 +64,7 @@ try {
   const packed = JSON.parse(run(resolveNpmCommandInvocation([
     'pack', `pnpm@${version}`, '--ignore-scripts', '--json', '--pack-destination', temporaryDir,
   ], { npmExecPath: process.env.npm_execpath }), 'pipe'));
-  const archivePath = join(temporaryDir, packed[0].filename);
+  const archivePath = join(temporaryDir, resolvePackedArchiveFilename(packed, version));
   const actualIntegrity = createHash('sha512').update(readFileSync(archivePath)).digest('hex');
   if (actualIntegrity !== integrity.toLowerCase()) throw new Error('pnpm archive integrity mismatch');
   if (!installedVersionMatches()) {
@@ -47,7 +72,14 @@ try {
     // consumers. Warm launches must not replace pnpm's live node-gyp payload.
     await withDependencyRefreshLock({ installDir: repoDir }, async () => {
       if (!installedVersionMatches()) {
-        run(resolveNpmCommandInvocation(['install', '--global', archivePath], { npmExecPath: process.env.npm_execpath }));
+        // npm 12 blocks lifecycle scripts for local tarballs by default; allow
+        // pnpm's native binary installer only after the SHA512 check succeeds.
+        run(
+          resolveNpmCommandInvocation(['install', '--global', archivePath], { npmExecPath: process.env.npm_execpath }),
+          'inherit',
+          repoDir,
+          { ...process.env, npm_config_dangerously_allow_all_scripts: 'true' },
+        );
       }
       if (!installedVersionMatches()) throw new Error(`Expected installed pnpm ${version}`);
     });

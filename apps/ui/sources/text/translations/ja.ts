@@ -2257,6 +2257,7 @@ export const ja: TranslationStructure = {
     showFinished: "完了した実行を表示",
     unknownMachine: "不明なマシン",
     failedToLoad: "実行の読み込みに失敗しました",
+    runOn: "実行先…",
     noMachinesAvailable: "利用可能なマシンがありません。",
     groupLabel: ({ groupId }: { groupId: string }) => `グループ ${groupId}`,
     serverTitle: ({ serverId }: { serverId: string }) => `サーバー ${serverId}`,
@@ -9426,6 +9427,7 @@ localTailscale: {
   },
 
     sessionsList: {
+        sectionTitle: "セクション",
         reminders: sessionReminderTranslations['ja'],
     ...sessionListFilterTranslations.ja,
     serverHeader: ({ server }: { server: string }) => `サーバー: ${server}`,

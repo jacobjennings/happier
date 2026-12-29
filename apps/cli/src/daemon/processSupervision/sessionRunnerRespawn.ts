@@ -15,6 +15,7 @@ import {
   type SpawnSessionOptions,
 } from '@/session/shared/spawnSessionContract';
 import type { TrackedSession } from '@/daemon/types';
+import type { ChildExit } from '@/daemon/sessions/onChildExited';
 import { DAEMON_PLUGIN_TOOL_CATALOG_UNAVAILABLE_CODE } from '@/mcp/pluginToolCatalogError';
 
 import {
@@ -23,7 +24,7 @@ import {
 } from '@/subprocess/supervision/restartController';
 import type { StopRequest, TerminationEvent } from '@/subprocess/supervision/types';
 
-export type DaemonChildExit = Readonly<{ reason: string; code: number | null; signal: string | null }>;
+export type DaemonChildExit = Readonly<ChildExit>;
 export type SessionRunnerRespawnDisposition = 'ignored' | 'scheduled' | 'terminal';
 
 export type SessionRunnerRespawnManager = Readonly<{
@@ -118,6 +119,12 @@ function toTerminationEvent(exit: DaemonChildExit): TerminationEvent {
     return { type: 'spawn_error', errorName: 'Error', errorMessage: 'process-error' };
   }
   return { type: 'exited', code: 1 };
+}
+
+function resolveRespawnKind(event: TerminationEvent): 'planned_runner_restart' | 'respawn_retry' {
+  return event.type === 'spawn_error' && event.errorName === 'PlannedRunnerRestart'
+    ? 'planned_runner_restart'
+    : 'respawn_retry';
 }
 
 // A runner webhook proves startup reached the session boundary, but not that the replacement
@@ -387,6 +394,7 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
     attempt: number,
     event: TerminationEvent,
     trackedSession: TrackedSession,
+    triggerExit?: DaemonChildExit,
   ) => {
     const previousPid = trackedSession.pid;
     clearTimer(sessionId);
@@ -445,7 +453,23 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
 
         params.logDebug(
           `[DAEMON RUN] Respawning runner for session ${sessionId} after ${delayMs}ms (attempt ${attempt})`,
-          { exit: event },
+          {
+            exit: event,
+            attempt,
+            respawnKind: resolveRespawnKind(event),
+            previousPid,
+            ...(triggerExit
+              ? {
+                  triggerPid: previousPid,
+                  triggerExit: {
+                    reason: triggerExit.reason,
+                    code: triggerExit.code,
+                    signal: triggerExit.signal,
+                    ...(triggerExit.source ? { source: triggerExit.source } : {}),
+                  },
+                }
+              : { triggerSource: 'spawn_failure_retry' }),
+          },
         );
 
         void params
@@ -731,6 +755,7 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
         decision.attempt,
         event,
         trackedSession,
+        exit,
       );
       return 'scheduled';
     },

@@ -10,9 +10,11 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { openPluginContributedAction } from '@/components/plugins/actions/openPluginContributedAction';
-import { resolvePluginContributedActionIconName } from '@/components/plugins/actions/pluginContributedActionPresentation';
 import {
     comparePluginContributedActionDescriptors,
+    resolvePluginContributedActionIconName,
+} from '@/components/plugins/actions/pluginContributedActionPresentation';
+import {
     createPluginContributedActionController,
     type PluginContributedActionCurrentSnapshot,
     type PluginContributedActionDescriptor,

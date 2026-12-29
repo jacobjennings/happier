@@ -7845,7 +7845,7 @@ return { nativePasswordTranslations };
 const Domain_navigationPlacementTranslations = (() => {
 type NavigationPlacementTranslation = Shared_navigationPlacementTranslations.NavigationPlacementTranslation;
 
-const navigationPlacementTranslations = { de: { customize: 'Anpassen…', title: 'Navigation', description: 'Wähle, was sichtbar bleibt, unter Mehr erscheint oder ausgeblendet wird. Ziehen zum Sortieren. Auf diesem Gerät gespeichert.', pinned: 'Angeheftet', overflow: 'Mehr', hidden: 'Ausgeblendet', reset: 'Zurücksetzen', appRail: 'Linke Leiste', sessionRail: 'Sitzungsleiste', workspaceRail: 'Arbeitsbereichsleiste', sessionTabBar: 'Telefon-Tableiste', phoneLauncher: 'Telefon-Verknüpfungen', composer: 'Eingabefeld' } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "de">;
+const navigationPlacementTranslations = { de: { customize: 'Anpassen…', title: 'Navigation', description: 'Wähle, was sichtbar bleibt, unter Mehr erscheint oder ausgeblendet wird. Ziehen zum Sortieren. Auf diesem Gerät gespeichert.', pinned: 'Angeheftet', overflow: 'Mehr', hidden: 'Ausgeblendet', reset: 'Zurücksetzen', appRail: 'Linke Leiste', sessionRail: 'Sitzungsleiste', workspaceRail: 'Arbeitsbereichsleiste', sessionTabBar: 'Telefon-Tableiste', phoneLauncher: 'Telefon-Verknüpfungen', composer: 'Eingabefeld', composerDescription: 'Wie viel noch übrig ist, neben der Eingabe.', shown: 'Sichtbar', inPlus: 'Unter +', customizeComposer: 'Eingabefeld anpassen…', inField: 'Im Eingabefeld', alwaysReachable: 'Immer erreichbar', stopNote: 'Sichtbar, solange ein Durchgang läuft', pendingNote: 'In der Leiste, solange es dich braucht', menuOnly: 'Öffnet sich über +', preview: "Vorschau der Dateiänderungen", linkedFiles: "Verknüpfte Dateien", attachmentsUnavailable: "Uploads von Anhängen sind auf diesem Home oder in diesem Build nicht verfügbar.", contextSession: "Session", contextNewSession: "Neue Session", contextWorkflow: "Workflow", contextDiscussion: "Diskussion", workflowStepTargets: "Schrittziele" } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "de">;
 
 return { navigationPlacementTranslations };
 })();
@@ -10658,6 +10658,39 @@ const en = Shared_sessionListFilterTranslations.en;
 const translated = Shared_sessionListFilterTranslations.translated;
 
 const sessionListFilterTranslations = { de: translated({
+        spacesSaveAs: "Als Bereich speichern…",
+        conditionTitle: "Filter",
+        conditionClear: "Löschen",
+        conditionAdd: "Filter hinzufügen",
+        conditionAddSearch: "Filtern nach…",
+        conditionOr: "oder",
+        conditionOpIs: "ist",
+        conditionOpIsNot: "ist nicht",
+        conditionOpBefore: "vor",
+        conditionOpAfter: "nach",
+        conditionOpBetween: "zwischen",
+        conditionUnavailable: "nicht verfügbar",
+        conditionRemove: ({ field }: { field: string }) => `${field} entfernen`,
+        conditionCountPartial: ({ count }: { count: number }) => `${count} geladen · weitere könnten passen`,
+        conditionNoFields: "Alle Filter sind in Gebrauch",
+        conditionWaitingOnYou: "Wartet auf dich",
+        conditionInactiveHidden: "Ausgeblendet",
+        conditionInactiveShown: "Angezeigt",
+        conditionGroupWork: "Arbeit",
+        conditionGroupPeople: "Personen",
+        conditionGroupKind: "Art und Zeit",
+        conditionWhose: "Wessen",
+        conditionHome: "Home",
+        conditionSessionsAndRuns: "Sitzungen und Läufe",
+        conditionCoordinators: "Koordinatoren",
+        conditionUnder: "Unter",
+        conditionBot: "Bot",
+        conditionMachine: "Rechner",
+        conditionAgent: "Agent",
+        conditionOwner: "Eigentümer",
+        conditionSection: "Abschnitt",
+        conditionBranch: "Branch",
+        conditionUpdated: "Aktualisiert",
         filtersTitle: 'Session-Filter', filtersSearch: 'Filter durchsuchen…', filtersShow: 'Anzeigen',
         filtersScope: 'Bereich', filtersShowSessions: 'Sessions', filtersShowRuns: 'Läufe', filtersShowBoth: 'Beides',
         filtersShowBothSummary: 'Sessions und Läufe', filtersStartedByNone: 'Keine Starter ausgewählt',

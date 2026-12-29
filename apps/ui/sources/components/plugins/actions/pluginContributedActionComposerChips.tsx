@@ -44,6 +44,11 @@ import type {
     PluginContributedActionDescriptor,
 } from './pluginContributedActionController';
 import { resolvePluginContributedActionIconName } from './pluginContributedActionPresentation';
+import {
+    createPluginComposerActionPlacement,
+    createPluginComposerControlPlacement,
+    dedupePluginComposerActions,
+} from './pluginComposerPlacement';
 import type { PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 
 const COMPOSER_CONTROL_UNKNOWN_CHOICE_ID_SAMPLE_COUNT = 3;
@@ -76,7 +81,7 @@ function createComposerActionChip(params: Readonly<{
     openAction: (action: PluginContributedActionDescriptor) => void;
 }>): AgentInputExtraActionChip {
     const invoke = () => params.openAction(params.action);
-    const isPrimary = params.action.placement === 'composer.primary';
+    const placementMetadata = createPluginComposerActionPlacement(params.action);
     const iconName = resolvePluginContributedActionIconName(params.action.icon);
 
     return {
@@ -85,6 +90,7 @@ function createComposerActionChip(params: Readonly<{
         // decides responsive collapse and menu order; this adapter only supplies
         // controller-admitted Action descriptors, never a second catalog.
         controlId: 'shortcuts',
+        placement: placementMetadata.placement,
         collapsedAction: ({ dismiss, tint }) => ({
             id: actionMenuId(params.action),
             label: params.action.title,
@@ -95,12 +101,7 @@ function createComposerActionChip(params: Readonly<{
                 invoke();
             },
         }),
-        render: ({ chipStyle, iconColor, showLabel, textStyle }) => {
-            // `composer.more` Actions belong to the overflow menu. Returning
-            // no row node preserves the declared semantic placement rather
-            // than treating it as a lower-priority primary Action.
-            if (!isPrimary) return null;
-            return (
+        render: ({ chipStyle, iconColor, showLabel, textStyle }) => (
                 <HappierComposerChip
                     testID={`plugin-composer-action:${params.action.qualifiedActionId}`}
                     accessibilityRole="button"
@@ -116,8 +117,7 @@ function createComposerActionChip(params: Readonly<{
                     />
                     {showLabel ? <Text numberOfLines={1} style={textStyle}>{params.action.title}</Text> : null}
                 </HappierComposerChip>
-            );
-        },
+        ),
     };
 }
 
@@ -1068,6 +1068,7 @@ function createComposerControlChip(params: Readonly<{
     const baseChip = {
         key: composerControlKey(control),
         controlId: composerControlId(control),
+        placement: createPluginComposerControlPlacement(control, host.localize).placement,
         ...(definition.labelPolicy === undefined ? {} : { labelPolicy: definition.labelPolicy }),
     };
     const usesStaticContentPopover = fallbackResolved.contentPopover?.layout === 'content';
@@ -1220,9 +1221,9 @@ export function createPluginContributedActionComposerChips(params: Readonly<{
             });
             return chip === null ? [] : [chip];
         });
+    const actions = dedupePluginComposerActions(primary, more);
     const chips = [
-        ...primary.map((action) => createComposerActionChip({ action, openAction: params.openAction })),
-        ...more.map((action) => createComposerActionChip({ action, openAction: params.openAction })),
+        ...actions.map((action) => createComposerActionChip({ action, openAction: params.openAction })),
         ...composerControls,
     ];
     return chips.length > 0 ? chips : EMPTY_PLUGIN_COMPOSER_ACTION_CHIPS;

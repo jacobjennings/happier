@@ -7853,7 +7853,7 @@ return { nativePasswordTranslations };
 const Domain_navigationPlacementTranslations = (() => {
 type NavigationPlacementTranslation = Shared_navigationPlacementTranslations.NavigationPlacementTranslation;
 
-const navigationPlacementTranslations = { ca: { customize: 'Personalitza…', title: 'Navegació', description: 'Tria què és visible, va a Més o queda ocult. Arrossega per ordenar. Es desa en aquest dispositiu.', pinned: 'Fixat', overflow: 'Més', hidden: 'Ocult', reset: 'Restableix', appRail: 'Barra esquerra', sessionRail: 'Barra de sessió', workspaceRail: 'Barra de l’espai de treball', sessionTabBar: 'Pestanyes del telèfon', phoneLauncher: 'Dreceres del telèfon', composer: 'Compositor' } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "ca">;
+const navigationPlacementTranslations = { ca: { customize: 'Personalitza…', title: 'Navegació', description: 'Tria què és visible, va a Més o queda ocult. Arrossega per ordenar. Es desa en aquest dispositiu.', pinned: 'Fixat', overflow: 'Més', hidden: 'Ocult', reset: 'Restableix', appRail: 'Barra esquerra', sessionRail: 'Barra de sessió', workspaceRail: 'Barra de l’espai de treball', sessionTabBar: 'Pestanyes del telèfon', phoneLauncher: 'Dreceres del telèfon', composer: 'Compositor', composerDescription: 'Quant en queda, al costat de la petició.', shown: 'Visible', inPlus: 'A +', customizeComposer: 'Personalitza el compositor…', inField: 'Al camp', alwaysReachable: 'Sempre accessible', stopNote: 'Visible mentre corre un torn', pendingNote: 'A la barra mentre et necessita', menuOnly: 'S’obre des de +', preview: "Previsualitza els canvis als fitxers", linkedFiles: "Fitxers enllaçats", attachmentsUnavailable: "La pujada d’adjunts no està disponible en aquesta Home o versió.", contextSession: "Sessió", contextNewSession: "Sessió nova", contextWorkflow: "Flux de treball", contextDiscussion: "Discussió", workflowStepTargets: "Destinacions dels passos" } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "ca">;
 
 return { navigationPlacementTranslations };
 })();
@@ -10671,6 +10671,39 @@ const en = Shared_sessionListFilterTranslations.en;
 const translated = Shared_sessionListFilterTranslations.translated;
 
 const sessionListFilterTranslations = { ca: translated({
+        spacesSaveAs: "Desa com a espai…",
+        conditionTitle: "Filtre",
+        conditionClear: "Esborra",
+        conditionAdd: "Afegeix un filtre",
+        conditionAddSearch: "Filtra per…",
+        conditionOr: "o",
+        conditionOpIs: "és",
+        conditionOpIsNot: "no és",
+        conditionOpBefore: "abans de",
+        conditionOpAfter: "després de",
+        conditionOpBetween: "entre",
+        conditionUnavailable: "no disponible",
+        conditionRemove: ({ field }: { field: string }) => `Treu ${field}`,
+        conditionCountPartial: ({ count }: { count: number }) => `${count} carregades · n’hi pot haver més`,
+        conditionNoFields: "Tots els filtres estan en ús",
+        conditionWaitingOnYou: "T’espera",
+        conditionInactiveHidden: "Amagades",
+        conditionInactiveShown: "Visibles",
+        conditionGroupWork: "Feina",
+        conditionGroupPeople: "Persones",
+        conditionGroupKind: "Tipus i temps",
+        conditionWhose: "De qui",
+        conditionHome: "Home",
+        conditionSessionsAndRuns: "Sessions i execucions",
+        conditionCoordinators: "Coordinadors",
+        conditionUnder: "Sota",
+        conditionBot: "Bot",
+        conditionMachine: "Màquina",
+        conditionAgent: "Agent",
+        conditionOwner: "Propietari",
+        conditionSection: "Secció",
+        conditionBranch: "Branca",
+        conditionUpdated: "Actualitzat",
         filtersTitle: 'Filtres de sessions', filtersSearch: 'Cerca filtres…', filtersShow: 'Mostra',
         filtersScope: 'Àmbit', filtersShowSessions: 'Sessions', filtersShowRuns: 'Execucions', filtersShowBoth: 'Ambdues',
         filtersShowBothSummary: 'Sessions i execucions', filtersStartedByNone: 'Cap iniciador seleccionat',
