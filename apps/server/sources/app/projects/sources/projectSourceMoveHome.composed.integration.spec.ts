@@ -159,6 +159,16 @@ describe('Answering client against fork Home Source receivers', () => {
                         expect(await db.machineTeamGrant.findUnique({ where: { machineId_teamId: { machineId: machine.id, teamId: team.id } } }))
                             .toMatchObject({ accessLevel: 'admin' });
                         expect(await db.artifactTeamGrant.count({ where: { teamId: team.id, accessLevel: 'admin' } })).toBe(4);
+                        const stale = await app.inject({ method: 'PATCH', url: sourcePath, headers: { 'x-test-user-id': account.id },
+                            payload: { serverId: homeIdentity, sourceId: source.id, expectedRevision: 1, patch: { owner: teamOwner } } });
+                        expect(stale.statusCode).toBe(409);
+                        expect(stale.json()).toMatchObject({ ok: false, error: 'source_conflict', current: { revision: 2 } });
+                        await db.teamMembership.updateMany({ where: { teamId: team.id, accountId: account.id }, data: { status: 'suspended' } });
+                        const url = `${sourcePath}?serverId=${homeIdentity}`;
+                        const creatorRead = await app.inject({ method: 'GET', url, headers: { 'x-test-user-id': account.id } });
+                        expect(creatorRead.statusCode).toBe(404);
+                        const memberRead = await app.inject({ method: 'GET', url, headers: { 'x-test-user-id': member.id } });
+                        expect(memberRead.json()).toMatchObject({ ok: true, canManage: false, source: { owner: teamOwner } });
                     } else {
                         expect(result).toMatchObject({ ok: false });
                         expect(mutations).toEqual([]);

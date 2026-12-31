@@ -1,11 +1,10 @@
 import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployment-protocol/v1';
 import {
     DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
-    DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
+    DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, readDeploymentBindingSavedSecretRevisionsV1,
 } from '@happier-dev/protocol';
 import { deploymentInProgressStates } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol';
 import { DeploymentDomainCapturedPlacementsV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import type { ProjectSourceOwnerV1, ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import {
@@ -90,7 +89,7 @@ export async function hasProjectSourceOwnerContinuityInTx(tx: Tx, input: Readonl
             select: { id: true, installationId: true } });
         if (current.length !== ids.length) return false;
         for (const machine of current) {
-            if ([...machines.get(machine.id)!].some(installation => installation !== machine.installationId)) return false;
+            if (!machine.installationId || [...machines.get(machine.id)!].some(installation => installation !== machine.installationId)) return false;
             const access = await listMachineAccessGrantsInTx(tx, { actorAccountId, machineId: machine.id });
             if ('kind' in access || !access.grants.some(grant => grant.principal.kind === 'team'
                 && grant.principal.teamId === owner.teamId && grant.level === 'admin' && grant.readiness === 'ready')) return false;

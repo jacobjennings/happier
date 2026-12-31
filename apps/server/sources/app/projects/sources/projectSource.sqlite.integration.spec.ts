@@ -67,22 +67,6 @@ describe('Source catalog real SQLite owner', () => {
         expect(await create()).toEqual({ ok: false, error: 'source_conflict' });
         expect(await db.projectSource.count({ where: { createdByAccountId: owner.id } })).toBe(0);
     });
-    it('moves exact Source ownership to the destination Team and grants no creator privilege after departure', async () => {
-        const [creator, administrator] = await Promise.all([account(), account()]);
-        const team = await db.team.create({ data: { name: 'Destination' } });
-        const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: creator.id, role: 'admin' } });
-        await db.teamMembership.create({ data: { teamId: team.id, accountId: administrator.id, role: 'owner' } });
-        const row = await source(creator.id);
-        const input = { serverId, sourceId: row.id, expectedRevision: row.revision, patch: { owner: { kind: 'team', teamId: team.id } } };
-        const moved = await inTx(tx => updateProjectSourceInTx(tx, creator.id, input));
-        expect(moved).toMatchObject({ ok: true, source: { owner: input.patch.owner, revision: row.revision + 1 } });
-        await expect(inTx(tx => updateProjectSourceInTx(tx, creator.id, input))).resolves.toMatchObject({ ok: false, error: 'source_conflict' });
-        await db.teamMembership.update({ where: { id: membership.id }, data: { status: 'suspended' } });
-        await expect(inTx(tx => readProjectSourceInTx(tx, creator.id, inputAddress()))).resolves.toEqual({ ok: false, error: 'source_unavailable' });
-        await expect(inTx(tx => readProjectSourceInTx(tx, administrator.id, inputAddress()))).resolves.toMatchObject({ ok: true, canManage: true, source: { owner: input.patch.owner } });
-
-        function inputAddress() { return { serverId, sourceId: row.id }; }
-    });
     it('uses current Team and group lifetimes for reads; ordinary audience cannot edit and revoked access cannot use metadata', async () => {
         const [owner, member, outsider] = await Promise.all([account(), account(), account()]);
         const team = await db.team.create({ data: { name: 'Source team' } });
