@@ -13,6 +13,7 @@ import {
     createManagedMachineDeclaredSchema,
     readManagedLaunchSnapshot,
     readManagedAcquisitionIdentity,
+    readManagedEnrollmentPolicy,
     readManagedAdmissionState,
     inManagedMachinePublicationTx,
 } from "./managedRows";
@@ -55,8 +56,10 @@ export async function admitManagedAcquire(params: Readonly<{
             const existing = await tx.managedMachine.findUnique({ where: { homeId_admittedActionRequestId: { homeId: review.homeId, admittedActionRequestId: request.requestId } } });
             if (!existing) return null;
             if (existing.custodianAccountId !== params.custodianAccountId || !sameManagedInput(readManagedAcquisitionIdentity(existing.admittedInput), admittedInputIdentity)) throw new ManagedMachineError("request_conflict");
-            const setupAdmission = readManagedAdmissionState(existing.admittedInput).environmentSetup;
-            if (setupAdmission && setupAdmission.requestEnvelopeDigest !== params.requestEnvelopeDigest) throw new ManagedMachineError("request_conflict");
+            const admission = readManagedAdmissionState(existing.admittedInput);
+            const policy = readManagedEnrollmentPolicy(admission);
+            if (admission.environmentSetup && admission.environmentSetup.requestEnvelopeDigest !== params.requestEnvelopeDigest
+                || policy && policy.digest !== params.requestEnvelopeDigest) throw new ManagedMachineError("request_conflict");
             const declaration = await resolveManagedDeclarationInTx(tx, { homeId: existing.homeId, custodianAccountId: existing.custodianAccountId, controller: review.controller, provider: readManagedLaunchSnapshot(existing.launch).provider });
             return { machine: projectManagedMachine(existing, declaration), replayed: true };
         };
@@ -117,7 +120,9 @@ export async function admitManagedAcquire(params: Readonly<{
                 homeId: canonical.homeId, custodianAccountId: canonical.custodianAccountId,
                 controllerMachineId: canonical.controller.machineId, controllerInstallationId: canonical.controller.installationId,
                 admittedActionRequestId: request.requestId, admittedInput: { ...admittedInputIdentity,
-                    ...(environment ? { environmentSetup: { requestEnvelopeDigest: params.requestEnvelopeDigest } } : {}) },
+                    ...(environment ? { environmentSetup: { requestEnvelopeDigest: params.requestEnvelopeDigest } } : {}),
+                    ...(request.input.enrollmentIdentity.kind === 'dedicatedDaemonUser' && !request.continuationPresent && !environment
+                        ? { enrollmentPolicy: { requestEnvelopeDigest: params.requestEnvelopeDigest } } : {}) },
                 ...(preset ? { presetId: preset.id, presetRevision: preset.revision } : {}),
                 launch: canonical.launch, retention: canonical.retention, wakeOnAcceptedMessage: canonical.wakeOnAcceptedMessage,
                 ...(canonical.reviewedFacts ? { reviewedFacts: canonical.reviewedFacts } : {}),

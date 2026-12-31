@@ -1303,9 +1303,18 @@ describe('ordinary Account managed Action origination', () => {
             dataEncryptionKey: mode === 'e2ee' ? null : decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
             installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(guestKeys.publicKey),
             operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: capabilities } });
-        const instance = await app(async () => { throw new Error('Authority minting cannot execute setup'); });
+        const delivered: Array<ReturnType<typeof ExternalActionDaemonDispatchRequestSchema.parse>> = [];
+        const instance = await app(async ({ callParams }) => {
+            delivered.push(ExternalActionDaemonDispatchRequestSchema.parse(callParams));
+            // This suite owns Home admission. The CLI suite opens the sealed
+            // operand and proves policy refusal before the downstream port.
+            return { ok: true, result: { kind: 'invalid_request', errorCode: 'invalid_envelope', requestId: selected.requestId } };
+        });
         try {
-            const rootInput = ManagedAcquireInputV1Schema.parse({ ...selected.input, agentStart: {
+            const enrollmentIdentity = { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user',
+                role: 'deployTarget', adminAccessAtCreation: 'ask', administrator: { username: 'reviewed-admin' } } as const;
+            const computeInput = { ...selected.input, enrollmentIdentity };
+            const rootInput = ManagedAcquireInputV1Schema.parse({ ...computeInput, agentStart: {
                 directory: { kind: 'path', path: '/repo' }, creationKey: 'setup-waiting-session',
                 agentTarget: { kind: 'agent', identity: { pluginId: 'native.agent', localId: 'agent' } },
             } });
@@ -1327,7 +1336,7 @@ describe('ordinary Account managed Action origination', () => {
                 controllerInstallationId: selected.controller.installationId, environment: { setupScript: 'echo edited' }, revision: 2 } });
             const row = await db.managedMachine.create({ data: { homeId, custodianAccountId: selected.account.id,
                 controllerMachineId: selected.controller.machineId, controllerInstallationId: selected.controller.installationId,
-                admittedActionRequestId: selected.requestId, admittedInput: { computeInput: selected.input, continuation: null,
+                admittedActionRequestId: selected.requestId, admittedInput: { computeInput, continuation: null,
                     environmentSetup: { requestEnvelopeDigest: root.binding.requestEnvelopeDigest } },
                 presetId, presetRevision: 1, environmentSetup: { environment, state: 'pending' },
                 launch: selected.input.selection.launch, allocation: 'bound', resource: { contributionRef: selected.input.selection.launch.provider,
@@ -1336,9 +1345,64 @@ describe('ordinary Account managed Action origination', () => {
             // Session continuation has independent admitted custody. Setup must
             // hold even an otherwise valid original Session start at this owner.
             await db.managedMachine.update({ where: { id: row.id }, data: { admittedInput: {
-                computeInput: selected.input, continuation: { requestEnvelopeDigest: root.binding.requestEnvelopeDigest },
+                computeInput, continuation: { requestEnvelopeDigest: root.binding.requestEnvelopeDigest },
                 environmentSetup: { requestEnvelopeDigest: root.binding.requestEnvelopeDigest },
             } } });
+            const policyBindings: Array<ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>['binding']> = [];
+            const policyRequest = { serverId: homeId, machineId: guest.id, expectedMetadataVersion: 0, comparison: 'field',
+                expectedAdminAccess: { version: 1, mode: 'none' },
+                adminAccess: { version: 1, mode: 'ask', administratorUsername: 'reviewed-admin' } };
+            const isolation = { serverId: homeId, machineId: guest.id, enabled: true };
+            for (const [actionId, input, changed] of [
+                ['machines.setup.adminAccess.set', policyRequest, { ...policyRequest, adminAccess: { version: 1, mode: 'preauthorized' } }],
+                ['machines.agentIsolation.preview', isolation, { ...isolation, enabled: false }],
+                ['machines.agentIsolation.set', { ...isolation, expectedMetadataVersion: 0, expectedPolicy: { enabled: false },
+                    expectedPlanDigest: 'reviewed-plan' }, { ...isolation, enabled: false, expectedMetadataVersion: 0,
+                    expectedPolicy: { enabled: false }, expectedPlanDigest: 'reviewed-plan' }],
+            ] as const) {
+                const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
+                const dispatchPath = `/v1/actions/${actionId}`;
+                const sendPolicy = (path: string, operand: unknown, machineId = guest.id) => {
+                    const target = { kind: 'machine' as const, machineId };
+                    const binding = { serverIdentityId: homeId, accountId: selected.account.id,
+                        authentication: { kind: 'account' as const, tokenEpoch: selected.account.tokenEpoch },
+                        actionId, requestId: selected.requestId, target };
+                    const envelope = mode === 'plain' ? { v: 1 as const, requestId: selected.requestId, target, input: operand }
+                        : sealExternalActionRequestV2({ binding, input: operand,
+                            material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) },
+                            randomBytes: length => new Uint8Array(length).fill(4) });
+                    const body = { v: 1, machineId, envelope, managedContinuation: { managedId: row.id,
+                        creationRequestId: selected.requestId, expectedIntentRevision: 0 } };
+                    return instance.inject({ method: 'POST', url: path, payload: body, headers: {
+                        [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
+                        [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: root.binding.actionId,
+                        [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(root.binding.target),
+                        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
+                            effectActionId: root.binding.actionId, target: root.binding.target, installationId: root.binding.installationId,
+                            requestId: root.binding.requestId, method: 'POST', path, body, privateKey: selected.keys.secretKey }),
+                    } });
+                };
+                const minted = await sendPolicy(mintPath, input);
+                expect(minted.statusCode, minted.body).toBe(200);
+                const policyChild = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+                expect(policyChild.binding).toMatchObject({ actionId, machineId: guest.id, installationId: guest.installationId,
+                    managedContinuation: { managedId: row.id, enrollmentIdentity } });
+                expect(await verifyCurrentExternalActionPrincipal(policyChild.binding)).not.toBeNull();
+                policyBindings.push(policyChild.binding);
+                const before = delivered.length;
+                expect((await sendPolicy(mintPath, input, selected.controller.machineId)).statusCode).not.toBe(200);
+                await sendPolicy(dispatchPath, input, selected.controller.machineId);
+                if (mode === 'plain') {
+                    expect((await sendPolicy(mintPath, changed)).statusCode).not.toBe(200);
+                    await sendPolicy(dispatchPath, changed);
+                    await sendPolicy(dispatchPath, { ...input, serverId: 'other-home' });
+                }
+                expect(delivered).toHaveLength(before);
+                await sendPolicy(dispatchPath, input);
+                expect(delivered.slice(before)).toMatchObject([{ actionId, executionAuthorization: {
+                    binding: { machineId: guest.id, installationId: guest.installationId, managedContinuation: { enrollmentIdentity } },
+                } }]);
+            }
             const spawnInput = { executionTarget: { serverId: homeId, machineId: guest.id },
                 directory: { kind: 'path' as const, path: '/repo' }, creationKey: 'setup-waiting-session',
                 agentTarget: { kind: 'agent' as const, identity: { pluginId: 'native.agent', localId: 'agent' } } };
@@ -1403,6 +1467,7 @@ describe('ordinary Account managed Action origination', () => {
             expect(released.statusCode, released.body).toBe(200);
             await db.managedMachine.update({ where: { id: row.id }, data: { desired: 'delete', intentRevision: 1 } });
             expect(await verifyCurrentExternalActionPrincipal(child.binding)).toBeNull();
+            for (const binding of policyBindings) expect(await verifyCurrentExternalActionPrincipal(binding)).toBeNull();
             expect((await mint(makeBody())).statusCode).not.toBe(200);
         } finally { await instance.close(); }
     });

@@ -2145,6 +2145,14 @@ existing retained start-promise owner cancels a native id that arrives later.
 These client-placed Actions are available on UI and through an answering App for
 Agent/MCP; they do not promise headless CLI, RPC or Voice execution.
 
+In 0.3 development, Home can authorize administrator access and Agent
+isolation children from a retained managed creation. The signed child binds the
+reviewed enrollment identity to the original request, current intent revision,
+controller, and enrolled guest installation. Home checks plain policy operands
+at admission. The guest checks opened operands against the same review before
+Action execution. The existing policy owners still apply field comparison and
+check the current Agent isolation plan before applying effects.
+
 Managed installation questions use the development client-placed
 `machines.managed.bootstrap.respond` Action through that same answering-App
 placement. Its strict input identifies the Home profile and identity, managed
