@@ -67,7 +67,7 @@ export async function readProjectSourceTeamMoveInventory(account: LazyActionAcco
         if ('errorCode' in response) throw new ProjectSourceTeamMoveReadFailure(response);
         const page = DeploymentEnvironmentListResultV1Schema.parse(response);
         if (!page.ok) refuse(page.error);
-        if (page.coverage === 'partial') refuse('deployment_content_unavailable');
+        if (page.coverage !== 'complete') refuse('deployment_content_unavailable');
         if (page.items.some(header => header.projectSourceId !== source.id
             || !areServerProfileIdentifiersEquivalent(header.serverId, input.serverId))) refuse('deployment_invalid');
         headers.push(...page.items);

@@ -27,7 +27,7 @@ const homeIdentity = 'srv_move_source';
 async function fixture(options: {
     sourceRevision?: number;
     revisionAfterReview?: number;
-    partialInventory?: boolean;
+    inventoryCoverage?: 'complete' | 'partial' | null;
     grantsPending?: boolean;
     loseOwnerReceipt?: boolean;
 } = {}) {
@@ -51,8 +51,9 @@ async function fixture(options: {
         return options.loseOwnerReceipt ? { dispatchThenFail: true }
             : { body: { ok: true, source: { ...source, owner: team, revision: 2 }, canManage: true } };
     } });
+    const { inventoryCoverage = 'complete' } = options;
     homes.answer(serverId, `GET ${inventoryPath}`, { body: { ok: true, items: [environment], nextCursor: null,
-        coverage: options.partialInventory ? 'partial' : 'complete' } });
+        ...(inventoryCoverage === null ? {} : { coverage: inventoryCoverage }) } });
     homes.answer(serverId, `GET ${environmentPath}`, { body: { ok: true, environment, targetLinks: [],
         retainedTargetLinkCleanupCompleteIds: [] } });
     homes.answer(serverId, `GET ${environmentPath}/deployments`, { body: { ok: true, items: [], nextCursor: null } });
@@ -104,7 +105,7 @@ describe('Project Source Move in the answering client', () => {
         const { serverId, input, homeEffects } = await fixture({ sourceRevision: 2 });
         const result = await createDefaultActionExecutor().executeConfirmed(actionId, input, { serverId });
         expect(result).toMatchObject({ ok: false, errorCode: 'source_conflict' });
-        expect(homes.requestsFor(inventoryPath)).toHaveLength(0);
+        expect(homes.requests.some(({ path }) => path.split('?')[0] === inventoryPath)).toBe(false);
         expect(homeEffects).toEqual([]);
     });
 
@@ -115,8 +116,8 @@ describe('Project Source Move in the answering client', () => {
         expect(homeEffects).toEqual([]);
     });
 
-    it('keeps an incomplete deployment inventory from becoming a transfer plan', async () => {
-        const { serverId, input, homeEffects } = await fixture({ partialInventory: true });
+    it.each(['partial', null] as const)('refuses deployment inventory with coverage %s', async inventoryCoverage => {
+        const { serverId, input, homeEffects } = await fixture({ inventoryCoverage });
         const result = await createDefaultActionExecutor().executeConfirmed(actionId, input, { serverId });
         expect(result).toMatchObject({ ok: false, errorCode: 'deployment_content_unavailable' });
         expect(homeEffects).toEqual([]);

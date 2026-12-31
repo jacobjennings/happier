@@ -2669,6 +2669,14 @@ change stream. Delete removes metadata only, retaining checkout files,
 Artifact bytes and grants. See the
 [Source storage disclosure](encryption.md#project-source-metadata-03-development).
 
+The 0.3 development answering client binds `projects.sources.moveToTeam` to a
+reviewed child Action plan. Every page of the Source's deployment inventory must
+report complete coverage before the client grants destination Machine or Artifact
+access. It then requires the exact revision-checked Source owner acknowledgement
+before withdrawing personal grants. A missing reviewed plan or incomplete inventory
+stops the move before any grants change. The fork still needs the Home-side inventory
+and ownership receivers before an approved transfer can complete end to end.
+
 ### Artifacts
 - In 0.3 development, `GET /v1/artifacts?kind=skill`
   (accepted kinds are owned by Protocol's `artifacts/artifactKindV1.ts`) returns
