@@ -40,12 +40,20 @@ export async function hasProjectSourceOwnerContinuityInTx(tx: Tx, input: Readonl
         if (installationId) installations.add(installationId);
         machines.set(machineId, installations);
     }
-    const references: { reference: DeploymentArtifactContentReferenceV1; kind: string; liveEnvironment?: true }[] = [];
+    const references: {
+        reference: DeploymentArtifactContentReferenceV1;
+        kind: string;
+        liveEnvironmentCapture?: 'empty' | 'missing';
+    }[] = [];
     if (defaults.content) references.push({ reference: defaults.content, kind: 'project-deployment-defaults.v1' });
     const active = new Set(deploymentInProgressStates());
     for (const environment of environments) {
+        const live = environment.deletedAt === null;
+        const storedCapture = environment.referencedSavedSecretRevisions;
+        const captures = live ? readDeploymentBindingSavedSecretRevisionsV1(storedCapture) : null;
+        if (live && ((storedCapture !== null && captures === null) || captures?.length)) return false;
         references.push({ reference: environment, kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
-            ...(environment.deletedAt === null ? { liveEnvironment: true } : {}) });
+            ...(live ? { liveEnvironmentCapture: captures === null ? 'missing' as const : 'empty' as const } : {}) });
         const completed = new Set(await readCompletedRetainedDeploymentLinkIdsInTx(tx, environment, environment.targetLinks, environment.deployments));
         if (hasUnplacedRetainedDeploymentLink(environment.targetLinks, environment.deletedAt, completed)) return false;
         for (const link of environment.targetLinks) {
@@ -77,14 +85,12 @@ export async function hasProjectSourceOwnerContinuityInTx(tx: Tx, input: Readonl
                 if (targetLinkContent) references.push({ reference: targetLinkContent, kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 });
             }
         }
-        if (environment.deletedAt === null) {
+        if (live) {
             requireMachine(environment.controllerMachineId);
             requireMachine(environment.buildMachineId);
             requireMachine(environment.edgeMachineId);
             if (environment.runtimeTargetLinkId && !environment.targetLinks.some(link =>
                 link.id === environment.runtimeTargetLinkId && !isRetainedDeploymentLink(link, environment.deletedAt))) return false;
-            const secrets = readDeploymentBindingSavedSecretRevisionsV1(environment.referencedSavedSecretRevisions);
-            if ((environment.referencedSavedSecretRevisions !== null && !secrets) || secrets?.length) return false;
         }
     }
     for (const ids of portableQueryChunks({ values: [...machines.keys()], bindingsPerValue: 1 })) {
@@ -118,16 +124,20 @@ export async function hasProjectSourceOwnerContinuityInTx(tx: Tx, input: Readonl
                 || (census.value.provenanceDataEncryptionKey !== null && !recipient.encryptedProvenanceDataKey)))) return false;
         }
     }
-    for (const { reference, kind, liveEnvironment } of references) {
+    for (const { reference, kind, liveEnvironmentCapture } of references) {
         const opened = await readArtifactForCallerInTx(tx, { actorAccountId, artifactId: reference.contentArtifactId,
             expectedRevision: { headerVersion: reference.contentHeaderVersion, bodyVersion: reference.contentBodyVersion },
-            ...(liveEnvironment ? {} : { projection: 'headers' as const }),
+            ...(liveEnvironmentCapture ? {} : { projection: 'headers' as const }),
         });
         if (!opened.ok || opened.artifact.kindHint !== kind || opened.artifact.publicAudience !== 'none') return false;
-        if (liveEnvironment) {
-            // Legacy or opaque binding data cannot prove the absence of Account-specific secrets.
+        if (liveEnvironmentCapture) {
             const artifact = opened.artifact;
-            if (artifact.encryptionMode !== 'plain' || !artifact.body) return false;
+            if (artifact.encryptionMode === 'e2ee') {
+                // The stored capture describes the bindings at this exact opaque content revision.
+                if (liveEnvironmentCapture !== 'empty') return false;
+                continue;
+            }
+            if (!artifact.body) return false;
             const document = projectPlainArtifactSharingResourceV1({ ...artifact, body: artifact.body });
             if (!document?.revision || !document.body) return false;
             const content = readDeploymentEnvironmentArtifactV1(reference, {

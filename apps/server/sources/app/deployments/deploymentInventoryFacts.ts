@@ -1,4 +1,5 @@
 import type { Deployment, DeploymentDomain, DeploymentTargetLink, DeploymentTargetLinkMachine } from '@prisma/client';
+import { getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployment-protocol/v1';
 import { DeploymentAcceptedExecutionV1Schema, DeploymentTeardownProofV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import {
     DeploymentDomainCapturedPlacementsV1Schema, type DeploymentDomainPlacementV1,
@@ -52,17 +53,8 @@ function isOwnServerLink(link: Link) {
     return link.sourceKind === 'host' && link.targetKind === 'ownServer';
 }
 
-/** Follow receipt history within this Environment to match the subjects the teardown writer used. */
-function readRuntimePredecessorIds(links: readonly Link[], runtime: Link | undefined): ReadonlySet<string> {
-    const visited = new Set<string>();
-    if (!runtime || !isOwnServerLink(runtime)) return visited;
-    const predecessors = new Map(links.map(link => [link.id, link.predecessorTargetLinkId]));
-    let id = runtime.predecessorTargetLinkId;
-    while (id && id !== runtime.id && !visited.has(id) && predecessors.has(id)) {
-        visited.add(id);
-        id = predecessors.get(id) ?? null;
-    }
-    return visited;
+function projectLineageLink({ id, environmentId, predecessorTargetLinkId }: Link) {
+    return { id, environmentId, predecessorTargetLinkId: predecessorTargetLinkId ?? undefined };
 }
 
 /** The latest admitted teardown must still describe the disposed link and its installations. */
@@ -78,8 +70,9 @@ export async function readCompletedRetainedDeploymentLinkIdsInTx(
             latest.set(receipt.targetLinkId, receipt);
         }
     }
-    const runtime = links.find(link => link.id === environment.runtimeTargetLinkId && !isRetainedDeploymentLink(link, environment.deletedAt));
-    const predecessors = readRuntimePredecessorIds(links, runtime);
+    const runtime = links.find(link => link.id === environment.runtimeTargetLinkId && isOwnServerLink(link)
+        && !isRetainedDeploymentLink(link, environment.deletedAt));
+    const runtimeLineage = runtime ? getDeploymentTargetLinkLineageV1(projectLineageLink(runtime), links.map(projectLineageLink)) : undefined;
     const runtimeInstallations = new Map(runtime?.machines.map(member => [member.machineId, member.installationId]));
     const completed: string[] = [];
     const candidates = links.flatMap(link => {
@@ -103,7 +96,7 @@ export async function readCompletedRetainedDeploymentLinkIdsInTx(
         const placed = link.machines.length ? link.machines
             : link.machineId && link.installationId ? [{ machineId: link.machineId, installationId: link.installationId }]
             : link.sourceKind === 'plugin' && link.machineId === null && link.installationId === null ? [accepted.controller] : [];
-        const members = isOwnServerLink(link) && runtime?.hostTargetId === link.hostTargetId && predecessors.has(link.id)
+        const members = isOwnServerLink(link) && runtime?.hostTargetId === link.hostTargetId && runtimeLineage?.has(link.id)
             ? placed.filter(member => runtimeInstallations.get(member.machineId) !== member.installationId)
             : placed;
         const state = link.detachedAt ? 'detached' : link.state;

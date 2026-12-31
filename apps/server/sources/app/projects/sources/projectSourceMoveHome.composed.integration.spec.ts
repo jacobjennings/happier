@@ -1,5 +1,8 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { decodeBase64 } from 'privacy-kit';
+import { decodeBase64, encodeBase64 } from 'privacy-kit';
+import tweetnacl from 'tweetnacl';
+import { computeContentPublicKeyFingerprint, sealEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
+import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
     MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import {
@@ -14,6 +17,7 @@ import { projectSourceRoutes } from '@/app/api/routes/projects/projectSourceRout
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '../../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
 import { standardCleanup } from '../../../../../ui/sources/dev/testkit/cleanup/standardCleanup';
@@ -34,10 +38,92 @@ describe('Answering client against fork Home Source receivers', () => {
     afterEach(async () => { await homes.reset(); standardCleanup(); });
     afterAll(async () => { if (harness) await harness.close(); });
 
-    it.each(['complete', 'transferredPredecessor', 'fleetTeardown', 'pluginTeardown', 'wrongTeardownSubject', 'staleTeardownProof',
-        'missing', 'partial', 'unknownDomain', 'unknownTarget', 'stale', 'unavailable'] as const)(
+    it.each(['empty', 'missing', 'malformed', 'nonempty', 'missingRecipient', 'staleArtifact'] as const)(
+        'checks %s custody for an encrypted Environment at the Home Source revision update', async scenario => {
+            const serverId = await getOrCreateServerIdentityId();
+            const ownerBinding = createSignedAccountContentBinding();
+            const memberBinding = createSignedAccountContentBinding();
+            const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...ownerBinding } });
+            const member = await db.account.create({ data: { encryptionMode: 'e2ee', ...memberBinding } });
+            const team = await db.team.create({ data: { name: 'Encrypted project' } });
+            await db.teamMembership.createMany({ data: [
+                { teamId: team.id, accountId: owner.id, role: 'owner' },
+                { teamId: team.id, accountId: member.id, role: 'member' },
+            ] });
+            const personalOwner = { kind: 'account', accountId: owner.id } as const;
+            const teamOwner = { kind: 'team', teamId: team.id } as const;
+            const source = await db.projectSource.create({ data: {
+                createdByAccountId: owner.id, owner: personalOwner, name: 'App', audience: [], attachments: [],
+                repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+                    repository: { nameWithOwner: 'acme/app', cloneUrl: 'https://github.com/acme/app.git', visibility: 'private' },
+                    protocol: 'https' },
+            } });
+            const wrap = (dataKey: Uint8Array, recipientPublicKey: Uint8Array) =>
+                new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey, randomBytes: tweetnacl.randomBytes }));
+            const recipient = { recipientAccountId: member.id,
+                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(memberBinding.contentPublicKey) };
+            const machineKey = tweetnacl.randomBytes(32);
+            const machineEnvelope = wrap(machineKey, ownerBinding.contentPublicKey);
+            const machine = await db.machine.create({ data: {
+                id: crypto.randomUUID(), installationId: crypto.randomUUID(), accountId: owner.id, dataEncryptionKey: machineEnvelope,
+                metadata: encodeBase64(await sealSessionDataKeyBundleV0({ host: 'builder', platform: 'linux' }, machineKey)),
+            } });
+            await db.machineTeamGrant.create({ data: { machineId: machine.id, teamId: team.id, accessLevel: 'admin', createdByAccountId: owner.id } });
+            await db.machineKeyEnvelope.create({ data: {
+                machineId: machine.id, ...recipient, machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(machineEnvelope),
+                encryptedDataKey: wrap(machineKey, memberBinding.contentPublicKey),
+            } });
+
+            const contentKey = tweetnacl.randomBytes(32);
+            const detail = createDeploymentEnvironmentDetailV1();
+            const artifact = await db.artifact.create({ data: {
+                id: crypto.randomUUID(), accountId: owner.id, kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+                dataEncryptionKey: wrap(contentKey, ownerBinding.contentPublicKey),
+                header: new Uint8Array(await sealSessionDataKeyBundleV0({ kind: 'deployment-environment.v1', title: 'App' }, contentKey)),
+                body: new Uint8Array(await sealSessionDataKeyBundleV0({ body: JSON.stringify(detail.content) }, contentKey)),
+                headerVersion: 1, bodyVersion: 1,
+            } });
+            await db.artifactTeamGrant.create({ data: { artifactId: artifact.id, teamId: team.id, accessLevel: 'admin', createdByAccountId: owner.id } });
+            if (scenario !== 'missingRecipient') await db.artifactKeyEnvelope.create({ data: {
+                artifactId: artifact.id, ...recipient, encryptedDataKey: wrap(contentKey, memberBinding.contentPublicKey),
+            } });
+            // The fork has no Environment creation receiver. Pin the stored row to the upstream
+            // createDeploymentEnvironmentForSourceInTx at 3d0ffa407d4, which writes [] with the exact Artifact reference.
+            const capture = scenario === 'malformed' ? { captures: [] }
+                : scenario === 'nonempty' ? [{ resourceId: 'deployment-secret', revision: 1 }] : [];
+            await db.deploymentEnvironment.create({ data: {
+                projectSourceId: source.id, createdByAccountId: owner.id, controllerMachineId: machine.id,
+                protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+                contentArtifactId: artifact.id, contentHeaderVersion: artifact.headerVersion,
+                contentBodyVersion: scenario === 'staleArtifact' ? artifact.bodyVersion + 1 : artifact.bodyVersion,
+                ...(scenario === 'missing' ? {} : { referencedSavedSecretRevisions: capture }),
+            } });
+
+            await withAuthenticatedTestApp(app => projectSourceRoutes(app), async app => {
+                const result = await app.inject({ method: 'PATCH', url: `/v1/projects/sources/${source.id}`,
+                    headers: { 'x-test-user-id': owner.id },
+                    payload: { serverId, sourceId: source.id, expectedRevision: 1, patch: { owner: teamOwner } },
+                });
+                if (scenario === 'empty') {
+                    expect(result.statusCode, result.body).toBe(200);
+                    expect(result.json()).toMatchObject({ ok: true, source: { id: source.id, owner: teamOwner, revision: 2 } });
+                } else {
+                    expect(result.statusCode, result.body).toBe(503);
+                    expect(result.json()).toEqual({ ok: false, error: 'source_backend_unavailable' });
+                }
+                expect(await db.projectSource.findUniqueOrThrow({ where: { id: source.id } })).toMatchObject(scenario === 'empty'
+                    ? { owner: teamOwner, revision: 2 } : { owner: personalOwner, revision: 1 });
+            });
+        },
+    );
+
+    it.each(['complete', 'transferredPredecessor', 'fleetTeardown', 'pluginTeardown', 'wrongTeardownInstallation',
+        'staleTeardownProof', 'reinstalledTeardownController', 'missing', 'partial', 'unknownDomain', 'unknownTarget',
+        'stale', 'unavailable'] as const)(
         'settles %s inventory and continuity through the fork Home', async scenario => {
-            const hasTeardown = scenario === 'fleetTeardown' || scenario === 'pluginTeardown' || scenario === 'wrongTeardownSubject' || scenario === 'staleTeardownProof';
+            const hasTeardown = scenario === 'fleetTeardown' || scenario === 'pluginTeardown'
+                || scenario === 'wrongTeardownInstallation' || scenario === 'staleTeardownProof'
+                || scenario === 'reinstalledTeardownController';
             const completes = scenario === 'complete' || scenario === 'transferredPredecessor'
                 || scenario === 'fleetTeardown' || scenario === 'pluginTeardown';
             const homeIdentity = await getOrCreateServerIdentityId();
@@ -157,7 +243,8 @@ describe('Answering client against fork Home Source receivers', () => {
                     await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link.id } });
                 }
                 if (historicalMachine) {
-                    const subject = scenario === 'wrongTeardownSubject' ? domainMachine : historicalMachine;
+                    const proofInstallationId = scenario === 'wrongTeardownInstallation'
+                        ? crypto.randomUUID() : historicalMachine.installationId;
                     await db.deployment.create({ data: {
                         environmentId: targetEnvironment.id, targetLinkId: target.id, requestedByAccountId: account.id,
                         requestKey: 'retained-teardown', actionOperationId: 'retained-teardown-operation', operation: 'teardown',
@@ -166,13 +253,16 @@ describe('Answering client against fork Home Source receivers', () => {
                         acceptedControllerInstallationId: historicalMachine.installationId,
                         teardownProof: {
                             targetLinkRevision: scenario === 'staleTeardownProof' ? 2 : 1,
-                            machines: [{ machineId: subject.id, installationId: subject.installationId }],
+                            machines: [{ machineId: historicalMachine.id, installationId: proofInstallationId }],
                             workloadAbsent: true, retainedProviderResource: false,
                             steps: ['admit', 'settleDeploy', 'removeTarget', 'removeDomain', 'removeRelease', 'withdrawBindings', 'verify'],
                         },
                         contentArtifactId: receipt.contentArtifactId, contentHeaderVersion: receipt.contentHeaderVersion,
                         contentBodyVersion: receipt.contentBodyVersion,
                     } });
+                    if (scenario === 'reinstalledTeardownController') {
+                        await db.machine.update({ where: { id: historicalMachine.id }, data: { installationId: crypto.randomUUID() } });
+                    }
                 }
             }
 
@@ -270,6 +360,8 @@ describe('Answering client against fork Home Source receivers', () => {
                         expect(homes.requests.some(request => request.path.split('?')[0] === environmentsPath))
                             .toBe(scenario !== 'stale');
                         expect(mutations).toEqual([]);
+                        expect(await db.machineTeamGrant.count({ where: { teamId: team.id } })).toBe(0);
+                        expect(await db.artifactTeamGrant.count({ where: { teamId: team.id } })).toBe(0);
                     }
                 }
                 expect(await db.projectSource.findUniqueOrThrow({ where: { id: source.id } })).toMatchObject(completes
