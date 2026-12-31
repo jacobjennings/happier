@@ -203,9 +203,7 @@ describe('Environment log watch access through Home and the daemon', () => {
                     verifyMachineAdmission: admission => verifyMachineRpcAdmissionCurrent({ ...admission,
                         privateKey: installation.secretKey, daemonToken: token, serverHttpBaseUrl: origin }),
                 }) });
-            registerDaemonContributionRegistryProjectionHandler(manager, {
-                resolveRuntimeRegistry: async () => registryLease.registry, resolveInstalledPackages: async () => [],
-            });
+            registerDaemonContributionRegistryProjectionHandler(manager);
             registerExternalActionRpcHandler(manager, { machineId, currentServerId: serverId, currentServerHttpBaseUrl: origin,
                 resolveAccountId: async () => accountId, resolveInstallationId: () => installationId,
                 externalActionMachineRequestPrivateKey: installation.secretKey,
