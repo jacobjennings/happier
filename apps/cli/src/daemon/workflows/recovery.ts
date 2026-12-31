@@ -1,3 +1,5 @@
+import { isAxiosError } from 'axios';
+
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
 import { decodeExecutionRunResultObservation, validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import { classifyWorkflowReviewEntryV1, applyWorkflowInvocationFactV1, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -441,7 +443,12 @@ export async function isWorkflowApprovalReplayCurrent(params: WorkflowApprovalRe
   if (caller.kind !== 'workflowRun' || origin.accountId !== params.accountId || params.signal?.aborted) return false;
 
   const options = params.signal ? { signal: params.signal } : {};
-  const body = record(await params.storage.execute({ operation: 'get', runId: caller.runId }, options));
+  const body = record(await params.storage.execute({ operation: 'get', runId: caller.runId }, options).catch((error: unknown) => {
+    if (isAxiosError(error) && error.response?.status === 404 && record(error.response.data)?.error === 'run_not_found') {
+      return null;
+    }
+    throw error;
+  }));
   const run = WorkflowRunSummaryV1Schema.safeParse(body?.run);
   if (!run.success || run.data.id !== caller.runId || run.data.ownerAccountId !== params.accountId
     || run.data.machineId !== origin.machineId || !hasActiveWorkflowRunCustody(run.data)) return false;

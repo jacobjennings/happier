@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 
-import axios from 'axios';
+import axios, { AxiosError } from 'axios';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -21,6 +21,7 @@ import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredCo
 import { configuration, reloadConfiguration } from '@/configuration';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import type { RpcHandlerContext } from '@/api/rpc/types';
 
 // Only true system boundaries are replaced: the daemon's credential/settings
 // files, the Account server's HTTP routes (Axios and `fetch`), and nothing else.
@@ -159,7 +160,9 @@ function installAccountServer(): void {
     if (url === HOME_URL + WORKFLOW_RUN_STORAGE_HTTP_PATH && body.operation === 'get') {
       runReads++;
       if (!runStorage || body.runId !== RUN_ID) {
-        throw Object.assign(new Error('run_not_found'), { response: { status: 404, data: { error: 'run_not_found' } } });
+        throw Object.assign(new AxiosError('Workflow Run not found'), {
+          response: { status: 404, data: { error: 'run_not_found' } },
+        });
       }
       return { status: 200, data: await runStorage.execute({ operation: 'get', runId: RUN_ID }) };
     }
@@ -326,7 +329,7 @@ async function createOpenWorkflowApproval(
 }
 
 function registerProductionApprovalHandlerMap() {
-  const handlers = new Map<string, (input: unknown) => Promise<unknown>>();
+  const handlers = new Map<string, (input: unknown, context?: RpcHandlerContext) => Promise<unknown>>();
   registerApprovalRpcHandlers({
     rpcHandlerManager: {
       registerHandler(method, handler) {
@@ -344,7 +347,7 @@ function getReplayHandler() {
 }
 
 describe('machine RPC replay of a deferred Workflow-origin approval', () => {
-  const presentUser = { callerAuthority: 'present_user' } as const;
+  const presentUser = { callerAuthority: 'present_user', signal: new AbortController().signal } satisfies RpcHandlerContext;
 
   it.each([['causal requester', causalOrigin], ['authenticated starter', starterOrigin]] as const)(
     'replays the exact %s once and returns settled history after Run custody is gone', async (_scenario, origin) => {
@@ -407,7 +410,7 @@ describe('machine RPC replay of a deferred Workflow-origin approval', () => {
     // authenticated; only the Run's accepted authorization is no longer current.
     currentTokens = [];
 
-    await expect(replay({ artifactId })).resolves.toMatchObject({
+    await expect(replay({ artifactId }, presentUser)).resolves.toMatchObject({
       ok: true,
       result: { status: 'failed' },
     });
