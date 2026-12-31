@@ -73,9 +73,9 @@ async function setup(suffix: string, refresh = true) {
 
 describe('registry item last-known reads through the Account and HTTP owners', () => {
     it('renders registry observers only for changed source facts, not read freshness', async () => {
-        const { fixture } = await setupHome('source-render-cost');
+        const { fixture, sourceId } = await setupHome('source-render-cost');
         let renders = 0;
-        const hook = await renderHook(() => { renders++; return useRegistrySourceRevision(); });
+        const hook = await renderHook(() => { renders++; return useRegistrySourceRevision('registries.items.list', { kind: 'plugin', sourceIds: [sourceId] }); });
         const scope = storage.getState().settingsScope!;
         await waitForHomeGovernance(() => expect(getPromptLibraryCatalogValue(scope, 'registry-sources').status).toBe('ready'));
         const received = getPromptLibraryCatalogSnapshot(scope)!;
@@ -89,8 +89,13 @@ describe('registry item last-known reads through the Account and HTTP owners', (
         expect(fixture.requests).toHaveLength(before.requests);
         const row = received.catalog.status === 'ready' || received.catalog.status === 'partial'
             ? received.catalog.rows.find(row => row.record.key === 'registry-sources') : null;
-        if (!row) throw new Error('Expected received registry source row');
+        if (!row || row.record.key !== 'registry-sources') throw new Error('Expected received registry source row');
         await act(async () => applyPromptLibraryCatalogAcknowledgedRecord(scope, row.record, row.revision + 1, true));
+        expect(renders - before.renders).toBe(0);
+        await act(async () => applyPromptLibraryCatalogAcknowledgedRecord(scope, {
+            key: 'registry-sources', value: { ...row.record.value,
+                sources: row.record.value.sources.map(source => source.id === sourceId ? { ...source, enabled: false } : source) },
+        }, row.revision + 2, true));
         expect(renders - before.renders).toBe(1);
         expect(hook.getCurrent()).not.toBe(before.revision);
         await hook.unmount();

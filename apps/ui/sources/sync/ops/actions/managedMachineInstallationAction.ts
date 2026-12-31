@@ -51,15 +51,19 @@ export function createManagedMachineInstallationRespond(captured?: LazyActionAcc
 
                 const sshTrust = input.purpose === 'approve' && (input.prompt.kind === 'ssh.trustHost' || input.prompt.kind === 'ssh.replaceHostKey')
                     ? input.prompt : null;
+                let expectedPromptId: string | undefined;
                 if (sshTrust) {
-                    // The operation carries only the label. Read the pending key evidence without replaying task events.
+                    // The snapshot is for review. Read the live question and bind delivery to its task-owned identity.
                     const polled = await machineCapabilitiesInvoke(machineId, { id: 'tool.systemTasks', method: 'poll',
                         params: { taskId: task.id, cursor: Number.MAX_SAFE_INTEGER } }, scope);
                     const pending = PendingPromptSchema.safeParse(polled.supported && polled.response.ok ? polled.response.result : null);
                     if (!pending.success || pending.data.pendingPrompt.kind !== sshTrust.kind) return fail('no_prompt');
-                    const { host, fingerprint, keyType, existingFingerprint } = pending.data.pendingPrompt.data;
+                    const { host, fingerprint, keyType, existingFingerprint, promptId } = pending.data.pendingPrompt.data;
                     if (!sameStrictJsonValue(sshTrust, { kind: task.prompt.kind, message: task.prompt.message,
                         host, fingerprint, keyType: keyType ?? null, existingFingerprint: existingFingerprint ?? null })) return fail('no_prompt');
+                    // New snapshots with SSH evidence always come from a task that binds the answer by ID.
+                    if (typeof promptId === 'string') expectedPromptId = promptId;
+                    else if ('fingerprint' in task.prompt) return fail('no_prompt');
                 }
 
                 currentAccount.assertCurrent();
@@ -70,7 +74,8 @@ export function createManagedMachineInstallationRespond(captured?: LazyActionAcc
                     : { approved: input.approved };
                 const delivered = await machineCapabilitiesInvoke(machineId, { id: 'tool.systemTasks', method: 'respond',
                     params: { taskId: task.id, expectedPromptKind, answer,
-                        ...(input.purpose === 'establish' ? { expectedPromptId: input.promptId } : {}) },
+                        ...(input.purpose === 'establish' ? { expectedPromptId: input.promptId }
+                            : expectedPromptId !== undefined ? { expectedPromptId } : {}) },
                 }, scope);
                 if (!delivered.supported) return fail(delivered.requestDisposition === 'outcomeUnknown'
                     ? 'outcome_uncertain' : delivered.reason === 'not-supported' ? 'unsupported_action' : 'managed_request_failed');

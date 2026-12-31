@@ -50,6 +50,19 @@ export function createCliMachineResourceActionDeps(
     }
     return true;
   };
+  // The original log Action has already admitted the Machine. Environment access
+  // is an ordinary read by that exact retained requester, including after the
+  // finite Action proof has expired. Never borrow the Machine custodian's token.
+  const readLogEnvironment = (serverId: string, environmentId: string, context: ActionExecutorContext,
+    signal = context.signal) => {
+    const authorization = context.externalActionExecutionAuthorization;
+    const requester = readRequesterAccountActionContext(authorization);
+    const readContext = authorization?.binding.actionId === 'machines.services.logs.read'
+      && requester && requester.credentials.token === params.token && requester.credentials.token === params.credentials?.token
+      ? { surface: context.surface, authority: context.authority, signal }
+      : { ...context, signal };
+    return canReadServiceEnvironment(serverId, environmentId, readContext);
+  };
   return {
     machineServiceControl: createMachineServiceControlAction({
       ...(params.machineActionDirectTargetTransport ? { directMachineId: params.machineActionDirectTargetTransport.machineId } : {}),
@@ -232,7 +245,7 @@ export function createCliMachineResourceActionDeps(
           ...(signal ? { signal } : {}), ...options });
       } }));
     },
-    machineServiceScope: async ({ input, context }) => {
+    machineServiceScope: async ({ actionId, input, context }) => {
       const direct = params.machineActionDirectTargetTransport;
       if (!direct || direct.machineId !== input.machineId) return null;
       const denied = await projectAccountAdmission(input.serverId, context);
@@ -245,7 +258,8 @@ export function createCliMachineResourceActionDeps(
           await assertProjectRequesterCurrent(context);
         } }, async handle => {
         if (handle.kind === 'adopted') return handle.actionScope;
-        const allowed = await canReadServiceEnvironment(input.serverId, handle.environmentId, context);
+        const readEnvironment = actionId === 'machines.services.logs.read' ? readLogEnvironment : canReadServiceEnvironment;
+        const allowed = await readEnvironment(input.serverId, handle.environmentId, context);
         return allowed === true ? handle.actionScope : allowed;
       });
     },
@@ -274,10 +288,10 @@ export function createCliMachineResourceActionDeps(
               const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
               if (!requester) return { ok: false as const, errorCode: 'service_admission_unavailable', error: 'service_admission_unavailable' };
               releaseEnvironmentAccess = await observeMachineServiceLogEnvironmentAccess(requester, handle.environmentId, observation.signal,
+                async () => await readLogEnvironment(input.serverId, handle.environmentId, context, observation.signal) === true,
                 () => observation.emit({ kind: 'unavailable', reason: 'denied' }));
             }
-            const allowed = await canReadServiceEnvironment(input.serverId, handle.environmentId,
-              readSignal ? { ...context, signal: readSignal } : context);
+            const allowed = await readLogEnvironment(input.serverId, handle.environmentId, context, readSignal);
             if (allowed !== true) return allowed;
           }
           readSignal?.throwIfAborted();

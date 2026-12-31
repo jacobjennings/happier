@@ -27,8 +27,9 @@ it('resolves Machine Action adapters after the daemon startup executor is publis
   const directory = await mkdtemp(join(tmpdir(), 'happier-machine-actions-startup-'));
   const serverId = 'machine-actions-home';
   const machineId = 'machine-actions-target';
+  // The daemon stores a terminal credential. The CLI reader retires persisted Account bearers.
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 0,
-    provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+    provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
   let active: ApiMachineClient | null = null;
   vi.spyOn(axios, 'get').mockImplementation(async url => {
     if (new URL(url).pathname === '/v1/account/encryption') {

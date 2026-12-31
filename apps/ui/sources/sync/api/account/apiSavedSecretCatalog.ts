@@ -110,7 +110,7 @@ export async function readSavedSecretReferenceInContext(
     return read.ok ? { ok: true, ...read.values.get(reference)! } : read;
 }
 
-async function readSavedSecretReferencesInContext(
+export async function readSavedSecretReferencesInContext(
     context: SavedSecretReferenceAccountContext,
     references: readonly string[],
     signal?: AbortSignal,

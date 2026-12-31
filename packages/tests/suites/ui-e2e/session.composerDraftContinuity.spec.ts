@@ -1,12 +1,22 @@
 import { test, expect, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { mkdir, readdir, readFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { createPlainSessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol';
+import {
+    readSessionPendingQueueHoldV1FromMetadata,
+    SESSION_PENDING_QUEUE_HOLD_MAX_TTL_MS,
+    writeSessionPendingQueueHoldV1ToMetadata,
+} from '@happier-dev/protocol/sessions/metadata/sessionPendingQueueHoldV1';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { createTestAuthMtls } from '../../src/testkit/auth';
 import type { StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { fetchJson } from '../../src/testkit/http';
+import { applyTrustedLocalPluginFixture } from '../../src/testkit/externalSessionLiveLifecycleFixture';
+import { buildCurrentManagedStackNativePublicSource } from '../../src/testkit/pluginPlatform/currentManagedStackPluginUiQa';
+import { fetchSessionV2, patchSessionMetadataEnvelopeTupleV1 } from '../../src/testkit/sessions';
+import { spawnSessionFromDaemon } from '../../src/testkit/uiE2e/spawnSessionFromDaemon';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { authenticateAndStartDaemon } from '../../src/testkit/uiE2e/authenticateAndStartDaemon';
@@ -593,6 +603,327 @@ test.describe('ui e2e: session composer draft continuity', () => {
         } finally {
             await clientB.context.close();
         }
+    });
+
+    test('keeps queued Composer media through a rejected PATCH and a text edit, then removes it', async ({ page }) => {
+        test.setTimeout(360_000);
+        if (!server || !token || !uiBaseUrl) throw new Error('missing Pending edit fixtures');
+
+        // Keep this Session detached from a runner so the queued row stays editable
+        // throughout the browser journey. The fixture represents already accepted media.
+        const session = await createPlainSession({ baseUrl: server.baseUrl, token, title: 'Queued Composer media' });
+        const localId = randomUUID();
+        const instanceId = 'retained-image';
+        const mediaId = 'stored-image';
+        const pendingUrl = `${server.baseUrl}/v2/sessions/${session.id}/pending`;
+        const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+        const text = 'Queued with an image';
+        const metadata = {
+            happierStructuredInputV1: { v: 1, composerAttachments: [{
+                v: 1, instanceId, attachment: { pluginId: 'fixture.pending-media', localId: 'image' },
+                key: 'queued-image', value: { label: 'Queued image' },
+                presentation: { label: 'Queued image', typeLabel: 'Image' },
+                content: { kind: 'sessionMedia', mediaId },
+            }] },
+            happier: { kind: 'session_media.v1', payload: { media: [{
+                id: mediaId, role: 'input', category: 'attachment', mediaKind: 'image', mimeType: 'image/png',
+                name: 'queued.png', path: '.happier/session-media/messages/queued.png', sizeBytes: 42,
+                sha256: 'a'.repeat(64), origin: { source: 'user-upload' },
+            }] } },
+        };
+        const enqueue = await fetchJson(pendingUrl, {
+            method: 'POST', headers,
+            body: JSON.stringify({ localId, messageRole: 'user', content: {
+                t: 'plain', v: { role: 'user', content: { type: 'text', text }, meta: metadata },
+            } }),
+        });
+        expect(enqueue.status).toBe(200);
+        async function readPendingRows() {
+            const response = await fetchJson<{ pending: readonly {
+                localId: string;
+                content: { t: 'plain'; v: { content: { text: string }; meta?: Record<string, unknown> } };
+            }[] }>(pendingUrl, { headers });
+            expect(response.status).toBe(200);
+            return response.data.pending;
+        }
+
+        const composer = await openSession({ page, uiBaseUrl, session });
+        const draft = 'A separate Session draft';
+        await fillAndFlushDraft(page, composer, draft);
+        const edit = page.getByTestId(`pendingMessages.edit:${localId}`);
+        await edit.click();
+        await expect(composer).toHaveValue(text);
+
+        const patchPath = `/v2/sessions/${session.id}/pending/${localId}`;
+        const patchUrl = `**${patchPath}`;
+        const submit = page.getByTestId('session-composer-send');
+        const editedText = 'Changed text with the same image';
+        await composer.fill(editedText);
+        await page.route(patchUrl, async route => {
+            if (route.request().method() !== 'PATCH') {
+                await route.continue();
+                return;
+            }
+            const origin = await route.request().headerValue('origin');
+            await route.fulfill({
+                status: 409,
+                headers: origin ? { 'access-control-allow-origin': origin, 'access-control-allow-credentials': 'true' } : {},
+                json: { error: 'pending-mutation-conflict' },
+            });
+        });
+        const rejected = page.waitForResponse(response =>
+            new URL(response.url()).pathname === patchPath && response.request().method() === 'PATCH');
+        await submit.click();
+        expect((await rejected).status()).toBe(409);
+        await expect(composer).toHaveValue(editedText);
+        expect(await readPendingRows()).toMatchObject([{ localId, content: { t: 'plain', v: {
+            content: { text }, meta: metadata,
+        } } }]);
+        await page.getByRole('button', { name: 'OK', exact: true }).click();
+        await page.unroute(patchUrl);
+
+        const accepted = page.waitForResponse(response =>
+            new URL(response.url()).pathname === patchPath && response.request().method() === 'PATCH');
+        await submit.click();
+        expect((await accepted).ok()).toBe(true);
+        await expect(composer).toHaveValue(draft);
+        expect(await readPendingRows()).toMatchObject([{ localId, content: { t: 'plain', v: {
+            content: { text: editedText }, meta: metadata,
+        } } }]);
+
+        await edit.click();
+        await page.getByRole('button', { name: 'Remove Image: Queued image', exact: true }).click();
+        const removed = page.waitForResponse(response =>
+            new URL(response.url()).pathname === patchPath && response.request().method() === 'PATCH');
+        await submit.click();
+        const removedResponse = await removed;
+        expect(removedResponse.ok()).toBe(true);
+        const successor = requireString((await removedResponse.json()).localId, 'Pending successor local id');
+        expect(successor).not.toBe(localId);
+        const rows = await readPendingRows();
+        expect(rows).toMatchObject([{ localId: successor, content: { t: 'plain', v: {
+            content: { text: editedText },
+        } } }]);
+        const successorMeta = rows[0]?.content.v.meta ?? {};
+        expect(successorMeta).not.toHaveProperty('happier');
+        expect(successorMeta).not.toHaveProperty('happierMedia');
+        expect(successorMeta).not.toHaveProperty('happierStructuredInputV1.composerAttachments');
+        await expect(composer).toHaveValue(draft);
+    });
+
+    test('preserves mounted Composer media custody across a rejected edit and accepted successors on a live daemon', async ({ page }) => {
+        test.setTimeout(900_000);
+        if (!server || !token || !uiBaseUrl) throw new Error('missing Pending edit fixtures');
+        const { baseUrl } = server;
+        const pluginId = `qa.pending-custody.${randomUUID()}`;
+        const pluginRoot = join(suiteDir, 'pending-custody-plugin');
+        const workspace = join(suiteDir, 'pending-custody-workspace');
+        await mkdir(workspace, { recursive: true });
+        await buildCurrentManagedStackNativePublicSource({ root: pluginRoot, pluginId, revision: 'v1' });
+        daemon ??= await authenticateAndStartDaemon({
+            page, testDir: suiteDir, cliHomeDir, serverUrl: baseUrl, uiBaseUrl, createAccount: false,
+        });
+        await applyTrustedLocalPluginFixture({
+            daemonPort: daemon.state.httpPort,
+            controlToken: daemon.state.controlToken,
+            pluginRoot, pluginId, interactionId: pluginId,
+        });
+        const sessionId = await spawnSessionFromDaemon({
+            daemon, directory: workspace,
+            request: { backendTarget: { kind: 'agent', identity: { pluginId, localId: 'qa-agent' } } },
+        });
+        const session = { id: sessionId, title: 'Live Pending media custody' };
+        const composer = await openSession({ page, uiBaseUrl, session });
+        const draft = 'Separate Session draft';
+        await fillAndFlushDraft(page, composer, draft);
+
+        const localId = randomUUID();
+        // Keep the queue intact through accepted close, when the mounted editor clears its own hold.
+        await expect(async () => {
+            const row = await fetchSessionV2(baseUrl, token, sessionId);
+            const owner = SessionOwnerMetadataEnvelopeV1Schema.parse(row.ownerMetadata);
+            if (owner.t !== 'plain') throw new Error('The custody fixture requires a plaintext Session');
+            const now = Date.now();
+            const hold = readSessionPendingQueueHoldV1FromMetadata(writeSessionPendingQueueHoldV1ToMetadata(owner.v.runtime, {
+                holdId: 'e2e-pending-custody', localId, updatedAtMs: now, expiresAtMs: now + SESSION_PENDING_QUEUE_HOLD_MAX_TTL_MS,
+            }));
+            if (!hold) throw new Error('fixture Pending hold was not created');
+            await patchSessionMetadataEnvelopeTupleV1({
+                baseUrl, token, sessionId,
+                patch: {
+                    mode: 'owner', metadataLayoutVersion: 1,
+                    expectedOwnerMetadata: owner,
+                    ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1({
+                        ...owner.v, runtime: { ...owner.v.runtime, sessionPendingQueueHoldV1: hold },
+                    }),
+                    sharedMetadata: { ciphertext: row.metadata, expectedVersion: row.metadataVersion },
+                    agentState: { ciphertext: row.agentState, expectedVersion: row.agentStateVersion },
+                },
+            });
+        }).toPass({ timeout: 30_000 });
+        const pendingPath = `/v2/sessions/${sessionId}/pending`;
+        const pendingUrl = `${baseUrl}${pendingPath}`;
+        const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+        const originalText = 'Original queued text';
+        expect((await fetchJson(pendingUrl, {
+            method: 'POST', headers, body: JSON.stringify({ localId, messageRole: 'user',
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: originalText } } },
+            }),
+        })).status).toBe(200);
+
+        async function readPendingRows() {
+            const response = await fetchJson<{ pending: readonly {
+                localId: string;
+                content: { t: 'plain'; v: { content: { text: string }; meta?: {
+                    happierStructuredInputV1?: { composerAttachments?: readonly {
+                        content?: { kind: string; mediaId: string };
+                    }[] };
+                    happier?: { kind: string; payload: { media: readonly { id: string; path: string }[] } };
+                } } };
+            }[] }>(pendingUrl, { headers });
+            expect(response.status).toBe(200);
+            return response.data.pending;
+        }
+        function missingStageFile(error: NodeJS.ErrnoException): null {
+            if (error.code === 'ENOENT') return null;
+            throw error;
+        }
+
+        async function readStages() {
+            // Read the real daemon's transfer stage manifests. The fixture daemon has a private Home.
+            const paths = (await readdir(cliHomeDir, { recursive: true }))
+                .filter(path => /(^|[/\\])composer-media-stages[/\\]completed[/\\][^/\\]+[/\\]manifest\.json$/u.test(path));
+            const stages = await Promise.all(paths.map(async path => {
+                const manifestBytes = await readFile(join(cliHomeDir, path), 'utf8').catch(missingStageFile);
+                if (manifestBytes === null) return null;
+                const manifest = JSON.parse(manifestBytes) as {
+                    handle: { id: string; name: string; owner: { pluginId: string } };
+                    custody?: string;
+                };
+                if (manifest.handle.owner.pluginId !== pluginId) return null;
+                const claimBytes = await readFile(join(cliHomeDir, dirname(path), 'claim.json'), 'utf8')
+                    .catch(missingStageFile);
+                const claimant = claimBytes === null ? null : JSON.parse(claimBytes) as {
+                    composer: { kind: string; sessionId: string; localId?: string };
+                    attachmentInstanceId: string;
+                };
+                return { ...manifest, claimant };
+            }));
+            return stages.filter(stage => stage !== null);
+        }
+        const send = page.getByTestId('session-composer-send');
+        const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAX+XDSwAAAABJRU5ErkJggg==', 'base64');
+        async function pickImage(name: string) {
+            const chooser = page.waitForEvent('filechooser', { timeout: 60_000 });
+            await page.getByTestId('qa-pending-composer-pick-image').click({ timeout: 60_000 });
+            await (await chooser).setFiles({ name, mimeType: 'image/png', buffer: png });
+            await expect(page.getByText(name, { exact: true })).toBeVisible({ timeout: 30_000 });
+            const stages = await readStages();
+            const stage = stages.find(entry => entry.handle.name === name);
+            if (!stage) throw new Error(`No stage for ${name}`);
+            return stage;
+        }
+        const waitForPatch = (id: string) => page.waitForResponse(response =>
+            new URL(response.url()).pathname === `${pendingPath}/${id}` && response.request().method() === 'PATCH');
+        async function acceptedId(id: string) {
+            const response = waitForPatch(id);
+            await send.click();
+            const accepted = await response;
+            expect(accepted.ok()).toBe(true);
+            return requireString((await accepted.json()).localId, 'Pending successor local id');
+        }
+        async function readOnlyRow(id: string, text: string) {
+            const rows = await readPendingRows();
+            expect(rows).toMatchObject([{ localId: id, content: { t: 'plain', v: { content: { text } } } }]);
+            return rows[0]!.content.v.meta;
+        }
+
+        await page.getByTestId(`pendingMessages.edit:${localId}`).click();
+        const original = await pickImage('first-custody.png');
+        expect(original.claimant?.composer).toEqual({ kind: 'pendingMessage', sessionId, localId });
+        const firstText = 'First media edit';
+        await composer.fill(firstText);
+        const firstPatchUrl = `**${pendingPath}/${localId}`;
+        const observedForks: string[] = [];
+        await page.route(firstPatchUrl, async route => {
+            if (route.request().method() !== 'PATCH') return await route.continue();
+            const stages = await readStages();
+            observedForks.push(...stages.flatMap(stage => stage.custody === 'submission' ? [stage.handle.id] : []));
+            const origin = await route.request().headerValue('origin');
+            await route.fulfill({
+                status: 409,
+                headers: origin ? { 'access-control-allow-origin': origin, 'access-control-allow-credentials': 'true' } : {},
+                json: { error: 'pending-mutation-conflict' },
+            });
+        });
+        const rejected = waitForPatch(localId);
+        await send.click();
+        expect((await rejected).status()).toBe(409);
+        await page.getByRole('button', { name: 'OK', exact: true }).click();
+        expect(observedForks).toHaveLength(1);
+        expect(observedForks[0]).not.toBe(original.handle.id);
+        expect(await readStages()).toEqual([original]);
+        await readOnlyRow(localId, originalText);
+        await expect(composer).toHaveValue(firstText);
+        await page.unroute(firstPatchUrl);
+
+        const newerText = 'Text typed while the media edit PATCH was in flight';
+        await page.route(firstPatchUrl, async route => {
+            if (route.request().method() !== 'PATCH') return await route.continue();
+            const stages = await readStages();
+            expect(stages).toContainEqual(original);
+            expect(stages.filter(stage => stage.custody === 'submission')).toHaveLength(1);
+            // Change the mounted document after preparation and before the Home responds.
+            await composer.fill(newerText);
+            await route.continue();
+        });
+        const successor = await acceptedId(localId);
+        expect(successor).not.toBe(localId);
+        await page.unroute(firstPatchUrl);
+        await expect(composer).toHaveValue(newerText);
+        await expect.poll(readStages, { timeout: 30_000 }).toEqual([]);
+        const acceptedMedia = await readOnlyRow(successor, firstText);
+        expect(acceptedMedia?.happierStructuredInputV1?.composerAttachments).toHaveLength(1);
+        const media = acceptedMedia?.happier?.payload.media[0];
+        expect(acceptedMedia?.happierStructuredInputV1?.composerAttachments?.[0]?.content)
+            .toEqual({ kind: 'sessionMedia', mediaId: media?.id });
+        expect(await readFile(join(workspace, requireString(media?.path, 'admitted media path')))).toEqual(png);
+
+        const textSuccessor = await acceptedId(successor);
+        expect(textSuccessor).not.toBe(successor);
+        await expect(composer).toHaveValue(draft);
+        const retainedMedia = await readOnlyRow(textSuccessor, newerText);
+        expect(retainedMedia?.happierStructuredInputV1?.composerAttachments)
+            .toEqual(acceptedMedia?.happierStructuredInputV1?.composerAttachments);
+        expect(retainedMedia?.happier).toEqual(acceptedMedia?.happier);
+        expect(await readStages()).toEqual([]);
+
+        await page.getByTestId(`pendingMessages.edit:${textSuccessor}`).click();
+        const closingStage = await pickImage('closing-custody.png');
+        expect(closingStage.claimant?.composer).toEqual({ kind: 'pendingMessage', sessionId, localId: textSuccessor });
+        const closingPatchUrl = `**${pendingPath}/${textSuccessor}`;
+        let closingStages: Awaited<ReturnType<typeof readStages>> | undefined;
+        await page.route(closingPatchUrl, async route => {
+            if (route.request().method() !== 'PATCH') return await route.continue();
+            closingStages = await readStages();
+            await route.continue();
+        });
+        const finalId = await acceptedId(textSuccessor);
+        await page.unroute(closingPatchUrl);
+        expect(finalId).not.toBe(textSuccessor);
+        expect(closingStages).toHaveLength(2);
+        expect(closingStages).toContainEqual(closingStage);
+        const closingFork = closingStages?.find(stage => stage.custody === 'submission');
+        expect(closingFork?.handle.id).toEqual(expect.any(String));
+        expect(closingFork?.handle.id).not.toBe(closingStage.handle.id);
+        expect(closingFork?.claimant).toEqual({
+            composer: { kind: 'session', sessionId },
+            attachmentInstanceId: closingStage.claimant?.attachmentInstanceId,
+        });
+        await expect(composer).toHaveValue(draft);
+        await expect.poll(readStages, { timeout: 30_000 }).toEqual([]);
+        const final = await readOnlyRow(finalId, newerText);
+        expect(final?.happierStructuredInputV1?.composerAttachments).toHaveLength(2);
     });
 
     test('cycles only current-session user messages with repeated ArrowUp in per-session history scope', async ({ page }) => {

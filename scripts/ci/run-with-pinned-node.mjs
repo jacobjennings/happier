@@ -10,7 +10,7 @@ const probeScript = `console.log('${probeMarker}' + JSON.stringify({
 }))`;
 
 function resolvePinnedNode(version) {
-  if (process.versions.node === version) return process.execPath;
+  if (process.versions.node === version) return { executable: process.execPath };
 
   // The Linux x64 capture runner can use the package that already contains the
   // binary. The node@version wrapper needs preinstall and can leave a stale
@@ -37,7 +37,7 @@ function resolvePinnedNode(version) {
   if (runtime.version !== version) {
     throw new Error(`${unavailable}: npm exec resolved Node v${runtime.version} (${runtime.execPath})`);
   }
-  return runtime.execPath;
+  return { executable: runtime.execPath, headersRoot: dirname(dirname(runtime.execPath)) };
 }
 
 try {
@@ -48,12 +48,23 @@ try {
 
   const version = readFileSync('.node-version', 'utf8').trim();
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('.node-version must contain an exact Node version');
-  const node = resolvePinnedNode(version);
+  const { executable: node, headersRoot } = resolvePinnedNode(version);
   process.stderr.write(`[pinned-node:${label}] Node v${version} (${node})\n`);
 
   const env = { ...process.env };
   const pathKey = Object.keys(env).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
   env[pathKey] = [dirname(node), env[pathKey]].filter(Boolean).join(delimiter);
+  if (label.endsWith(':setup') && process.platform === 'linux') {
+    if (headersRoot) {
+      // Use the bundled headers to skip node-gyp's archive extraction.
+      // pnpm preserves npm_config_nodedir but rebuilds npm_package_* for each package.
+      env.npm_config_nodedir = headersRoot;
+      process.stderr.write(`[pinned-node:${label}] Bundled Node headers (${headersRoot})\n`);
+    }
+    // GNU tar lifecycle scripts also need to extract as the build user on
+    // runners whose install namespace cannot represent archive owners.
+    env.TAR_OPTIONS = [env.TAR_OPTIONS, '--no-same-owner'].filter(Boolean).join(' ');
+  }
   const child = spawnSync(command === 'node' ? node : command, args, { stdio: 'inherit', env });
   if (child.error) throw child.error;
   if (child.signal) process.kill(process.pid, child.signal);
