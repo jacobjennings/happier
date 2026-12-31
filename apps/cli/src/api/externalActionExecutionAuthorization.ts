@@ -1095,7 +1095,12 @@ export function isManagedSessionStartTransportAvailable(params: Readonly<{
   material?: Extract<AccountScopedCryptoMaterial, Readonly<{ type: 'dataKey' }>>;
 }>): boolean {
   const root = params.authorization?.binding;
-  return root?.actionId === 'machines.managed.acquire' && root.installationId === params.installationId
+  return root?.actionId === 'machines.managed.acquire' && hasManagedChildTransport(params);
+}
+
+function hasManagedChildTransport(params: Parameters<typeof isManagedSessionStartTransportAvailable>[0]): boolean {
+  const root = params.authorization?.binding;
+  return !!root && root.installationId === params.installationId
     && root.target.kind === 'machine' && root.target.machineId === root.machineId
     && (root.accountEncryptionMode === 'plain' || (root.accountEncryptionMode === 'e2ee' && params.material?.machineKey.length === 32));
 }
@@ -1132,10 +1137,13 @@ async function dispatchManagedChild(params: Omit<ManagedChildDispatchParams, 'in
 ) & Readonly<{ serverId: string; targetMachineId: string; homeTarget?: ResolvedHomeTarget }>): Promise<ActionExecuteResult> {
   const fail = (code: string): ActionExecuteResult => ({ ok: false, errorCode: code, error: code });
   const root = params.authorization.binding;
-  const recipientPolicyAction = isForeignEncryptedManagedAcquisitionV1(root) && isManagedCreationPolicyChildActionV1(params.actionId)
-    ? params.actionId : undefined;
-  if ((!recipientPolicyAction && !isManagedSessionStartTransportAvailable(params))
-    || root.installationId !== params.installationId || root.requestId !== params.continuation.creationRequestId) return fail('admission_unavailable');
+  const policyChild = isManagedCreationPolicyChildActionV1(params.actionId) ? params.actionId : undefined;
+  const retryPolicy = policyChild && root.managedAdmission?.actionId === 'machines.managed.bootstrap.retry';
+  const recipientPolicyAction = isForeignEncryptedManagedAcquisitionV1(root) ? policyChild : undefined;
+  if (root.installationId !== params.installationId || (!recipientPolicyAction && !hasManagedChildTransport(params))
+    || (!retryPolicy && (root.actionId !== 'machines.managed.acquire' || root.requestId !== params.continuation.creationRequestId))) {
+    return fail('admission_unavailable');
+  }
   if (params.signal?.aborted) return fail('cancelled');
   let input: typeof params.input;
   try {
@@ -1210,7 +1218,7 @@ async function dispatchManagedChild(params: Omit<ManagedChildDispatchParams, 'in
     envelope, managedContinuation: params.continuation });
   const path = `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${params.actionId}`;
   const headers = createExternalActionAuthorizedRequestHeaders({ authorization: params.authorization,
-    effectActionId: 'machines.managed.acquire', target: root.target, installationId: params.installationId,
+    effectActionId: root.actionId, target: root.target, installationId: params.installationId,
     method: 'POST', path, body, privateKey: params.privateKey });
   try {
     const response = await axios.post<unknown>(`${params.serverHttpBaseUrl}${path}`, body, {

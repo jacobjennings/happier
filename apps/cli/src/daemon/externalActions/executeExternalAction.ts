@@ -295,8 +295,10 @@ export async function executeExternalAction(input: Readonly<{
   const managedCreationCodec = envelope.data.v === 2 ? envelope.data.managedCreationCodec : undefined;
   const foreignPolicyChild = executionAuthorization?.success
     && isForeignEncryptedManagedCreationPolicyChildV1(executionAuthorization.data.binding);
-  if (Boolean(managedCreationCodec) !== Boolean(foreignPolicyChild)) return { kind: 'invalid_request',
-    errorCode: envelope.data.v === 2 ? 'invalid_encrypted_envelope' : 'invalid_envelope', requestId: envelope.data.requestId };
+  // Home's signed acquisition continuation requires the carrier. Legacy
+  // Retry children may still enter through their existing requester custody.
+  if (managedCreationCodec && !foreignPolicyChild) return { kind: 'invalid_request',
+    errorCode: 'invalid_encrypted_envelope', requestId: envelope.data.requestId };
   if ((managedControllerCodec || managedCreationCodec) && executionAuthorization?.success) {
     const authorization = executionAuthorization.data;
     const current = await runExternalActionPhase(managedCreationCodec ? 'managed_creation_codec_currentness' : 'managed_controller_codec_currentness', input.currentMachineId, () =>
@@ -470,7 +472,8 @@ export async function executeExternalAction(input: Readonly<{
     const managedAdmission = projectExternalActionManagedAdmissionV1(actionId.data, decodedInput);
     if (envelope.data.managedAdmission && !sameStrictJsonValue(managedAdmission, envelope.data.managedAdmission)) {
       throw new TypeError('Managed admission input mismatch');
-    } else if (managedAdmission && envelope.data.v === 2 && !envelope.data.managedAdmission) {
+    } else if (managedAdmission && managedAdmission.actionId !== 'machines.managed.bootstrap.retry'
+      && envelope.data.v === 2 && !envelope.data.managedAdmission) {
       throw new TypeError('Missing managed admission projection');
     }
     const recoveryAdmission = executionAuthorization?.success ? executionAuthorization.data.binding.managedAdmission : undefined;

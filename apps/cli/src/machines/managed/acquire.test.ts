@@ -249,12 +249,16 @@ describe('creation environment stage', () => {
         expect(resolveEnrollmentPolicyEncryption).not.toHaveBeenCalled();
     });
 
-    const runHomeRecoveryScenario = async (scenario: 'recover' | 'expire' | 'late-confirmation' | 'install-recover' | 'install-expire' | 'payload-memory') => {
+    const runHomeRecoveryScenario = async (scenario: 'recover' | 'expire' | 'late-confirmation' | 'install-recover' | 'install-expire' | 'payload-memory' | 'reviewed-policy-retry') => {
         const root = await filesystem.mkdtemp(join(tmpdir(), 'managed-controller-home-recovery-'));
         const guestHome = join(root, 'guest');
         const payload = join(root, 'payload');
         const homeId = 'srv_controller_home_recovery';
-        let retained = ManagedMachineV1Schema.parse({ ...machine, homeId, allocation: 'bound', resource: {
+        const policyRetry = scenario === 'reviewed-policy-retry';
+        const enrollmentIdentity = { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user',
+            role: 'deployTarget', adminAccessAtCreation: 'ask', administrator: { username: 'reviewed-admin' } } as const;
+        let retained = ManagedMachineV1Schema.parse({ ...machine, homeId, allocation: 'bound',
+            ...(policyRetry ? { enrollmentIdentity } : {}), resource: {
             contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {},
         } });
         let unavailableReads = 0;
@@ -264,7 +268,13 @@ describe('creation environment stage', () => {
         const pairingExpiresAtMs = startedAt + 15 * 60_000;
         let operationRuntime: ReturnType<typeof createHostActionOperationRuntime> | undefined;
         let work: Promise<unknown> | undefined;
-        const server = createServer((request, response) => {
+        let joinedRetry: Promise<unknown> | undefined;
+        const policyCalls: unknown[] = [];
+        const adminPolicy = { version: 1, mode: 'ask', administratorUsername: 'reviewed-admin' };
+        const previousIsolation = { enabled: false };
+        const retryInput = { homeId, managedId: retained.id, expectedIntentRevision: 0 };
+        const retryAction = 'machines.managed.bootstrap.retry' as const;
+        const server = createServer(async (request, response) => {
             response.setHeader('Content-Type', 'application/json');
             if (request.url?.endsWith('/controller/current')
                 && (scenario.startsWith('install-') ? installing && (scenario === 'install-expire' || unavailableReads === 0) : retained.enrolledMachineId
@@ -278,7 +288,24 @@ describe('creation environment stage', () => {
                 response.end(JSON.stringify({ error: 'database_connection_unavailable' }));
                 return;
             }
-            if (request.url?.startsWith('/v1/features')) {
+            if (policyRetry && request.url?.startsWith('/v1/actions/')) {
+                const actionId = request.url.slice('/v1/actions/'.length);
+                const chunks: Buffer[] = [];
+                for await (const chunk of request) chunks.push(Buffer.from(chunk));
+                const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+                policyCalls.push({ actionId, body, effect: request.headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER.toLowerCase()] });
+                const result = actionId === 'machines.setup.adminAccess.set'
+                    ? { status: 'applied', policy: adminPolicy, metadataVersion: 7 }
+                    : actionId === 'machines.agentIsolation.preview'
+                        ? { kind: 'ready', policy: previousIsolation, metadataVersion: 7,
+                            status: { kind: 'unavailable', code: 'metadata_unavailable' },
+                            plan: { roots: [], ancestorAcls: [], sessionsToReplace: 0, requiresAdmin: true, planDigest: 'guest-review' } }
+                        : { kind: 'accepted', operationId: 'guest-apply', metadataVersion: 8,
+                            status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' } };
+                response.end(JSON.stringify({ v: 1, actionId, requestId: body.envelope.requestId, execution: { ok: true, result } }));
+            } else if (request.url?.endsWith('/controller/context')) {
+                response.end(JSON.stringify({ machine: retained, requestId: 'creation' }));
+            } else if (request.url?.startsWith('/v1/features')) {
                 response.end(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } }, homeConnectionDescriptor: descriptor }));
             } else if (request.url === '/v1/account/encryption/currentness') {
                 response.end(JSON.stringify({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 }));
@@ -361,21 +388,36 @@ describe('creation environment stage', () => {
                         stdoutBase64: Buffer.from(result.stdout).toString('base64'), stderrBase64: '', stdoutTruncated: false, stderrTruncated: false };
                 } });
             vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+            const keys = policyRetry ? tweetnacl.sign.keyPair() : undefined;
             const acquisition = createManagedMachineAcquisitionDriver({ token: 'token', serverUrl, homeId, controller,
-                ...accountInputs, runtimeRegistry: native.runtimeRegistry, homeTarget });
+                ...accountInputs, runtimeRegistry: native.runtimeRegistry, homeTarget,
+                ...(keys ? { externalActionMachineRequestPrivateKey: keys.secretKey } : {}) });
+            const externalActionExecutionAuthorization = policyRetry ? ExternalActionExecutionAuthorizationV1Schema.parse({
+                v: 1, token: 'home-issued-retry', binding: {
+                    accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 7 },
+                    machineId: controller.machineId, installationId: controller.installationId, serverIdentityId: homeId,
+                    actionId: retryAction, requestId: 'retry', requestEnvelopeDigest: 'a'.repeat(43),
+                    target: { kind: 'machine', machineId: controller.machineId }, accountEncryptionMode: 'plain',
+                    managedAdmission: { actionId: retryAction, input: retryInput },
+                },
+            }) : undefined;
             const operations = operationRuntime = createHostActionOperationRuntime({ machineId: controller.machineId, resolveAccountId: async () => 'owner',
                 generateOperationId: () => `controller-home-${scenario}` });
-            const actionInput = { ...input, selection: { ...input.selection, homeId } };
+            const actionId = policyRetry ? retryAction : 'machines.managed.acquire';
+            const requestId = policyRetry ? 'retry' : 'creation';
+            const actionInput = policyRetry ? retryInput : { ...input, selection: { ...input.selection, homeId } };
             const executor = createActionExecutor({ managedMachineAction: async ({ actionId, input, context }) =>
-                await acquisition.execute(actionId, input, { requestId: 'creation', signal: context.signal,
+                await acquisition.execute(actionId, input, { requestId, signal: context.signal,
                     context: { ...context, operationOwnerUpdate: { update(value: Parameters<NonNullable<ActionExecutorContext['operationOwnerUpdate']>['update']>[0]) {
                         if (value.progress?.phase === 'ssh.installCli') installing = true;
                         context.operationOwnerUpdate?.update(value);
                     } } } }) } as ActionExecutorDeps);
-            await operations.observeExecution({ actionId: 'machines.managed.acquire', input: actionInput, actionRequestId: 'creation',
+            await operations.observeExecution({ actionId, input: actionInput, actionRequestId: requestId,
                 execute: async context => {
-                    const execution = executor.execute('machines.managed.acquire', actionInput, { ...context, surface: 'cli', authority: 'present_user',
-                        presentUserConfirmation: { actionId: 'machines.managed.acquire' } });
+                    const execution = executor.execute(actionId, actionInput, { ...context, surface: 'cli', authority: 'present_user',
+                        ...(externalActionExecutionAuthorization ? { externalActionExecutionAuthorization,
+                            externalActionTarget: externalActionExecutionAuthorization.binding.target } : {}),
+                        presentUserConfirmation: { actionId } });
                     work = execution;
                     return await execution;
                 } });
@@ -397,15 +439,41 @@ describe('creation environment stage', () => {
                 if (domain?.kind === 'managedMachine' && domain.bootstrapTask?.prompt) taskId = domain.bootstrapTask.id;
                 return taskId;
             }, { timeout: scenario === 'payload-memory' ? 120_000 : 20_000 }).not.toBe('');
+            if (externalActionExecutionAuthorization) {
+                const joinedRequestId = 'joined-retry';
+                const { promise: accepted, resolve: accept } = Promise.withResolvers<void>();
+                joinedRetry = acquisition.execute(retryAction, retryInput, { requestId: joinedRequestId,
+                    context: { surface: 'cli', operationAcceptance: { operationId: joinedRequestId, accept: () => accept() },
+                        externalActionExecutionAuthorization: { ...externalActionExecutionAuthorization,
+                            binding: { ...externalActionExecutionAuthorization.binding, requestId: joinedRequestId } } },
+                });
+                await Promise.race([accepted, joinedRetry.then(() => { throw new Error('Retry settled before joining enrollment'); })]);
+            }
             const { getLiveSystemTasksRunnerAdapter } = await import('@/capabilities/systemTasks/liveSystemTasksRunner');
             await getLiveSystemTasksRunnerAdapter().respond({ taskId, answer: { approved: true } });
             await work;
+            await joinedRetry;
             const found = await operations.handlers.getV2({ operationId: `controller-home-${scenario}`, waitForTerminal: true });
             expect(found, JSON.stringify(found.kind === 'found' ? found.operation.error : found)).toMatchObject({ kind: 'found', operation: scenario === 'expire'
                 ? { state: 'running', observation: { kind: 'outcome_uncertain', code: 'action_outcome_unknown' } } : { state: 'succeeded' } });
             expect(unavailableReads).toBe(scenario === 'expire' ? 2 : scenario === 'recover' || scenario === 'install-recover' ? 1 : 0);
             if (scenario === 'expire' && found.kind === 'found') expect(found.operation.settledAt).toBeUndefined();
             expect(retained.enrolledMachineId).toBe('enrolled-guest');
+            if (policyRetry) {
+                const target = { serverId: homeId, machineId: 'enrolled-guest' };
+                const desired = { ...target, enabled: true, memberProvisioning: 'linuxUsersV1' };
+                const body = { machineId: target.machineId, managedContinuation: {
+                    managedId: retained.id, creationRequestId: 'creation', expectedIntentRevision: 0,
+                } };
+                expect(policyCalls).toHaveLength(3);
+                expect(policyCalls).toMatchObject([
+                    { actionId: 'machines.setup.adminAccess.set', effect: retryAction, body: { ...body, envelope: { requestId: 'retry',
+                        input: { ...target, adminAccess: adminPolicy, expectedAdminAccess: { version: 1, mode: 'none' }, comparison: 'field' } } } },
+                    { actionId: 'machines.agentIsolation.preview', effect: retryAction, body: { ...body, envelope: { requestId: 'retry', input: desired } } },
+                    { actionId: 'machines.agentIsolation.set', effect: retryAction, body: { ...body, envelope: { requestId: 'retry',
+                        input: { ...desired, expectedPolicy: previousIsolation, expectedMetadataVersion: 7, expectedPlanDigest: 'guest-review' } } } },
+                ]);
+            }
             if (scenario === 'payload-memory') {
                 const digest = createHash('sha256');
                 for await (const bytes of createReadStream(join(guestHome, '.happier/cli/current/large.dat'))) digest.update(bytes);
@@ -418,7 +486,7 @@ describe('creation environment stage', () => {
         } finally {
             // Join the real retry/task lifetime before restoring shared boundaries.
             await operationRuntime?.handlers.cancel({ operationId: `controller-home-${scenario}` });
-            if (work) await Promise.allSettled([work]);
+            await Promise.allSettled([work, joinedRetry]);
             vi.restoreAllMocks();
             vi.unstubAllEnvs();
             if (oldHome === undefined) delete process.env.HAPPIER_HOME_DIR;
@@ -433,6 +501,8 @@ describe('creation environment stage', () => {
         'keeps Create truthful when controller Home currentness is unavailable during installation or after guest enrollment (%s)', runHomeRecoveryScenario);
     it('bounds the payload-memory Action body and preserves a large guest payload through real enrollment',
         () => runHomeRecoveryScenario('payload-memory'), 180_000);
+    it('continues the reviewed enrollment policy children after Retry first enrolls the guest',
+        () => runHomeRecoveryScenario('reviewed-policy-retry'), 60_000);
     it.each(['succeeded', 'skipped'] as const)('retains the original first message across failed setup until exact paid row becomes %s', async state => {
         let retained = ManagedMachineV1Schema.parse({ ...machine, allocation: 'bound', enrolledMachineId: 'guest',
             preset: { id: 'preset', revision: 4 }, environmentSetup: { environment: { setupScript: 'echo admitted' }, state: 'pending' },
