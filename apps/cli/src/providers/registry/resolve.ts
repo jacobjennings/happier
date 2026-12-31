@@ -355,6 +355,7 @@ function resolveProviderConnectionFromSettings(
     ...(facts.catalogFallback ? { catalogFallback: facts.catalogFallback } : {}),
     credentialTransports: facts.credentialTransports,
     ...(facts.modelLoad ? { modelLoad: facts.modelLoad } : {}),
+    ...(source.kind === 'contribution' ? { usageSources: source.definition.usageSources } : {}),
     }),
   );
   const assessedByTemplateId = new Map(endpoints.map((endpoint) => [

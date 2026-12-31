@@ -1,6 +1,6 @@
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import * as React from 'react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import {
     bindExternalActionExecutionAuthorizationHttpPathV1,
     ExternalActionExecutionAuthorizationRequestV1Schema,
@@ -55,12 +55,14 @@ it.each(['snapshot', ...(process.env.HAPPIER_TEST_SYSTEMD_JOURNAL === '1' ? ['jo
     const input = { serverId, machineId, serviceId: 'worker' };
     const page = (text: string) => ({ kind: 'page', page: { sourceRevision: 'source-1', text, nextCursor: null, truncated: false } });
     const journal = kind === 'journal' ? createSystemdJournalFixture() : null;
+    if (journal) onTestFinished(journal.dispose);
     const first = journal ? await journal.read() : page('redacted first line');
     if (first.kind !== 'page') throw new Error('Initial journal read did not return a page');
     const changed = page('redacted changed line');
     const bytes = new TextEncoder().encode(JSON.stringify(changed));
     const digest = computePluginUiArtifactSha256DigestV1(bytes);
     const firstDigest = computePluginUiArtifactSha256DigestV1(new TextEncoder().encode(JSON.stringify(first)));
+    let openedPageDigest = firstDigest;
     const methods: string[] = [];
     let loseFirstPoll = true;
     let invalidate = true;
@@ -89,6 +91,10 @@ it.each(['snapshot', ...(process.env.HAPPIER_TEST_SYSTEMD_JOURNAL === '1' ? ['jo
                     ok: false, errorCode: 'service_generation_changed', error: 'service_generation_changed',
                 } } };
             }
+            if (journal && openCount > 0) {
+                result = await journal.read();
+                openedPageDigest = computePluginUiArtifactSha256DigestV1(new TextEncoder().encode(JSON.stringify(result)));
+            }
         } else {
             const { method, params } = continuation;
             methods.push(method);
@@ -97,7 +103,7 @@ it.each(['snapshot', ...(process.env.HAPPIER_TEST_SYSTEMD_JOURNAL === '1' ? ['jo
                 case RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN:
                     await journal?.open(continuation.params.subscriptionId, first.page.sourceRevision);
                     openCount += 1;
-                    result = { ok: true, subscriptionId: continuation.params.subscriptionId, digest: firstDigest };
+                    result = { ok: true, subscriptionId: continuation.params.subscriptionId, digest: openedPageDigest };
                     break;
                 case RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT:
                     if (loseFirstPoll) {
@@ -166,6 +172,7 @@ it.each(['snapshot', ...(process.env.HAPPIER_TEST_SYSTEMD_JOURNAL === '1' ? ['jo
         await screen.update(pageFor(services));
         await waitForHomeGovernance(() => {
             expect(methods.filter(method => method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN)).toHaveLength(3);
+            if (journal) expect(screen.findByTestId('machine-service-log-content')?.props.children).toContain('redacted changed line');
         });
         await screen.pressByTestIdAsync('machine-service-logs-back');
         await waitForHomeGovernance(() => {
@@ -182,6 +189,5 @@ it.each(['snapshot', ...(process.env.HAPPIER_TEST_SYSTEMD_JOURNAL === '1' ? ['jo
         });
     } finally {
         releaseNext();
-        await journal?.dispose();
     }
 });

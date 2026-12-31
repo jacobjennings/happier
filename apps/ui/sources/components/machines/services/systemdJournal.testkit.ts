@@ -1,8 +1,6 @@
-import { execFile, execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, utimesSync, watch } from 'node:fs';
+import { execFile, spawn } from 'node:child_process';
+import { watch } from 'node:fs';
 import { stat } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { Disposable, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { ExecService, PluginProcessResult, PluginProcessTerminationRequest } from '@happier-dev/plugin-sdk/exec';
@@ -11,38 +9,16 @@ import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plu
 
 import { MANAGED_SERVICE_NATIVE_LOG_PAGE_BYTES as maxBytes } from '../../../../../cli/src/plugins/runtime/invocation/services/managedServiceNativeLogBudget';
 import { systemdRuntime } from '../../../../../../packages/plugins/machine-services/src/systemd';
+import { createSystemdJournalFile } from '../../../../../../packages/plugins/machine-services/src/testkit/systemdJournalFile';
 
 const runFile = promisify(execFile);
-const unit = 'happier-journal-fixture.service';
-const machine = '2233445566778899aabbccddeeff0011';
-const boot = '112233445566778899aabbccddeeff00';
 const digest = (value: unknown) =>
     computePluginUiArtifactSha256DigestV1(new TextEncoder().encode(JSON.stringify(value)));
 
 /** The only process substitution redirects journalctl to a private journal file. */
 export function createSystemdJournalFixture() {
-    const directory = mkdtempSync(join(tmpdir(), 'happier-service-journal-'));
-    const file = join(directory, 'service.journal');
+    const { file, unit, append, dispose } = createSystemdJournalFile(maxBytes);
     const lifetime = new AbortController();
-    let sequence = 0;
-    const append = (...lines: string[]) => {
-        const input = lines.map(line => {
-            const index = ++sequence;
-            return `__REALTIME_TIMESTAMP=${1_800_000_000_000_000 + index}\n__MONOTONIC_TIMESTAMP=${index}\n`
-                + `_MACHINE_ID=${machine}\n_BOOT_ID=${boot}\n_SYSTEMD_UNIT=${unit}\nMESSAGE=${line}\n\n`;
-        }).join('');
-        execFileSync('/usr/lib/systemd/systemd-journal-remote', ['--split-mode=none', `--output=${file}`, '-'], { input, stdio: 'pipe' });
-        // The offline importer can write via mmap without the notification
-        // journald emits for followers. Notify the same filesystem boundary.
-        const now = new Date();
-        utimesSync(file, now, now);
-    };
-    try {
-        append('oldest journal line', ...Array.from({ length: 24 }, (_, index) => `entry ${index}: ${'x'.repeat(maxBytes / 16)}`));
-    } catch (error) {
-        rmSync(directory, { recursive: true });
-        throw error;
-    }
     const argsFor = (args: readonly string[] = []) => [`--file=${file}`, ...args];
     const exec: Pick<ExecService, 'run' | 'spawn'> = {
         async run(request, options) {
@@ -142,7 +118,7 @@ export function createSystemdJournalFixture() {
         async dispose() {
             lifetime.abort();
             try { await Promise.all([...watches.keys()].map(close)); }
-            finally { rmSync(directory, { recursive: true }); }
+            finally { dispose(); }
         },
     };
 }

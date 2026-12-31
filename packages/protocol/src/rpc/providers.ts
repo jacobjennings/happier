@@ -635,7 +635,7 @@ export const DaemonProviderConnectionMutationRequestV1Schema = lazyZodSchema(() 
   })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ProviderConnectionMutationBaseV1Schema, {
     action: z.literal('bindSecret'),
-    credentialSlotId: z.literal('apiKey'),
+    credentialSlotId: ProviderLocalIdSchema,
     savedSecretId: z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
     scope: z.enum(['account', 'machine']),
   })),

@@ -54,7 +54,8 @@ export function createJournalExportPage(maxBytes: number, resume?: Readonly<{ cu
         if (direction === 'newest-first') {
             // Keep the latest position for forward continuation. Restore
             // chronological display order and drop a partial oldest record.
-            if (first) next = { cursor, offset: 0, after: true };
+            if (first) next = consumed > retainedInEntry
+                ? { cursor, offset: retainedInEntry, after: false } : { cursor, offset: 0, after: true };
             if (text && (first || !full)) recentEntries.push(text);
             text = '';
         } else {

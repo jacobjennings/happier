@@ -1,3 +1,4 @@
+import { isManagedCreationPolicyChildActionV1, matchesManagedCreationPolicyChildV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { sameMachineServiceLogsResourceInput, parseMachineServiceLogsResourceResponse } from './machineServiceLogsResource';
 import type { RpcHandlerContext } from '@/api/rpc/types';
@@ -445,6 +446,14 @@ export async function executeExternalAction(input: Readonly<{
   // Signed outer admission facts and private opened input must describe the
   // same invocation before approval, native submission or Session birth.
   try {
+    const binding = executionAuthorization?.success ? executionAuthorization.data.binding : undefined;
+    if (binding?.managedContinuation && isManagedCreationPolicyChildActionV1(actionId.data)) {
+      const { enrollmentIdentity } = binding.managedContinuation;
+      if (!enrollmentIdentity || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId
+        || !matchesManagedCreationPolicyChildV1(actionId.data, decodedInput, {
+          homeId: binding.serverIdentityId, machineId: binding.machineId, enrollmentIdentity,
+        })) throw new TypeError('Managed creation policy does not match the retained review');
+    }
     if (projectExternalActionRunNowIdempotencyKeyV1(actionId.data, decodedInput) !== envelope.data.idempotencyKey
       || executionAuthorization?.success && executionAuthorization.data.binding.idempotencyKey !== envelope.data.idempotencyKey) {
       throw new TypeError('Manual retry identity mismatch');
