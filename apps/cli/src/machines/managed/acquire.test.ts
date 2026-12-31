@@ -203,6 +203,7 @@ describe('creation environment stage', () => {
         const pairingExpiresAtMs = startedAt + 15 * 60_000;
         let operationRuntime: ReturnType<typeof createHostActionOperationRuntime> | undefined;
         let work: Promise<unknown> | undefined;
+        let joinedRetry: Promise<unknown> | undefined;
         const policyCalls: unknown[] = [];
         const adminPolicy = { version: 1, mode: 'ask', administratorUsername: 'reviewed-admin' };
         const previousIsolation = { enabled: false };
@@ -226,7 +227,7 @@ describe('creation environment stage', () => {
                 const actionId = request.url.slice('/v1/actions/'.length);
                 const chunks: Buffer[] = [];
                 for await (const chunk of request) chunks.push(Buffer.from(chunk));
-                const body: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+                const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
                 policyCalls.push({ actionId, body, effect: request.headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER.toLowerCase()] });
                 const result = actionId === 'machines.setup.adminAccess.set'
                     ? { status: 'applied', policy: adminPolicy, metadataVersion: 7 }
@@ -236,7 +237,7 @@ describe('creation environment stage', () => {
                             plan: { roots: [], ancestorAcls: [], sessionsToReplace: 0, requiresAdmin: true, planDigest: 'guest-review' } }
                         : { kind: 'accepted', operationId: 'guest-apply', metadataVersion: 8,
                             status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' } };
-                response.end(JSON.stringify({ v: 1, actionId, requestId: 'retry', execution: { ok: true, result } }));
+                response.end(JSON.stringify({ v: 1, actionId, requestId: body.envelope.requestId, execution: { ok: true, result } }));
             } else if (request.url?.endsWith('/controller/context')) {
                 response.end(JSON.stringify({ machine: retained, requestId: 'creation' }));
             } else if (request.url?.startsWith('/v1/features')) {
@@ -373,9 +374,20 @@ describe('creation environment stage', () => {
                 if (domain?.kind === 'managedMachine' && domain.bootstrapTask?.prompt) taskId = domain.bootstrapTask.id;
                 return taskId;
             }, { timeout: scenario === 'payload-memory' ? 120_000 : 20_000 }).not.toBe('');
+            if (externalActionExecutionAuthorization) {
+                const joinedRequestId = 'joined-retry';
+                const { promise: accepted, resolve: accept } = Promise.withResolvers<void>();
+                joinedRetry = acquisition.execute(retryAction, retryInput, { requestId: joinedRequestId,
+                    context: { surface: 'cli', operationAcceptance: { operationId: joinedRequestId, accept: () => accept() },
+                        externalActionExecutionAuthorization: { ...externalActionExecutionAuthorization,
+                            binding: { ...externalActionExecutionAuthorization.binding, requestId: joinedRequestId } } },
+                });
+                await Promise.race([accepted, joinedRetry.then(() => { throw new Error('Retry settled before joining enrollment'); })]);
+            }
             const { getLiveSystemTasksRunnerAdapter } = await import('@/capabilities/systemTasks/liveSystemTasksRunner');
             await getLiveSystemTasksRunnerAdapter().respond({ taskId, answer: { approved: true } });
             await work;
+            await joinedRetry;
             const found = await operations.handlers.getV2({ operationId: `controller-home-${scenario}`, waitForTerminal: true });
             expect(found, JSON.stringify(found.kind === 'found' ? found.operation.error : found)).toMatchObject({ kind: 'found', operation: scenario === 'expire'
                 ? { state: 'running', observation: { kind: 'outcome_uncertain', code: 'action_outcome_unknown' } } : { state: 'succeeded' } });
@@ -388,6 +400,7 @@ describe('creation environment stage', () => {
                 const body = { machineId: target.machineId, managedContinuation: {
                     managedId: retained.id, creationRequestId: 'creation', expectedIntentRevision: 0,
                 } };
+                expect(policyCalls).toHaveLength(3);
                 expect(policyCalls).toMatchObject([
                     { actionId: 'machines.setup.adminAccess.set', effect: retryAction, body: { ...body, envelope: { requestId: 'retry',
                         input: { ...target, adminAccess: adminPolicy, expectedAdminAccess: { version: 1, mode: 'none' }, comparison: 'field' } } } },
@@ -408,7 +421,7 @@ describe('creation environment stage', () => {
         } finally {
             // Join the real retry/task lifetime before restoring shared boundaries.
             await operationRuntime?.handlers.cancel({ operationId: `controller-home-${scenario}` });
-            if (work) await Promise.allSettled([work]);
+            await Promise.allSettled([work, joinedRetry]);
             vi.restoreAllMocks();
             vi.unstubAllEnvs();
             if (oldHome === undefined) delete process.env.HAPPIER_HOME_DIR;

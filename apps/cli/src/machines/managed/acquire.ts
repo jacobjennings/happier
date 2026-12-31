@@ -330,7 +330,11 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
     const inFlight = new Map<string, ReturnType<typeof reconcileManagedMachine>>();
     async function reconcileOnce(params: Parameters<typeof reconcileManagedMachine>[0]) {
         const active = inFlight.get(params.machine.id);
-        if (active) return await active;
+        if (active) {
+            await active;
+            // The Action that did the enrollment owns its Retry policy continuation.
+            return null;
+        }
         const work = reconcileManagedMachine(params);
         inFlight.set(params.machine.id, work);
         try { return await work; } finally { if (inFlight.get(params.machine.id) === work) inFlight.delete(params.machine.id); }
