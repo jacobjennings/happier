@@ -1179,6 +1179,11 @@ describe('machineRpcWithServerScope', () => {
             payload: { id: 'tool.systemTasks', method: 'respond', params: { answer: { password: 'fixture' } } },
             expectedInstallationId: 'reviewed-installation', requireEncryptedPayload: true,
         })).rejects.toMatchObject({ rpcErrorCode: 'plan_changed' });
+        await expect(machineRpcWithServerScope({
+            machineId: 'machine-plain', method: RPC_METHODS.CAPABILITIES_INVOKE, serverId: 'server-b',
+            payload: { id: 'tool.systemTasks', method: 'respond', params: { answer: { password: 'fixture' } } },
+            expectedInstallationId: 'current-installation', requireEncryptedPayload: true,
+        })).rejects.toMatchObject({ rpcErrorCode: 'MACHINE_ENCRYPTION_UNAVAILABLE' });
         expect(emitWithAck).toHaveBeenCalledTimes(1);
     });
 
