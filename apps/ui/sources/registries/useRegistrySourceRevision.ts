@@ -5,7 +5,7 @@ import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/App
 import { projectPluginRegistrySources } from './pluginRegistrySources';
 
 const readRevision = (snapshot: PromptLibraryCatalogValueSnapshot<'registry-sources'>) => snapshot.revision;
-/** Existing Account row and declaration publication jointly invalidate registry reads. */
+/** Account source edits and supplying package changes invalidate registry reads. */
 export function useRegistrySourceRevision(): string {
     const revision = usePromptLibraryCatalogSelection('registry-sources', readRevision);
     const registrySourcesById = useAppShellPluginUiProjection(value => value.pluginUiProjection?.registrySourcesById);

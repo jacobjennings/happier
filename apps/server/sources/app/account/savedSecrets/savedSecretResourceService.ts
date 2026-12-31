@@ -1,3 +1,4 @@
+import { canManageSavedSecretResource, qualifySavedSecretResourceManagement } from "./resourceManagement";
 import { hasQualifiedConnectedCredentialSavedSecretInTx } from "@/app/api/routes/connect/qualifiedConnectedAccounts/credentialStoredMetadataAdapter";
 import { type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { formatSharedSavedSecretRefV1, SHARED_SAVED_SECRET_REF_V1_PREFIX } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -75,6 +76,7 @@ import {
     encodeSensitiveContentForAtRestStorage,
 } from "@/app/encryption/sensitiveContentAtRestStorage";
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { getDbProviderFromEnv } from '@/storage/prisma';
 
 type StoredResourceRow = Readonly<{
@@ -395,6 +397,29 @@ function savedSecretRowTeamIds(row: SavedSecretTeamDerivedRow): readonly string[
         ...arms.teamGrants.map((grant) => grant.teamId),
         ...arms.groupGrants.map((grant) => grant.teamGroup.teamId),
     ];
+}
+
+/**
+ * Durable provenance for an already exported copy. The exporter still admits
+ * and opens each secret under its own credential. Here there is no secret
+ * disclosure or custodian authentication: only the revision and current grant
+ * arms are needed to invalidate a retained Team copy.
+ */
+export async function readSavedSecretPublicationRevisionsInTx(
+    tx: Tx,
+    accountId: string,
+    resourceIds: readonly string[],
+): Promise<ReadonlyMap<string, number>> {
+    const { accountGrants, teamGrants, groupGrants } = authorizedSavedSecretRowSelect(accountId);
+    const chunks = portableQueryChunks({ values: resourceIds, bindingsPerValue: 1 });
+    const rows = (await Promise.all(chunks.map(ids => tx.savedSecretResource.findMany({
+        where: { id: { in: [...ids] } },
+        select: { id: true, ownerAccountId: true, revision: true, accountGrants, teamGrants, groupGrants },
+    })))).flat();
+    return new Map(rows.flatMap(row => (
+        isDirectlyAuthorizedSavedSecretRow(row, accountId) || savedSecretRowTeamIds(row).length > 0
+            ? [[row.id, row.revision] as const] : []
+    )));
 }
 
 /**
@@ -856,7 +881,7 @@ function projectRow(
     encryptedMaterialStatus: EncryptedMaterialStatus,
     qualifiedTeamIds: ReadonlySet<string>,
 ): SavedSecretCatalogResultV1 | null {
-    const isOwner = row.ownerAccountId === accountId;
+    const isOwner = canManageSavedSecretResource(row, accountId);
     const hasDirect = row.accountGrants.some((grant) => grant.accountId === accountId);
     const effective = effectiveSavedSecretTeamArms(row);
     const matchingTeams = effective.teamGrants.filter((grant) => qualifiedTeamIds.has(grant.teamId));
@@ -1013,7 +1038,7 @@ export async function listSavedSecretResourceEnvelopeCensusInTx(
         select: { ownerAccountId: true, encryptionMode: true, revision: true },
     });
     if (!resource) return { ok: false, error: "resource_not_found" };
-    if (resource.ownerAccountId !== input.accountId) return { ok: false, error: "forbidden" };
+    if (!canManageSavedSecretResource(resource, input.accountId)) return { ok: false, error: "forbidden" };
     if (resource.encryptionMode !== "e2ee") return { ok: false, error: "invalid_resource" };
 
     const authorizedIds = (await listAuthorizedAccountIdsForResourceInTx(tx, input.resourceId))
@@ -1312,13 +1337,13 @@ export async function setSavedSecretResourceGrantsInTx(
     tx: Tx,
     input: SetSavedSecretResourceGrantsInput,
 ): Promise<SavedSecretResourceServiceResult<{ resourceId: string; revision: number }>> {
-    const existing = await tx.savedSecretResource.findUnique({
+    const candidate = await tx.savedSecretResource.findUnique({
         where: { id: input.resourceId },
         select: { ownerAccountId: true, revision: true, encryptionMode: true },
     });
-    if (!existing) return { ok: false, error: "resource_not_found" };
-    if (existing.ownerAccountId !== input.accountId) return { ok: false, error: "forbidden" };
-    if (existing.revision !== input.expectedRevision) return { ok: false, error: "resource_changed" };
+    const admitted = qualifySavedSecretResourceManagement(candidate, input);
+    if (!admitted.ok) return admitted;
+    const existing = admitted.value;
 
     const accountIds = [...new Set(input.accountGrants)].filter((id) => id !== input.accountId);
     const teamIds = [...new Set(input.teamGrants)];
@@ -1420,13 +1445,13 @@ export async function repairSavedSecretResourceKeyEnvelopesInTx(
         keyEnvelopes: readonly SavedSecretRecipientEnvelopeInput[];
     }>,
 ): Promise<SavedSecretResourceServiceResult<{ resourceId: string; revision: number }>> {
-    const resource = await tx.savedSecretResource.findUnique({
+    const candidate = await tx.savedSecretResource.findUnique({
         where: { id: input.resourceId },
         select: { ownerAccountId: true, encryptionMode: true, revision: true },
     });
-    if (!resource) return { ok: false, error: "resource_not_found" };
-    if (resource.ownerAccountId !== input.accountId) return { ok: false, error: "forbidden" };
-    if (resource.revision !== input.expectedRevision) return { ok: false, error: "resource_changed" };
+    const admitted = qualifySavedSecretResourceManagement(candidate, input);
+    if (!admitted.ok) return admitted;
+    const resource = admitted.value;
     if (resource.encryptionMode !== "e2ee" || input.keyEnvelopes.length === 0) {
         return { ok: false, error: "invalid_resource" };
     }
@@ -1503,13 +1528,13 @@ export async function updateSavedSecretResourceInTx(
     tx: Tx,
     input: UpdateSavedSecretResourceInput,
 ): Promise<SavedSecretResourceServiceResult<{ resourceId: string; revision: number }>> {
-    const resource = await tx.savedSecretResource.findUnique({
+    const candidate = await tx.savedSecretResource.findUnique({
         where: { id: input.resourceId },
         select: { ownerAccountId: true, encryptionMode: true, revision: true },
     });
-    if (!resource) return { ok: false, error: "resource_not_found" };
-    if (resource.ownerAccountId !== input.accountId) return { ok: false, error: "forbidden" };
-    if (resource.revision !== input.expectedRevision) return { ok: false, error: "resource_changed" };
+    const admitted = qualifySavedSecretResourceManagement(candidate, input);
+    if (!admitted.ok) return admitted;
+    const resource = admitted.value;
     const nextMode = input.toMode ?? resource.encryptionMode;
     if ((nextMode === "plain" && input.storedContent.t !== "plain")
         || (nextMode === "e2ee" && input.storedContent.t !== "encrypted")) {
@@ -1877,15 +1902,15 @@ export async function deleteSavedSecretResourceInTx(
         expectedSettingsVersion: number; referenceCensus: SavedSecretReferenceCensusV1;
         managedResourceDispositions?: readonly ManagedResourceDispositionV1[] }>,
 ): Promise<SavedSecretResourceDeleteResult> {
-    const existing = await tx.savedSecretResource.findUnique({
+    const candidate = await tx.savedSecretResource.findUnique({
         where: { id: input.resourceId },
         select: { ownerAccountId: true, revision: true,
             accountGrants: { select: { accountId: true } }, teamGrants: { select: { teamId: true } },
             groupGrants: { select: { teamGroupId: true } } },
     });
-    if (!existing) return { ok: false, error: "resource_not_found" };
-    if (existing.ownerAccountId !== input.accountId) return { ok: false, error: "forbidden" };
-    if (existing.revision !== input.expectedRevision) return { ok: false, error: "resource_changed" };
+    const admitted = qualifySavedSecretResourceManagement(candidate, input);
+    if (!admitted.ok) return admitted;
+    const existing = admitted.value;
     // Retain the grant identities so terminal validation can still see Team or
     // group audience growth after the resource and its grant rows are deleted.
     const recheckAudience = await acquireSavedSecretPublicationAccountsInTx(tx, input.accountId, () => resolveSavedSecretAudienceAccountIdsInTx(tx, {

@@ -7,7 +7,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { isRedundantManagedWakeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolveSystemTaskFailureMessage';
-import { isManagedMachineResourceAbsent } from './managedMachineResource';
+import { isManagedMachineResourceAbsent, managedMachineOperationMatchesResource } from './managedMachineResource';
 export { isManagedMachineResourceAbsent } from './managedMachineResource';
 
 /**
@@ -179,14 +179,7 @@ export function currentManagedCreationOperation(machine: ManagedMachineV1, opera
         return scopeMatches && reference.serverId === machine.homeId && reference.machineId === machine.enrolledMachineId
             && reference.managedId === machine.id && sameStrictJsonValue(reference.preset, machine.preset) ? operation : null;
     }
-    if (snapshot.scope.machineId !== machine.controller.machineId
-        || snapshot.domainRef?.kind !== 'managedMachine' || snapshot.domainRef.id !== machine.id) return null;
-    const reference = snapshot.domainRef;
-    const matches = reference.resource || reference.controller ? reference.resource && reference.controller
-        && sameStrictJsonValue(reference.resource, machine.resource)
-        && sameStrictJsonValue(reference.controller, machine.controller)
-        : machine.allocation === 'unsubmitted' || machine.allocation === 'may-exist';
-    if (!matches) return null;
+    if (!managedMachineOperationMatchesResource(machine, snapshot)) return null;
     const guest = context.enrolledMachine;
     const healthyEnrollment = machine.creationState === 'active' && machine.allocation === 'bound' && !machine.cleanup
         && machine.archivedAt === undefined && machine.desired !== 'delete'
@@ -222,13 +215,14 @@ export function currentManagedCreationOperation(machine: ManagedMachineV1, opera
     return operation;
 }
 
-/** The installer task's open sign-in consent, while its operation still runs; the add flow asks the same task kind the same way. */
+/** Reviewable questions from the running installer. Older label-only SSH snapshots lack the evidence to answer. */
 export function readManagedInstallationPrompt(operation: ActionOperationProjection | null | undefined) {
     const snapshot = operation?.snapshot;
     if (!snapshot || snapshot.state !== 'running' || operation.observation !== 'available' || operation.isUnavailableProjection
         || snapshot.domainRef?.kind !== 'managedMachine' || !snapshot.domainRef.bootstrapTask) return null;
     const { prompt, id } = snapshot.domainRef.bootstrapTask;
-    return prompt?.kind === 'auth.approveRemoteProvisioning' ? { ...prompt, taskId: id } : null;
+    if (prompt?.kind === 'auth.approveRemoteProvisioning') return { kind: prompt.kind, message: prompt.message, taskId: id } as const;
+    return prompt && 'fingerprint' in prompt ? { ...prompt, taskId: id } : null;
 }
 
 /** A durable managed deep link becomes an ordinary Machine destination only after verified binding. */

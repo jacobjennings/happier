@@ -78,6 +78,7 @@ const { createUiClientActionReverseHandler } = await import('./clientActionRever
 const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
 const { clearMachineRequestReachabilityForTest } = await import('@/sync/domains/machines/reachability/machineReachability');
 const releases: (() => void)[] = [];
+const fixtureHomeId = 'srv_reverse';
 let serverId: string;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 beforeEach(async () => {
@@ -86,7 +87,7 @@ beforeEach(async () => {
   clientSockets.length = 0;
   answerDaemonRpc = () => { throw Object.assign(new Error('RPC method not available'), { code: 'RPC_METHOD_NOT_AVAILABLE' }); };
   await homes.reset();
-  serverId = await homes.addHome({ name: 'Home', serverUrl: 'https://relay.test', accountId: 'relay-account' });
+  serverId = await homes.addHome({ name: 'Home', serverUrl: 'https://relay.test', serverIdentityId: fixtureHomeId, accountId: 'relay-account' });
   // Let the real Sync bootstrap settle against the same external Session facts
   // used by the tests; an unclaimed active census is not an older Home here.
   const sessions = createSessionMetadataHttpBoundary(() => Object.fromEntries(
@@ -103,7 +104,8 @@ beforeEach(async () => {
     if (!response) throw new Error('Missing metadata-upgrade bootstrap fixture');
     return { body: await response.json() };
   } });
-  connection = await restoreServerAccountForTest({ serverUrl: 'https://relay.test', accountId: 'relay-account', request: homes.request });
+  connection = await restoreServerAccountForTest({ serverUrl: 'https://relay.test', serverIdentityId: fixtureHomeId,
+    accountId: 'relay-account', request: homes.request });
   installHomeGovernanceBoundaries(homes);
   const features = createRootLayoutFeaturesResponse();
   if (!tryWriteServerEnabledBitInPlace(features, 'sessions.following', true)) throw new Error('Following feature is undeclared');
@@ -122,6 +124,235 @@ afterEach(async () => {
 });
 
 describe('admitted app Actions and daemon-to-app continuations', () => {
+  it('delivers the admitted Machine setup Actions to the Account App and returns typed refusals', async () => {
+    const { createCliActionExecutorHarness } = await import('../../../../../cli/src/session/actions/createCliActionExecutorHarness');
+    const { selectRpcTarget } = await import('../../../../../server/sources/app/api/socket/rpc/rpcTargetSelection');
+    const { ClientActionReverseRuntime } = await import('@/components/appShell/runtime/ClientActionReverseRuntime');
+    const { createManualSystemTaskRunner } = await import('@/dev/testkit/harness/manualSystemTaskRunner');
+    const runnerRuntime = await import('@/components/systemTasks/systemTasksRuntime');
+    const { publishLocalDaemonStatus } = await import('@/components/settings/machines/localControl/localDaemonSharedState');
+    const { readLocalDaemonStatusData } = await import('@/components/settings/machines/localControl/useLocalDaemonControl');
+    const { discardMachineAddFlowDraft, readMachineAddFlowDraft } = await import('@/components/machines/add/machineAddFlowStore');
+    const { beginMachineAddWatch } = await import('@/components/machines/add/machineAddTaskLifetime');
+    const { ManagedMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
+    const { managedMachineActionEndpointPathV1 } = await import('@happier-dev/protocol/machines/managed/actionsV1');
+    const { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV1ResponseSchema, ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');
+    const controllerRpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+
+    const accountId = 'relay-account';
+    const homeId = fixtureHomeId;
+    const controller = { machineId: 'controller', installationId: 'installation' };
+    const provider = { pluginId: 'custom.provisioner', localId: 'native' };
+    const resource = { contributionRef: provider, schemaVersion: 1, value: { resourceId: 'guest' } };
+    const bootstrapCredentialRef = { kind: 'shared_resource', resourceId: 'ssh-fixture-key' } as const;
+    const machine = ManagedMachineV1Schema.parse({ bootstrapCredentialRef, id: 'managed', homeId, custodianAccountId: accountId, controller, resource,
+      launch: { provider, schemaVersion: 1, name: 'Guest', choices: {} }, allocation: 'bound', creationState: 'active',
+      desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+    homes.answer(serverId, `POST ${managedMachineActionEndpointPathV1('machines.managed.get')}`, { body: machine });
+    const prompt = { kind: 'auth.approveRemoteProvisioning', message: 'Approve sign-in?' } as const;
+    let snapshot = ActionOperationSnapshotV1Schema.parse({ version: 1, operationId: 'operation', revision: 1,
+      actionId: 'machines.managed.bootstrap.retry', state: 'running', title: 'Install guest', createdAt: 1,
+      scope: { accountId, machineId: controller.machineId }, cancellation: 'supported',
+      domainRef: { kind: 'managedMachine', id: machine.id, controller, resource,
+        bootstrapTask: { id: 'task', taskKind: 'remote.ssh.bootstrapMachine.v1', prompt } } });
+    let installerAvailable = false;
+    let sshInstaller: ReturnType<typeof import('../../../../../cli/src/capabilities/systemTasks/liveSystemTasksRunner').getLiveSystemTasksRunnerAdapter> | undefined;
+    let sshResponses = 0;
+    const rpc = vi.spyOn(controllerRpc, 'machineRpcWithServerScope').mockImplementation(async params => {
+      if (params.method === ACTION_OPERATION_RPC_METHODS_V2.get) {
+        return (installerAvailable ? { kind: 'found', operation: snapshot } : { kind: 'not_found' }) as never;
+      }
+      if (params.method === RPC_METHODS.CAPABILITIES_INVOKE) {
+        if (!sshInstaller) return { ok: true, result: { ok: true } } as never;
+        const request = params.payload as { method: 'poll' | 'respond'; params: Record<string, unknown> };
+        if (request.method === 'respond') sshResponses++;
+        if (request.method === 'poll') return { ok: true, result: await sshInstaller.poll(request.params) } as never;
+        await sshInstaller.respond(request.params);
+        return { ok: true, result: { ok: true } } as never;
+      }
+      throw new Error(`Unexpected controller RPC ${params.method}`);
+    });
+    const manual = createManualSystemTaskRunner();
+    const unavailable = createManualSystemTaskRunner('unavailable');
+    const runner = vi.spyOn(runnerRuntime, 'getSystemTasksRunner').mockReturnValue(unavailable.runner);
+    releases.push(() => { rpc.mockRestore(); runner.mockRestore(); discardMachineAddFlowDraft(); });
+    discardMachineAddFlowDraft();
+    const appMachine = createMachineFixture({ id: 'setup-action-machine', activeAt: Date.now(),
+      storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
+    storage.setState({ machineListByServerId: { [serverId]: [] } });
+    beginMachineAddWatch(serverId, 'anotherComputer');
+    storage.setState(state => ({ profile: { ...state.profile!, id: accountId },
+      machines: { [appMachine.id]: appMachine }, machineListByServerId: { [serverId]: [appMachine] } }));
+    const status = readLocalDaemonStatusData({ protocolVersion: 1, taskId: 'status', ok: true, data: { serviceInstalled: false } });
+    if (!status) throw new Error('Missing native status fixture');
+    publishLocalDaemonStatus(manual.runner, status);
+
+    const socket = clientSockets.slice().reverse().find(candidate => candidate.listeners(SOCKET_RPC_EVENTS.REQUEST).length > 0);
+    if (!socket) throw new Error('Account reverse receiver absent');
+    const registered = new Set<string>();
+    const emit = vi.spyOn(socket, 'emit').mockImplementation((event, ...args) => {
+      const payload: unknown = args[0];
+      if (payload && typeof payload === 'object' && 'method' in payload && typeof payload.method === 'string') {
+        if (event === SOCKET_RPC_EVENTS.REGISTER) registered.add(payload.method);
+        if (event === SOCKET_RPC_EVENTS.UNREGISTER) registered.delete(payload.method);
+      }
+      return socket;
+    });
+    releases.push(() => emit.mockRestore());
+    const receiver = { id: 'setup-app', timeout: () => ({ emitWithAck: async (_event: string, payload: unknown) =>
+      await new Promise<unknown>(resolve => {
+        for (const receive of socket.listeners(SOCKET_RPC_EVENTS.REQUEST)) receive(payload, resolve);
+      }) }) };
+    const reverse = createClientActionReverseDispatcher(() => ({
+      hasConnectedClientRpcHandler: method => registered.has(`${appMachine.id}:${method}`),
+      callConnectedClientRpc: async (method, payload, options) => {
+        expect(method).toBe(RPC_METHODS.UI_ACTION_EXECUTE);
+        const qualifiedMethod = `${appMachine.id}:${method}`;
+        const selection = selectRpcTarget({ targets: registered.has(qualifiedMethod) ? [receiver] : [], answeringClient: options.answeringClient });
+        if (selection.type !== 'target') return { ok: false, errorCode: 'RPC_CLIENT_NOT_AVAILABLE' };
+        options.onIssued();
+        return { ok: true, result: await selection.target.timeout(0).emitWithAck(SOCKET_RPC_EVENTS.REQUEST,
+          { method: qualifiedMethod, params: JSON.parse(JSON.stringify(payload)) }) };
+      },
+    }));
+    const { executor } = createCliActionExecutorHarness({ token: 'fixture', sessionId: '', mode: 'plain', ctx: null },
+      { clientActionExecute: reverse });
+    const context = { surface: 'mcp', authority: 'account_automation', defaultSessionId: 'background-agent-session',
+      bypassApprovals: true } as const;
+    const answer = { serverId, homeId, managedId: machine.id, operationId: snapshot.operationId, taskId: 'task',
+      purpose: 'approve', prompt, approved: false } as const;
+
+    await expect(executor.execute('machines.managed.bootstrap.respond', answer, context))
+      .resolves.toMatchObject({ ok: false, errorCode: 'unavailable', error: 'noClient' });
+    await expect(executor.execute('machines.add.local.start', { serverId }, context))
+      .resolves.toMatchObject({ ok: false, errorCode: 'unavailable', error: 'noClient' });
+    const runtime = await renderScreen(React.createElement(ClientActionReverseRuntime));
+    try {
+      expect(registered.has(`${appMachine.id}:${RPC_METHODS.UI_ACTION_EXECUTE}`)).toBe(true);
+      await expect(executor.execute('machines.add.local.start', { serverId }, context))
+        .resolves.toMatchObject({ ok: false, errorCode: 'machine_enroll_unavailable' });
+      await expect(executor.execute('machines.managed.bootstrap.respond', answer, context))
+        .resolves.toMatchObject({ ok: false, errorCode: 'no_prompt' });
+      installerAvailable = true;
+      await expect(executor.execute('machines.managed.bootstrap.respond', { ...answer, prompt: { ...prompt, message: 'Earlier question' } }, context))
+        .resolves.toMatchObject({ ok: false, errorCode: 'no_prompt' });
+      expect(rpc.mock.calls.some(([request]) => request.method === RPC_METHODS.CAPABILITIES_INVOKE)).toBe(false);
+      await expect(executor.execute('machines.managed.bootstrap.respond', answer, context))
+        .resolves.toEqual({ ok: true, result: { taskId: 'task' } });
+      expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ machineId: controller.machineId, method: RPC_METHODS.CAPABILITIES_INVOKE,
+        payload: { id: 'tool.systemTasks', method: 'respond', params: { taskId: 'task', expectedPromptKind: prompt.kind, answer: { approved: false } } } }));
+
+      // The scheduled SSH fixture uses a POSIX executable for the keyscan boundary.
+      if (process.platform !== 'win32') {
+        // The only simulated SSH boundary is ssh-keyscan. The real managed
+        // enrollment opens each trust question and its task owns the answer.
+        const { mkdir, mkdtemp, readFile, writeFile, rm } = await import('node:fs/promises');
+        const { tmpdir } = await import('node:os');
+        const { delimiter, join } = await import('node:path');
+        const { computeSshHostKeyFingerprint } = await import('@happier-dev/protocol/ssh/hostTrust');
+        const { resolveHomeTargetFromDescriptor } = await import('@happier-dev/cli-common/homeTarget');
+        const { runManagedMachineEnrollment } = await import('../../../../../cli/src/machines/managed/enrollment');
+        const { getLiveSystemTasksRunnerAdapter } = await import('../../../../../cli/src/capabilities/systemTasks/liveSystemTasksRunner');
+        const { reloadConfiguration } = await import('../../../../../cli/src/configuration');
+        const root = await mkdtemp(join(tmpdir(), 'managed-ssh-review-'));
+        const previousPath = process.env.PATH;
+        const previousHome = process.env.HAPPIER_HOME_DIR;
+        sshInstaller = getLiveSystemTasksRunnerAdapter();
+        try {
+          process.env.PATH = [root, previousPath].join(delimiter);
+          process.env.HAPPIER_HOME_DIR = root;
+          reloadConfiguration();
+          const host = 'managed-guest.test';
+          const keyType = 'ssh-ed25519';
+          const key = 'AAAAC3NzaC1lZDI1NTE5AAAAIBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
+          const oldKey = 'AAAAC3NzaC1lZDI1NTE5AAAAICCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC';
+          const hostKey = `${host} ${keyType} ${key}`;
+          const otherHostKey = `other-guest.test ${keyType} ${oldKey}`;
+          const fingerprint = computeSshHostKeyFingerprint(key);
+          const previousFingerprint = computeSshHostKeyFingerprint(oldKey);
+          await mkdir(join(root, 'ssh'));
+          await writeFile(join(root, 'ssh-keyscan'), `#!/bin/sh\nprintf '%s\\n' '${hostKey}'\n`, { mode: 0o700 });
+          const knownHosts = join(root, 'ssh', 'known_hosts');
+          const target = resolveHomeTargetFromDescriptor({ descriptor: { v: 1, homeServerIdentityId: homeId,
+            canonicalServerUrl: 'https://relay.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://relay.test' }] },
+            authority: 'trusted_enrollment' });
+          for (const kind of ['ssh.trustHost', 'ssh.replaceHostKey'] as const) {
+            const existingFingerprint = kind === 'ssh.replaceHostKey' ? previousFingerprint : null;
+            if (existingFingerprint) await writeFile(knownHosts, `${host} ${keyType} ${oldKey}\n`);
+            const abort = new AbortController();
+            let taskId = '';
+            let retireAfterReview = false;
+            const enrollment = runManagedMachineEnrollment({ target, channel: 'stable', signal: abort.signal,
+              correlation: { homeId, managedId: machine.id, requestId: 'ssh-review', expectedIntentRevision: 1, controller, resource },
+              carrier: { kind: 'ssh', address: host, user: 'guest', credentialRef: bootstrapCredentialRef, hostKeyEvidence: { hostKey, fingerprint } },
+              onTask: task => { taskId = task.taskId; },
+              onPrompt: question => {
+                snapshot = ActionOperationSnapshotV1Schema.parse({ ...snapshot, revision: snapshot.revision + 1,
+                  domainRef: { kind: 'managedMachine', id: machine.id, controller, resource,
+                    bootstrapTask: { id: taskId, taskKind: 'remote.ssh.bootstrapMachine.v1', ...(question ? { prompt: question } : {}) } } });
+              },
+            }, { readCurrentManagedRow: async () => retireAfterReview ? { ...machine, intentRevision: 2 } : machine,
+              materializeBootstrapCredential: async () => ({ path: join(root, 'unused-identity'), dispose: async () => {} }) });
+            void enrollment.catch(() => {});
+            try {
+              await vi.waitFor(() => expect(snapshot.domainRef).toMatchObject({ bootstrapTask: { id: taskId, prompt: { kind } } }));
+              const operationAddress = { serverId, machineId: controller.machineId, operationId: snapshot.operationId };
+              const observed = await createDefaultActionExecutor().execute('action.operations.get', operationAddress, { surface: 'ui' });
+              expect(observed).toMatchObject({ ok: true, result: { kind: 'found', operation: {
+                domainRef: { kind: 'managedMachine', bootstrapTask: { id: taskId, prompt: { kind, host, keyType, fingerprint, existingFingerprint } } },
+              } } });
+              const found = ActionOperationGetV1ResponseSchema.parse(observed.ok ? observed.result : null);
+              if (found.kind !== 'found' || found.operation.domainRef?.kind !== 'managedMachine') {
+                throw new Error('Managed installation operation is unavailable');
+              }
+              const current = found.operation.domainRef.bootstrapTask?.prompt;
+              const response = { ...answer, taskId, prompt: current, approved: true };
+              const delivered = sshResponses;
+              await expect(executor.execute('machines.managed.bootstrap.respond',
+                { ...response, prompt: { ...current, fingerprint: 'SHA256:stale' } }, context))
+                .resolves.toMatchObject({ ok: false, errorCode: 'no_prompt' });
+              expect(sshResponses).toBe(delivered);
+              await expect(sshInstaller.poll({ taskId, cursor: 0 })).resolves.toMatchObject({
+                pendingPrompt: { kind, data: { promptId: taskId, fingerprint } },
+              });
+              // Another enrollment can save trust while this question is open.
+              const savedBeforeReview = existingFingerprint ? `${host} ${keyType} ${oldKey}\n` : '';
+              await writeFile(knownHosts, `${savedBeforeReview}${otherHostKey}\n`);
+              // The real trust write completes, then the admission check stops the fixture before any remote install.
+              retireAfterReview = true;
+              await expect(executor.execute('machines.managed.bootstrap.respond', response, context))
+                .resolves.toEqual({ ok: true, result: { taskId } });
+              expect(sshResponses).toBe(delivered + 1);
+              await expect(enrollment).rejects.toMatchObject({ code: 'enrollment_retired' });
+              expect(await readFile(knownHosts, 'utf8')).toBe(`${otherHostKey}\n${hostKey}\n`);
+              await expect(sshInstaller.poll({ taskId, cursor: 0 })).resolves.toMatchObject({ pendingPrompt: null });
+            } finally {
+              abort.abort();
+              await enrollment.catch(() => {});
+            }
+          }
+        } finally {
+          if (previousPath === undefined) delete process.env.PATH;
+          else process.env.PATH = previousPath;
+          if (previousHome === undefined) delete process.env.HAPPIER_HOME_DIR;
+          else process.env.HAPPIER_HOME_DIR = previousHome;
+          reloadConfiguration();
+          await rm(root, { recursive: true, force: true });
+        }
+      }
+
+      runner.mockReturnValue(manual.runner);
+      await expect(executor.execute('machines.add.local.start', { serverId }, context))
+        .resolves.toEqual({ ok: true, result: { taskId: 'personal-home-task-1' } });
+      expect(readMachineAddFlowDraft().thisComputerTask?.taskId).toBe('personal-home-task-1');
+      expect(readMachineAddFlowDraft().baseline?.knownIds.has(appMachine.id)).toBe(true);
+      expect(manual.bridge.start).toHaveBeenCalledWith(expect.objectContaining({ kind: 'setup.thisComputer.v1',
+        params: expect.objectContaining({ activeAccountId: accountId, activeRelayUrl: 'https://relay.test' }) }));
+      manual.emitResult('personal-home-task-1', { protocolVersion: 1, taskId: 'personal-home-task-1', ok: false,
+        error: { code: 'fixture', message: 'Fixture settled' } });
+    } finally { await runtime.unmount(); }
+  });
+
   it.each(['cli', 'agent'] as const)('changes the answering device Administration target through the %s reverse-dispatch path', async surface => {
     const target = { serverIdentityId: 'srv_administration_destination', machineId: 'chosen-machine' };
     const sibling = { serverIdentityId: 'srv_other_destination', machineId: 'other-machine' };

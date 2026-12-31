@@ -16,6 +16,8 @@ import { canUsePrivateProjectAccountAction } from '@/sync/api/projects/projectAc
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { SystemTaskRunner } from '@/components/systemTasks/types';
 import { createMachineAddSshTaskAction } from '@/components/machines/add/machineAddSshTaskAction';
+import { createMachineAddLocalSetupAction } from '@/components/machines/add/machineAddLocalSetupAction';
+import { createManagedMachineInstallationRespond } from './managedMachineInstallationAction';
 import { createLocalDaemonServiceAction } from './localDaemonServiceAction';
 import { MachineCapabilityInstallInputSchema, MachineMetadataUpdateInputSchema, MachineReplacementSetInputSchema } from '@happier-dev/protocol/actions/specs/machineConnection';
 import { machineCapabilitiesInvoke } from '@/sync/ops/capabilities';
@@ -27,7 +29,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { getActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 
-export function createMachineConnectionActionDeps(options: Readonly<{ runner?: SystemTaskRunner; account?: LazyActionAccountContext }> = {}): Pick<ActionExecutorDeps, 'homeConnect' | 'homeReconnect' | 'localDaemonServiceAction' | 'machineAddCommand' | 'machinePairingCreate' | 'machineTerminalAction' | 'machineAddSshTaskAction' | 'machinePageAction'> {
+export function createMachineConnectionActionDeps(options: Readonly<{ runner?: SystemTaskRunner; account?: LazyActionAccountContext }> = {}): Pick<ActionExecutorDeps, 'homeConnect' | 'homeReconnect' | 'localDaemonServiceAction' | 'machineAddCommand' | 'machinePairingCreate' | 'machineTerminalAction' | 'machineAddSshTaskAction' | 'machineAddLocalStart' | 'machinePageAction' | 'machineManagedInstallationRespond'> {
     return {
         machinePageAction: async ({ actionId, input, context }) => {
             const serverId = input.serverId ?? context.serverId ?? getActiveServerId();
@@ -89,6 +91,8 @@ export function createMachineConnectionActionDeps(options: Readonly<{ runner?: S
             return { version: result.version };
         },
         machineAddSshTaskAction: createMachineAddSshTaskAction(options.runner),
+        machineAddLocalStart: createMachineAddLocalSetupAction(options.runner),
+        machineManagedInstallationRespond: createManagedMachineInstallationRespond(options.account),
         localDaemonServiceAction: createLocalDaemonServiceAction(options),
         homeReconnect: async (input, context) => {
             context.signal?.throwIfAborted();

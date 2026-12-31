@@ -27,7 +27,7 @@ export { normalizeConnectedAccountConfigurationV1, normalizeConnectedAccountConf
 export type { ConnectedServiceConfigurationCatalogHostV1, ConnectedServiceConfigurationCatalogWriteV1 } from './connectedServiceConfigurationCatalogV1.js';
 
 import { saveAccountDirectCredential, type AccountDirectCredentialSaveHost } from './accountDirectCredentialSave.js';
-export { areConnectedAccountManualFieldsValidV1 } from './accountDirectCredentialSave.js';
+export { areConnectedAccountManualFieldsValidV1, areConnectedAccountSelectedManualFieldsValidV1 } from './accountDirectCredentialSave.js';
 
 type QuotaResetInput = ReturnType<(typeof inputs)['connectedServices.quota.reset']['parse']>;
 export type ConnectedAccountPurposeMutationV1 = Readonly<{

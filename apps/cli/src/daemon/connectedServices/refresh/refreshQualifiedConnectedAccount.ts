@@ -315,6 +315,10 @@ export async function refreshQualifiedConnectedAccount(input: Readonly<{
       authenticationModeId: replacement.authenticationModeId,
       content: replacement.content,
       metadata: replacement.metadata,
+      ...(replacement.savedSecretSelection ? {
+        savedSecretResourceIds: replacement.savedSecretSelection.map(secret => secret.resourceId),
+        savedSecretCustody: { selected: replacement.savedSecretSelection },
+      } : {}),
       expectedCredentialRevision:
         invocation.basis.credentialRevision,
       expectedConfigurationRevision: configurationRevision,

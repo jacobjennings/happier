@@ -1,4 +1,5 @@
 import { isSessionStopChildRootV1 } from '@happier-dev/protocol/actions/sessionSections';
+import { isManagedCreationPolicyChildActionV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { ExternalActionApprovalReplay } from "@/rpc/handlers/externalAction";
 
 
@@ -10,7 +11,7 @@ import type { ExternalActionApprovalReplay } from "@/rpc/handlers/externalAction
 import { prepareApprovedDiscussionAgentPublication } from "@/discussions/discussionAgentPublisher";
 import { prepareManagedMachineSetupApplyInput } from '@happier-dev/cli-common/machines/managed';
 import { projectSessionSpawnNewActionInputV2 } from "@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2";
-import { isManagedControllerCodecActionV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isManagedControllerCodecActionV1, isForeignEncryptedManagedCreationPolicyChildV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { isDeploymentActionIdV1 } from "@happier-dev/protocol";
 
 import { createDaemonDeploymentActionDeps } from "@/deployments/createDaemonDeploymentActionDeps";
@@ -443,8 +444,12 @@ resolveServerFeaturesSnapshot?: () =>
           const binding = authorization?.binding;
           const http = authorization?.requesterHttpProjection;
           const installation = externalActionInstallationIdentity;
-          if (!authorization || !binding || role !== 'use' || !apiMachineForSessions || !installation || !http
-            || !isManagedControllerCodecActionV1(binding) || binding.actionId !== actionId
+          // A codec-only guest child has Home's exact retained policy admission,
+          // but no requester Account context to lend to the installed handler.
+          const managedPolicyChild = binding && isForeignEncryptedManagedCreationPolicyChildV1(binding);
+          const managedController = role === 'use' && binding && isManagedControllerCodecActionV1(binding);
+          if (!authorization || !binding || !apiMachineForSessions || !installation || !http
+            || !(managedPolicyChild || managedController) || binding.actionId !== actionId
             || binding.accountId === binding.custodianAccountId
             || binding.custodianAccountId !== readPreviewAccountIdFromToken(credentials.token)
             || binding.machineId !== params.machineId || binding.installationId !== installation.installationId
@@ -452,12 +457,12 @@ resolveServerFeaturesSnapshot?: () =>
             || http.accountId !== binding.accountId || http.serverId !== params.serverId
             || http.serverIdentityId !== binding.serverIdentityId
             || http.accountEncryptionMode !== binding.accountEncryptionMode
-            || !openManagedControllerActionCodecV1({ authorization, machineId: params.machineId,
+            || (managedController && !openManagedControllerActionCodecV1({ authorization, machineId: params.machineId,
               installationId: installation.installationId, serverIdentityId: binding.serverIdentityId,
-              installationPrivateKey: decodeBase64(installation.privateKey, 'base64url') })) return undefined;
+              installationPrivateKey: decodeBase64(installation.privateKey, 'base64url') }))) return undefined;
           return { signal: context?.signal ?? new AbortController().signal,
             machineAdmission: { actorAccountId: binding.accountId, custodianAccountId: binding.custodianAccountId,
-              machineId: params.machineId, installationId: installation.installationId, role: 'use',
+              machineId: params.machineId, installationId: installation.installationId, role: managedPolicyChild ? 'manage' : 'use',
               encryptionMode: apiMachineForSessions.getMachineEncryptionMode() },
             callerInputAuthorization: authorization,
             verifyMachineAdmissionCurrent: async () => !context?.signal?.aborted
@@ -570,7 +575,7 @@ resolveServerFeaturesSnapshot?: () =>
           })
         : externalActionApprovalExecutionOriginCurrentness;
       const prepareInvocationApprovalExecutionAuthorization: NonNullable<import('@happier-dev/protocol/actions/executor/types').ActionExecutorDeps['prepareApprovalExecutionAuthorization']> = async ({ authorization, signal }) => {
-        if ('credentialId' in authorization.binding) {
+        if ('credentialId' in authorization.binding || isForeignEncryptedManagedCreationPolicyChildV1(authorization.binding)) {
           // Artifact decoding drops private ports. Rebuild the same signed
           // HTTP custody used at ingress without lending Account credentials.
           const binding = authorization.binding;
@@ -1131,6 +1136,7 @@ resolveServerFeaturesSnapshot?: () =>
             observeRecordedApprovalExecution: args => executor.observeRecordedApprovalExecution(args),
             isRequesterRuntimeCurrent: isManagedApprovalRequesterRuntimeCurrent,
           })(request),
+          resolveEnrollmentPolicyEncryption: requesterAccountContext?.resolveEncryption ?? externalActionIngressOwner?.resolveEncryption,
           observeActionExecution: request => {
             if (!apiMachineForSessions) return Promise.resolve({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' });
             const rpcContext = resolveRequesterIngress(executionContext);
@@ -1261,7 +1267,10 @@ resolveServerFeaturesSnapshot?: () =>
                       verifyMachineAdmissionCurrent: ingress.verifyMachineAdmissionCurrent } });
                 },
                 invoke: async (method, request, options) => {
-                  const ingress = resolveRequesterIngress(options?.localActionContext ?? executionContext);
+                  const context = options?.localActionContext ?? executionContext;
+                  const binding = context?.externalActionExecutionAuthorization?.binding;
+                  const ingress = resolveRequesterIngress(context, binding?.managedContinuation
+                    && isManagedCreationPolicyChildActionV1(binding.actionId) ? 'manage' : 'use');
                   return await apiMachineForSessions
                     .invokeLocalMachineAction(method, request, { ...options,
                       ...(ingress ? { rpcContext: ingress } : {}),

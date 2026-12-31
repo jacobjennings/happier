@@ -17,7 +17,8 @@ import { ManagedRetentionWaitSuperseded } from '@/machines/managed/controllerErr
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { ManagedIntentResultSchema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 
-import { prepareInstalledWorkflowActionAuthorization, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
+import { prepareInstalledWorkflowActionAuthorization, type ExternalActionMachineRequestSigningKey, type ManagedCreationPolicyChild } from '@/api/externalActionExecutionAuthorization';
+import type { ManagedMachineAcquisitionDriverInput } from '@/machines/managed/acquire';
 import type { StoredCredentials } from '@/persistence';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
@@ -42,6 +43,8 @@ type ManagedMachineActionAdapterParams = Readonly<{
     observeSessionStartApproval?: (args: Readonly<{ artifactId: string; context: ActionExecutorContext;
         machine: ManagedMachineV1; isCurrent(): Promise<boolean> }>) => Promise<ActionExecuteResult>;
     observeEnvironmentSetupApproval?: ManagedMachineActionAdapterParams['observeSessionStartApproval'];
+    observeEnrollmentPolicyApproval?: ManagedMachineAcquisitionDriverInput['observeEnrollmentPolicyApproval'];
+    resolveEnrollmentPolicyEncryption?: ManagedMachineAcquisitionDriverInput['resolveEnrollmentPolicyEncryption'];
     preflightSessionStart?: (context: ActionExecutorContext) => Promise<boolean>;
     resolveCurrentMachineExecutionOriginContext?: (signal?: AbortSignal) => Promise<CurrentMachineExecutionOriginContext | null>;
     installationIdentity: Readonly<{ installationId: string; privateKey: ExternalActionMachineRequestSigningKey }> | null;
@@ -69,7 +72,7 @@ function isManagedMachinePolicyRetentionSatisfiedAbort(reason: unknown): boolean
 
 /** Captures this runtime's own requester Account services, never borrowed custodian credentials. */
 export function createManagedSessionStartApprovalObserver(params: Readonly<{
-    actionId?: 'session.spawn_new' | 'machines.environment.apply';
+    actionId?: 'session.spawn_new' | 'machines.environment.apply' | 'machines.setup.apply' | ManagedCreationPolicyChild['actionId'];
     credentials: StoredCredentials;
     machineId: string;
     observeRecordedApprovalExecution(args: RecordedApprovalExecutionObservationArgs): Promise<ActionExecuteResult>;
@@ -139,6 +142,8 @@ async function withBoundDriver<T>(params: ManagedMachineActionAdapterParams, sig
                 controller: { machineId: params.machineId, installationId: params.installationIdentity.installationId },
                 runtimeRegistry: lease.registry,
                 externalActionMachineRequestPrivateKey: params.installationIdentity.privateKey,
+                observeEnrollmentPolicyApproval: params.observeEnrollmentPolicyApproval,
+                resolveEnrollmentPolicyEncryption: params.resolveEnrollmentPolicyEncryption,
                 managedProviderOperationAuthority: params.managedProviderOperationAuthority,
                 credentials: controllerCredentials,
                 homeTarget,

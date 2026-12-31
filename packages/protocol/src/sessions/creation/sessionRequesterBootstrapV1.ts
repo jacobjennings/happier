@@ -1,8 +1,10 @@
 import { isSessionStopChildRootV1, readSessionStopChildTargetV1 } from '../../actions/sessionSectionArchive.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
-import { WorkflowApprovedOperationParentV1Schema } from '../../actions/approvedOperationV1.js';
-import { MANAGED_MACHINE_CREATION_CHILD_ACTION_IDS_V1 } from '../../machines/managed/enrollmentIdentityV1.js';
-import { ExternalActionManagedContinuationV1Schema } from '../../actions/externalActionApi.js';
+import { isManagedCreationPolicyChildActionV1, MANAGED_CREATION_POLICY_CHILD_ACTION_IDS_V1 } from '../../machines/managed/enrollmentIdentityV1.js';
+import { ExternalActionManagedContinuationV1Schema, ExternalActionRequestEnvelopeV2Schema,
+  type ExternalActionManagedContinuationV1, type ExternalActionRequestEnvelopeV2 } from '../../actions/externalActionApi.js';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '../../actions/externalActionExecutionAuthorization.js';
+import { MachineInstallationPublicIdentityV1Schema, type MachineInstallationPublicIdentityV1 } from '../../machines/identity/installationKeySchemas.js';
 import { z } from 'zod/mini';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { SessionSpawnNewInputV2Schema } from './sessionSpawnNewInputV2.js';
@@ -128,6 +130,88 @@ const ManagedControllerCodecPlaintextV1Schema = lazyZodSchema(() => z.strictObje
 
 /** Nested purpose discriminants select an already parsed closed context arm. */
 
+
+export function isForeignEncryptedManagedAcquisitionV1(root: ExternalActionExecutionAuthorizationV1['binding']): boolean {
+  return root.actionId === 'machines.managed.acquire' && 'authentication' in root
+    && root.accountEncryptionMode === 'e2ee' && root.accountId !== root.custodianAccountId
+    && root.target.kind === 'machine' && root.target.machineId === root.machineId;
+}
+
+export function isForeignEncryptedManagedCreationPolicyChildV1(root: ExternalActionExecutionAuthorizationV1['binding']): boolean {
+  return 'authentication' in root && root.accountEncryptionMode === 'e2ee' && root.accountId !== root.custodianAccountId
+    && root.managedContinuation?.enrollmentIdentity?.kind === 'dedicatedDaemonUser'
+    && isManagedCreationPolicyChildActionV1(root.actionId);
+}
+
+/** Carry the child-only codec key via the existing installation-sealed carrier. */
+export function sealManagedCreationActionCodecV1(input: Readonly<{
+  authorization: ExternalActionExecutionAuthorizationV1;
+  actionId: typeof MANAGED_CREATION_POLICY_CHILD_ACTION_IDS_V1[number];
+  continuation: Pick<ExternalActionManagedContinuationV1, 'managedId' | 'creationRequestId' | 'expectedIntentRevision'>;
+  envelope: ExternalActionRequestEnvelopeV2;
+  recipient: MachineInstallationPublicIdentityV1;
+  material: ManagedControllerCodecMaterial;
+  randomBytes(length: number): Uint8Array;
+}>): ExternalActionRequestEnvelopeV2 {
+  const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(input.authorization);
+  const root = authorization.binding;
+  const envelope = ExternalActionRequestEnvelopeV2Schema.parse(input.envelope);
+  const recipient = MachineInstallationPublicIdentityV1Schema.parse(input.recipient);
+  if (!isForeignEncryptedManagedAcquisitionV1(root) || envelope.managedCreationCodec
+    || envelope.requestId !== root.requestId || input.continuation.creationRequestId !== root.requestId
+    || envelope.target?.kind !== 'machine' || envelope.target.machineId !== recipient.machineId) {
+    throw new Error('managed_creation_codec_root_mismatch');
+  }
+  const plaintext = ManagedCreationCodecPlaintextV1Schema.parse({ v: 1,
+    authorization: { v: authorization.v, token: authorization.token, binding: root },
+    purpose: {
+      kind: 'managed_creation_codec', actionId: input.actionId,
+      continuation: { ...input.continuation, controller: { machineId: root.machineId, installationId: root.installationId },
+        acquireRequestEnvelopeDigest: root.requestEnvelopeDigest },
+      recipient: { machineId: recipient.machineId, installationId: recipient.installationId },
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+    },
+    codec: { machineKey: encodeBase64(input.material.machineKey) },
+  });
+  return { ...envelope, managedCreationCodec: sealInstallationContext({ plaintext, installationId: recipient.installationId,
+    installationPublicKey: decodeBase64(recipient.installationPublicKey, 'base64url'), randomBytes: input.randomBytes }) };
+}
+
+/** Open only after Home verifies the signed policy child for this installation. */
+export function openManagedCreationActionCodecV1(input: Readonly<{
+  authorization: ExternalActionExecutionAuthorizationV1;
+  envelope: ExternalActionRequestEnvelopeV2;
+  machineId: string;
+  installationId: string;
+  installationPrivateKey: Uint8Array;
+}>): ManagedControllerCodecMaterial | null {
+  try {
+    const root = input.authorization.binding;
+    const { managedCreationCodec: sealed, ...baseEnvelope } = input.envelope;
+    if (!sealed || !root.managedContinuation || !('authentication' in root) || !isForeignEncryptedManagedCreationPolicyChildV1(root)
+      || root.machineId !== input.machineId || root.installationId !== input.installationId
+      || root.target.kind !== 'machine' || root.target.machineId !== input.machineId
+      || baseEnvelope.target?.kind !== 'machine' || baseEnvelope.target.machineId !== input.machineId
+      || baseEnvelope.requestId !== root.requestId || sealed.installationId !== input.installationId
+      || root.requestEnvelopeDigest !== computeExternalActionRequestEnvelopeDigestV1(input.envelope)) return null;
+    const plaintext = openInstallationSealedContext(sealed, input.installationPrivateKey);
+    if (!plaintext || !hasManagedCodecPurpose(plaintext, 'managed_creation_codec')) return null;
+    const parent = plaintext.authorization.binding;
+    const { enrollmentIdentity: _homeReview, ...continuation } = root.managedContinuation;
+    const purpose = plaintext.purpose;
+    if (!isForeignEncryptedManagedAcquisitionV1(parent) || !('authentication' in parent)
+      || parent.serverIdentityId !== root.serverIdentityId || parent.accountId !== root.accountId
+      || parent.custodianAccountId !== root.custodianAccountId || parent.requestId !== root.requestId
+      || parent.requestId !== continuation.creationRequestId || purpose.actionId !== root.actionId
+      || createCanonicalJsonSigningInput(parent.authentication) !== createCanonicalJsonSigningInput(root.authentication)
+      || purpose.recipient.machineId !== input.machineId || purpose.recipient.installationId !== input.installationId
+      || continuation.controller.machineId !== parent.machineId || continuation.controller.installationId !== parent.installationId
+      || continuation.acquireRequestEnvelopeDigest !== parent.requestEnvelopeDigest
+      || createCanonicalJsonSigningInput(purpose.continuation) !== createCanonicalJsonSigningInput(continuation)
+      || purpose.requestEnvelopeDigest !== computeExternalActionRequestEnvelopeDigestV1(baseEnvelope)) return null;
+    return { type: 'dataKey', machineKey: decodeBase64(plaintext.codec.machineKey) };
+  } catch { return null; }
+}
 
 function openInstallationSealedContext(sealed: z.infer<typeof SessionRequesterInstallationSealedBootstrapV1Schema>, privateKey: Uint8Array) {
   if (privateKey.length !== ED25519_SECRET_KEY_BYTES) return null;
@@ -465,16 +549,13 @@ const InstallationContextPlaintextV1Schema = lazyZodSchema(() => z.union([
 
 const ManagedCreationCodecPlaintextV1Schema = lazyZodSchema(() => z.strictObject({
   ...installationContextRootShape(),
-  invocation: z.optional(ExternalActionRequesterInvocationV1Schema),
-  /** Existing parent facts; meaningful only after the source-signed domain continuation is admitted. */
-  reviewedParent: z.optional(WorkflowApprovedOperationParentV1Schema),
   purpose: z.strictObject({ kind: z.literal('managed_creation_codec'),
-    actionId: z.enum(MANAGED_MACHINE_CREATION_CHILD_ACTION_IDS_V1),
+    actionId: z.enum(MANAGED_CREATION_POLICY_CHILD_ACTION_IDS_V1),
     continuation: ExternalActionManagedContinuationV1Schema,
     recipient: z.strictObject({ machineId: z.string().check(z.minLength(1)), installationId: z.string().check(z.minLength(1)) }),
     requestEnvelopeDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
   }),
-  codec: z.optional(z.strictObject({ machineKey: z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32)) })),
+  codec: z.strictObject({ machineKey: z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32)) }),
 }));
 
 function hasManagedCodecPurpose<Kind extends 'managed_creation_codec' | 'managed_controller_codec'>(
