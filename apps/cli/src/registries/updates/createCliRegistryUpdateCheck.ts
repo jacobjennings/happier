@@ -11,13 +11,14 @@ import { runWithServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client
 import { createCliRegistryHostV1 } from '../createCliRegistryHost';
 import { createRegistryUpdateCheck } from './registryUpdateTracker';
 import type { RegistryAppUpdateEnvironmentV1 } from './trackers/appRegistryUpdateTracker';
+import type { RegistryAppUpdateDemandV1 } from '@happier-dev/protocol/registries';
 import { createSkillsUpdateTracker } from './trackers/skillsUpdateTracker';
 
 /** One composition for manual Actions and the daemon's existing update gate. */
 export function createCliRegistryUpdateCheck(input: Readonly<{
   credentials: StoredCredentials; serverId?: string; serverHttpBaseUrl?: string; signal?: AbortSignal;
   operationContext?: SavedSecretOperationContextV1;
-  readEnvironment?: (id: string) => Promise<RegistryAppUpdateEnvironmentV1>;
+  readEnvironment?: (demand: RegistryAppUpdateDemandV1) => Promise<RegistryAppUpdateEnvironmentV1>;
 }>) {
   const baseUrl = input.operationContext?.serverHttpBaseUrl ?? input.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
   return runWithServerHttpBaseUrl(baseUrl, () => {

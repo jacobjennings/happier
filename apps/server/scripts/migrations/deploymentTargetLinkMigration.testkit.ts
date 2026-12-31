@@ -7,19 +7,21 @@ export interface DeploymentMigrationDatabase {
     execute(sql: string): Promise<unknown>;
     query(sql: string): Promise<Record<string, unknown>[]>;
 }
-export const deploymentParentIdentitySql = (provider: DeploymentMigrationProvider) => {
+export const deploymentParentIdentitySql = (provider: DeploymentMigrationProvider,
+    tables = ['Account', 'ProjectSource', 'Machine', 'Artifact']) => {
     const quote = provider === 'mysql' ? '`' : '"';
     const type = provider === 'mysql' ? 'VARCHAR(191)' : 'TEXT';
-    return ['Account', 'ProjectSource', 'Machine', 'Artifact'].map(table =>
+    return tables.map(table =>
         `CREATE TABLE ${quote}${table}${quote} (${quote}id${quote} ${type} PRIMARY KEY)${provider === 'mysql' ? ' DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci' : ''}`).join(';\n') + ';';
 };
 
 /** S0's real storage shape, including both selected-runtime and uniform-receipt FK cycles. */
-export async function seedDeploymentS0Rows(provider: DeploymentMigrationProvider, db: DeploymentMigrationDatabase) {
+export async function seedDeploymentS0Rows(provider: DeploymentMigrationProvider, db: DeploymentMigrationDatabase,
+    sourceSql = `INSERT INTO "ProjectSource" VALUES ('source')`) {
     const q = (name: string) => provider === 'mysql' ? `\`${name}\`` : `"${name}"`;
     const execute = (sql: string) => db.execute(sql.replace(/"([^"\n]+)"/g, (_match, name: string) => q(name)));
     for (const sql of [
-        `INSERT INTO "Account" VALUES ('owner')`, `INSERT INTO "ProjectSource" VALUES ('source')`,
+        `INSERT INTO "Account" VALUES ('owner')`, sourceSql,
         `INSERT INTO "Machine" VALUES ('runtime-a'),('runtime-b'),('builder'),('edge')`,
         `INSERT INTO "Artifact" VALUES ('private-environment'),('private-link'),('private-receipt')`,
         `INSERT INTO "DeploymentEnvironment" ("id","projectSourceId","createdByAccountId","protection","purpose","deployerMode","controllerMachineId","buildMachineId","edgeMachineId","contentArtifactId","contentHeaderVersion","contentBodyVersion","updatedAt")

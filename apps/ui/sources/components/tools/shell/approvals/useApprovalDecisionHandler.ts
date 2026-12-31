@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import type { ActionExecutorContext, ActionId, ApprovalRequest, TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
-import { ApprovalExecutionV1Schema, ApprovalRequestPublicSettlementSchema, type ApprovalExecutionV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ApprovalExecutionV1Schema, ApprovalRequestPublicSettlementSchema, isApprovalCanceledBeforeExecution, type ApprovalExecutionV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { TeamInvitationCreateResultV1Schema, TeamInvitationReissueResultV1Schema } from '@happier-dev/protocol/teams';
 
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -300,7 +300,9 @@ export function useApprovalDecisionHandler(
             // Never let a stale receipt become an optimistic "Approved" answer.
             const execution = typeof outcome === 'object' && outcome !== null && 'execution' in outcome
                 ? ApprovalExecutionV1Schema.safeParse(outcome.execution) : null;
-            if (execution?.success) assertApprovalExecutionSucceeded(execution.data);
+            if (execution?.success && !(decision === 'cancel' && isApprovalCanceledBeforeExecution(execution.data))) {
+                assertApprovalExecutionSucceeded(execution.data);
+            }
             options?.onExecution?.(execution?.success ? execution.data : null);
             // A storage proposal remembers what the person turned down; best effort, the decision stands.
             if (builtInApproval) void recordResourceProposalDeclines(builtInApproval, decision, narrowedInput, options?.declinedItems, serverId);

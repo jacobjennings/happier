@@ -180,6 +180,12 @@ export function collectProviderExecutableFactPathsV1(contribution: unknown): rea
     }
   }
 
+  for (const source of readRecordArray(contribution, 'usageSources')) {
+    const id = readString(source, 'id');
+    if (!id) throw new Error('Provider usage source is missing an id');
+    addPath(paths, `usageSources.${id}`);
+  }
+
   for (const override of readRecordArray(contribution, 'compatibilityOverrides')) {
     const agentTargetKey = readString(override, 'agentTargetKey');
     const protocol = readString(override, 'protocol');

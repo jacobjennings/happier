@@ -14,6 +14,7 @@ import { qualifyTeamCredentialOperationInTx } from "./resourceRead";
 import {
     parsePublishedTeamCredentialSourceVersions,
     listTeamCredentialDirectSourceMembersInTx,
+    readTeamCredentialDirectSourceCurrentnessesInTx,
     resolveTeamCredentialSourceMemberCurrentnessInTx,
     resolveTeamCredentialResourceSourceInTx,
 } from "./resourceSourceResolver";
@@ -25,7 +26,7 @@ import type { SessionAccessAuthentication } from "@/app/session/access/sessionAc
 type RecipientMode = "plain" | "e2ee";
 
 export type TeamCredentialRecipientMaterialReadResult =
-    | Readonly<{ ok: true; resourceId: string; sourceMemberKey: string; sourceVersion: string; recipientMode: RecipientMode; stored: TeamCredentialDirectMaterialStoredV1 }>
+    | Readonly<{ ok: true; resourceId: string; sourceMemberKey: string; sourceVersion: string; recipientMode: RecipientMode; recipientContentPublicKeyFingerprint: string | null; stored: TeamCredentialDirectMaterialStoredV1 }>
     | Readonly<{ ok: false; reason: "access_removed" | "disabled" | "preparing" | "source_changed" | "recipient_mode_mismatch" | "resource_corrupt" }>;
 
 export type TeamCredentialRecipientMaterialUpsertResult =
@@ -116,11 +117,18 @@ export async function readTeamCredentialDirectMaterialCensusInTx(
     const source = parseResourceSource(resource.sourceBindingJson);
     const published = parsePublishedTeamCredentialSourceVersions(resource.directSourceVersionsJson);
     if (!source || !published) return { ok: false as const, reason: "resource_corrupt" as const };
-    const members = await listTeamCredentialDirectSourceMembersInTx(tx, {
-        custodianAccountId: resource.custodianAccountId,
-        source,
+    const resolution = await resolveTeamCredentialResourceSourceInTx(tx, {
+        custodianAccountId: resource.custodianAccountId, source,
     });
-    if (!members) return { ok: false as const, reason: "source_changed" as const };
+    if (resolution.status !== "current") return { ok: false as const, reason: "source_changed" as const };
+    const [expectedMembers, [members = []]] = await Promise.all([
+        listTeamCredentialDirectSourceMembersInTx(tx, {
+            custodianAccountId: resource.custodianAccountId, source, resolution,
+        }),
+        readTeamCredentialDirectSourceCurrentnessesInTx(tx, [{
+            custodianAccountId: resource.custodianAccountId, source, resolution,
+        }]),
+    ]);
     const membershipRows = await tx.teamMembership.findMany({
         where: { teamId: resource.teamId },
         orderBy: { id: "asc" },
@@ -133,18 +141,10 @@ export async function readTeamCredentialDirectMaterialCensusInTx(
         },
     });
     const page = membershipRows.slice(0, 100);
-    const memberKeys = members.map(computeTeamCredentialSourceMemberKeyV1);
-    const currentSourceVersions = new Map<string, string | null>();
-    for (const memberKey of memberKeys) {
-        const currentness = await resolveTeamCredentialSourceMemberCurrentnessInTx(tx, {
-            deliveryMode: 'direct',
-            custodianAccountId: resource.custodianAccountId,
-            source,
-            sourceMemberKey: memberKey,
-        });
-        if (currentness.status !== "current") continue;
-        currentSourceVersions.set(memberKey, currentness.sourceVersion);
-    }
+    const currentSourceVersions = new Map(members.map(member => [
+        computeTeamCredentialSourceMemberKeyV1(member.sourceMember), member.sourceVersion,
+    ]));
+    const memberKeys = (expectedMembers ?? []).map(computeTeamCredentialSourceMemberKeyV1);
     const rows = memberKeys.length === 0 ? [] : await tx.teamCredentialRecipientMaterial.findMany({
         where: {
             resourceId: resource.id,
@@ -171,7 +171,7 @@ export async function readTeamCredentialDirectMaterialCensusInTx(
             recipients.push({ recipientAccountId: membership.accountId, readiness: "recipient_binding_changed" as const });
             continue;
         }
-        const ready = memberKeys.length > 0 && memberKeys.every(memberKey => rows.some(row => (
+        const ready = memberKeys.length > 0 && memberKeys.every(memberKey => currentSourceVersions.has(memberKey) && rows.some(row => (
             row.recipientAccountId === membership.accountId
             && row.sourceMemberKey === memberKey
             && isStoredTeamCredentialRecipientTupleCurrent(row, {
@@ -309,6 +309,7 @@ export async function prepareTeamCredentialRecipientMaterialInTx(
         return { ok: false as const, reason: sourceResolution.reason === "invalid_source_binding" ? "resource_corrupt" as const : "source_changed" as const };
     }
     const sourceCurrentness = await resolveTeamCredentialSourceMemberCurrentnessInTx(tx, {
+        sourceResolution,
         deliveryMode: 'direct',
         custodianAccountId: resource.custodianAccountId,
         source,
@@ -441,9 +442,9 @@ export async function readTeamCredentialRecipientMaterialInTx(
         resourceId: string;
         recipientAccountId: string;
         sourceMemberKey: string;
-        expectedSourceVersion: string;
-        recipientMode: RecipientMode;
-        expectedRecipientContentPublicKeyFingerprint: string | null;
+        expectedSourceVersion?: string;
+        recipientMode?: RecipientMode;
+        expectedRecipientContentPublicKeyFingerprint?: string | null;
     }>,
 ): Promise<TeamCredentialRecipientMaterialReadResult> {
     const resource = await tx.teamCredentialResource.findUnique({
@@ -452,22 +453,6 @@ export async function readTeamCredentialRecipientMaterialInTx(
     });
     if (!resource) return { ok: false, reason: "access_removed" };
     if (!resource.enabled) return { ok: false, reason: "disabled" };
-    const source = parseResourceSource(resource.sourceBindingJson);
-    if (!source) return { ok: false, reason: "resource_corrupt" };
-    const sourceCurrentness = await resolveTeamCredentialSourceMemberCurrentnessInTx(tx, {
-        deliveryMode: 'direct',
-        custodianAccountId: resource.custodianAccountId,
-        source,
-        sourceMemberKey: input.sourceMemberKey,
-    });
-    if (sourceCurrentness.status !== "current") return { ok: false, reason: "source_changed" };
-    if (sourceCurrentness.sourceVersion !== null
-        && !matchesTeamCredentialSourceVersionBasisV1(input.expectedSourceVersion, sourceCurrentness.sourceVersion)) {
-        return { ok: false, reason: "source_changed" };
-    }
-    const published = parsePublishedTeamCredentialSourceVersions(resource.directSourceVersionsJson);
-    if (!published) return { ok: false, reason: 'resource_corrupt' };
-    if (published[input.sourceMemberKey] !== input.expectedSourceVersion) return { ok: false, reason: 'source_changed' };
     const entitlement = await resolveTeamCredentialEntitlementInTx(tx, {
         resourceId: input.resourceId,
         accountId: input.recipientAccountId,
@@ -480,20 +465,34 @@ export async function readTeamCredentialRecipientMaterialInTx(
                 : { ok: false, reason: "access_removed" };
     }
     if (!entitlement.mayReceiveDirect) return { ok: false, reason: "access_removed" };
+    const source = parseResourceSource(resource.sourceBindingJson);
+    if (!source) return { ok: false, reason: "resource_corrupt" };
+    const sourceCurrentness = await resolveTeamCredentialSourceMemberCurrentnessInTx(tx, {
+        deliveryMode: 'direct',
+        custodianAccountId: resource.custodianAccountId,
+        source,
+        sourceMemberKey: input.sourceMemberKey,
+    });
+    if (sourceCurrentness.status !== "current") return { ok: false, reason: "source_changed" };
+    const published = parsePublishedTeamCredentialSourceVersions(resource.directSourceVersionsJson);
+    if (!published) return { ok: false, reason: "resource_corrupt" };
+    const publishedVersion = published[input.sourceMemberKey];
+    if ((sourceCurrentness.sourceVersion !== null
+        && (publishedVersion === undefined || !matchesTeamCredentialSourceVersionBasisV1(publishedVersion, sourceCurrentness.sourceVersion)))
+        || (input.expectedSourceVersion !== undefined && publishedVersion !== input.expectedSourceVersion)) {
+        return { ok: false, reason: "source_changed" };
+    }
     const recipient = await tx.account.findUnique({
         where: { id: input.recipientAccountId },
         select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
     });
-    if (!recipient) {
-        return { ok: false, reason: "resource_corrupt" };
-    }
+    if (!recipient) return { ok: false, reason: "resource_corrupt" };
     const recipientCurrentness = deriveAccountEncryptionCurrentnessFromRow(recipient);
     if (recipientCurrentness.status !== "ready") return { ok: false, reason: "recipient_mode_mismatch" };
-    if (
-        recipientCurrentness.currentness.encryptionMode !== input.recipientMode
-        || recipientCurrentness.currentness.contentPublicKeyFingerprint
-            !== input.expectedRecipientContentPublicKeyFingerprint
-    ) {
+    const currentBinding = recipientCurrentness.currentness;
+    if ((input.recipientMode !== undefined && currentBinding.encryptionMode !== input.recipientMode)
+        || (input.expectedRecipientContentPublicKeyFingerprint !== undefined
+            && currentBinding.contentPublicKeyFingerprint !== input.expectedRecipientContentPublicKeyFingerprint)) {
         return { ok: false, reason: "recipient_mode_mismatch" };
     }
     const row = await tx.teamCredentialRecipientMaterial.findUnique({
@@ -514,21 +513,22 @@ export async function readTeamCredentialRecipientMaterialInTx(
         },
     });
     if (!row) return { ok: false, reason: "preparing" };
-    if (row.sourceVersion !== input.expectedSourceVersion) {
+    if (row.sourceVersion !== publishedVersion) {
         return { ok: false, reason: "source_changed" };
     }
-    if (row.recipientMode !== input.recipientMode) return { ok: false, reason: "recipient_mode_mismatch" };
-    if (row.recipientContentPublicKeyFingerprint !== input.expectedRecipientContentPublicKeyFingerprint) {
+    if (row.recipientMode !== currentBinding.encryptionMode) return { ok: false, reason: "recipient_mode_mismatch" };
+    if (row.recipientContentPublicKeyFingerprint !== currentBinding.contentPublicKeyFingerprint) {
         return { ok: false, reason: "recipient_mode_mismatch" };
     }
     const stored = decodeStoredMaterial(row.storedMaterial);
-    if (!stored || !isModeCompatible(input.recipientMode, stored)) return { ok: false, reason: "resource_corrupt" };
+    if (!stored || !isModeCompatible(currentBinding.encryptionMode, stored)) return { ok: false, reason: "resource_corrupt" };
     return {
         ok: true,
         resourceId: row.resourceId,
         sourceMemberKey: row.sourceMemberKey,
         sourceVersion: row.sourceVersion,
-        recipientMode: input.recipientMode,
+        recipientMode: currentBinding.encryptionMode,
+        recipientContentPublicKeyFingerprint: currentBinding.contentPublicKeyFingerprint,
         stored,
     };
 }
@@ -570,7 +570,7 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
     await acquireAccountChangePublicationLocksInTx(tx, admissionAudience.accountIds, { includeSingleAccount: true });
     const resource = await tx.teamCredentialResource.findUnique({
         where: { id: input.resourceId },
-        select: { teamId: true, custodianAccountId: true, displayName: true, enabled: true, revision: true, sourceBindingJson: true, directSourceVersionsJson: true },
+        select: { teamId: true, custodianAccountId: true, displayName: true, enabled: true, revision: true },
     });
     if (!resource || resource.teamId !== input.teamId) return { ok: false as const, outcome: "unavailable" as const, reason: "access_removed" as const };
     if (resource.custodianAccountId !== resourceIdentity?.custodianAccountId) {
@@ -613,68 +613,10 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
             service: input.disclosedMember.service,
             connectedAccountId: input.disclosedMember.accountId,
         });
-    const entitlement = await resolveTeamCredentialEntitlementInTx(tx, {
-        resourceId: input.resourceId,
-        accountId: input.recipientAccountId,
-    });
-    if (!entitlement.ok || !entitlement.mayReceiveDirect) {
-        return { ok: false as const, outcome: "unavailable" as const, reason: "access_removed" as const };
-    }
-    const source = parseResourceSource(resource.sourceBindingJson);
-    if (!source) return { ok: false as const, outcome: "unavailable" as const, reason: "resource_corrupt" as const };
-    const sourceResolution = await resolveTeamCredentialResourceSourceInTx(tx, {
-        custodianAccountId: resource.custodianAccountId,
-        source,
-    });
-    if (sourceResolution.status !== "current") {
-        return { ok: false as const, outcome: "unavailable" as const, reason: sourceResolution.reason === "invalid_source_binding"
-            ? "resource_corrupt" as const
-            : "source_changed" as const };
-    }
-    const sourceCurrentness = await resolveTeamCredentialSourceMemberCurrentnessInTx(tx, {
-        deliveryMode: 'direct',
-        custodianAccountId: resource.custodianAccountId,
-        source,
-        sourceMemberKey,
-    });
-    if (sourceCurrentness.status !== "current") {
-        return { ok: false as const, outcome: "unavailable" as const, reason: "source_changed" as const };
-    }
-    const publishedSourceVersions = parsePublishedTeamCredentialSourceVersions(resource.directSourceVersionsJson);
-    if (!publishedSourceVersions) return { ok: false as const, outcome: "unavailable" as const, reason: "resource_corrupt" as const };
-    const publishedSourceVersion = publishedSourceVersions[sourceMemberKey] ?? null;
-    if (sourceCurrentness.sourceVersion !== null
-        && (publishedSourceVersion === null || !matchesTeamCredentialSourceVersionBasisV1(publishedSourceVersion, sourceCurrentness.sourceVersion))) {
-        return { ok: false as const, outcome: "unavailable" as const, reason: "source_changed" as const };
-    }
-    const [recipient, row] = await Promise.all([
-        tx.account.findUnique({
-            where: { id: input.recipientAccountId },
-            select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
-        }),
-        tx.teamCredentialRecipientMaterial.findUnique({
-            where: { resourceId_recipientAccountId_sourceMemberKey: {
-                resourceId: input.resourceId,
-                recipientAccountId: input.recipientAccountId,
-                sourceMemberKey,
-            } },
-            select: { sourceVersion: true },
-        }),
-    ]);
-    if (!recipient) return { ok: false as const, outcome: "unavailable" as const, reason: "resource_corrupt" as const };
-    const currentness = deriveAccountEncryptionCurrentnessFromRow(recipient);
-    if (currentness.status !== "ready") return { ok: false as const, outcome: "unavailable" as const, reason: "recipient_binding_changed" as const };
-    if (!row) return { ok: false as const, outcome: "unavailable" as const, reason: "preparing" as const };
-    if (publishedSourceVersion === null || row.sourceVersion !== publishedSourceVersion) {
-        return { ok: false as const, outcome: "unavailable" as const, reason: "source_changed" as const };
-    }
     const material = await readTeamCredentialRecipientMaterialInTx(tx, {
         resourceId: input.resourceId,
         recipientAccountId: input.recipientAccountId,
         sourceMemberKey,
-        expectedSourceVersion: row.sourceVersion,
-        recipientMode: currentness.currentness.encryptionMode,
-        expectedRecipientContentPublicKeyFingerprint: currentness.currentness.contentPublicKeyFingerprint,
     });
     if (!material.ok) {
         // A recipient key/mode change racing the read is a recipient-binding
@@ -700,7 +642,7 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
         sourceVersion: material.sourceVersion,
         recipientMode: material.recipientMode,
         stored: material.stored,
-        recipientContentPublicKeyFingerprint: currentness.currentness.contentPublicKeyFingerprint,
+        recipientContentPublicKeyFingerprint: material.recipientContentPublicKeyFingerprint,
     };
 }
 

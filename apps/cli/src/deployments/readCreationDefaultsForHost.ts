@@ -2,7 +2,7 @@ import axios from '@/api/client/credentialAxios';
 import { ProjectDeploymentDefaultsOutputV1Schema, ProjectDeploymentDefaultsPayloadV1Schema,
     type ActionExecutorContext,
     type DeploymentTemplateInstantiationReviewV1 } from '@happier-dev/protocol';
-import type { ProjectSourceOwnerV1, ProjectSourcesCreateInputV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { readProjectSourceOwnerV1, type ProjectSourceOwnerV1, type ProjectSourcesCreateInputV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { resolveDeploymentCreationDefaultsV1, type DeploymentCreationDefaultsInputV1 } from '@happier-dev/deployments';
 import type { DeploymentArtifactDocumentV1 } from '@happier-dev/deployment-protocol';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -55,7 +55,8 @@ export async function prepareDeploymentCreationDefaultsForHost(request: Readonly
     const source = await sources.projectSourcesRead!({ serverId: host.serverId, sourceId: request.projectSourceId }, request.context);
     if (!source.ok) return refuse('errorCode' in source ? source.errorCode : source.error);
     if (source.source.id !== request.projectSourceId || !source.canManage) return refuse('source_access_denied');
-    const projectOwner = source.source.owner ?? { kind: 'account' as const, accountId: source.source.createdByAccountId };
+    const projectOwner = readProjectSourceOwnerV1(source.source);
+    if (!projectOwner) return refuse('source_access_denied');
     const inputs = await readDeploymentCreationDefaultInputsForHost({ ...request, projectOwner,
         sourceRevision: source.source.revision }, host);
     const resolved = resolveDeploymentCreationDefaultsV1({ ...request, projectOwner, ...inputs });

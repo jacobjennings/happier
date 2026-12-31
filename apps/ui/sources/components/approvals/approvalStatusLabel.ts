@@ -1,6 +1,6 @@
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
-import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { isApprovalCanceledBeforeExecution, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { t } from '@/text';
@@ -28,6 +28,7 @@ export function resolveApprovalDisplayStatus(
     request: ApprovalRequest,
     failure: ReturnType<typeof readApprovalExecutionFailure> = readApprovalExecutionFailure(request),
 ): string {
+    if (request.v === 2 && isApprovalCanceledBeforeExecution(request.execution)) return 'canceled';
     return failure ? 'failed' : request.status;
 }
 

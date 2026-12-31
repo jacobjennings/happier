@@ -14,6 +14,7 @@ const {
   readFileSync,
   writeFileSync,
   chmodSync,
+  trustFiles,
   approveTerminalAuthRequest,
   reloadConfiguration,
   lastInstallRemoteFirstPartyDeps,
@@ -28,6 +29,7 @@ const {
   readFileSync: vi.fn(),
   writeFileSync: vi.fn(),
   chmodSync: vi.fn(),
+  trustFiles: new Map<string, string>(),
   approveTerminalAuthRequest: vi.fn(async () => undefined),
   reloadConfiguration: vi.fn(),
   lastInstallRemoteFirstPartyDeps: { current: null as null | unknown },
@@ -66,6 +68,17 @@ vi.mock('node:fs', async (importOriginal) => {
     readFileSync: (...args: Parameters<typeof actual.readFileSync>) => isTrustPath(args[0]) ? readFileSync(...args) : actual.readFileSync(...args),
     writeFileSync: (...args: Parameters<typeof actual.writeFileSync>) => isTrustPath(args[0]) ? writeFileSync(...args) : actual.writeFileSync(...args),
     chmodSync: (...args: Parameters<typeof actual.chmodSync>) => isTrustPath(args[0]) ? chmodSync(...args) : actual.chmodSync(...args),
+    renameSync: (from: Parameters<typeof actual.renameSync>[0], to: Parameters<typeof actual.renameSync>[1]) => {
+      if (!isTrustPath(from)) return actual.renameSync(from, to);
+      const contents = trustFiles.get(String(from));
+      if (contents === undefined) throw Object.assign(new Error('missing trust file'), { code: 'ENOENT' });
+      trustFiles.set(String(to), contents);
+      trustFiles.delete(String(from));
+    },
+    unlinkSync: (path: Parameters<typeof actual.unlinkSync>[0]) => {
+      if (!isTrustPath(path)) return actual.unlinkSync(path);
+      trustFiles.delete(String(path));
+    },
   };
 });
 
@@ -266,10 +279,13 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
     enrollmentResponse.current = null;
     isLoopbackPortAvailable.mockResolvedValue(true);
     findAvailableLoopbackPort.mockImplementation(async (requestedPort: number) => requestedPort + 1);
-    readFileSync.mockImplementation(() => {
-      throw new Error('missing known_hosts');
+    trustFiles.clear();
+    readFileSync.mockImplementation((path: unknown) => {
+      const contents = trustFiles.get(String(path));
+      if (contents === undefined) throw Object.assign(new Error('missing known_hosts'), { code: 'ENOENT' });
+      return contents;
     });
-    writeFileSync.mockReturnValue(undefined);
+    writeFileSync.mockImplementation((path: unknown, contents: string) => { trustFiles.set(String(path), contents); });
     mkdirSync.mockReturnValue(undefined);
     spawnSync.mockImplementation((command: string, args: readonly string[] = []) => {
       if (command === 'ssh' && args.includes('-G')) {
@@ -1078,10 +1094,7 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
       .map(([, args]) => args as readonly string[]);
 
     expect(transportArgs.every((args) => args.includes('UserKnownHostsFile=/tmp/custom-known_hosts'))).toBe(true);
-    expect(writeFileSync).toHaveBeenCalledWith('/tmp/custom-known_hosts', `${TRUSTED_HOST_KEY}\n`, {
-      encoding: 'utf8',
-      mode: 0o600,
-    });
+    expect(trustFiles.get('/tmp/custom-known_hosts')).toBe(`${TRUSTED_HOST_KEY}\n`);
   });
 
   it('honors explicit ssh.port when resolving trusted host keys (even if the ssh config file does not match the target)', async () => {

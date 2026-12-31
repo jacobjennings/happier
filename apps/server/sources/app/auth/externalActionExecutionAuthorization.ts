@@ -71,6 +71,7 @@ import { SCM_REVIEWED_MARKS_KV_PREFIX, buildScmReviewedMarksKey } from '@happier
 import { KvMutationRequestSchema } from '@/app/kv/kvMutate';
 import { isHomeDomainActionIdV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
+import { DeploymentEnvironmentGetInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { isDiscussionActionIdV1, discussionActionHttpWireInputSchemaV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import { DISCUSSION_HTTP_PATHS_V1, DiscussionListQueryV1Schema, DiscussionRouteDiscussionParamsV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DiscussionListInputV1Schema } from '@happier-dev/protocol/discussions/actions';
@@ -449,8 +450,7 @@ async function readCurrentExternalActionPrincipal(
         const continuation = binding.managedContinuation;
         const policyChild = isManagedCreationPolicyChildActionV1(binding.actionId);
         if (!(policyChild || binding.actionId === 'session.spawn_new' || binding.actionId === 'machines.environment.apply')
-            || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId
-            || policyChild && binding.requestId !== continuation.creationRequestId) return null;
+            || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId) return null;
         try {
             const row = await requireCurrentManagedMachineInTx(reader, { homeId: binding.serverIdentityId,
                 managedId: continuation.managedId, requestId: continuation.creationRequestId,
@@ -782,6 +782,10 @@ function refuseExternalActionExecutionRequest(phase:
     return null;
 }
 
+function isRegistryAppEnvironmentRead(binding: ExternalActionExecutionAuthorizationBindingV1, effectActionId: string): boolean {
+    return binding.registryAppUpdateAdmission !== undefined && effectActionId === 'deployments.environments.get';
+}
+
 async function verifyCommon(
     proof: ExternalActionExecutionRequestProof,
 ): Promise<VerifiedExternalActionExecutionRequest | null> {
@@ -804,6 +808,7 @@ async function verifyCommon(
             || !isContributedActionRoot(binding.actionId) && !resolvesPatEffect && !isTeamCredentialUsageExportReadEffect(binding.actionId, effectActionId.data)
                 && !isDocDiscussionEffect(binding.actionId, effectActionId.data)
                 && !isDocReadEffect(binding.actionId, effectActionId.data)
+                && !isRegistryAppEnvironmentRead(binding, effectActionId.data)
                 && !isSecondOpinionEffect(binding.actionId, effectActionId.data)
                 && !isWorkflowDiscussionPreparationEffect(binding.actionId, effectActionId.data)
                 && !isMemoryExposureReadEffect(binding.actionId, effectActionId.data)
@@ -1689,6 +1694,17 @@ export async function verifyExternalActionDomainExecutionRequest(
         // the signed placement, Machine installation and principal.
     } else if (isAdmittedRootRelay || verified.binding.handoffPreflight) {
         // Exact root re-entry is not a family grant or a new originator.
+    } else if (verified.binding.registryAppUpdateAdmission) {
+        if (isRegistryAppEnvironmentRead(verified.binding, verified.effectActionId)) {
+            const inputSchema = DeploymentEnvironmentGetInputV1Schema;
+            const input = inputSchema.safeParse(proof.routeInput);
+            const transport = getActionSpec('deployments.environments.get').serverTransport;
+            if (!transport || !input.success || input.data.serverId !== verified.binding.serverIdentityId
+                || input.data.includeRetainedTargetLinkCleanup || proof.body !== undefined || proof.method !== 'GET'
+                || bindHomeDomainHttpRequestV1({ transport, inputSchema, input: input.data }).path !== proof.path) return null;
+        } else if (verified.effectActionId !== verified.binding.actionId || !isReadOnlyArtifactHttpPurpose(proof)) {
+            return null;
+        }
     } else if (managedRoot.success) {
         const path = proof.path.split('?')[0];
         const method = proof.method.toUpperCase();
@@ -1700,8 +1716,10 @@ export async function verifyExternalActionDomainExecutionRequest(
             && ['machines.managed.list', 'machines.managed.get', 'machines.managed.cancel', 'machines.managed.setup.skip'].includes(managedRoot.data)
             && path === managedMachineActionEndpointPathV1(managedRoot.data);
         const continuation = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(proof.body);
-        const childPurpose = managedRoot.data === 'machines.managed.acquire' && method === 'POST'
-            && ['session.spawn_new', 'machines.environment.apply', ...MANAGED_CREATION_POLICY_CHILD_ACTION_IDS_V1].some(action =>
+        const childActions = managedRoot.data === 'machines.managed.acquire'
+            ? ['session.spawn_new', 'machines.environment.apply', ...MANAGED_CREATION_POLICY_CHILD_ACTION_IDS_V1]
+            : managedRoot.data === 'machines.managed.bootstrap.retry' ? MANAGED_CREATION_POLICY_CHILD_ACTION_IDS_V1 : [];
+        const childPurpose = method === 'POST' && childActions.some(action =>
                 path === bindExternalActionExecutionAuthorizationHttpPathV1(action)
                 || path === `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${action}`)
             && continuation.success && continuation.data.managedContinuation !== undefined;
@@ -1861,6 +1879,7 @@ export async function verifyExternalActionDomainExecutionRequest(
     }
     const effect = parseExternalActionEffectAction(verified.binding, verified.effectActionId);
     const credentialAction = isDocDecisionPreparationEffect(verified.binding.actionId, verified.effectActionId)
+        || isRegistryAppEnvironmentRead(verified.binding, verified.effectActionId)
         || isSecondOpinionEffect(verified.binding.actionId, verified.effectActionId)
         || isMemoryExposureReadEffect(verified.binding.actionId, verified.effectActionId)
         ? parseExternalActionEffectAction(verified.binding, verified.binding.actionId)

@@ -90,6 +90,12 @@ function projectApprovalReviewInput(spec: ActionSpec, input: unknown): unknown {
   return review.inputSchema ? review.inputSchema.parse(projected) : projected;
 }
 
+/** Administrator approval binds the live question without deriving a stored value from its password. */
+export function computeApprovalRequestInputDigest(actionId: ActionId, input: unknown, approvalActionArgs: unknown): string {
+  return computeActionInputApprovalDigestV1(actionId,
+    actionId === 'machines.managed.bootstrap.respond' && readRecord(input).purpose === 'establish' ? approvalActionArgs : input);
+}
+
 /** Project from the same normalized operand that admission and dispatch consume. */
 export function projectPreparedActionOperation(actionId: ActionId, input: unknown,
   context: ActionExecutorContext, classification: Pick<ActionPreparedOperation, 'safety'>): ActionPreparedOperation {

@@ -292,16 +292,16 @@ export function setActionApprovalOverride(params: Readonly<{
   if (prior || required.length > 0) {
     actions[params.actionId] = ActionSettingsOverrideSchema.parse({ ...prior, approvalRequiredSurfaces: required });
   }
-  const waivers = { ...settings.approvalWaivedSurfaces };
+  const { approvalWaivedSurfaces, ...otherSettings } = settings;
+  const waivers = { ...approvalWaivedSurfaces };
   const waived = waivers[params.actionId]?.filter((surface) => surface !== params.surface) ?? [];
   if (params.approvalRequired === false) waived.push(params.surface);
   if (waived.length > 0) waivers[params.actionId] = waived;
   else delete waivers[params.actionId];
   return {
-    v: 1,
+    ...otherSettings,
     actions,
     ...(Object.keys(waivers).length > 0 ? { approvalWaivedSurfaces: waivers } : {}),
-    ...(settings.pluginHostCaptureApprovalWaived ? { pluginHostCaptureApprovalWaived: settings.pluginHostCaptureApprovalWaived } : {}),
   };
 }
 

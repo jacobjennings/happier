@@ -93,6 +93,7 @@ function manualConnectedAccountVersion(input: Readonly<{
     authenticationModeId: input.material.authenticationModeId,
     contributionContractVersion: directContributionContract,
     privateConfigurationFingerprint: input.material.serviceConfigurationFingerprint,
+    heldSavedSecretFingerprints: input.material.heldSavedSecretFingerprints,
   });
 }
 

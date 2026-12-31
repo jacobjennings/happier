@@ -1917,7 +1917,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         isCurrent: isOpenedAuthorizationCurrent,
         publish: createDiscussionReplyReturnPublisher({ credentials: params.execution.credentials,
           machineId: params.machineId, serverId: params.execution.serverId,
-          workflowAuthorization: accepted.authorization,
+          acceptedWorkflow: accepted,
           serverHttpBaseUrl: resolveServerHttpBaseUrl(), signal: claim.signal ?? new AbortController().signal,
           ...(params.execution.postWorkflowMessage ? { postWorkflowMessage: params.execution.postWorkflowMessage } : {}),
           isCurrent: isOpenedAuthorizationCurrent }),

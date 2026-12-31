@@ -150,9 +150,17 @@ export function createActionOperationRunner(deps: Readonly<{
         operationReview: { waitForResume: async () => { throw new Error('action_operation_unavailable'); } },
       });
     }
-    const existing = request.requestId
+    let existing = request.requestId
       ? deps.store.findByRequestIdentity(request.scope, request.actionId, request.requestId)
       : null;
+    if (!existing && action.actionId === 'machines.reboot' && request.requestId) {
+      try {
+        existing = await deps.store.restoreRebootDispatch(request.scope, request.requestId)
+          ?? deps.store.findByRequestIdentity(request.scope, request.actionId, request.requestId);
+      } catch {
+        return { ok: false, errorCode: 'action_operation_unavailable', error: 'action_operation_unavailable' };
+      }
+    }
     const spawnInput = request.actionId === 'session.spawn_new' ? SessionSpawnNewInputV2Schema.safeParse(request.input) : null;
     const inputIdentity = createCanonicalJsonSigningInput(spawnInput?.success
       ? { ...spawnInput.data, ...normalizeSessionCreationSelectionIdentityV1(spawnInput.data) }
@@ -343,6 +351,9 @@ export function createActionOperationRunner(deps: Readonly<{
       if (invocation) {
         if (existing.setupReview) invocation.resumeSetupReview();
         return await invocation.response;
+      }
+      if (action.actionId === 'machines.reboot' && existing.observation?.code === 'action_outcome_unknown') {
+        return { ok: false, errorCode: 'action_outcome_unknown', error: 'action_outcome_unknown' };
       }
       // Deferred approval is an intermediate result from the generic Action
       // executor, not the tracked Action's terminal effect. Retain its receipt as

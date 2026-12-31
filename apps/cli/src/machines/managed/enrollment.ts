@@ -5,18 +5,23 @@ import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime';
 import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 import {
+  buildBootstrapRootCommand,
   createRemoteNativeBootstrapMachineTaskKind,
   normalizeRemoteReleaseArch, normalizeRemoteReleaseOs, resolveRemoteInstalledFirstPartyBinaryPath, SystemTaskExecutionError,
 } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
-import { buildRemoteHappierInvocationCommand, createHappierJsonExecutorFromTextRunner, installRemoteFirstPartyComponentPayload, resolveLocalHappierCommandTimeoutMs, type InteractiveSystemTaskEventInput, type InteractiveSystemTaskKind } from '@happier-dev/cli-common/systemTasks';
+import { buildRemoteHappierInvocationCommand, createHappierJsonExecutorFromTextRunner, installRemoteFirstPartyComponentPayload, resolveLocalHappierCommandTimeoutMs, type InteractiveSystemTaskContext, type InteractiveSystemTaskEventInput, type InteractiveSystemTaskKind } from '@happier-dev/cli-common/systemTasks';
+import { ManagedMachineBootstrapApprovalPromptV1Schema, ManagedMachineBootstrapEstablishPromptV1Schema, type ManagedBootstrapOperationPromptV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { ManagedEnrollmentCorrelationV1Schema, type ManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedBootstrapCarrierV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
-import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import type { SavedSecretRefV1 } from '@happier-dev/protocol';
+import { resolveManagedMachineEnrollmentAdminAccessV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { computeCanonicalDomainSeparatedHexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import type { SavedSecretRefV1, SystemTaskJsonObject } from '@happier-dev/protocol';
 import type { MachineProvisionerProcessConfigV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { ManagedMachineControllerError } from './controllerErrors';
 import { REMOTE_HOME_ENROLLMENT_POLL_INTERVAL_MS, TERMINAL_AUTH_POLL_INTERVAL_MS, type HomeOperationRetry } from '@/api/client/retryHomeOperation';
 import { deliverManagedNativeFile } from './nativeFileDelivery';
+import { runManagedAdministratorBootstrap } from './administratorBootstrap';
 
 export type ManagedNativeBootstrapIO = Readonly<{
   /** Buffered stdout/stderr/status is sufficient; output observers are optional. */
@@ -38,10 +43,11 @@ export async function runManagedMachineEnrollment(input: Readonly<{
   carrier: unknown;
   signal?: AbortSignal;
   channel?: 'stable' | 'preview' | 'dev';
+  operationId?: string;
   onEvent?: (event: InteractiveSystemTaskEventInput) => void;
   onTask?: (task: Readonly<{ taskId: string; kind: 'remote.ssh.bootstrapMachine.v1' }>) => void | Promise<void>;
   /** The task's current unanswered question, then `null` once it is answered, so the waiting surface can ask it. */
-  onPrompt?: (prompt: Readonly<{ kind: string; message: string }> | null) => void;
+  onPrompt?: (prompt: ManagedBootstrapOperationPromptV1 | null) => void;
 }>, deps: ManagedMachineEnrollmentDependencies): Promise<Readonly<{ machineId: string }>> {
   const correlation = ManagedEnrollmentCorrelationV1Schema.parse(input.correlation);
   const carrier = ManagedBootstrapCarrierV1Schema.parse(input.carrier);
@@ -65,6 +71,21 @@ export async function runManagedMachineEnrollment(input: Readonly<{
     return row;
   };
   const row = await assertCurrent();
+  const adminAccess = resolveManagedMachineEnrollmentAdminAccessV1(row.enrollmentIdentity);
+  const prepareInstalledGuest = !row.enrolledMachineId && adminAccess?.mode === 'ask'
+    ? async (ctx: InteractiveSystemTaskContext, binaryPath: string,
+      run: (request: Readonly<{ command: string; input: string; signal?: AbortSignal }>) =>
+        ReturnType<ManagedNativeBootstrapIO['exec']>) => {
+      const operationId = input.operationId;
+      if (!operationId) throw new SystemTaskExecutionError('admission_unavailable', 'Administrator setup requires an admitted operation.');
+      const basis = { kind: 'bootstrap' as const, managedId: correlation.managedId, operationId,
+        admittedInputDigest: computeCanonicalDomainSeparatedHexDigest('managed-administrator-bootstrap-v1',
+          [createCanonicalJsonSigningInput({ correlation, adminAccess })]) };
+      const command = buildBootstrapRootCommand(`exec "$1" machine effect-internal ${safeBashSingleQuote(`--operation-id=${operationId}`)}`, binaryPath);
+      await runManagedAdministratorBootstrap({ ctx, basis, username: adminAccess.administratorUsername,
+        runEffect: request => run({ ...request, command }),
+      });
+    } : undefined;
   const nativeGuestHome = carrier.kind === 'native' ? carrier.guestHome : undefined;
   const configuration = {
     relay: { relayUrl: input.target.canonicalAuthUrl, webappUrl: input.target.webappUrl },
@@ -77,14 +98,13 @@ export async function runManagedMachineEnrollment(input: Readonly<{
     const { getLiveSystemTasksRunnerAdapter } = await import('@/capabilities/systemTasks/liveSystemTasksRunner');
     const owner = getLiveSystemTasksRunnerAdapter();
     let controllerFailure: ManagedMachineControllerError | undefined;
+    const taskKind = 'remote.ssh.bootstrapMachine.v1';
+    let taskObserved: Promise<void> | undefined;
     const task = await owner.startAdmitted({ run: async (ctx) => {
       try {
         return await kind.run({ ...ctx, emit: (event) => {
           ctx.emit(event);
           input.onEvent?.(event);
-        }, prompt: async (prompt) => {
-          input.onPrompt?.({ kind: prompt.kind, message: prompt.message });
-          try { return await ctx.prompt(prompt); } finally { input.onPrompt?.(null); }
         } });
       } catch (error) {
         if (error instanceof ManagedMachineControllerError) {
@@ -93,12 +113,38 @@ export async function runManagedMachineEnrollment(input: Readonly<{
         }
         throw error;
       }
-    } });
+    } }, taskKind, {
+      started: task => {
+        // Publish the handle before any prompt while preserving asynchronous observers' completion and errors.
+        if (input.onTask) taskObserved = (async () => { await input.onTask?.({ ...task, kind: taskKind }); })();
+      },
+      prompt: (_task, request) => {
+        if (!request) { input.onPrompt?.(null); return; }
+        const { kind, message, data } = request;
+        if (kind === 'administrator.establish') {
+          const identity = data && typeof data === 'object' && !Array.isArray(data) ? data : {};
+          input.onPrompt?.(ManagedMachineBootstrapEstablishPromptV1Schema.parse({
+            kind, message,
+            promptId: 'promptId' in identity ? identity.promptId : undefined,
+            administratorUsername: 'administratorUsername' in identity ? identity.administratorUsername : undefined,
+          }));
+          return;
+        }
+        if ((kind === 'ssh.trustHost' || kind === 'ssh.replaceHostKey') && data && typeof data === 'object' && !Array.isArray(data)) {
+          const { host, fingerprint, keyType, existingFingerprint } = data as SystemTaskJsonObject;
+          const question = ManagedMachineBootstrapApprovalPromptV1Schema.safeParse({
+            kind, message, host, fingerprint, keyType: keyType ?? null, existingFingerprint: existingFingerprint ?? null,
+          });
+          if (question.success) { input.onPrompt?.(question.data); return; }
+        }
+        input.onPrompt?.({ kind, message });
+      },
+    });
     const cancel = () => { void owner.cancel(task); };
     input.signal?.addEventListener('abort', cancel, { once: true });
     if (input.signal?.aborted) cancel();
     try {
-      await input.onTask?.({ ...task, kind: 'remote.ssh.bootstrapMachine.v1' });
+      await taskObserved;
       const result = await owner.wait(task);
       if (!result.ok) {
         // The task keeps its existing public error contract; its invoking
@@ -125,7 +171,14 @@ export async function runManagedMachineEnrollment(input: Readonly<{
     try {
       await assertCurrent();
       const { createLiveRemoteSshBootstrapTaskKind } = await import('@/capabilities/systemTasks/ssh/liveRemoteSshBootstrap');
-      const task = createLiveRemoteSshBootstrapTaskKind({ onEnrollmentDeadline, assertManagedEnrollmentCurrent: async () => { await assertCurrent(); } });
+      const task = createLiveRemoteSshBootstrapTaskKind({
+        onEnrollmentDeadline, assertManagedEnrollmentCurrent: async () => { await assertCurrent(); },
+        ...(prepareInstalledGuest ? { prepareInstalledGuest: (ctx, binaryPath, run) =>
+          prepareInstalledGuest(ctx, binaryPath, async request => {
+            await assertCurrent();
+            return await run(request);
+          }) } : {}),
+      });
       return await runPreparedTask({ run: async (ctx) => task.run({ ...ctx, params: { ...configuration, ssh: {
         target: `${carrier.user}@${carrier.address}`, auth: 'keyfile', identityFile: credential.path,
           ...(carrier.port ? { port: carrier.port } : {}), hostKeyEvidence: carrier.hostKeyEvidence,
@@ -232,6 +285,7 @@ export async function runManagedMachineEnrollment(input: Readonly<{
     onEnrollmentDeadline,
     configuration, executor, assertCurrent: async () => { await assertCurrent(); },
     installRemoteCli,
+    ...(prepareInstalledGuest ? { prepareInstalledGuest: ctx => prepareInstalledGuest(ctx, binaryPath, exec) } : {}),
     approveLocalAuthRequest: async ({ publicKey, pairing, supportsTokenOnly, signal }) => {
       await assertCurrent();
       const { approveTerminalAuthRequest } = await import('@/auth/terminalAuthApproval');

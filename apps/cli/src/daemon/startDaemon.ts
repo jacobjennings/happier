@@ -189,6 +189,7 @@ import { listConnectedServiceRetainedMaterializedHomeSanitizers } from './connec
 import { readRetainedConnectedServiceMaterializationKeys } from './connectedServices/materialize/cleanup/readRetainedConnectedServiceMaterializationKeys';
 import { resolveConnectedServicesMaterializationBaseDir } from './connectedServices/materialize/resolveConnectedServicesMaterializationBaseDir';
 import { createDaemonMachineRpcRouteAttachmentCache } from './machineRpcRouteAttachments';
+import { resolveInstalledMachineEffectCli } from '@/machines/adminAccess/runElevatedEffect';
 import { createMachineVitalsSampler, type MachineVitalsSampler } from './vitals/createMachineVitalsSampler';
 import { createMachineVitalsReader } from './vitals/createMachineVitalsReader';
 import { createMinuteHistoryStore } from './vitals/history/minuteHistoryStore';
@@ -1637,6 +1638,31 @@ const readIsolationRoots = () => {
         serverId: requesterRuntimeServerId, homeServerIdentityId: resolveBoundHomeServerIdentityId(), machineId })
         ?.map(ref => ({ rootId: ref.id, path: ref.rootPath })) ?? null;
     };
+
+    const installedIsolationCli = resolveInstalledMachineEffectCli();
+    machineRpcRouteAttachments.attachMachineAgentIsolationRoutes({
+      platform: process.platform,
+      installedCli: installedIsolationCli,
+      readRoots: readIsolationRoots,
+      readSessionsToReplace: () => pidToTrackedSession.size,
+      protectedRoots: [configuration.happyHomeDir, '/opt/happier', '/var/lib/happier-agent'],
+      nativeReadiness: { privateRoots: [configuration.happyHomeDir] },
+      readDaemonObservation: () => machineAdminAccessRoutes.observer.read(),
+      elevation: {
+        get installationId() { return machineAdminAccessRoutes.target()?.installationId ?? ''; },
+        installedCli: installedIsolationCli,
+        async readPolicy() {
+          const client = apiMachineForSessions;
+          if (!client) throw new Error('machine_admin_access_policy_unavailable');
+          return client.captureMachineAdminAccess().readPolicy();
+        },
+        async observe() {
+          const client = apiMachineForSessions;
+          if (!client) throw new Error('machine_admin_access_policy_unavailable');
+          return client.captureMachineAdminAccess().observe();
+        },
+      },
+    });
 
 const agentIsolation: import('./agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext = {
 
