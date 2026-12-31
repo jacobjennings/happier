@@ -33,7 +33,7 @@ import { createCliPendingActionDeps } from '@/session/services/cliPendingActionD
 import { createCliLocalServiceActionDeps } from './cliActionDeps/localServices';
 import { createCliControlActionDeps } from '@/session/services/cliControlActionDeps';
 import { createCliPluginAdministrationActionDeps } from './cliActionDeps/pluginAdministration';
-import { createCliManagedMachineReferences, createCliMachineRebootReferenceReader } from './cliActionDeps/machineReferences';
+import { createCliManagedMachineReferences } from './cliActionDeps/machineReferences';
 import { createCliSessionCatalogActionDeps } from '@/session/catalogControls/cliActionDeps';
 import { createCliPromptsActionDeps } from './cliActionDeps/prompts';
 import { createCliUsageLimitRecoveryActionDeps } from '@/session/usageLimitRecoveryControls/cliActionDeps';
@@ -394,7 +394,6 @@ export function createCliActionDeps(params: CliActionDepsParams,
   } : undefined;
   const machineReferenceServerUrl = params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
   const managedMachineReferences = createCliManagedMachineReferences(params, { machineReferenceServerUrl, projectAccountAdmission, projectHomeId, readRawRoleSettings, roleArtifactStore });
-  const machineRebootReferences = createCliMachineRebootReferenceReader(params, { machineReferenceServerUrl, projectAccountAdmission, projectHomeId });
   const sourceReader = params.readRoleSources ?? createRoleSourceReader({
     artifactStore: roleArtifactStore, readPluginRoles: params.readPluginRoles,
     accountId: params.credentials ? readAccountIdFromToken(params.credentials.token) ?? undefined : undefined,
@@ -1143,8 +1142,6 @@ export function createCliActionDeps(params: CliActionDepsParams,
     machineServiceControl: machineResourceDeps.machineServiceControl,
     machineServiceLogsRead: machineResourceDeps.machineServiceLogsRead,
     machineAdminAccessAction: machineResourceDeps.machineAdminAccessAction,
-    machineReboot: machineResourceDeps.machineReboot,
-    machineRebootReferences,
     machineResourcesPolicyAction: machineResourceDeps.machineResourcesPolicyAction,
     machineGuardAction: machineResourceDeps.machineGuardAction,
     usageSourceAction: machineResourceDeps.usageSourceAction,

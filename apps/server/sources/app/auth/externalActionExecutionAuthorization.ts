@@ -1571,6 +1571,7 @@ function isWorkflowRunActionHttpPurpose(verified: VerifiedExternalActionExecutio
         'workflow.run.get': invocationReads,
         'workflow.run.list': ['list', 'run-key.commit'],
         'workflow.run.summaries': ['summaries'],
+        'workflow.run.read_state.set': [...reads, 'read_state.set'],
         // Wait reads the same invocation history as Get to reject a wait
         // that would occupy its own target conversation.
         'workflow.run.wait': [...invocationReads, 'wait'],
