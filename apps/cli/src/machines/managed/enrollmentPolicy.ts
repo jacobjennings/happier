@@ -1,5 +1,7 @@
-import { MachineAdminAccessFieldV1, MachineAdminAccessMutationResultV1Schema } from '@happier-dev/protocol';
-import { MachineAgentIsolationPreviewResultV1Schema, MachineAgentIsolationSetResultV1Schema } from '@happier-dev/protocol/machines/agentIsolationV1';
+import {
+    MachineAdminAccessFieldV1, MachineAdminAccessMutationResultV1Schema,
+    MachineAgentIsolationPreviewResultV1Schema, MachineAgentIsolationSetResultV1Schema,
+} from '@happier-dev/protocol';
 import { resolveManagedMachineEnrollmentAdminAccessV1, resolveManagedMachineEnrollmentAgentIsolationV1,
     type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { dispatchManagedCreationPolicy, type ManagedCreationPolicyChild } from '@/api/externalActionExecutionAuthorization';

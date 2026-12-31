@@ -11,12 +11,11 @@ import { type MachineSetupPlanInputV1 } from '@happier-dev/protocol/machines/man
 import { matchesMachineSetupCreationSourcesV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import { type MachineSetupApplyInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { RecordedApprovalExecutionObservationArgs } from '@/session/actions/createCliActionExecutorHarness';
-import { MachineAdminAccessSetInputV1Schema } from '@happier-dev/protocol';
+import { MachineAdminAccessSetInputV1Schema, MachineAgentIsolationPreviewInputV1Schema, MachineAgentIsolationSetInputV1Schema } from '@happier-dev/protocol';
 import { readHostReviewedParentV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { ExternalActionRequesterInvocationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { observeManagedChildApprovalExecution } from './managedChildApproval';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
-import { MachineAgentIsolationPreviewInputV1Schema, MachineAgentIsolationSetInputV1Schema } from '@happier-dev/protocol/machines/agentIsolationV1';
 import { type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readDeploymentChildRpcV1 } from '@happier-dev/protocol';
 import { doesDeploymentChildInputMatchRootV1 } from '@happier-dev/protocol';
