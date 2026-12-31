@@ -4,9 +4,9 @@ import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projecti
 import type { RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
 
 /** Index the catalog once; row adapters receive only their own displayed source name. */
-export function createSkillSourceNameResolver(sources: readonly Pick<RegistrySourceDescriptorV1, 'id' | 'title' | 'url'>[]) {
+export function createSkillSourceNameResolver(sources: readonly (Pick<RegistrySourceDescriptorV1, 'id' | 'title'> & { url?: string })[]) {
   const byId = new Map(sources.map(source => [source.id, source.title]));
-  const byUrl = new Map(sources.map(source => [source.url, source.title]));
+  const byUrl = new Map(sources.flatMap(source => source.url ? [[source.url, source.title] as const] : []));
   return (item: Pick<SkillListItemV1, 'provenance'>): string | undefined => {
     const provenance = item.provenance;
     if (provenance.kind === 'registry') return byId.get(provenance.registry.sourceId) ?? byUrl.get(provenance.registry.sourceUrl);

@@ -16,6 +16,6 @@ export type RegistryAppUpdateAdmissionV1 = z.infer<typeof RegistryAppUpdateAdmis
 /** Closed read-purpose projection, independent of Action-catalog initialization. */
 export function projectRegistryAppUpdateAdmissionV1(actionId: string, input: unknown): RegistryAppUpdateAdmissionV1 | undefined {
   const value = readRecord(input);
-  return actionId === 'registries.updates.check' && value.kind === 'app'
+  return actionId === 'registries.updates.check' && value.kind === 'app' && value.environments !== undefined
     ? RegistryAppUpdateAdmissionV1Schema.parse({ environments: value.environments }) : undefined;
 }
