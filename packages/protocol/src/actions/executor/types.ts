@@ -2874,7 +2874,7 @@ export type ActionExecutorDeps = Readonly<{
   savedSecretRevealAction?: (args: Readonly<{
     input: import('../../account/settings/savedSecretResourceActionsV1.js').SharedSavedSecretRevealInputV1;
     context: ActionExecutorContext;
-  }>) => Promise<unknown>;
+  }>) => Promise<import('../../account/settings/savedSecretResourceActionsV1.js').SharedSavedSecretRevealOutputV1 | ActionExecuteFailure>;
   /** The answering client's platform external URL opener. */
   externalUrlOpen?: (args: Readonly<{ url: string; signal?: AbortSignal }>) => Promise<
     Readonly<{ status: 'opened' }> | ActionExecuteFailure

@@ -9373,7 +9373,7 @@ const ja: SecretsSettingsCopy = {
     revealValue: "値を表示",
     hideValue: "値を隠す",
     revealConfirmTitle: ({ name }: { name: string }) => `「${name}」を表示しますか？`,
-    revealConfirmBody: "値は、隠すかページを離れるまでこのデバイスに表示されます。表示とコピーは履歴に記録されます。",
+    revealConfirmBody: "値は、隠すかページを離れるまでこのデバイスに表示されます。",
     revealConfirm: "表示",
     valueUnavailable: "保存済み。現在このデバイスでは表示できません。",
     valueRefused: "値を表示できなかったため、何も表示されていません。",
