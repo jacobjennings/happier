@@ -1,7 +1,8 @@
+import { isManagedCreationPolicyChildActionV1, matchesManagedCreationPolicyChildV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { sameMachineServiceLogsResourceInput, parseMachineServiceLogsResourceResponse } from './machineServiceLogsResource';
 import type { RpcHandlerContext } from '@/api/rpc/types';
-import { isManagedControllerCodecActionV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isManagedControllerCodecActionV1, isForeignEncryptedManagedCreationPolicyChildV1, openManagedControllerActionCodecV1, openManagedCreationActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { projectExternalActionWorkflowSessionLeafContextV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectExternalActionManagedAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -291,20 +292,31 @@ export async function executeExternalAction(input: Readonly<{
   // The opening target Home already proved for this root; an unchanged resolved
   // target spends that one admission rather than repeating the same POST.
   let rootAdmittedTarget: ExternalActionTargetV1 | undefined;
-  if (managedControllerCodec && executionAuthorization?.success) {
+  const managedCreationCodec = envelope.data.v === 2 ? envelope.data.managedCreationCodec : undefined;
+  const foreignPolicyChild = executionAuthorization?.success
+    && isForeignEncryptedManagedCreationPolicyChildV1(executionAuthorization.data.binding);
+  // Home's signed acquisition continuation requires the carrier. Legacy
+  // Retry children may still enter through their existing requester custody.
+  if (managedCreationCodec && !foreignPolicyChild) return { kind: 'invalid_request',
+    errorCode: 'invalid_encrypted_envelope', requestId: envelope.data.requestId };
+  if ((managedControllerCodec || managedCreationCodec) && executionAuthorization?.success) {
     const authorization = executionAuthorization.data;
-    const current = await runExternalActionPhase('managed_controller_codec_currentness', input.currentMachineId, () =>
+    const current = await runExternalActionPhase(managedCreationCodec ? 'managed_creation_codec_currentness' : 'managed_controller_codec_currentness', input.currentMachineId, () =>
       input.verifyExecutionAuthorization!({ authorization, effectActionId: actionId.data,
         target: authorization.binding.target, ...(input.signal ? { signal: input.signal } : {}) }));
-    const opened = current.ok && current.value && !input.signal?.aborted ? openManagedControllerActionCodecV1({
-      authorization, machineId: input.currentMachineId, installationId: input.currentInstallationId!,
-      includeInvocation: true,
-      serverIdentityId: authorization.binding.serverIdentityId,
-      installationPrivateKey: typeof input.externalActionMachineRequestPrivateKey === 'string'
-        ? decodeBase64(input.externalActionMachineRequestPrivateKey, 'base64url') : input.externalActionMachineRequestPrivateKey!,
-    }) : null;
-    envelopeCodecMaterial = opened?.material ?? null;
-    controllerInvocation = opened?.invocation;
+    if (current.ok && current.value && !input.signal?.aborted) {
+      const installation = { authorization, machineId: input.currentMachineId, installationId: input.currentInstallationId!,
+        installationPrivateKey: typeof input.externalActionMachineRequestPrivateKey === 'string'
+          ? decodeBase64(input.externalActionMachineRequestPrivateKey, 'base64url') : input.externalActionMachineRequestPrivateKey! };
+      if (managedCreationCodec && envelope.data.v === 2) {
+        envelopeCodecMaterial = openManagedCreationActionCodecV1({ ...installation, envelope: envelope.data });
+      } else {
+        const opened = openManagedControllerActionCodecV1({ ...installation, includeInvocation: true,
+          serverIdentityId: authorization.binding.serverIdentityId });
+        envelopeCodecMaterial = opened?.material ?? null;
+        controllerInvocation = opened?.invocation;
+      }
+    }
     if (!envelopeCodecMaterial) return { kind: 'invalid_request',
       errorCode: envelope.data.v === 2 ? 'invalid_encrypted_envelope' : 'invalid_envelope',
       ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}) };
@@ -324,7 +336,7 @@ export async function executeExternalAction(input: Readonly<{
   const prepareOwnAccount = executionAuthorization?.success && input.prepareRequesterAccountContext !== undefined
     && (isOriginalOwnAccountActionCustody(executionAuthorization.data.binding)
       || isOriginalSessionInputAccountActionCustody(executionAuthorization.data.binding));
-  if (!managedControllerCodec && executionAuthorization?.success && (executionAuthorization.data.requesterAccountContext || prepareOwnAccount)) {
+  if (!envelopeCodecMaterial && executionAuthorization?.success && (executionAuthorization.data.requesterAccountContext || prepareOwnAccount)) {
     const authorization = executionAuthorization.data;
     diagnoseSessionInput('requester_prepare', 'started');
     if (input.signal?.aborted || !input.prepareRequesterAccountContext) return { kind: 'invalid_request',
@@ -445,6 +457,14 @@ export async function executeExternalAction(input: Readonly<{
   // Signed outer admission facts and private opened input must describe the
   // same invocation before approval, native submission or Session birth.
   try {
+    const binding = executionAuthorization?.success ? executionAuthorization.data.binding : undefined;
+    if (binding?.managedContinuation && isManagedCreationPolicyChildActionV1(actionId.data)) {
+      const { enrollmentIdentity } = binding.managedContinuation;
+      if (!enrollmentIdentity || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId
+        || !matchesManagedCreationPolicyChildV1(actionId.data, decodedInput, {
+          homeId: binding.serverIdentityId, machineId: binding.machineId, enrollmentIdentity,
+        })) throw new TypeError('Managed creation policy does not match the retained review');
+    }
     if (projectExternalActionRunNowIdempotencyKeyV1(actionId.data, decodedInput) !== envelope.data.idempotencyKey
       || executionAuthorization?.success && executionAuthorization.data.binding.idempotencyKey !== envelope.data.idempotencyKey) {
       throw new TypeError('Manual retry identity mismatch');
@@ -452,7 +472,8 @@ export async function executeExternalAction(input: Readonly<{
     const managedAdmission = projectExternalActionManagedAdmissionV1(actionId.data, decodedInput);
     if (envelope.data.managedAdmission && !sameStrictJsonValue(managedAdmission, envelope.data.managedAdmission)) {
       throw new TypeError('Managed admission input mismatch');
-    } else if (managedAdmission && envelope.data.v === 2 && !envelope.data.managedAdmission) {
+    } else if (managedAdmission && managedAdmission.actionId !== 'machines.managed.bootstrap.retry'
+      && envelope.data.v === 2 && !envelope.data.managedAdmission) {
       throw new TypeError('Missing managed admission projection');
     }
     const recoveryAdmission = executionAuthorization?.success ? executionAuthorization.data.binding.managedAdmission : undefined;

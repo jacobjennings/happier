@@ -1,3 +1,4 @@
+import { sealManagedCreationActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { projectAccountRowReadResponse } from '@/testkit/http/projectAccountRows';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
@@ -2343,4 +2344,81 @@ describe('executeExternalAction', () => {
     expect(sessionSpawnNew).not.toHaveBeenCalled();
     phaseLog.mockRestore();
   });
+});
+
+
+it.each(['own key', 'foreign codec'] as const)(
+  'executes only sealed managed policy children matching the exact retained Home review (%s)', async method => {
+  const serverId = 'srv_home';
+  const target = { kind: 'machine' as const, machineId: 'guest' };
+  const installationId = 'guest-installation';
+  const authentication = { kind: 'account' as const, tokenEpoch: 1 };
+  const foreign = method === 'foreign codec';
+  const principal = { accountId: foreign ? 'requester' : 'owner', authentication, authority: 'present_user' as const };
+  const keyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+  const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(7) };
+  const enrollmentIdentity = { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user',
+    role: 'deployTarget', adminAccessAtCreation: 'ask', administrator: { username: 'operator' } } as const;
+  const adminPolicy = { version: 1, mode: 'ask', administratorUsername: 'operator' } as const;
+  const admin = { serverId, machineId: target.machineId, comparison: 'field', expectedMetadataVersion: 0,
+    expectedAdminAccess: { version: 1, mode: 'none' }, adminAccess: adminPolicy } as const;
+  const preview = { serverId, machineId: target.machineId, enabled: true, memberProvisioning: 'linuxUsersV1' } as const;
+  const mutation = { ...preview, expectedPolicy: { enabled: false }, expectedMetadataVersion: 0, expectedPlanDigest: 'reviewed-plan' };
+  const delivered: string[] = [];
+  const executor = createActionExecutor({ ...createUnavailableHostActionDeps(),
+    isActionApprovalRequired: () => false,
+    machineAdminAccessAction: async ({ actionId }) => {
+      delivered.push(actionId);
+      return { status: 'applied', policy: adminPolicy, metadataVersion: 1 };
+    },
+    machineAgentIsolationAction: async ({ actionId }) => {
+      delivered.push(actionId);
+      return actionId === 'machines.agentIsolation.preview'
+        ? { kind: 'unavailable', status: { kind: 'unavailable', code: 'unsupported_platform' } }
+        : { kind: 'accepted', operationId: 'isolation-operation', metadataVersion: 1,
+          status: { kind: 'applying', phase: 'runtime_replacement' } };
+    },
+  });
+  for (const [actionId, policy, changed] of [
+    ['machines.setup.adminAccess.set', admin, { ...admin, adminAccess: { ...adminPolicy, administratorUsername: 'other' } }],
+    ['machines.agentIsolation.preview', preview, { serverId, machineId: target.machineId, enabled: true }],
+    ['machines.agentIsolation.set', mutation, { ...mutation, enabled: false }],
+  ] as const) {
+    const run = async (operand: unknown, review: typeof enrollmentIdentity | null = enrollmentIdentity,
+      current = true) => {
+      const binding = { actionId, target, serverIdentityId: serverId, accountId: principal.accountId, authentication, requestId: 'creation' };
+      const controller = { machineId: 'controller', installationId: 'controller-installation' };
+      const continuation = { managedId: 'managed', creationRequestId: binding.requestId, expectedIntentRevision: 2 };
+      const parentDigest = 'a'.repeat(43);
+      const base = sealExternalActionRequestV2({ binding, material, input: operand, randomBytes: tweetnacl.randomBytes });
+      const parent = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-parent', binding: {
+        ...binding, ...controller, actionId: 'machines.managed.acquire', target: { kind: 'machine', machineId: controller.machineId },
+        custodianAccountId: 'owner', accountEncryptionMode: 'e2ee', requestEnvelopeDigest: parentDigest,
+      } });
+      const envelope = foreign ? sealManagedCreationActionCodecV1({ authorization: parent, actionId, continuation, envelope: base,
+        recipient: { machineId: target.machineId, installationId, installationPublicKey: Buffer.from(keyPair.publicKey).toString('base64url') },
+        material, randomBytes: tweetnacl.randomBytes }) : base;
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-fixture', binding: {
+        ...binding, machineId: target.machineId, custodianAccountId: 'owner', installationId, accountEncryptionMode: 'e2ee',
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        managedContinuation: { ...continuation, acquireRequestEnvelopeDigest: parentDigest, controller,
+          ...(review ? { enrollmentIdentity: review } : {}) },
+      } });
+      const result = await executeExternalAction({ actionId, envelope, principal, currentMachineId: target.machineId,
+        currentServerId: serverId, currentInstallationId: installationId, executionAuthorization: authorization,
+        externalActionMachineRequestPrivateKey: keyPair.secretKey, verifyExecutionAuthorization: async () => current,
+        ...(foreign ? {} : { resolveEncryption: async () => ({ serverIdentityId: serverId, material }) }), resolveTarget: async () => target, executor });
+      return result.kind === 'response' ? openExternalActionResponseV2({ envelope: result.response, request: envelope, binding, material }) : result;
+    };
+    const before = delivered.length;
+    for (const operand of [changed, { ...policy, serverId: 'srv_other' }, { ...policy, machineId: 'other' }]) {
+      expect(await run(operand)).toMatchObject({ kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope' });
+    }
+    expect(await run(policy, null)).toMatchObject({ kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope' });
+    expect(await run(policy, enrollmentIdentity, false)).toMatchObject(foreign
+      ? { kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope' } : { ok: false, errorCode: 'not_authenticated' });
+    expect(delivered).toHaveLength(before);
+    expect(await run(policy)).toMatchObject({ ok: true });
+    expect(delivered.slice(before)).toEqual([actionId]);
+  }
 });

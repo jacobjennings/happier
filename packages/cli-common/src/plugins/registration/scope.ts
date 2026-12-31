@@ -1,6 +1,7 @@
 import type { Disposable } from './contracts.js';
 import type { PluginContributionRegistrationRight } from '@happier-dev/protocol';
 import { PluginContributionLocalIdSchema } from '@happier-dev/protocol/plugins/contribution-identity';
+import { ProviderLocalIdSchema } from '@happier-dev/protocol/providers/ids';
 import { PROJECT_NATIVE_ADAPTER_ROLES_V1 } from '@happier-dev/protocol/plugins/contributions/projectNativeAdapters';
 import { normalizeWorkItemsRuntime } from './staticRegistrationSnapshots.js';
 import { snapshotConnectedAccountRuntime } from './connectedAccountSnapshots.js';
@@ -225,6 +226,11 @@ export function createPluginRegistrationScope(
         const catalogParsers = {
             ...((current?.catalogParsers as Readonly<Record<string, unknown>> | undefined) ?? {}),
         };
+        const usageParsers = { ...((current?.usageParsers as Readonly<Record<string, unknown>> | undefined) ?? {}) };
+        for (const [id, parse] of Object.entries((fields.usageParsers as Readonly<Record<string, unknown>> | undefined) ?? {})) {
+            if (Object.hasOwn(usageParsers, id)) fail(`Plugin '${params.pluginId}' registered duplicate usage parser '${id}' for Provider '${localId}'`);
+            usageParsers[id] = parse;
+        }
         for (const [format, parse] of Object.entries((fields.catalogParsers as Readonly<Record<string, unknown>> | undefined) ?? {})) {
             if (Object.hasOwn(catalogParsers, format)) {
                 fail(`Plugin '${params.pluginId}' registered duplicate catalog format '${format}' for Provider '${localId}'`);
@@ -235,6 +241,7 @@ export function createPluginRegistrationScope(
             family: REGISTRATION_FAMILY.providers,
             localId,
             value: Object.freeze({
+                ...(Object.keys(usageParsers).length > 0 ? { usageParsers: Object.freeze(usageParsers) } : {}),
                 ...(fields.managedRuntime !== undefined
                     ? { managedRuntime: fields.managedRuntime }
                     : current?.managedRuntime !== undefined
@@ -414,6 +421,12 @@ export function createPluginRegistrationScope(
                 register(REGISTRATION_FAMILY.connectedAccounts, id, runtime),
         }),
         providers: Object.freeze({
+            registerUsageParser: (id: string, parserId: string, parse: unknown) => {
+                if (!ProviderLocalIdSchema.safeParse(parserId).success) {
+                    fail(`Plugin '${params.pluginId}' registered an invalid Provider usage parser id`);
+                }
+                return registerProviderFields(id, Object.freeze({ usageParsers: Object.freeze({ [parserId]: parse }) }), 'Provider usage parser');
+            },
             register: (id: string, runtime: unknown) =>
                 registerProviderFields(
                     id,

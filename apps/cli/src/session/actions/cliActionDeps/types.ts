@@ -103,6 +103,7 @@ export type MachineServiceActionDirectTargetInvocation = Parameters<NonNullable<
 }>;
 
 export type MachineActionDirectTargetTransport = Readonly<{
+  machineReboot?: NonNullable<ActionExecutorDeps['machineReboot']>;
   machineId: string;
   /** Only the installed registered owner consumes an already Home-admitted Project root. */
   openProject?: NonNullable<ActionExecutorDeps['projectsOpen']>;

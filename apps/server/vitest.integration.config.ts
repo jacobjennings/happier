@@ -33,10 +33,12 @@ export default defineConfig({
       ...resolveVitestFeatureTestExcludeGlobs(),
       // The public integration lane runs this with the UI's native/Expo boundary harness.
       'sources/app/artifacts/artifactInventoryPublications.composed.integration.spec.ts',
+      'sources/app/api/routes/connect/qualifiedConnectedAccounts/credentialSaveClients.composed.integration.spec.ts',
       'sources/app/api/routes/connect/qualifiedConnectedAccounts/usagePageProjection.composed.integration.spec.ts',
       'sources/app/session/sessionSharedActionConfirmation.sqlite.composed.integration.spec.ts',
       'sources/app/automations/automationCrudService.composed.integration.spec.ts',
       'sources/app/workflows/workflowRunAttention.composed.integration.spec.ts',
+      'sources/app/workflows/workflowRunStarter.signed.composed.integration.spec.ts',
       'sources/app/discussions/discussionExternalComposer.sqlite.composed.integration.spec.ts',
       ...(process.env.HAPPIER_IROH_REQUIRE_NODE_ADDON === '1' ? [] : [homeIrohRealIntegrationTest]),
     ],

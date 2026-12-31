@@ -432,7 +432,8 @@ export function matchesTeamCredentialSourceVersionBasisV1(version: string, sourc
 /**
  * Complete currentness for one Connected Account snapshot. Configuration
  * and authentication-only changes deliberately invalidate material even when
- * credential bytes retain their revision.
+ * credential bytes retain their revision. Held Saved Secret catalog revisions
+ * are public source facts. Private material fingerprints stay on the daemon.
  */
 export function computeTeamCredentialConnectedAccountSourceVersionV1(input: Readonly<{
   sourceAccountId: string;
@@ -443,6 +444,7 @@ export function computeTeamCredentialConnectedAccountSourceVersionV1(input: Read
   authenticationModeId: string;
   contributionContractVersion: string;
   privateConfigurationFingerprint?: string | null;
+  heldSavedSecretFingerprints?: readonly string[];
 }>): string {
   const member = TeamCredentialSourceMemberV1Schema.parse(input.sourceMember);
   if (member.kind !== 'connected_account') throw new Error('Expected a Connected Account source member');
@@ -456,6 +458,7 @@ export function computeTeamCredentialConnectedAccountSourceVersionV1(input: Read
       input.configurationRevision ?? 'no-configuration',
       input.authenticationModeId,
       input.contributionContractVersion,
+      ...[...new Set(input.heldSavedSecretFingerprints)].sort(),
     ],
   );
   return composeTeamCredentialSourceVersionV1({ sourceBasisVersion, privateConfigurationFingerprint: input.privateConfigurationFingerprint });

@@ -21,6 +21,7 @@ import { prepareNotificationChannelCatalogMutationInContext, readNotificationCha
 import { NotificationChannelCatalogRecordV1Schema, type NotificationChannelCatalogMutationV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { withProfileAccount, admitProfileAccount, readProfileCatalogInContext, readProfileTransferSourceInContext, prepareProfileRecordMutationsInContext, type ProfileAccountContext } from '@/sync/api/account/apiProfileCatalog';
 import { loadAiLaunchProfileArtifacts, resolveProfileCatalogAuthorityV1, removeTransferredProfileSourcesV1, listTransferredProfileIdsV1 } from '@happier-dev/protocol/profiles/read';
+import type { SharedSavedSecretUpdateInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { ArtifactSharingResourceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { requireOneShotAccountSettingsMutationApplied, syncSettings } from '@/sync/engine/settings/syncSettings';
 import { openAccountSettingsStoredContent } from '@/sync/domains/settings/accountSettingsNormalization';
@@ -419,6 +420,47 @@ type SavedSecretResourceCreationResult<TSuccess> =
     | TSuccess
     | Readonly<{ ok: false; reason: 'changed' | 'unavailable' | 'failed' }>
     | Readonly<{ ok: false; reason: 'outcome_unknown'; verifyOutcome?: () => Promise<SavedSecretResourceCreationResult<TSuccess>> }>;
+
+/** Prepare held-resource rotation for a caller that will commit it with another Account row. */
+export async function prepareSavedSecretCredentialRotationsInContext(context: ProfileAccountContext,
+    secrets: readonly Readonly<{ resourceId: string; value: string }>[], signal?: AbortSignal): Promise<SharedSavedSecretUpdateInputV1[] | undefined> {
+    const catalog = await readSavedSecretCatalogInContext(context, signal);
+    context.assertCurrent();
+    if (!catalog.ok) return undefined;
+    const scope = { serverId: context.serverId, accountId: context.accountId };
+    const updates: SharedSavedSecretUpdateInputV1[] = [];
+    for (const secret of secrets) {
+        const resource = catalog.resources.find(candidate => isHealthySavedSecretResourceMaterialV1(candidate)
+            && candidate.resourceId === secret.resourceId);
+        if (!resource || !isHealthySavedSecretResourceMaterialV1(resource) || resource.entry.relationship !== 'owner'
+            || resource.entry.materialStatus !== 'ready' || !resource.storedContent) return undefined;
+        const revision = resource.entry.revision;
+        if (revision === null) return undefined;
+        let dataKey: Uint8Array | null = null;
+        try {
+            if (resource.encryptionMode === 'e2ee') {
+                const { encryption } = await context.resolveAccountEncryption();
+                if (!encryption || !resource.recipientEnvelope) return undefined;
+                dataKey = await encryption.decryptEncryptionKey(resource.recipientEnvelope.encryptedDataKey, scope);
+                if (!dataKey) return undefined;
+            }
+            signal?.throwIfAborted();
+            context.assertCurrent();
+            const current = dataKey
+                ? openSavedSecretResourceStoredContentV1({ resourceId: secret.resourceId, mode: 'e2ee', resourceDataKey: dataKey, storedContent: resource.storedContent })
+                : openSavedSecretResourceStoredContentV1({ resourceId: secret.resourceId, mode: 'plain', storedContent: resource.storedContent });
+            if (!current) return undefined;
+            const content = { ...current, value: secret.value };
+            const storedContent = dataKey
+                ? sealSavedSecretResourceStoredContentV1({ resourceId: secret.resourceId, mode: 'e2ee', resourceDataKey: dataKey, randomBytes: getRandomBytes, content })
+                : sealSavedSecretResourceStoredContentV1({ resourceId: secret.resourceId, mode: 'plain', content });
+            updates.push({ resourceId: secret.resourceId, expectedRevision: revision, displayName: content.name, kind: content.kind, storedContent });
+        } finally {
+            dataKey?.fill(0);
+        }
+    }
+    return updates;
+}
 
 export type SavedSecretCatalogResourceCreationResult = SavedSecretResourceCreationResult<Readonly<{
     ok: true; resourceRefs: ReadonlyMap<string, string>; resourceFingerprints: ReadonlyMap<string, string>;

@@ -83,7 +83,8 @@ close repeats neither the fence nor the settlement. Native input still waiting
 for host admission uses the same exact-input settlement when disposed.
 
 A successor publisher returns only that proven pre-dispatch disposition to the
-existing Pending queue, preserving its local id, content and requested action.
+existing Pending queue, preserving its local id, content, requested action and
+exact Run target when the input belongs to bounded Run recovery.
 Inherited delivering claims remain `delivery_outcome_uncertain`; a late
 pre-dispatch settlement cannot overwrite that uncertainty. Historical
 `runtime_disposed_before_delivery` rows retain their existing behavior. A failed
@@ -895,7 +896,21 @@ one continuation of Pending identity, not a transcript queue or routing owner.
 
 The one operational routing fact is the strict `recipient` accepted by Session input admission: omitting it means the main conversation, and `{ kind: 'execution_run', runId }` selects one exact run. It is label-free — run titles, Agent names, and historical participant labels are display projections and never enter routing, equality, authorization, or pending acknowledgements. Transcript recipient and sidechain metadata are derived from the admitted durable target, so callers never author two routing facts.
 
-Explicit recovery of a failed Session-owned bounded Run is unavailable on this v0.3 branch. Session Send and Pending intake reject `{ v: 2, kind: 'recover_execution_run' }` before queueing it, including while the Machine is offline. Ordinary V1 Run input still uses the exact target.
+To recover a failed, resumable Session-owned bounded Run, submit
+`{ v: 2, kind: 'recover_execution_run' }` with the exact Run recipient and a new
+`localId`. Home requires Machine admission epoch 3 before storing the intent.
+The Run bridge claims only that recovery row for the failed checkpoint. It
+observes the native input outcome through the existing Pending settlement
+owner. The accepted user row commits before the recovered Run publishes output.
+A duplicate request with the same input identity rejoins existing custody.
+An inherited delivering recovery is inspectable on its exact Run as
+`delivery_outcome_uncertain`. The Run bridge asks the existing Pending owner
+to classify a delivering recovery when there is no live binding to settle it.
+The uncertain disposition does not dispatch input. A native pre-effect refusal
+settles the Run occurrence without an accepted user row.
+Ordinary Run claims skip recovery rows. The Pending recovery controls also keep
+these rows out of Send as new, which creates an ordinary prompt. The initial
+Session snapshot and later pending-version updates both wake the same Run bridge.
 
 In 0.3 development, native team-member and broadcast recipients have no supported native input route. The send owner refuses them with `session_input_target_update_required` before Pending admission or inactive-session resume; it does not reinterpret them as main-conversation input. A retained `participant_message.v1` envelope reaching primary intake is likewise refused before batching or steer. Main input and the separately admitted exact execution-run route retain their existing contracts.
 
@@ -905,7 +920,7 @@ New targeted input is admitted only after the daemon's cached server contract re
 
 The server stores a structurally valid target without knowing whether that `runId` is current for the Session, so an admitted target row starts unclassified. The daemon Execution Run registry is the only classification authority, and it acts before claim, Provider effect, or transcript settlement.
 
-Classification is driven by the parent Session's existing durable pending-version wake, not by a poller. `ApiSessionClient` observes each canonical pending update, notifies the exact affected run binding, and `ExecutionRunHostBridge.reconcilePendingExecutionRunTarget(runId)` fetches only the queued rows implicated by that wake. The three outcomes are:
+Classification is driven by the parent Session's existing durable pending-version wake, not by a poller. `ApiSessionClient` observes each canonical pending update, notifies the exact affected run binding, and `ExecutionRunHostBridge.reconcilePendingExecutionRunTarget(runId)` fetches only the queued rows implicated by that wake. For ordinary V1 input, there are three outcomes:
 
 - **Unknown stays queued.** No registry entry, a still-loading run, an already-in-progress or superseded resume, resource pressure, transport failure, or another indeterminate resume failure leaves the rows queued and user-discardable. Absence of evidence is never treated as proof of unavailability.
 - **Resumable-but-unloaded stays queued.** A retained running run for this Session with no live controller is restored through the canonical `ensure({ resume: true })` owner while its rows remain queued and visible.

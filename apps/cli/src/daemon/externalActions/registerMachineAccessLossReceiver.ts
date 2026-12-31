@@ -33,6 +33,10 @@ export function registerMachineAccessLossReceiver(rpc: RpcHandlerRegistrar, opti
   cleanupRequesterMachineActionOperations?: CleanupRequesterMachineSessions;
   cleanupRequesterMachineServices?: CleanupRequesterMachineSessions;
   cleanupRequesterMachineTerminals?: CleanupRequesterMachineSessions;
+  resourceWatches?: Readonly<{
+    listHostResourceRequesterAccounts(): readonly string[];
+    retireHostResourceRequester(accountId: string): Promise<void>;
+  }>;
 }>): void {
   rpc.registerHandler(RPC_METHODS.DAEMON_MACHINE_ACCESS_LOSS, async (raw: unknown, context) => {
     const forbidden = { error: RPC_ERROR_MESSAGES.FORBIDDEN, errorCode: RPC_ERROR_CODES.FORBIDDEN };
@@ -61,7 +65,7 @@ export function registerMachineAccessLossReceiver(rpc: RpcHandlerRegistrar, opti
       if ('kind' in request.data) {
         if (!options.readLiveWorkInventory) return { kind: 'incomplete' as const };
         const inventory = await options.readLiveWorkInventory();
-        const accountIds = new Set<string>();
+        const accountIds = new Set(options.resourceWatches?.listHostResourceRequesterAccounts());
         let coverage = inventory.coverage;
         for (const item of inventory.items) {
           // A settled Session item is a still-hosted idle runtime, not a dead process.
@@ -84,6 +88,8 @@ export function registerMachineAccessLossReceiver(rpc: RpcHandlerRegistrar, opti
         verifyCurrentMachineAdmission: verifyMachineAdmissionCurrent,
       });
       const outcomes = await Promise.allSettled([
+        ...(options.resourceWatches ? [options.resourceWatches.retireHostResourceRequester(input.requesterAccountId)
+          .then(() => ({ kind: 'settled' as const }))] : []),
         options.cleanupRequesterMachineSessions(input),
         ...(options.cleanupRequesterMachineActionOperations ? [options.cleanupRequesterMachineActionOperations(input)] : []),
         ...(options.cleanupRequesterMachineServices ? [options.cleanupRequesterMachineServices(input)] : []),

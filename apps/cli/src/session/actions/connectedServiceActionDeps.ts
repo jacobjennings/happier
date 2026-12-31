@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { executeConnectedServiceConfigurationActionV1, prepareConnectedServiceRevokeInputV1, type ConnectedServiceConfigurationActionHostV1 } from '@happier-dev/protocol/connect/execute-configuration-action';
@@ -72,7 +73,16 @@ export function createCliConnectedServiceAction(params: Readonly<{
         }
         signal?.throwIfAborted();
       };
-      const resolveMode: NonNullable<ConnectedServiceConfigurationActionHostV1['credentialSave']>['resolveMode'] = async target => {
+      const resolveCredentialStorage = async () => {
+        const { resolveCliAccountStorageContext } = await import('@/api/client/accountKvJsonTransport');
+        const authorizationHeaders = authorizeRequest({ method: 'GET', path: '/v1/account/encryption/currentness' });
+        if (!authorizationHeaders) throw Object.assign(new Error('action_authorization_unavailable'), { code: 'action_authorization_unavailable' });
+        const storage = await resolveCliAccountStorageContext({ credentials: params.credentials, serverBaseUrl: serverHttpBaseUrl,
+          authorizationHeaders, signal });
+        await assertReadCurrent();
+        return storage;
+      };
+      const resolveMode: NonNullable<ConnectedServiceConfigurationActionHostV1['configurationCatalog']>['resolveMode'] = async target => {
         const { readCurrentContributionRegistry } = await import('@/agent/catalog/snapshot');
         const descriptor = [...readCurrentContributionRegistry().connectedAccountDescriptorsById.values()].find(candidate =>
           candidate.pluginId === target.service.pluginId && candidate.definition.id === target.service.localId);
@@ -82,18 +92,77 @@ export function createCliConnectedServiceAction(params: Readonly<{
       credentialSave: {
         resolveMode: async target => {
           await assertReadCurrent();
-          return resolveMode(target);
+          const { pluginReloadController } = await import('@/plugins/runtime/reload/singleton');
+          const registry = pluginReloadController.getState().activeRegistry;
+          if (registry && pluginReloadController.isRuntimeRegistryCurrent(registry)) {
+            const contribution = registry.connectedAccountContributions?.describe(target.service);
+            const mode = contribution?.descriptor.authentication.modes.find(candidate => candidate.id === target.modeId);
+            if (mode && contribution?.isCurrent()) {
+              return { mode, contribution: {
+                version: contribution.occurrenceId,
+                isCurrent: () => contribution.isCurrent() && pluginReloadController.isRuntimeRegistryCurrent(registry),
+              } };
+            }
+          }
+          const mode = await resolveMode({ kind: 'service', ...target });
+          return mode ? { mode } : null;
+        },
+        createResourceId: randomUUID,
+        open: async envelope => {
+          const { openQualifiedConnectedAccountContentEnvelope } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope');
+          const storage = await resolveCredentialStorage();
+          return openQualifiedConnectedAccountContentEnvelope(storage.mode === 'plain'
+            ? { kind: 'credential', accountMode: 'plain', envelope }
+            : { kind: 'credential', accountMode: 'e2ee', material: storage.material, envelope });
+        },
+        readSelectedSecrets: async selections => {
+          const { readSavedSecretMaterializerForOperation, SavedSecretOperationAdmissionError } = await import('@/settings/secrets/savedSecretCatalogRead');
+          const { resolveAccountSettingsScopeKey } = await import('@/settings/accountSettings/accountSettingsScopeKey');
+          await assertReadCurrent();
+          try {
+            const { materializer } = await readSavedSecretMaterializerForOperation({
+              expectedScopeKey: resolveAccountSettingsScopeKey(params.credentials),
+              references: selections.map(({ ref, resourceRevision }) => ({ ref, revision: resourceRevision })),
+              operationContext: params.operationContext, signal,
+            });
+            await assertReadCurrent();
+            const valuesByRef = new Map<string, string>();
+            for (const { ref } of selections) {
+              const material = materializer.resolve(ref);
+              if (material.status !== 'ready') return { status: 'unavailable' };
+              valuesByRef.set(ref, material.value);
+            }
+            return { status: 'ready', valuesByRef };
+          } catch (error) {
+            await assertReadCurrent();
+            return { status: error instanceof SavedSecretOperationAdmissionError && error.reason === 'reference_stale'
+              ? 'changed' : 'unavailable' };
+          }
+        },
+        prepareSecretCreates: async secrets => {
+          const { prepareSavedSecretResourceCreateForOperation } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
+          const accountId = readAccountIdFromToken(params.credentials.token);
+          if (!accountId) return undefined;
+          const { mode } = await resolveCredentialStorage();
+          return secrets.map(secret => {
+            const { resourceId, displayName, kind, encryptionMode, storedContent, keyEnvelopes } = prepareSavedSecretResourceCreateForOperation({
+              ...secret, credentials: params.credentials, accountId, accountMode: mode, kind: 'apiKey',
+            });
+            return { resourceId, displayName, kind, encryptionMode, storedContent, ...(keyEnvelopes ? { keyEnvelopes } : {}) };
+          });
+        },
+        prepareSecretRotations: async secrets => {
+          const { prepareSavedSecretCredentialRotationsForOperation } = await import('@/settings/secrets/personalSavedSecretActionHost');
+          await assertReadCurrent();
+          const updates = await prepareSavedSecretCredentialRotationsForOperation({
+            credentials: params.credentials, operationContext: params.operationContext, signal, secrets,
+          });
+          await assertReadCurrent();
+          return updates;
         },
         seal: async payload => {
-          const [{ resolveCliAccountStorageContext }, { sealQualifiedConnectedAccountContentEnvelope }] = await Promise.all([
-            import('@/api/client/accountKvJsonTransport'),
-            import('@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope'),
-          ]);
-          const authorizationHeaders = authorizeRequest({ method: 'GET', path: '/v1/account/encryption/currentness' });
-          if (!authorizationHeaders) throw Object.assign(new Error('action_authorization_unavailable'), { code: 'action_authorization_unavailable' });
-          const storage = await resolveCliAccountStorageContext({ credentials: params.credentials, serverBaseUrl: serverHttpBaseUrl,
-            authorizationHeaders, signal });
-          await assertReadCurrent();
+          const { sealQualifiedConnectedAccountContentEnvelope } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope');
+          const storage = await resolveCredentialStorage();
           return sealQualifiedConnectedAccountContentEnvelope(storage.mode === 'plain'
             ? { kind: 'credential', accountMode: 'plain', payload, randomBytes }
             : { kind: 'credential', accountMode: 'e2ee', material: storage.material, payload, randomBytes });

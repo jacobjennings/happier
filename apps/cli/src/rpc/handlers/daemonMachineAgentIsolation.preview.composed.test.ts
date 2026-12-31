@@ -1,14 +1,17 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { MachineAgentIsolationPreviewResultV1Schema } from '@happier-dev/protocol';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
-import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
-import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
+import { isMachinePublishedContentSafeV1, MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
+import { decodePlainMachineStoredContent, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createInstalledFilesystemMachineFixture } from '@/daemon/testkit/installedFilesystemMachineFixture';
 import { createInstalledMachineRpcDatabaseBoundary, createInstalledMachineRpcRelay } from '@/daemon/testkit/installedMachineRpcRelay.testkit';
 import { createDaemonControlApp } from '@/daemon/controlServer';
 import * as sockets from '@/api/session/sockets';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
+import { createDaemonMachineRpcRouteAttachmentCache } from '@/daemon/machineRpcRouteAttachments';
+import { MachineUpdateMetadataRequestSchema, MachineUpdateStateRequestSchema } from '@happier-dev/protocol/machines/metadataUpdate';
 
 const database = vi.hoisted(() => ({ current: null as ReturnType<typeof createInstalledMachineRpcDatabaseBoundary> | null,
   homeServerIdentityId: null as string | null }));
@@ -58,6 +61,106 @@ async function installedPreview() {
 }
 
 describe('installed Machine isolation preview admission', () => {
+  it.each([['linux', false], ['darwin', false], ['linux', true]] as const)(
+    'uses the installed isolation effects owner on %s with stored disable=%s', async (platform, storedDisable) => {
+    let metadata: unknown = { host: 'fixture', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/happier',
+      happyHomeDir: '/home/happier/.happier', ...(storedDisable ? { agentIsolation: { enabled: false } } : {}) };
+    const f = await createInstalledFilesystemMachineFixture({ initialPublication: {
+      metadata: MachinePublishedMetadataV1Schema.parse(metadata),
+      metadataVersion: 3, daemonState: { status: 'running' }, daemonStateVersion: 1,
+    } });
+    const published: unknown[] = [];
+    const socket = createApiSessionSocketStub({ connected: true, emitWithAck: (event, payload) => {
+      if (event === 'machine-update-metadata') {
+        const write = MachineUpdateMetadataRequestSchema.parse(payload);
+        metadata = decodePlainMachineStoredContent(write.metadata);
+        return { result: 'success', version: write.expectedVersion + 1, metadata: write.metadata };
+      }
+      if (event === 'machine-update-state') {
+        const write = MachineUpdateStateRequestSchema.parse(payload);
+        const daemonState = decodePlainMachineStoredContent(write.daemonState);
+        if (!isMachinePublishedContentSafeV1({ metadata, daemonState }))
+          return { result: 'error', message: 'Invalid parameters' };
+        published.push(daemonState);
+        return { result: 'success', version: write.expectedVersion + 1, daemonState: write.daemonState };
+      }
+      throw new Error(`Unexpected publication ${event}`);
+    } });
+    Reflect.set(f.machine, 'socket', socket);
+    const routes = createDaemonMachineRpcRouteAttachmentCache({ getApiMachineForSessions: () => null });
+    const observedSteps = new Set<string>();
+    routes.attachMachineAgentIsolationRoutes({
+      platform, installedCli: '/opt/happier/bin/happier', readRoots: () => [], readSessionsToReplace: () => 1,
+      backend: {
+        async observe(step) { observedSteps.add(step.id); return { stepId: step.id, status: 'satisfied', facts: {} }; },
+        async apply() { throw new Error('All native steps are already satisfied'); },
+      },
+      elevation: {
+        installationId: f.installation.installationId, installedCli: '/opt/happier/bin/happier',
+        readPolicy: async () => ({ version: 1, mode: 'preauthorized' }),
+        observe: async () => ({ version: 1, observedAt: 1, daemonIdentity: 'nonRoot', daemonUid: 1200, daemonUsername: 'happier',
+          daemonPrimaryGroup: 'happier', managedDropIn: 'valid', passwordlessSudoToRoot: 'allowed',
+          tailscaledOperator: { authorization: 'unknown' }, rootEquivalentGroups: [] }),
+        spawn() { throw new Error('No elevated processes expected for satisfied steps'); },
+      },
+    });
+    routes.attachApiMachineForSessions(f.machine);
+    const request = { serverId: f.homeServerIdentityId, machineId: f.machineId, enabled: true, memberProvisioning: 'linuxUsersV1' };
+    const machineAdmission = { actorAccountId: 'requester', custodianAccountId: 'requester', machineId: f.machineId,
+      installationId: f.installation.installationId, role: 'manage', encryptionMode: 'plain' } as const;
+    // Home's signed-child admission is represented at the installed Action
+    // executor boundary. Native observations and publication remain real below it.
+    const callerInputAuthorization = { v: 1, token: 'verified-by-home', binding: {
+      machineId: f.machineId, installationId: f.installation.installationId, custodianAccountId: 'requester',
+      accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 1 },
+      accountEncryptionMode: 'plain', actionId, requestId: 'retry', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: f.machineId }, serverIdentityId: f.homeServerIdentityId,
+      managedContinuation: { managedId: 'managed', creationRequestId: 'creation', expectedIntentRevision: 0,
+        controller: { machineId: 'controller', installationId: 'controller-installation' }, acquireRequestEnvelopeDigest: 'b'.repeat(43),
+        enrollmentIdentity: { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user',
+          role: 'deployTarget', adminAccessAtCreation: 'preauthorized' } },
+    } } as const;
+    const preview = MachineAgentIsolationPreviewResultV1Schema.parse(await f.machine.invokeLocalMachineAction(actionId, request, {
+      rpcContext: { machineAdmission, callerInputAuthorization, verifyMachineAdmissionCurrent: async () => true },
+    }));
+    if (platform !== 'linux') {
+      const status = { kind: 'unavailable', code: 'unsupported_platform' };
+      expect(preview).toEqual({ kind: 'unavailable', status });
+      expect(published).toEqual([expect.objectContaining({ agentIsolation: status })]);
+      expect(observedSteps.size).toBe(0);
+      return;
+    }
+    expect(preview).toMatchObject({ kind: 'ready', metadataVersion: 3, plan: { memberProvisioning: 'linuxUsersV1' } });
+    if (preview.kind !== 'ready') throw new Error('Missing native review');
+    expect(observedSteps.size).toBeGreaterThan(0);
+    observedSteps.clear();
+    const setActionId = 'machines.agentIsolation.set';
+    const response = await f.machine.invokeLocalMachineAction(setActionId, { ...request,
+      expectedMetadataVersion: preview.metadataVersion, expectedPolicy: preview.policy, expectedPlanDigest: preview.plan.planDigest,
+    }, {
+      rpcContext: { machineAdmission, verifyMachineAdmissionCurrent: async () => true,
+        callerInputAuthorization: { ...callerInputAuthorization, binding: { ...callerInputAuthorization.binding, actionId: setActionId } } },
+      localActionContext: { actionRequestId: 'retry' },
+    });
+    if (storedDisable) {
+      expect(response).toEqual({ kind: 'conflict', policy: { enabled: false }, metadataVersion: 3 });
+      expect(f.machine.getMachineMetadataSnapshot()).toMatchObject({ metadata: { agentIsolation: { enabled: false } } });
+      expect(published).toEqual([]);
+      expect(observedSteps.size).toBe(0);
+      return;
+    }
+    expect(response).toMatchObject({ kind: 'accepted', operationId: 'retry', metadataVersion: 4,
+      status: { kind: 'applying', phase: 'runtime_replacement' } });
+    expect(published).toEqual([
+      expect.objectContaining({ agentIsolation: { kind: 'applying', phase: 'account' } }),
+      expect.objectContaining({ agentIsolation: { kind: 'applying', phase: 'runtime_replacement' } }),
+    ]);
+    expect(observedSteps.size).toBeGreaterThan(0);
+    expect(f.machine.getMachineMetadataSnapshot()).toMatchObject({ metadata: { agentIsolation: {
+      enabled: true, memberProvisioning: 'linuxUsersV1',
+    } } });
+  });
+
   it('previews absent isolation through authenticated Home admission and refuses a foreign Home', async () => {
     const f = await installedPreview();
     const input = { serverId: f.homeServerIdentityId, machineId: f.machineId, enabled: true };

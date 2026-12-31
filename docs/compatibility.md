@@ -263,6 +263,12 @@ Discussion, question, participant Session, and accepted turn. A pending approval
 reference, when present, binds the settlement to that Artifact. A non-retryable
 publication failure releases the return even while the native turn is still running.
 The turn owner can record the native outcome afterward without reopening the return.
+The installed Machine can report a private approval receipt or a definitive
+publisher refusal through the existing reply socket event for an original
+admitted to that Machine. Confirmed publication still comes from the Discussion
+append transaction. Once the original records an approval, append and settlement
+must name that Artifact. A failed settlement retains the Artifact ID for
+idempotent decision retries. Older originals can omit it.
 The same development-only storage route accepts an optional closed `runId` selector
 on `recovery.list`. Exact return/approval recovery requires the matching reader;
 older requests without it retain broad lifecycle recovery. It changes no stored shape
@@ -4004,23 +4010,27 @@ persisted. The 0.2 predecessor has no plugin SDK External Sessions author operat
 
 ### Attached bounded Run recovery (0.3 development)
 
-This v0.3 branch accepts ordinary V1 requested actions and omitted legacy
-actions. The strict Session Send and Pending intake schemas reject the upstream
-`{ v: 2, kind: 'recover_execution_run' }` intent before a row is created.
-`sessionInputAdmission` advertises at most epoch 2. Offline and online
-requests use the same admission contract. See [Execution-run targets](pending-delivery.md#execution-run-targets).
+A daemon with the bounded Run recovery handler publishes admission epoch 3 only
+after the Home advertises Pending Input V6. The Home requires epoch 3 to admit
+`{ v: 2, kind: 'recover_execution_run' }`, including when the Machine is offline.
+Older daemons receive `session_input_target_update_required` before row creation.
+Ordinary V1 actions and omitted actions keep their established admission epochs.
+See [Execution-run targets](pending-delivery.md#execution-run-targets).
 
-Machine operation-capability stored reads evaluate each declared leaf independently
-through `machines/operationProtocolCapabilitiesV1.ts`. An unknown version or
-malformed known value withdraws only that leaf's support; valid siblings remain
-available. Exact version tuples and other known values are still validated, while
-unknown outer and nested properties retain the existing drop-on-read policy.
+Machine operation-capability stored reads validate the projection through
+`machines/operationProtocolCapabilitiesV1.ts`. Each supported leaf is read
+independently. Unknown properties and unsupported or malformed leaves are
+omitted. The remaining leaves keep the revision of the accepted publication.
 Authenticated complete-projection publication and event admission stay strict.
-Admission V3 advertisement still uses the existing Home Pending V3 negotiation:
-the immutable `server-v0.2.17` and `server-v0.2.17-preview.1` source and inspected
-moving predecessor advertise Pending V2, so they receive primary-only admission.
-Target-aware pre-admission-V3 readers are unreleased development intermediates;
-older QA server processes must reload current source to consume V3 publications.
+Scheduled rollback validation targets a rebuild of the pre-epoch-3 Pending V5
+Home at `c9299d957ccd59ef58d77e7f04164355d7c5a41e` with the stored-reader
+repair applied. Both V5 source builds use the same type-only service export
+correction to start. The V5 publication schema rejects epoch 3. The original
+V5 reader rejects the whole stored projection and the repaired reader can
+retain valid sibling capabilities.
+Home Pending V3 through V5 receives admission epochs 1 and 2. The immutable
+`server-v0.2.17` and `server-v0.2.17-preview.1` source advertises Pending V2,
+which receives primary-only admission. Epoch 3 requires Pending V6.
 
 The development Composer region placement `statusStrip` extends the existing
 closed executable declaration in manifest V2; Composer surface input remains

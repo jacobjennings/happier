@@ -1,3 +1,6 @@
+import { formatSavedSecretCatalogFingerprintV1 } from "@happier-dev/protocol/account/settings/savedSecretCatalogV1";
+import { formatSharedSavedSecretRefV1 } from "@happier-dev/protocol/account/settings/savedSecretReferenceV1";
+import { deleteSavedSecretResourceInTx, listSavedSecretResourceMaterialsForAccountInTx, updateSavedSecretResourceInTx } from "@/app/account/savedSecrets/savedSecretResourceService";
 import Fastify, { type FastifyRequest } from "fastify";
 import {
     buildConnectedServiceCredentialRecord,
@@ -16,7 +19,14 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 
 import { createActionExecutor } from "@happier-dev/protocol/actions";
 import { executeConnectedServiceConfigurationActionV1 } from "@happier-dev/protocol/connect/execute-configuration-action";
-import { PluginConnectedAccountAuthenticationModeV2Schema } from "@happier-dev/protocol/connect/plugin-connected-account-authentication-v2";
+import { PluginConnectedAccountAuthenticationModeV2Schema, type PluginConnectedAccountAuthenticationModeV2 } from "@happier-dev/protocol/connect/plugin-connected-account-authentication-v2";
+import { computeCanonicalDomainSeparatedDigest } from "@happier-dev/protocol/crypto/canonicalDigest";
+import {
+    TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1,
+    computeTeamCredentialConnectedAccountSourceVersionV1,
+    computeTeamCredentialSourceMemberKeyV1,
+    matchesTeamCredentialSourceVersionBasisV1,
+} from "@happier-dev/protocol/teams/credentials/directMaterialV1";
 import { parseQualifiedConnectedAccountCredentialPlaintextV1 } from "@happier-dev/protocol/connect/legacyConnectedServiceCompatibility";
 import { sealQualifiedConnectedAccountContentEnvelope } from "@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope";
 import type { Fastify as HappierFastify } from "../../../types";
@@ -26,9 +36,11 @@ import {
 } from "./registerQualifiedConnectedAccountCredentialRoutesV4";
 import { connectRoutes } from "../connectRoutes";
 import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
+import { resolveTeamCredentialSourceMemberCurrentnessInTx } from "@/app/teams/credentials/resourceSourceResolver";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
-import { mutateQualifiedConnectedServiceCredential, readQualifiedConnectedServiceCredential } from "./credentialRepository";
+import { mutateQualifiedConnectedServiceCredential, readQualifiedConnectedAccountSourceIdentityInTx, readQualifiedConnectedServiceCredential } from "./credentialRepository";
 import { createConnectedServiceCredentialRevision } from "../credentials/credentialRevision";
 import { resolveLegacyServiceAccountTokenIdentityFields } from "./identity";
 
@@ -67,6 +79,9 @@ function createTestApp(): HappierFastify {
         app.withTypeProvider<ZodTypeProvider>() as HappierFastify;
     typed.decorate("authenticate", async (request: FastifyRequest) => {
         request.userId = accountId;
+        const automation = request.headers["x-test-authority"] === "automation";
+        request.authAuthority = automation ? "account_automation" : "present_user";
+        request.authTokenKind = automation ? "api_token" : "account";
     });
     return typed;
 }
@@ -96,28 +111,80 @@ describe("qualified Connected Account V4 credential routes", () => {
         await db.account.deleteMany();
     });
     afterAll(async () => {
-        await harness.close();
+        await harness?.close();
     });
 
-    it("saves an admitted Account-direct credential and reads back the acknowledged revision", async () => {
+    it("saves an admitted Account-direct credential with Saved Secret custody", async () => {
         const app = createTestApp();
         apps.push(app);
         registerQualifiedConnectedAccountCredentialRoutesV4(app);
-        const mode = PluginConnectedAccountAuthenticationModeV2Schema.parse({
+        const manualDeclaration = {
             kind: "manual", id: "token", outcomeReconciliation: "none",
-            accountDirectSave: { fieldKeys: { token: "apiKey" } },
             fields: [{ id: "token", title: "Token", secret: true, schema: { type: "string", minLength: 1 } }],
+        };
+        const exportDeclaration = {
+            directExport: { contractVersion: TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1 },
+        };
+        const saveDeclaration = { accountDirectSave: { fieldKeys: { token: "apiKey" } } };
+        const mode = PluginConnectedAccountAuthenticationModeV2Schema.parse({
+            ...manualDeclaration, ...saveDeclaration, ...exportDeclaration,
         });
-        let modeAvailable = false;
+        const resourceId = "synthetic-resource";
+        const secretRef = formatSharedSavedSecretRefV1(resourceId);
+        const storedContent = (value: string) => ({ t: "plain" as const, v: { v: 1 as const, name: "Token", kind: "apiKey" as const, value } });
+        const unexpectedTransport = async (): Promise<never> => { throw new Error("unexpected_action_transport"); };
+        let selectedMode: PluginConnectedAccountAuthenticationModeV2 | null = null;
+        let current = true;
+        let retireDuringSeal = false;
+        const contribution = {
+            version: "example.connected-accounts:12",
+            isCurrent: () => current,
+        };
+        let provenance: typeof contribution | undefined = contribution;
         const executor = createActionExecutor({
+            executionRunStart: unexpectedTransport, executionRunList: unexpectedTransport, executionRunGet: unexpectedTransport,
+            detachedExecutionRunSend: unexpectedTransport, executionRunStop: unexpectedTransport, executionRunAction: unexpectedTransport,
+            executionRunWait: unexpectedTransport, sessionOpen: unexpectedTransport, sessionFork: unexpectedTransport,
+            sessionRollback: unexpectedTransport, sessionSpawnNew: unexpectedTransport, pathsListRecent: unexpectedTransport,
+            machinesList: unexpectedTransport, serversList: unexpectedTransport, reviewEnginesList: unexpectedTransport,
+            agentsBackendsList: unexpectedTransport, agentsModelsList: unexpectedTransport, sessionSendMessage: unexpectedTransport,
+            sessionPermissionRespond: unexpectedTransport, sessionUserActionAnswer: unexpectedTransport, sessionModeSet: unexpectedTransport,
+            sessionModesList: unexpectedTransport, sessionList: unexpectedTransport, sessionActivityGet: unexpectedTransport,
+            sessionRecentMessagesGet: unexpectedTransport, resetGlobalVoiceAgent: unexpectedTransport,
+            daemonMemorySearch: unexpectedTransport, daemonMemoryGetWindow: unexpectedTransport, daemonMemoryEnsureUpToDate: unexpectedTransport,
             isActionApprovalRequired: () => false,
             connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1({
                 assertCurrent() {},
                 credentialSave: {
-                    resolveMode: async () => modeAvailable ? mode : null,
-                    seal: async (payload) => sealQualifiedConnectedAccountContentEnvelope({
-                        kind: "credential", accountMode: "plain", payload, randomBytes: () => { throw new Error("unexpected_sealing"); },
-                    }),
+                    createResourceId: () => resourceId,
+                    open: async envelope => envelope.t === "plain" ? envelope.v : null,
+                    readSelectedSecrets: async ([selection]) => {
+                        const rows = await inTx(tx => listSavedSecretResourceMaterialsForAccountInTx(tx, accountId));
+                        const row = rows.find(candidate => "resourceId" in candidate && candidate.entry.ref === selection?.ref);
+                        if (!selection || !row || !("resourceId" in row) || row.storedContent?.t !== "plain") {
+                            return { status: "unavailable" };
+                        }
+                        if (row.entry.revision !== selection.resourceRevision) return { status: "changed" };
+                        return { status: "ready", valuesByRef: new Map([[selection.ref, row.storedContent.v.value]]) };
+                    },
+                    prepareSecretCreates: async secrets => secrets.map(secret => ({
+                        resourceId, displayName: "Token", kind: "apiKey", encryptionMode: "plain",
+                        storedContent: storedContent(secret.value),
+                    })),
+                    prepareSecretRotations: async secrets => {
+                        const held = await db.savedSecretResource.findUniqueOrThrow({ where: { id: resourceId } });
+                        return secrets.map(secret => ({ resourceId: secret.resourceId, expectedRevision: held.revision,
+                            displayName: "Token", kind: "apiKey" as const, storedContent: storedContent(secret.value) }));
+                    },
+                    resolveMode: async () => selectedMode
+                        ? { mode: selectedMode, ...(provenance ? { contribution: provenance } : {}) }
+                        : null,
+                    seal: async (payload) => {
+                        if (retireDuringSeal) current = false;
+                        return sealQualifiedConnectedAccountContentEnvelope({
+                            kind: "credential", accountMode: "plain", payload, randomBytes: () => { throw new Error("unexpected_sealing"); },
+                        });
+                    },
                 },
                 async request({ method, path, body }) {
                     const response = await app.inject({ method, url: path, ...(body === undefined ? {} : {
@@ -136,9 +203,11 @@ describe("qualified Connected Account V4 credential routes", () => {
             }, actionId, input),
         });
         const syntheticValue = "synthetic-action-save-fixture";
-        const save = (expectedCredentialRevision?: string, token = syntheticValue) => executor.execute(
+        const save = (expectedCredentialRevision?: string, token = syntheticValue, selectedRevision?: number) => executor.execute(
             "connectedServices.accounts.credentials.save",
-            { account: ref, modeId: "token", fields: { token }, ...(expectedCredentialRevision ? { expectedCredentialRevision } : {}) },
+            { account: ref, modeId: "token", ...(selectedRevision === undefined ? { fields: { token } } : {
+                fields: {}, selectedSecrets: { token: { ref: secretRef, resourceRevision: selectedRevision } },
+            }), ...(expectedCredentialRevision ? { expectedCredentialRevision } : {}) },
             { surface: "cli", authority: "present_user" },
         );
         const query = encodeURIComponent(encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountRefSchema, ref));
@@ -146,7 +215,40 @@ describe("qualified Connected Account V4 credential routes", () => {
 
         expect(await save()).toMatchObject({ ok: false, errorCode: "connected_account_configuration_target_unavailable" });
         expect((await read()).statusCode).toBe(404);
-        modeAvailable = true;
+        selectedMode = PluginConnectedAccountAuthenticationModeV2Schema.parse({ ...manualDeclaration, ...exportDeclaration });
+        expect(await save()).toMatchObject({ ok: false, errorCode: "connected_account_configuration_target_unavailable" });
+        expect((await read()).statusCode).toBe(404);
+        selectedMode = mode;
+        expect(await save(createConnectedServiceCredentialRevision())).toMatchObject({
+            ok: false, errorCode: "connect_credential_mutation_superseded",
+        });
+        expect((await read()).statusCode).toBe(404);
+
+        const identity = () => inTx(tx => readQualifiedConnectedAccountSourceIdentityInTx(tx, { accountId, ref }));
+        const requireIdentity = async () => {
+            const credential = await identity();
+            if (!credential) throw new Error("Expected saved credential identity");
+            return credential;
+        };
+        const sourceMember = {
+            kind: "connected_account", service, connectedAccountId: ref.accountId,
+        } as const;
+        const teamSource = async () => {
+            const credential = await requireIdentity();
+            return inTx(tx => resolveTeamCredentialSourceMemberCurrentnessInTx(tx, {
+                custodianAccountId: accountId,
+                deliveryMode: "direct",
+                source: { v: 1, kind: "connected_account", target: { kind: "account", account: ref },
+                    credentialIncarnation: credential.incarnation },
+                sourceMemberKey: computeTeamCredentialSourceMemberKeyV1(sourceMember),
+            }));
+        };
+        const expectExportRefused = async () => {
+            expect(await teamSource()).toEqual({ status: "unavailable", reason: "unsupported_direct_source" });
+        };
+        const replaceCurrent = async () => {
+            expect((await save((await requireIdentity()).credentialRevision)).ok).toBe(true);
+        };
 
         const created = await save();
         expect(created.ok).toBe(true);
@@ -156,14 +258,62 @@ describe("qualified Connected Account V4 credential routes", () => {
         expect(created).toEqual({ ok: true, result: {
             applied: true, account: ref, credentialRevision: snapshot.credentialRevision,
         } });
+        const savedIdentity = await requireIdentity();
+        expect(savedIdentity).toMatchObject({ contributionContractVersion: contribution.version,
+            directExportContract: TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1 });
+        const resolvedSource = await teamSource();
+        expect(resolvedSource).toMatchObject({ status: "current", directExportSupport: "supported" });
+        if (resolvedSource.status !== "current" || resolvedSource.sourceVersion === null) {
+            throw new Error("Expected Team direct source version");
+        }
+        const held = await db.savedSecretResource.findUniqueOrThrow({ where: { id: resourceId } });
+        const runtimeSourceVersion = (occurrenceId: string, credentialRevision = snapshot.credentialRevision, revision = held.revision) => computeTeamCredentialConnectedAccountSourceVersionV1({
+            sourceAccountId: ref.accountId,
+            credentialIncarnation: savedIdentity.incarnation,
+            sourceMember,
+            credentialRevision,
+            configurationRevision: null,
+            heldSavedSecretFingerprints: [formatSavedSecretCatalogFingerprintV1({
+                ref: secretRef, source: "shared_resource", revision,
+            })!],
+            authenticationModeId: mode.id,
+            contributionContractVersion: computeCanonicalDomainSeparatedDigest(
+                TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1,
+                [occurrenceId],
+            ),
+        });
+        expect(matchesTeamCredentialSourceVersionBasisV1(
+            runtimeSourceVersion(contribution.version), resolvedSource.sourceVersion,
+        )).toBe(true);
+        expect(matchesTeamCredentialSourceVersionBasisV1(
+            runtimeSourceVersion("example.connected-accounts:11"), resolvedSource.sourceVersion,
+        )).toBe(false);
         const payload = parseQualifiedConnectedAccountCredentialPlaintextV1({
             ref, authenticationModeId: "token", plaintext: snapshot.content.v,
         });
         // Compare fixture material without printing it if the comparison fails.
-        expect(payload.values.apiKey === syntheticValue && !Object.hasOwn(payload.values, "token")).toBe(true);
+        expect(payload.secretRefs?.apiKey === secretRef && Object.keys(payload.values).length === 0).toBe(true);
+        const readSecretValueMatches = async (value: string) => {
+            const rows = await inTx(tx => listSavedSecretResourceMaterialsForAccountInTx(tx, accountId));
+            const row = rows.find(candidate => "resourceId" in candidate && candidate.resourceId === resourceId);
+            return row !== undefined && "storedContent" in row && row.storedContent?.t === "plain" && row.storedContent.v.value === value;
+        };
+        expect(await readSecretValueMatches(syntheticValue)).toBe(true);
+        const deletion = await inTx(tx => deleteSavedSecretResourceInTx(tx, {
+            accountId, resourceId, expectedRevision: held.revision, expectedSettingsVersion: 0,
+            referenceCensus: { accountMode: "plain", profiles: { referenceGuardRevision: "absent", rows: [] } },
+        }));
+        expect(deletion).toEqual({ ok: false, error: "resource_in_use" });
+        const selected = await save(snapshot.credentialRevision, undefined, held.revision);
+        expect(selected.ok).toBe(true);
+        const selectedSnapshot = (await read()).json();
+        expect(selected).toEqual({ ok: true, result: {
+            applied: true, account: ref, credentialRevision: selectedSnapshot.credentialRevision,
+        } });
+        expect((await db.savedSecretResource.findUniqueOrThrow({ where: { id: resourceId } })).revision).toBe(held.revision);
 
         const replacementValue = "synthetic-replacement-fixture";
-        const replaced = await save(snapshot.credentialRevision, replacementValue);
+        const replaced = await save(selectedSnapshot.credentialRevision, replacementValue);
         const nextRead = await read();
         expect(nextRead.statusCode).toBe(200);
         const next = nextRead.json();
@@ -171,7 +321,10 @@ describe("qualified Connected Account V4 credential routes", () => {
         expect(replaced).toEqual({ ok: true, result: {
             applied: true, account: ref, credentialRevision: next.credentialRevision,
         } });
-        expect(await save(snapshot.credentialRevision)).toMatchObject({ ok: false, errorCode: "connect_credential_mutation_superseded" });
+        expect(await teamSource()).toMatchObject({ status: "current", directExportSupport: "supported" });
+        expect(await save(snapshot.credentialRevision, undefined, held.revision + 1)).toMatchObject({
+            ok: false, errorCode: "connect_credential_mutation_superseded",
+        });
         const afterStale = await read();
         expect(afterStale.statusCode).toBe(200);
         const retained = afterStale.json();
@@ -179,7 +332,70 @@ describe("qualified Connected Account V4 credential routes", () => {
         const retainedPayload = parseQualifiedConnectedAccountCredentialPlaintextV1({
             ref, authenticationModeId: "token", plaintext: retained.content.v,
         });
-        expect(retainedPayload.values.apiKey === replacementValue).toBe(true);
+        expect(retainedPayload.secretRefs?.apiKey === secretRef && Object.keys(retainedPayload.values).length === 0).toBe(true);
+        const rotated = await db.savedSecretResource.findUniqueOrThrow({ where: { id: resourceId } });
+        expect(rotated.revision).toBe(held.revision + 1);
+        const rotatedSource = await teamSource();
+        expect(rotatedSource.status === "current" && rotatedSource.sourceVersion === runtimeSourceVersion(
+            contribution.version, next.credentialRevision, rotated.revision,
+        )).toBe(true);
+        expect(await readSecretValueMatches(replacementValue)).toBe(true);
+        expect(await save(next.credentialRevision, undefined, held.revision)).toMatchObject({
+            ok: false, errorCode: "connect_saved_secret_changed",
+        });
+        const afterSecretConflict = await db.savedSecretResource.findUniqueOrThrow({ where: { id: resourceId } });
+        expect((await read()).json().credentialRevision).toBe(next.credentialRevision);
+        expect(afterSecretConflict.revision === rotated.revision && afterSecretConflict.storedContent === rotated.storedContent).toBe(true);
+
+        // Simulate another admitted rotation after the Action has captured a revision.
+        const request = { resourceId, expectedRevision: rotated.revision, displayName: "Token", kind: "apiKey" as const };
+        const independent = await inTx(tx => updateSavedSecretResourceInTx(tx, {
+            accountId, ...request, storedContent: storedContent("synthetic-independent-rotation"),
+        }));
+        expect(independent.ok).toBe(true);
+        const write = {
+            ref, authenticationModeId: "token", content: next.content, metadata: next.metadata,
+            expectedCredentialRevision: next.credentialRevision, expectedConfigurationRevision: null,
+            savedSecretResourceIds: [resourceId],
+        };
+        const staleSelection = await app.inject({ method: "POST", url: "/v4/connect/qualified/credential", payload: {
+            ...write, savedSecretCustody: { selected: [{ resourceId, expectedRevision: rotated.revision }] },
+        } });
+        expect(staleSelection.statusCode).toBe(409);
+        expect(staleSelection.json()).toEqual({ error: "connect_saved_secret_changed" });
+        const rotation = {
+            ...write,
+            savedSecretCustody: { rotations: [{ ...request, storedContent: storedContent("synthetic-stale-rotation") }] },
+        };
+        const post = await app.inject({ method: "POST", url: "/v4/connect/qualified/credential", payload: rotation });
+        expect(post.statusCode).toBe(409);
+        expect(post.json()).toEqual({ error: "connect_saved_secret_changed" });
+        expect((await read()).json().credentialRevision).toBe(next.credentialRevision);
+        expect((await db.savedSecretResource.findUniqueOrThrow({ where: { id: resourceId } })).revision).toBe(rotated.revision + 1);
+        expect(await readSecretValueMatches("synthetic-independent-rotation")).toBe(true);
+
+        const denied = await app.inject({ method: "POST", url: "/v4/connect/qualified/credential",
+            headers: { "x-test-authority": "automation" }, payload: rotation });
+        expect(denied.statusCode).toBe(403);
+        expect(denied.json()).toEqual({ error: "present_user_required" });
+
+        retireDuringSeal = true;
+        await replaceCurrent();
+        await expectExportRefused();
+
+        retireDuringSeal = false;
+        current = true;
+        await replaceCurrent();
+        expect(await teamSource()).toMatchObject({ status: "current", directExportSupport: "supported" });
+        provenance = undefined;
+        await replaceCurrent();
+        await expectExportRefused();
+
+        provenance = contribution;
+        await replaceCurrent();
+        selectedMode = PluginConnectedAccountAuthenticationModeV2Schema.parse({ ...manualDeclaration, ...saveDeclaration });
+        await replaceCurrent();
+        await expectExportRefused();
     });
 
     it("registers the complete atomic V4 route family before capability advertisement", async () => {

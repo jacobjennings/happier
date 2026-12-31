@@ -146,7 +146,7 @@ export function unwrapActionResultForRpc(actionId: ActionId, result: ActionExecu
         const projected = SKILL_MACHINE_ACTION_OUTPUT_SCHEMAS_V1[actionId as SkillMachineActionIdV1].safeParse(result.details);
         details = projected.success ? projected.data : undefined;
     }
-    if (Object.prototype.hasOwnProperty.call(PROJECT_FINITE_ACTION_RPC_METHODS_V1, actionId)) {
+    if (actionId === 'machines.reboot' || Object.prototype.hasOwnProperty.call(PROJECT_FINITE_ACTION_RPC_METHODS_V1, actionId)) {
         const projected = ActionOperationFailureV1Schema.safeParse({ errorCode: result.errorCode, error: result.error, details: result.details });
         details = projected.success ? projected.data.details : undefined;
     }

@@ -17,7 +17,7 @@ function usage() {
 Run Happier extended DB tests with an auto-provisioned Docker database.
 
 Usage:
-  node packages/tests/scripts/run-extended-db-docker.mjs --db postgres|mysql [--mode e2e|contract|extended|session-system-record-upgrade] [--contract-file <server-relative-test-file>] [--keep]
+  node packages/tests/scripts/run-extended-db-docker.mjs --db postgres|mysql [--mode e2e|contract|extended|session-system-record-upgrade|automation-summary-upgrade] [--contract-file <server-relative-test-file>] [--keep]
 
 Examples:
   node packages/tests/scripts/run-extended-db-docker.mjs --db postgres --mode e2e
@@ -159,8 +159,9 @@ export async function main(argv = process.argv) {
     && mode !== 'contract'
     && mode !== 'extended'
     && mode !== 'session-system-record-upgrade'
+    && mode !== 'automation-summary-upgrade'
   ) {
-    console.error(`Invalid --mode. Expected e2e|contract|extended|session-system-record-upgrade, got: ${String(mode)}`);
+    console.error(`Invalid --mode. Expected e2e|contract|extended|session-system-record-upgrade|automation-summary-upgrade, got: ${String(mode)}`);
     usage();
     return 2;
   }

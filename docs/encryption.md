@@ -1820,8 +1820,14 @@ the receiver checks that projection against the opened request before effects.
 Agent text and guest startup instructions remain protected. An offline admission
 receipt contains only the durable managed id, not a manufactured encrypted Action
 result. Exact enrolled-guest continuation uses the same signed dispatcher with
-current creation and guest authority checks. These are source contracts; the
-composed ordinary-client/controller/guest journey remains unverified.
+current creation and guest authority checks. In 0.3 development, a foreign
+encrypted acquisition seals each reviewed administrator or Agent isolation
+child with a fresh key. The controller wraps that key to the public installation
+identity that Home returns for the admitted guest. The guest verifies the signed
+child and matches it against Home's retained review before applying policy. The
+requester keeps its Account keys, and the child result uses the same fresh key.
+This path requires matching controller, Home and guest support for the sealed
+carrier. These are source contracts, with installed-runtime verification pending.
 
 ### Native password credential (0.3 development)
 
@@ -4686,8 +4692,19 @@ In 0.3 development, the Saved Secrets settings row can reveal a shared value aft
 the person confirms the named secret. The mounted row opens material only when
 the current Home response permits management at the selected revision. The
 client-only `secrets.shared.reveal` Action carries the reference and revision and
-returns a display receipt. The row holds the displayed value until it is hidden,
-the row is left, or its Account lifetime ends.
+returns a display receipt. An explicit UI **Ask First** preference keeps the
+original invocation and its display callback active while the row presents the
+approval. The approval record contains the reference, revision, and value-free
+settlement. Dismissing the approval or retiring the row withdraws the pending
+invocation. The row holds the displayed value until it is hidden, the row is
+left, or its Account lifetime ends.
+
+On a current Home the display receipt includes a history ID. The Home creates
+and settles a resource-owned reveal record under the same management admission.
+It stores the resource identity, revision, request time and outcome. Settings
+loads those facts when the owner opens Reveal history. A request interrupted
+before settlement remains unconfirmed. History does not advance the resource
+revision and is deleted with the resource.
 
 Deleting a shared Saved Secret runs the same owner-side reference census first. The Home cannot
 semantically inspect an E2EE owner's Settings, so the owner client refuses the delete while its own

@@ -671,6 +671,18 @@ describe("session publisher presence on SQLite", () => {
                 deliveryState: "blocked",
                 deliveryBlockedReason: "runtime_disposed_before_delivery",
                 position: 3,
+            }, {
+                sessionId: seeded.binding.sessionId,
+                authorAccountId: seeded.binding.accountId,
+                targetExecutionRunId: "bounded-run",
+                localId: "retired-run-input",
+                content: { t: "encrypted", c: "retired-run-ciphertext" },
+                requestedAction: { v: 2, kind: "recover_execution_run" },
+                providerAction: "send",
+                status: "queued",
+                deliveryState: "blocked",
+                deliveryBlockedReason: "host_retired_before_dispatch",
+                position: 4,
             }],
         });
         await db.session.update({
@@ -696,7 +708,15 @@ describe("session publisher presence on SQLite", () => {
             { deliveryState: "blocked", deliveryBlockedReason: "delivery_outcome_uncertain", providerAction: "send" },
             { deliveryState: "blocked", deliveryBlockedReason: "delivery_outcome_uncertain", providerAction: null },
             { deliveryState: "blocked", deliveryBlockedReason: "runtime_disposed_before_delivery", providerAction: "send" },
+            { deliveryState: null, deliveryBlockedReason: null, providerAction: null },
         ]);
+        await expect(db.sessionPendingMessage.findUniqueOrThrow({
+            where: { sessionId_localId: { sessionId: seeded.binding.sessionId, localId: "retired-run-input" } },
+            select: { targetExecutionRunId: true, requestedAction: true, content: true, status: true },
+        })).resolves.toEqual({
+            targetExecutionRunId: "bounded-run", requestedAction: { v: 2, kind: "recover_execution_run" },
+            content: { t: "encrypted", c: "retired-run-ciphertext" }, status: "queued",
+        });
         await expect(db.session.findUniqueOrThrow({
             where: { id: seeded.binding.sessionId },
             select: { pendingBlockedCount: true, pendingVersion: true, active: true },

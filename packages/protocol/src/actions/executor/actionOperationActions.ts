@@ -1,10 +1,11 @@
+import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
 import { createRpcCallError } from '../../rpc/errors.js';
 import { TerminalStreamReadRequestSchema, TerminalStreamReadResponseSchema,
   type TerminalStreamReadResponse } from '../../terminal/stream.js';
 import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2, ActionOperationListV1ResponseSchema,
   ActionOperationGetV1ResponseSchema, ActionOperationCancelV1ResponseSchema,
-  type ActionOperationSnapshotV1 } from '../operations/v1.js';
+  readActionOperationRebootQuestionV1, type ActionOperationSnapshotV1 } from '../operations/v1.js';
 import { ActionOperationActionInputSchemasV1, type ActionOperationActionIdV1,
   type ActionOperationActionInputV1 } from '../specs/actionOperations.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
@@ -14,7 +15,7 @@ export type QualifiedActionOperationV1 = Readonly<{
   serverId: string; machineId: string; operationId: string;
 }>;
 export type ActionOperationMachineTransportV1 = (request: Readonly<{
-  serverId: string; machineId: string; method: string; payload: unknown; signal?: AbortSignal;
+  serverId: string; machineId: string; method: string; payload: unknown; signal?: AbortSignal; requireEncryptedPayload?: true; expectedInstallationId?: string;
 }>) => Promise<unknown>;
 type ActionOperationFailure = Readonly<{ ok: false; errorCode: string; error: string }>;
 type TerminalStreamReadOkResponse = Extract<TerminalStreamReadResponse, { ok: true }>;
@@ -55,6 +56,27 @@ export async function executeActionOperationActionV1(args: Readonly<{
   if (args.actionId === 'action.operations.get') {
     const raw = await call(ACTION_OPERATION_RPC_METHODS_V2.get, payload);
     return readActionFailureEnvelope(raw, { treatReturnedErrorEnvelopeAsFailure: true }) ?? ActionOperationGetV1ResponseSchema.parse(raw);
+  }
+  if (args.actionId === 'action.operations.task.respond') {
+    const answer = ActionOperationActionInputSchemasV1[args.actionId].parse(input);
+    const found = ActionOperationGetV1ResponseSchema.parse(await call(ACTION_OPERATION_RPC_METHODS_V2.get, {
+      operationId: answer.operationId,
+    }));
+    const operation = found.kind === 'found' ? found.operation : null;
+    const target = operation && readActionOperationRebootQuestionV1(operation);
+    // The qualified read and response use the same Home. Its local profile ID
+    // can differ from the Home identifier used in the reviewed reboot.
+    if (operation?.operationId !== answer.operationId || !target || target.machineId !== machineId
+      || target.installationId !== answer.installationId || target.task.id !== answer.taskId
+      || !sameStrictJsonValue(target.task.prompt, answer.prompt)) return failure('action_operation_unavailable');
+    const raw = await invoke({ serverId, machineId, method: RPC_METHODS.CAPABILITIES_INVOKE,
+      requireEncryptedPayload: true, expectedInstallationId: target.installationId, ...(args.signal ? { signal: args.signal } : {}),
+      payload: { id: 'tool.systemTasks', method: 'respond', params: {
+        taskId: answer.taskId, expectedPromptKind: answer.prompt.kind, expectedPromptId: answer.operationId, answer: answer.answer,
+      } },
+    });
+    if (raw && typeof raw === 'object' && 'ok' in raw && raw.ok === true) return { kind: 'answered' };
+    return failure('action_operation_unavailable');
   }
   if (args.actionId === 'projects.execution.output.open' && !args.openOutput) return failure('client_context_required');
   // Fetch under current authorization on every use. The caller never supplies
