@@ -2,7 +2,8 @@
  * field ordering guarantee. Retain only the requested decoded MESSAGE slice;
  * even a single native field may exceed the host's entire captured-output budget.
  * https://systemd.io/JOURNAL_EXPORT_FORMATS/ */
-export function createJournalExportPage(maxBytes: number, resume?: Readonly<{ cursor: string; offset: number; after: boolean }>) {
+export function createJournalExportPage(maxBytes: number, resume?: Readonly<{ cursor: string; offset: number; after: boolean }>,
+    direction: 'forward' | 'newest-first' = 'forward') {
     let mode: 'name' | 'text' | 'size' | 'binary' | 'separator' = 'name';
     let name = '';
     let field = '';
@@ -15,6 +16,7 @@ export function createJournalExportPage(maxBytes: number, resume?: Readonly<{ cu
     let entryBytes = 0;
     let pageBytes = 0;
     let text = '';
+    const recentEntries: string[] = [];
     let first = true;
     let next: Readonly<{ cursor: string; offset: number; after: boolean }> | null = resume ?? null;
     let full = false;
@@ -49,8 +51,16 @@ export function createJournalExportPage(maxBytes: number, resume?: Readonly<{ cu
         const skip = first && resume && !resume.after ? resume.offset : 0;
         if (skip > entryBytes) invalid = true;
         const consumed = entryBytes - skip;
-        // The prefix belongs to this entry even when its cursor followed MESSAGE.
-        next = full ? { cursor, offset: skip + retainedInEntry, after: false } : { cursor, offset: 0, after: true };
+        if (direction === 'newest-first') {
+            // Keep the latest position for forward continuation. Restore
+            // chronological display order and drop a partial oldest record.
+            if (first) next = { cursor, offset: 0, after: true };
+            if (text && (first || !full)) recentEntries.push(text);
+            text = '';
+        } else {
+            // The prefix belongs to this entry even when its cursor followed MESSAGE.
+            next = full ? { cursor, offset: skip + retainedInEntry, after: false } : { cursor, offset: 0, after: true };
+        }
         if (consumed > retainedInEntry) full = true;
         if (pageBytes === maxBytes) full = true;
         entryBytes = 0; retainedInEntry = 0; cursor = ''; first = false;
@@ -92,7 +102,7 @@ export function createJournalExportPage(maxBytes: number, resume?: Readonly<{ cu
         get done() { return full && !cursor && entryBytes === 0; },
         result() {
             if (invalid || mode !== 'name' || name || cursor || entryBytes) return null;
-            return { text, next, truncated: full };
+            return { text: direction === 'newest-first' ? [...recentEntries].reverse().join('') : text, next, truncated: full };
         },
     };
 }

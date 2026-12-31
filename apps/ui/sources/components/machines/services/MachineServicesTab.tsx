@@ -90,7 +90,9 @@ function MachineServiceLogs({ serverId, machineId, serviceId, expectedGeneration
             if (!current()) return;
             const parsed = first.ok ? ManagedServiceNativeLogResultV1Schema.safeParse(first.result) : null;
             if (!parsed?.success || parsed.data.kind !== 'page') {
-                setState({ text: null, status: !first.ok && isMachineServiceLogsSourceChanged(first.errorCode) ? 'changed' : 'unavailable' });
+                const changed = parsed?.success && parsed.data.kind === 'source-changed'
+                    || !first.ok && isMachineServiceLogsSourceChanged(first.errorCode);
+                setState({ text: null, status: changed ? 'changed' : 'unavailable' });
                 return;
             }
             const page = parsed.data.page;
@@ -109,8 +111,11 @@ function MachineServiceLogs({ serverId, machineId, serviceId, expectedGeneration
                         readAgain = false;
                         const value = await transport.read(signal);
                         if (!current()) return;
-                        if (value.kind === 'page') setState({ text: value.page.text, status: 'live' });
-                        else {
+                        if (value.kind === 'page') {
+                            const { text } = value.page;
+                            setState(previous => previous.text === text && previous.status === 'live'
+                                ? previous : { text, status: 'live' });
+                        } else {
                             setState({ text: null, status: value.kind === 'source-changed' ? 'changed' : 'unavailable' });
                             controller.abort();
                         }
@@ -131,7 +136,8 @@ function MachineServiceLogs({ serverId, machineId, serviceId, expectedGeneration
                     if (!current()) return;
                     if (event.kind === 'invalidated') void refresh();
                     else {
-                        setState(previous => event.kind === 'error' && event.code === 'expired_resource'
+                        setState(previous => event.kind === 'error' && (event.code === 'expired_resource'
+                            || event.diagnostics.some(isMachineServiceLogsSourceChanged))
                             ? { text: null, status: 'changed' }
                             : { ...previous, status: 'ended' });
                         controller.abort();

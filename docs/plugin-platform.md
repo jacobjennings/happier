@@ -3011,6 +3011,10 @@ the selected native generation. Read and watch continuations also bind the
 source revision returned by that page. The installed daemon routes the admitted
 continuations through its Resource handlers. Watch events carry an invalidation
 digest, and the page read obtains redacted bytes through the same Action.
+For systemd, a cursorless read or watch selects a bounded window of recent
+journal entries and presents them in chronological order. Each window carries
+the position after its newest entry for callers that explicitly continue
+forward. The mounted tab refreshes the window when the watch reports a change.
 A retired generation or source stops follow for that selection. The Machine
 page closes the watch when Services is hidden and checks the selected
 generation again when the tab is shown.
