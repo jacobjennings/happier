@@ -195,6 +195,7 @@ describe('Account-direct credential save from composed clients', () => {
         const homeDir = join(database.baseDir, 'cli-home');
         const authenticatedRequests: string[] = [];
         vi.stubEnv('HAPPIER_HOME_DIR', homeDir);
+        vi.stubEnv('HAPPIER_CLI_PRESENT_USER', 'allowed');
         reloadConfiguration();
         try {
             await withAuthenticatedTestApp(app => {

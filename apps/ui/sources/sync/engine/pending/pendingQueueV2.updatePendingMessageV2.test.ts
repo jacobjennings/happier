@@ -1680,7 +1680,7 @@ describe('pendingQueueV2 updatePendingMessageV2', () => {
             },
         });
 
-        expect(accepted?.sessionMediaMetadata).toEqual({ key: 'happierMedia', envelope });
+        expect(accepted).toHaveProperty('sessionMediaMetadata', { key: 'happierMedia', envelope });
         expect(readPatchBody()?.content).toMatchObject({
             t: 'plain',
             v: {

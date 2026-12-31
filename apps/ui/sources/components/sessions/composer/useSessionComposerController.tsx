@@ -6426,15 +6426,7 @@ export function useSessionComposerController({
                                                         ...(candidate.replacementLocalId
                                                             ? { replacementLocalId: candidate.replacementLocalId }
                                                             : {}),
-                                                        preparedComposerAdmission: {
-                                                            stagedMediaHandles: prepared.stagedMediaHandles ?? [],
-                                                            ...(prepared.stagedMediaReleaseIntents
-                                                                ? { stagedMediaReleaseIntents: prepared.stagedMediaReleaseIntents }
-                                                                : {}),
-                                                            ...(prepared.sessionMediaMetadata
-                                                                ? { sessionMediaMetadata: prepared.sessionMediaMetadata }
-                                                                : {}),
-                                                        },
+                                                        preparedComposerAdmission: prepared,
                                                         serverId: sessionRouteServerId,
                                                         ...(pendingAccountLifetime ? {
                                                             accountLifetime: pendingAccountLifetime,
@@ -6442,7 +6434,7 @@ export function useSessionComposerController({
                                                         } : {}),
                                                     },
                                                 );
-                                                if (!acceptedComposerAdmission) {
+                                                if (!acceptedComposerAdmission || !('stagedMediaHandles' in acceptedComposerAdmission)) {
                                                     await abandonPrepared();
                                                     throw new Error('Pending Composer PATCH accepted without its canonical admission fact');
                                                 }
