@@ -2942,8 +2942,7 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
         context,
         settings: context.actionsSettings,
         reviewAdmitted: reviewAdmitted && !childReviewRequired,
-        ...(approvalScope ? { approvalScope } : {}),
-        ...(previewTemplateEnvironmentId ? { previewTemplateEnvironmentId } : {}),
+        ...(preferenceScope ? { approvalScope: preferenceScope } : {}),
         ...(mandatoryApprovalRequired ? { mandatoryApprovalRequired } : {}),
         ...(approvedOperation ? { approvedOperation } : {}),
         ...(sharedRequesterEffect ? { defaultConfirmation: true } : {}),
@@ -3098,7 +3097,7 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
               if (!confirmed) return { ok: false, errorCode: 'approval_canceled', error: 'approval_canceled' };
               // The host reads current Account policy after this new UI await;
               // a newly explicit Ask-first requirement invalidates the default confirmation.
-              if (deps.isActionApprovalRequired?.(actionId, confirmedContext, confirmationInput) === true) {
+              if (deps.isActionApprovalRequired?.(actionId, confirmedContext, confirmationInput, undefined, undefined, preferenceScope) === true) {
                 return { ok: false, errorCode: 'approval_stale', error: 'approval_stale' };
               }
               // Re-enter current authority and domain admission with the existing
