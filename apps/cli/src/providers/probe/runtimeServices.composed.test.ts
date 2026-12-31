@@ -1,3 +1,9 @@
+import { activateContributionModule } from '@/plugins/runtime/lifecycle/activation/activateContributionModule';
+import { loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
+import { resolveProviderContributionRegistryView } from '@/providers/registry/contributions';
+import type { ProviderContributionRegistryView } from '@/providers/registry/types';
 import { createPluginRegistrationScope } from '@happier-dev/plugin-sdk/host/registration';
 import { derivePluginDaemonContributionRegistrationRights } from '@happier-dev/protocol/plugins/contributions/catalog';
 import { parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
@@ -19,6 +25,7 @@ import * as persistence from '@/persistence';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_PROVIDER_SETTINGS_V1,
+  encryptSecretStringV1,
   AccountSettingsSchema,
   FeaturesResponseSchema,
   sealSavedSecretResourceStoredContentV1,
@@ -107,13 +114,16 @@ function providerSnapshot(providerSettings: ProviderSettingsV1): ActiveAccountSe
   };
 }
 
-function grantedSettings(providerRegistry = registry, sourceKey = contributionKey) {
+function grantedSettings(providerRegistry: ProviderContributionRegistryView = registry, sourceKey = contributionKey, options?: {
+  endpointUrl: string; apiKeyRef: string;
+}) {
   const base = ProviderSettingsV1Schema.parse({
     ...DEFAULT_PROVIDER_SETTINGS_V1,
     connections: [{
       v: 1, id: connectionId, source: { kind: 'contribution', contributionKey: sourceKey }, role: 'default',
       displayName: 'Static provider', displayNameMode: 'automatic', revision: 0, createdAt: 1, updatedAt: 1,
     }],
+    ...(options ? { secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: options.apiKeyRef } } } } : {}),
     manualModelsByConnectionId: {
       pc_static: [{ id: 'manual-a', name: 'Manual A', addedAt: 1 }],
     },
@@ -123,7 +133,7 @@ function grantedSettings(providerRegistry = registry, sourceKey = contributionKe
     machineId: 'machine-a',
     providerSettings: base,
     registry: providerRegistry,
-    dnsEvidenceByEndpointUrl: new Map([['https://models.example/v1', ['1.1.1.1']]]),
+    dnsEvidenceByEndpointUrl: new Map([[options?.endpointUrl ?? 'https://models.example/v1', ['1.1.1.1']]]),
   });
   if (resolution.status !== 'resolved') throw new Error('Expected resolved connection');
   return ProviderSettingsV1Schema.parse({
@@ -1520,4 +1530,102 @@ it('refreshes declared Provider usage through the Machine Action with exact requ
     ],
   } });
   expect(upstream).toHaveBeenCalledTimes(2);
+});
+
+
+it('refreshes declared Provider usage from the bundled OpenRouter plugin with optional billing unbound', async () => {
+  const pluginId = 'happier.provider.openrouter';
+  const localId = 'openrouter';
+  const key = `${pluginId}/${localId}`;
+  const { loadedPlugins, admittedGraph } = loadCurrentBundledPluginLocatorResult({ pluginIds: [pluginId] });
+  const [bundled] = loadedPlugins;
+  if (!bundled?.daemonEntryPath) throw new Error('Missing bundled OpenRouter daemon entry');
+  const provider = bundled.manifest.contributes.providers.find(item => item.id === localId);
+  if (!provider) throw new Error('Missing bundled OpenRouter Provider');
+
+  const moduleNamespace = await import('@happier-dev/plugins-openrouter');
+  expect(provider.usageSources).toEqual(moduleNamespace.OPENROUTER_PROVIDER_CONTRIBUTION.usageSources);
+  const activated = await activateContributionModule({ pluginId, occurrenceId: 'openrouter-usage-fixture',
+    isOccurrenceCurrent: () => true, manifest: bundled.manifest, manifestAuthority: 'bundled_first_party', moduleNamespace });
+  try {
+    expect(activated.status, JSON.stringify(activated.diagnostics)).toBe('active');
+    const registration = activated.registrations.find(row => row.family === 'providers' && row.localId === localId);
+    const parsers = registration?.family === 'providers' ? registration.value.usageParsers : undefined;
+    if (!parsers) throw new Error('OpenRouter did not register the declared usage parsers');
+    expect(Object.keys(parsers).sort()).toEqual(['openrouter-account-credits', 'openrouter-key-usage']);
+
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-bundled-provider-usage-'));
+    temporaryPaths.push(happyHomeDir);
+    const bundledRegistry = resolveProviderContributionRegistryView(
+      createResolvedContributionRegistry(projectLoadedPluginContributes({
+        loadResult: { loadedPlugins, diagnosticsByPluginId: {} }, provenance: 'first_party', admittedGraph,
+      })),
+      1,
+    );
+    const apiKeyRef = 'openrouter-fixture-key';
+    const apiKey = 'fixture-openrouter-inference-key';
+    const readKey = new Uint8Array(32).fill(7);
+    const baseSnapshot = providerSnapshot(grantedSettings(bundledRegistry, key, {
+      endpointUrl: 'https://openrouter.ai/api/v1', apiKeyRef,
+    }));
+    const snapshot = {
+      ...baseSnapshot,
+      settings: AccountSettingsSchema.parse({ ...baseSnapshot.settings, secrets: [{
+        id: apiKeyRef, name: 'OpenRouter fixture key', kind: 'apiKey', createdAt: 1, updatedAt: 1,
+        encryptedValue: { _isSecretValue: true, encryptedValue: encryptSecretStringV1(
+          apiKey, readKey, length => new Uint8Array(length).fill(8),
+        ) },
+      }] }),
+      settingsSecretsReadKeys: [readKey],
+    };
+    const upstream = vi.fn(async (_request: ProviderProbeTransportRequest) => ({
+      status: 200, headers: { 'content-type': 'application/json' },
+      body: Buffer.from(JSON.stringify({ data: { usage_daily: 7, limit: 10, limit_remaining: 3 } })),
+    }));
+    const resolveAddresses = async () => ['1.1.1.1'];
+    const services = createRuntimeProviderServices({
+      happyHomeDir, machineId: 'machine-a', registry: bundledRegistry,
+      getAccountSettingsSnapshot: () => snapshot, resolveAddresses,
+      client: createProviderProbeHttpClient({ resolveAddresses, transport: upstream }),
+      featureGate: { isEnabled: () => true },
+      resolveContributedUsageParsers: async identity => identity.pluginId === pluginId && identity.localId === localId
+        ? { isCurrent: () => true, parsersByFormat: parsers }
+        : null,
+    });
+    const handlers: RpcHandlerMap = new Map();
+    registerMachineProviderUsageRpcHandler({
+      rpcHandlerManager: { registerHandler(name, handler) { handlers.set(name, handler); } },
+      machineId: 'machine-a', isEnabled: () => true,
+      usage: { refresh: services.refreshUsage, resolveInstalledScope: async () => ({ getAccountSettingsSnapshot: () => snapshot }) },
+    });
+    const execute = createCliProviderActionExecuteV1({
+      credentials: { token: 'fixture', encryption: null }, serverId: 'provider-home',
+      serverHttpBaseUrl: 'https://provider-usage.test',
+      callMachineAction: async ({ method, request }) => {
+        const handler = handlers.get(method);
+        if (!handler) throw new Error('Machine method was not registered');
+        return handler(request, {
+          signal: new AbortController().signal,
+          machineAdmission: { machineId: 'machine-a', installationId: 'installation-a', actorAccountId: 'account-a',
+            custodianAccountId: 'account-a', role: 'use', encryptionMode: 'e2ee' },
+          verifyMachineAdmissionCurrent: async () => true,
+        });
+      },
+    });
+    const result = await execute({ actionId: 'providers.usage.refresh', input: { connectionId, machineId: 'machine-a' } },
+      { surface: 'cli', authority: 'present_user' });
+    expect(result.ok && DaemonProviderUsageRefreshResponseV1Schema.parse(result.result)).toMatchObject({
+      status: 'success', sources: [
+        { sourceId: 'key-usage', status: 'ok', snapshot: { providerId: 'openrouter', state: 'loaded_data',
+          meters: expect.arrayContaining([expect.objectContaining({ meterId: 'key-spend-daily', used: 7 })]) } },
+        { sourceId: 'account-credits', status: 'not_configured' },
+      ],
+    });
+    expect(upstream).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      url: 'https://openrouter.ai/api/v1/key',
+      headers: expect.objectContaining({ authorization: `Bearer ${apiKey}` }),
+    }));
+  } finally {
+    await activated.dispose();
+  }
 });

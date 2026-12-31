@@ -89,7 +89,9 @@ bodies, prompts, credentials and generated text are not logged by this path.
 - public, non-secret headers;
 - credential requirements and permitted transports;
 - static and/or probed model catalog declarations;
-- optional usage sources with declared endpoints, parsers, and billing slots;
+- optional usage sources with declared endpoints, parsers, and billing slots
+  (DeepSeek balance, OpenRouter key usage and optional account credits, and
+  Z.AI Coding Plan quota in 0.3 development);
 - compatibility capabilities and explicit overrides;
 - safe local-process detection descriptors for local providers;
 - optional legacy-profile migration descriptors.
@@ -638,6 +640,10 @@ Locality is derived by the endpoint-safety owner, not selected by the user. A ma
 Changing a local endpoint invalidates the previous grant. The daemon must refuse before secret resolution with an actionable error when the grant is absent or stale. A connection definition may sync across devices; authorization to use a local endpoint does not silently transfer to another machine.
 
 In 0.3 development, revoking a machine removes that machine's grants, endpoint overrides, and machine secret bindings from the private Provider catalog. Revocation can remove the last reachable machine, so the client captures the Home/Account before revoking it and performs cleanup through the catalog's revision-checked writer, without requiring that machine's daemon or rewriting Account Settings. Plain and E2EE Accounts use their own admitted catalog envelope. An incomplete catalog, stale revision, or unknown receipt leaves cleanup pending; retry reads the current catalog rather than blindly replaying the mutation. The recovering display projection never authorizes a rewrite, and cleanup does not erase default-model intent from its separate preference.
+
+Adding a usage endpoint changes the connection security fingerprint. Existing
+connections for these Providers may require grant confirmation before the next
+refresh.
 
 Health, detected processes, discovered model catalogs, and model load state are machine-local runtime observations. They are not synced as account truth.
 
