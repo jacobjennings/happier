@@ -106,6 +106,18 @@ function parseRunPage(value: unknown): Readonly<{ candidates: readonly RecoveryC
   return { candidates, ...(typeof body.nextCursor === 'string' ? { nextCursor: body.nextCursor } : {}) };
 }
 
+function openAcceptedSnapshot(body: Readonly<Record<string, unknown>> | null, params: Readonly<{
+  accountId: string;
+  runId: string;
+  encryption: WorkflowRunEncryptionV1;
+}>): WorkflowAcceptedSnapshotV1 | undefined {
+  const envelope = parseWorkflowStoredContentEnvelopeV1(body?.acceptedEnvelope);
+  if (!envelope) return undefined;
+  const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...openMode(params.encryption),
+    binding: { v: 1, purpose: 'accepted_snapshot', accountId: params.accountId, runId: params.runId }, envelope });
+  return opened.kind === 'available' ? opened.content : undefined;
+}
+
 export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
   accountId: string;
   run: WorkflowRunSummaryV1;
@@ -147,11 +159,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
         const run = WorkflowRunSummaryV1Schema.safeParse(body?.run);
         if (!run.success || run.data.id !== params.run.id || !hasActiveWorkflowRunCustody(run.data)) return undefined;
       }
-      const envelope = parseWorkflowStoredContentEnvelopeV1(body?.acceptedEnvelope);
-      if (!envelope) return undefined;
-      const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...openMode(params.encryption),
-        binding: { v: 1, purpose: 'accepted_snapshot', accountId: params.accountId, runId: params.run.id }, envelope });
-      return opened.kind === 'available' ? opened.content : undefined;
+      return openAcceptedSnapshot(body, { accountId: params.accountId, runId: params.run.id, encryption: params.encryption });
     })();
     return await acceptedSnapshot;
   };
@@ -412,56 +420,65 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
   return { readInvocation, readAcceptedSnapshot, resolveFrozenLeaf, commitFact, commitObservation, resolveFrozenActionContract, refreshRootStepProgress, publishSettledInvocations };
 }
 
-export type WorkflowDiscussionModelReservationReplay = Readonly<{
+export type WorkflowApprovalReplay = Readonly<{
   origin: ApprovalExecutionOriginV1;
   input: unknown;
 }>;
 
-export type WorkflowDiscussionModelReservationCustody = Readonly<{
+export type WorkflowApprovalReplayCustody = Readonly<{
   storage: Storage;
   resolveAccountEncryption: (signal?: AbortSignal) => Promise<AvailableAutomationAccountEncryptionV1>;
 }>;
 
-/** Editable approval metadata is only a pointer to the accepted Run's custody. */
-export async function isWorkflowDiscussionModelReservationCurrent(params: WorkflowDiscussionModelReservationCustody & Readonly<{
+/** The approval points to custody held by the exact accepted Run. */
+export async function isWorkflowApprovalReplayCurrent(params: WorkflowApprovalReplayCustody & Readonly<{
   accountId: string;
-  reservation: WorkflowDiscussionModelReservationReplay;
+  approval: WorkflowApprovalReplay;
   signal?: AbortSignal;
 }>): Promise<boolean> {
-  const { origin, input } = params.reservation;
+  const { origin, input } = params.approval;
   const caller = origin.caller;
-  const marker = caller.kind === 'workflowRun' ? caller.discussionModelReservation : undefined;
-  const invite = DiscussionInviteInputV1Schema.safeParse(input);
-  if (caller.kind !== 'workflowRun' || !marker || origin.actionId !== 'discussion.invite'
-    || !invite.success || invite.data.participant.kind !== 'model'
-    || invite.data.discussionId !== marker.discussionId
-    || invite.data.participant.participantSlotId !== marker.participantSlotId
-    || origin.accountId !== params.accountId || origin.target?.kind !== 'machine') return false;
-  const prefix = `workflow:${caller.runId}:`;
-  if (!marker.participantSlotId.startsWith(prefix)
-    || origin.requestId !== `${marker.participantSlotId}:discussion.invite`) return false;
-  const invocationId = marker.participantSlotId.slice(prefix.length);
-  if (!invocationId || params.signal?.aborted) return false;
+  if (caller.kind !== 'workflowRun' || origin.accountId !== params.accountId || params.signal?.aborted) return false;
+
   const options = params.signal ? { signal: params.signal } : {};
   const body = record(await params.storage.execute({ operation: 'get', runId: caller.runId }, options));
   const run = WorkflowRunSummaryV1Schema.safeParse(body?.run);
   if (!run.success || run.data.id !== caller.runId || run.data.ownerAccountId !== params.accountId
-    || run.data.machineId !== origin.machineId || run.data.machineId !== origin.target.machineId
-    || !hasActiveWorkflowRunCustody(run.data)) return false;
-  const census = WorkflowRunRecipientCensusResponseV1Schema.parse(await params.storage.execute({
-    operation: 'run-key.census', runId: caller.runId,
-  }, options));
-  if (census.runId !== caller.runId || census.ownerAccountId !== params.accountId) return false;
-  const resolved = resolveWorkflowRunDataKeyV1({ census, encryption: await params.resolveAccountEncryption(params.signal) });
+    || run.data.machineId !== origin.machineId || !hasActiveWorkflowRunCustody(run.data)) return false;
+  const census = WorkflowRunRecipientCensusResponseV1Schema.safeParse(body?.keyCensus);
+  if (!census.success || census.data.runId !== caller.runId || census.data.ownerAccountId !== params.accountId) return false;
+  const resolved = resolveWorkflowRunDataKeyV1({ census: census.data, encryption: await params.resolveAccountEncryption(params.signal) });
   if (resolved.kind !== 'available') return false;
-  const reader = createWorkflowInvocationRecoveryFactWriter({ accountId: params.accountId, run: run.data,
-    parentAttempt: 0, encryption: resolved.encryption, storage: params.storage, requireActiveCustody: true, ...options });
-  const accepted = await reader.readAcceptedSnapshot();
-  if (!accepted || accepted.machineId !== run.data.machineId || !sameStrictJsonValue(accepted.authorization, caller.authorization)
-    || !sameStrictJsonValue(accepted.origin?.actionRequestAttributionV1 ? null : accepted.origin?.authenticatedStarterV1 ?? null,
-      caller.authenticatedStarterV1 ?? null)
+
+  const marker = caller.discussionModelReservation;
+  const reader = marker ? createWorkflowInvocationRecoveryFactWriter({ accountId: params.accountId, run: run.data,
+    parentAttempt: 0, encryption: resolved.encryption, storage: params.storage, requireActiveCustody: true, ...options }) : null;
+  const accepted = reader ? await reader.readAcceptedSnapshot() : openAcceptedSnapshot(body, {
+    accountId: params.accountId, runId: caller.runId, encryption: resolved.encryption,
+  });
+  if (!accepted || accepted.machineId !== run.data.machineId
+    || !sameStrictJsonValue(accepted.authorization, caller.authorization)) return false;
+  const cause = accepted.origin?.actionRequestAttributionV1;
+  const starter = cause ? undefined : accepted.origin?.authenticatedStarterV1;
+  if (!(cause?.requester || starter)
+    || !sameStrictJsonValue(cause ?? null, origin.actionRequestAttributionV1 ?? null)
+    || !sameStrictJsonValue(starter ?? null, caller.authenticatedStarterV1 ?? null)
+    || params.signal?.aborted) return false;
+  if (!marker || !reader) return true;
+
+  const invite = DiscussionInviteInputV1Schema.safeParse(input);
+  if (origin.actionId !== 'discussion.invite' || origin.target?.kind !== 'machine'
+    || run.data.machineId !== origin.target.machineId
+    || !invite.success || invite.data.participant.kind !== 'model'
+    || invite.data.discussionId !== marker.discussionId
+    || invite.data.participant.participantSlotId !== marker.participantSlotId
     || accepted.origin?.discussion?.discussion.discussionId !== marker.discussionId
     || accepted.origin.actionPolicy?.surface !== marker.policySurface) return false;
+  const prefix = `workflow:${caller.runId}:`;
+  if (!marker.participantSlotId.startsWith(prefix)
+    || origin.requestId !== `${marker.participantSlotId}:discussion.invite`) return false;
+  const invocationId = marker.participantSlotId.slice(prefix.length);
+  if (!invocationId) return false;
   const invocation = await reader.readInvocation(invocationId);
   // The coordinator persists invitation correspondence and this hold atomically.
   // Cancellation/settlement/supersession ends the narrower reservation lifetime.
