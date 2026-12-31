@@ -3020,9 +3020,12 @@ tab refreshes the window when the watch reports a change.
 A retired generation or source stops follow for that selection. The daemon
 also releases the requester's watches when Home reports final Machine access
 loss, including between polls. An Environment-backed watch retains the
-requester's Account change subscription. An invalidation for its Environment,
-a feed reset, or loss of feed continuity ends that watch and drops queued
-digests. Opening again requires a fresh Environment read. The Machine page
+requester's Account change subscription. A matching Environment change or an
+Account-wide access hint prompts a fresh Home Environment read for that watch.
+A successful read preserves the producer and its pending invalidation. If Home
+refuses the read or the feed loses continuity, the Resource owner ends that
+watch and drops queued digests. Opening again requires a fresh Environment
+read. The Machine page
 closes the watch when Services is hidden and checks the selected generation
 again when the tab is shown.
 
