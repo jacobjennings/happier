@@ -1567,7 +1567,12 @@ describe('createDefaultActionExecutor approvals', () => {
             timeoutMs: null, params: { artifactId: 'approval-cross-device' } }]);
         expect(homes.requestsFor('/v1/machines/read-batch')[0]?.serverId).toBe(homeId);
     });
-    it.each(['cli', 'ui'] as const)('replays an approved daemon-retained plugin install without issuing a second decision Action (%s)', async surface => {
+    it.each([
+        { surface: 'cli', delivery: 'confirmed' },
+        { surface: 'ui', delivery: 'confirmed' },
+        { surface: 'cli', delivery: 'ambiguous' },
+        { surface: 'cli', delivery: 'refused' },
+    ] as const)('settles a daemon-retained plugin install ($surface, $delivery) through the exact replay RPC', async ({ surface, delivery }) => {
         homes.answer(homeId, '/v1/machines/machine-exact', { body: { machine: {
             ...createPlainMachineRowFixture({ id: 'machine-exact', accountId: 'account-a' }),
             id: 'machine-exact', kind: 'persistent', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
@@ -1613,11 +1618,23 @@ describe('createDefaultActionExecutor approvals', () => {
                 actionArgs: { path: '/plugins/acme', dev: true }, summary: 'Install plugin',
                 pluginInstall: { permissionsDisclosure: 'daemonEvaluated', pendingReview } },
         }));
-        rpcResult = { ok: true, result: { status: 'executed', execution: { ok: true,
-            result: { ok: true, kind: 'plugins_install', outcome: 'applied' } } } };
+        const expectedStatus = { confirmed: 'executed', ambiguous: 'outcome_unknown', refused: 'failed' }[delivery];
+        if (delivery === 'confirmed') {
+            rpcResult = { ok: true, result: { status: 'executed', execution: { ok: true,
+                result: { ok: true, kind: 'plugins_install', outcome: 'applied' } } } };
+        } else {
+            rpcResult = { errorCode: 'action_failed', error: 'action_failed',
+                ...(delivery === 'refused' ? { effectAttempted: false } : {}) };
+        }
         await expect(executor.execute('approval.request.decide', {
             artifactId: 'approval-plugin-install', decision: 'approve',
-        }, context())).resolves.toMatchObject({ ok: true, result: { status: 'executed' } });
+        }, context())).resolves.toMatchObject({ ok: true,
+            result: { status: expectedStatus } });
+        if (delivery !== 'confirmed') {
+            expect(persistedApproval('approval-plugin-install')).toMatchObject({
+                status: expectedStatus, execution: { ok: false, effectAttempted: delivery === 'ambiguous' },
+            });
+        }
         expect(outgoing).toMatchObject([{ method: 'machine-exact:' + RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED,
             params: { artifactId: 'approval-plugin-install' } }]);
         expect(homes.requestsFor('/v1/actions/approval.request.decide')).toEqual([]);

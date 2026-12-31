@@ -1,4 +1,5 @@
 import { ActionOperationActionInputSchemasV1 } from '@happier-dev/protocol/actions/specs/actionOperations';
+import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { executeActionOperationActionV1 } from '@happier-dev/protocol/actions/executor/actionOperationActions';
 import { assertReviewedDeploymentArchiveSourceForHost } from '@/api/deploymentChildExecutionAuthorization';
 import { assertDeploymentArchiveChildCurrentForHost } from '@/api/deploymentChildExecutionAuthorization';
@@ -1177,7 +1178,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             return output?.success ? { ok: true, result: output.data } : actionFailure('invalid_action_transport_output');
           }) satisfies NonNullable<ActionExecutorDeps['targetActionApprovalReplay']> }
           : {}),
-      approvalRequestApprovedReplay: async ({ artifactId, request, decision, context, requestId, signal }) => {
+      approvalRequestApprovedReplay: async ({ artifactId, request, decision, context, requestId, signal, onReplayDispatched }) => {
         if (decision) {
           const subject = 'requesterConfirmation' in request ? request.requesterConfirmation : undefined;
           if (!subject || !hasStoredSessionCredentialProvenance(credentials)
@@ -1193,14 +1194,15 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             if (!transport.ok || transport.sessionId !== subject.personaSessionRef.sessionId) return actionFailure('approval_stale');
             return await callSessionRpc({ ...transport, token: credentials.token, sessionId: transport.sessionId,
               method: `${transport.sessionId}:${RPC_METHODS.APPROVAL_REQUEST_DECIDE}`,
-              request: { artifactId, sessionId: transport.sessionId, decision }, timeoutMs: null,
+              request: { artifactId, sessionId: transport.sessionId, decision }, timeoutMs: null, onIssued: onReplayDispatched,
               ...buildTerminalAuthorityCeiling({ token: credentials.token, serverHttpBaseUrl: approvalServerApiUrl }),
               ...(signal ? { signal } : {}) });
           });
           if (!sameStoredCredentials(credentials, await readCurrentCredentials())) return actionFailure('credential_scope_retired');
-          const value = readRecord(result);
+          const replay = readMachineActionRpcResult(result);
+          const value = readRecord(replay);
           if (value?.ok === true && Object.hasOwn(value, 'result')) return { ok: true, result: value.result };
-          const failure = ActionExecuteFailureSchema.safeParse(result);
+          const failure = ActionExecuteFailureSchema.safeParse(replay);
           return failure.success ? failure.data : actionFailure('invalid_action_transport_output');
         }
         if (request.v !== 2) return null;
@@ -1229,12 +1231,12 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         if (!request.executionOriginV1.serverIdentityId) return actionFailure('approval_origin_unavailable');
         if (signal?.aborted) return actionFailure('cancelled');
         if (!sameStoredCredentials(credentials, await readCurrentCredentials())) return actionFailure('credential_scope_retired');
-        const replay = await callExactMachineRpc({ credentials, serverUrl: approvalServerApiUrl,
+        const replay = readMachineActionRpcResult(await callExactMachineRpc({ credentials, serverUrl: approvalServerApiUrl,
           machineId: request.executionOriginV1.machineId,
-          method: RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED, request: { artifactId },
+          method: RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED, request: { artifactId }, onIssued: onReplayDispatched,
           ...(requestId ? { requestId } : {}), requireCurrentMachine: true, timeoutMs: null,
           ...buildTerminalAuthorityCeiling({ token: credentials.token, serverHttpBaseUrl: approvalServerApiUrl }),
-          ...(signal ? { signal } : {}) });
+          ...(signal ? { signal } : {}) }));
         const result = readRecord(replay);
         if (result?.ok === true && Object.hasOwn(result, 'result')) return { ok: true, result: result.result };
         const failure = ActionExecuteFailureSchema.safeParse(replay);
