@@ -960,7 +960,9 @@ describe('original Session input reply custody', () => {
     });
 
     it.each([{ decision: 'reject', native: 'answer' }, { decision: 'cancel', native: 'none' },
-        { decision: 'reject', native: 'failed' }] as const)('settles a private Discussion review $decision ($native) on the exact original without publication or a late return', async ({ decision, native }) => {
+        { decision: 'reject', native: 'failed' }, { decision: 'publication', native: 'answer' },
+        { decision: 'publication', native: 'running' }] as const)(
+        'settles a private Discussion $decision ($native) on the exact original without publication or a late return', async ({ decision, native }) => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
         const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
@@ -987,13 +989,18 @@ describe('original Session input reply custody', () => {
         if (!admitted) throw new Error('Missing original Discussion review');
         const localId = randomUUID(), acceptedTurnId = native !== 'none' ? randomUUID() : undefined;
         const finalMessage = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 2, messageRole: 'agent', content: { t: 'plain', v: {} } } });
-        const progress = SessionMessageReplyProgressV1Schema.parse({ ...admitted, ...(acceptedTurnId ? { acceptedTurnId,
-            outcome: native === 'failed' ? { kind: 'failed' } : { kind: 'answer', result: { sessionId: session.id, messageId: finalMessage.id } } } : {}) });
+        const nativeAnswer = { kind: 'answer' as const, result: { sessionId: session.id, messageId: finalMessage.id } };
+        const progress = SessionMessageReplyProgressV1Schema.parse({ ...admitted, ...(acceptedTurnId ? { acceptedTurnId } : {}),
+            ...(native === 'answer' ? { outcome: nativeAnswer } : native === 'failed' ? { outcome: { kind: 'failed' } } : {}) });
         await db.sessionMessage.create({ data: { sessionId: session.id, localId, seq: 1, messageRole: 'user', content: { t: 'plain', v: {} },
             replyDisposition: 'return_pending', replyProgress: progress } });
         await db.sessionPendingMessage.create({ data: { sessionId: session.id, localId, position: 0, content: { t: 'plain', v: {} },
             requestedAction: { v: 1, kind: 'enqueue' }, replyDisposition: 'return_pending', replyProgress: progress } });
-        const payload = { kind: 'discussion_review', discussionId, messageId: question.value.message.id, ...(acceptedTurnId ? { acceptedTurnId } : {}), decision };
+        const correlation = { discussionId, messageId: question.value.message.id, ...(acceptedTurnId ? { acceptedTurnId } : {}) };
+        const approvalArtifactId = randomUUID();
+        const publication = { kind: 'failed', failure: { code: 'approval_rejected', phase: 'action_admission', retryable: false } };
+        const payload = decision === 'publication' ? { kind: 'discussion_publication', ...correlation, approvalArtifactId, publication }
+            : { kind: 'discussion_review', ...correlation, decision };
         await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
             const url = `/v2/sessions/${session.id}/messages/by-local-id/${localId}/reply`, headers = { 'x-test-user-id': account.id };
             for (const mismatch of [{ messageId: 'another-question' }, { discussionId: 'another-discussion' }, { acceptedTurnId: 'another-turn' }]) {
@@ -1004,6 +1011,28 @@ describe('original Session input reply custody', () => {
                 'x-test-api-token-account-id': account.id, 'x-test-api-token-principal-id': 'automation', 'x-test-api-token-credential-id': 'credential' }, payload });
             expect(automated.statusCode === 403 || automated.json().ok === false).toBe(true);
             expect((await app.inject({ method: 'POST', url, headers, payload: { ...payload, senderAccountId: account.id } })).statusCode).toBe(400);
+            if (decision === 'publication') {
+                const post = (payload: object) => app.inject({ method: 'POST', url, headers, payload });
+                const pendingPublication = { kind: 'approval_pending', artifactId: approvalArtifactId };
+                expect((await post({ kind: 'discussion_publication', ...correlation, publication: pendingPublication })).json())
+                    .toMatchObject({ ok: true, progress: { disposition: 'return_pending', returnPublication: pendingPublication } });
+                expect((await post({ ...payload, approvalArtifactId: randomUUID() })).json()).toMatchObject({ ok: false, error: 'conflict' });
+                expect((await post({ ...payload, kind: 'unknown' })).statusCode).toBe(400);
+                expect((await post({ kind: 'release' })).json()).toMatchObject({ ok: false, error: 'forbidden' });
+                const settled = { discussion, disposition: 'released', outcome: progress.outcome, returnPublication: publication };
+                expect((await post(payload)).json()).toMatchObject({ ok: true, progress: settled });
+                expect((await post(payload)).json()).toMatchObject({ ok: true, progress: settled });
+                if (native === 'running' && acceptedTurnId) await inTx(tx => projectSessionInputRepliesFromTurnInTx(tx, {
+                    sessionId: session.id, turnId: acceptedTurnId, status: 'completed',
+                    transcriptAnchorsJson: JSON.stringify({ userMessageSeqs: [1], finalAssistantMessageSeq: 2 }),
+                }));
+                const expectedProgress = native === 'running' ? { ...settled, outcome: nativeAnswer } : settled;
+                for (const row of [
+                    await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } }),
+                    await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } }),
+                ]) expect(row).toMatchObject({ replyDisposition: 'released', replyProgress: expectedProgress });
+                return;
+            }
             expect((await app.inject({ method: 'POST', url, headers, payload })).json()).toMatchObject({ ok: true,
                 progress: { discussion, disposition: 'released', outcome: { kind: 'declined' } } });
             expect((await app.inject({ method: 'POST', url, headers, payload })).json()).toMatchObject({ ok: true,

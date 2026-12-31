@@ -404,7 +404,8 @@ export async function settleSessionInputDiscussionReplyReturnInTx(tx: Tx, params
     })) return false;
     if (progress.outcome?.kind === 'answer' && 'publicationRef' in progress.outcome
         && !isDeepStrictEqual(progress.outcome.publicationRef, params.publicationRef)) return false;
-    await writeOriginal(tx, original, { ...progress, outcome: params.outcome,
+    const { returnPublication: _settledPublication, ...settled } = progress;
+    await writeOriginal(tx, original, { ...settled, outcome: params.outcome,
         disposition: 'returned', returnedInputLocalId: params.localId });
     return true;
 }
@@ -525,37 +526,61 @@ export async function readSessionMessageRepliesInTx(tx: Tx, params: Readonly<{
     return results;
 }
 
-/** Original-requester observation or non-publishing person review, never a raw metadata actor. */
+/** Original-requester observation, or present-person settlement of a protected Discussion return. */
 export async function mutateSessionMessageReplyForAccountInTx(tx: Tx, params: Readonly<{
     accountId: string; sessionId: string; localId: string; authentication: SessionAccessAuthentication;
 }> & SessionMessageReplyAccountMutationV1): Promise<SessionMessageReplyMutationResultV1> {
-    if (params.kind === 'discussion_review' && (params.authentication.authority !== 'present_user'
+    const discussionMutation = params.kind === 'discussion_review' || params.kind === 'discussion_publication' ? params : null;
+    if (discussionMutation && (params.authentication.authority !== 'present_user'
         || params.authentication.sessionRuntimePrincipal || params.authentication.apiTokenGrant)) return { v: 1, ok: false, error: 'forbidden' };
     await acquireSessionAccountCursorLocksInTx(tx, [params.sessionId]);
     if (!await canRead(tx, params.accountId, params.sessionId, params.authentication)) return { v: 1, ok: false, error: 'unavailable' };
     const original = await readOriginal(tx, params.sessionId, params.localId);
     if (!original?.progress) return { v: 1, ok: false, error: 'unavailable' };
-    if (params.kind === 'discussion_review') {
+    if (discussionMutation) {
         const session = await tx.session.findUnique({ where: { id: params.sessionId }, select: { accountId: true } });
         if (session?.accountId !== params.accountId || (await resolveSessionAccessForOperation(tx, {
             accountId: params.accountId, sessionId: params.sessionId, authentication: params.authentication,
             capability: 'submitAgentInput' })).status !== 'allowed') return { v: 1, ok: false, error: 'forbidden' };
         const current = original.progress;
         const workflowDraft = current.mode === 'wait' && current.workflow !== undefined;
-        if ((!workflowDraft && current.mode !== 'return') || current.discussion?.discussionId !== params.discussionId
-            || current.discussion.messageId !== params.messageId || current.discussion.participantSessionId !== params.sessionId
-            || current.acceptedTurnId !== params.acceptedTurnId) return { v: 1, ok: false, error: 'conflict' };
-        if (current.disposition === 'released' && current.outcome?.kind === 'declined') return { v: 1, ok: true, progress: current };
-        if (!(workflowDraft ? ['observing', 'inline'] : ['return_pending']).includes(current.disposition) || current.outcome?.kind === 'declined'
-            || current.outcome?.kind === 'answer' && (!('result' in current.outcome)
-                || current.outcome.result.sessionId !== params.sessionId)) return { v: 1, ok: false, error: 'conflict' };
+        if ((!workflowDraft && current.mode !== 'return') || current.discussion?.discussionId !== discussionMutation.discussionId
+            || current.discussion.messageId !== discussionMutation.messageId || current.discussion.participantSessionId !== params.sessionId
+            || current.acceptedTurnId !== discussionMutation.acceptedTurnId) return { v: 1, ok: false, error: 'conflict' };
+        if (discussionMutation.kind === 'discussion_review' && current.disposition === 'released' && current.outcome?.kind === 'declined') {
+            return { v: 1, ok: true, progress: current };
+        }
+        if (current.outcome?.kind === 'declined' || current.outcome?.kind === 'answer'
+            && (!('result' in current.outcome) || current.outcome.result.sessionId !== params.sessionId)) {
+            return { v: 1, ok: false, error: 'conflict' };
+        }
+        const active = (workflowDraft ? ['observing', 'inline'] : ['return_pending']).includes(current.disposition);
+        if (discussionMutation.kind === 'discussion_publication') {
+            const { publication, approvalArtifactId } = discussionMutation;
+            const previous = current.returnPublication;
+            const releasesReturn = publication.kind === 'failed' && !publication.failure.retryable;
+            if (isDeepStrictEqual(previous, publication) && (active || releasesReturn && current.disposition === 'released')) {
+                return { v: 1, ok: true, progress: current };
+            }
+            if (!active || previous?.kind === 'approval_pending'
+                && previous.artifactId !== (publication.kind === 'approval_pending' ? publication.artifactId : approvalArtifactId)) {
+                return { v: 1, ok: false, error: 'conflict' };
+            }
+            const progress: SessionMessageReplyProgressV1 = { ...current, returnPublication: publication,
+                disposition: releasesReturn ? 'released' : current.disposition };
+            await writeOriginal(tx, original, progress);
+            return { v: 1, ok: true, progress };
+        }
+        if (!active) return { v: 1, ok: false, error: 'conflict' };
         // Rejection discloses no source/body and needs no source-key admission.
         // The private Artifact retains reject versus cancel; C2 only closes the return.
         const progress: SessionMessageReplyProgressV1 = { ...current, disposition: 'released', outcome: { kind: 'declined' } };
         await writeOriginal(tx, original, progress);
         return { v: 1, ok: true, progress };
     }
-    if (original.progress.sourceSession || original.progress.discussion) return { v: 1, ok: false, error: 'forbidden' };
+    if ((params.kind !== 'inline' && params.kind !== 'release') || original.progress.sourceSession || original.progress.discussion) {
+        return { v: 1, ok: false, error: 'forbidden' };
+    }
     if (!await isSessionInputReplySourceCurrentInTx(tx, params.accountId, original.progress, params.authentication,
         { requesterAccountId: original.humanRequesterAccountId, sessionId: original.sessionId })) return { v: 1, ok: false, error: 'unavailable' };
     const row = original.pendingId ? await tx.sessionPendingMessage.findUnique({ where: { id: original.pendingId }, select: { inputAdmissionReceipt: true } })

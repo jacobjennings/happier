@@ -9384,7 +9384,7 @@ const ca: SecretsSettingsCopy = {
     revealValue: "Mostra el valor",
     hideValue: "Amaga el valor",
     revealConfirmTitle: ({ name }: { name: string }) => `Vols mostrar «${name}»?`,
-    revealConfirmBody: "El valor es mostra en aquest dispositiu fins que l'amaguis o surtis. Les revelacions i còpies queden registrades a l'historial.",
+    revealConfirmBody: "El valor es mostra en aquest dispositiu fins que l'amaguis o surtis.",
     revealConfirm: "Mostra",
     valueUnavailable: "Desat. Ara mateix no es pot mostrar en aquest dispositiu.",
     valueRefused: "No s'ha pogut mostrar el valor; no s'ha mostrat res.",

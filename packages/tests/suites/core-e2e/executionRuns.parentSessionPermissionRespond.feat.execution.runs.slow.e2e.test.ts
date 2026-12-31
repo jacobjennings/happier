@@ -4,6 +4,7 @@ import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 import { ExecutionRunStartResponseSchema, SessionExecutionRunPendingEnqueueRequestV1Schema, buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol';
+import { getActionSpec } from '@happier-dev/protocol/actions';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -210,7 +211,7 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
         ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) };
       const targetLocalIds: string[] = [];
       const assertTargetSummary = async (pendingCount: number, pendingOwnerCount: number) => {
-        const target = await fetchJson<{ pending?: { localId: string; automated?: boolean }[] }>(pendingUrl, { headers });
+        const target = await fetchJson<{ pending?: { localId: string; automated?: boolean; requestedAction?: unknown }[] }>(pendingUrl, { headers });
         expect(target.status).toBe(200);
         expect(target.data).toMatchObject({
           recipient: { kind: 'execution_run', runId: started.runId }, pendingCount, pendingOwnerCount,
@@ -223,6 +224,34 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
         return target.data;
       };
       await assertTargetSummary(0, 0);
+
+      const assertRecoveryUnavailable = async (phase: 'online' | 'offline') => {
+        const localId = randomUUID();
+        const recipient = { kind: 'execution_run', runId: started.runId };
+        const requestedAction = { v: 2, kind: 'recover_execution_run' };
+        const message = 'Recover this Run';
+        const sendAction = getActionSpec('session.message.send');
+        const actionInput = { sessionId, recipient, localId, message };
+        expect(sendAction.inputSchema.safeParse({ ...actionInput, requestedAction }).success, phase).toBe(false);
+        expect(sendAction.inputSchema.safeParse({
+          ...actionInput, requestedAction: { v: 1, kind: 'enqueue' },
+        }).success, phase).toBe(true);
+
+        const rejected = await fetchJson(pendingUrl, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            v: 1, localId, targetMachineId, messageRole: 'user', requestedAction,
+            content: { t: 'encrypted', c: encryptLegacyBase64({ role: 'user', content: { type: 'text', text: message } }, secret) },
+          }),
+        });
+        expect(rejected.status, phase).toBe(400);
+        await assertTargetSummary(0, 0);
+        const transcript = await fetchJson(`${server!.baseUrl}/v2/sessions/${sessionId}/messages/by-local-id/${localId}`, { headers });
+        expect(transcript.status, phase).toBe(404);
+      };
+      await assertRecoveryUnavailable('online');
+
       for (const automated of [true, false]) {
         const localId = randomUUID();
         const content = {
@@ -231,13 +260,16 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
         };
         const body = SessionExecutionRunPendingEnqueueRequestV1Schema.parse({
           v: 1, localId, targetMachineId, automated, messageRole: 'user',
+          ...(automated ? {} : { requestedAction: { v: 1, kind: 'enqueue' } }),
           content: { t: 'encrypted', c: encryptLegacyBase64(content, secret) },
         });
         const enqueued = await fetchJson(pendingUrl, { method: 'POST', headers, body: JSON.stringify(body) });
         expect(enqueued.status).toBe(200);
         targetLocalIds.push(localId);
         const target = await assertTargetSummary(targetLocalIds.length, automated ? 0 : 1);
-        expect(target.pending?.find(row => row.localId === localId)?.automated).toBe(automated);
+        expect(target.pending?.find(row => row.localId === localId)).toMatchObject({
+          automated, requestedAction: { v: 1, kind: 'enqueue' },
+        });
       }
       for (const localId of [...targetLocalIds]) {
         const deleted = await fetchJson(`${pendingUrl}/${encodeURIComponent(localId)}`, { method: 'DELETE', headers });
@@ -280,6 +312,10 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
         ? finalState.completedRequests as Record<string, { status?: unknown }>
         : {};
       expect(finalCompletedRequests[resolvedPermissionRequest.requestId]).toMatchObject({ status: 'approved' });
+
+      await daemon.stop();
+      daemon = null;
+      await assertRecoveryUnavailable('offline');
     } finally {
       ui.disconnect();
       await daemon?.stop().catch(() => {});

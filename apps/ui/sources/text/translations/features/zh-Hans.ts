@@ -9368,7 +9368,7 @@ const zhHans: SecretsSettingsCopy = {
     revealValue: "显示值",
     hideValue: "隐藏值",
     revealConfirmTitle: ({ name }: { name: string }) => `显示“${name}”？`,
-    revealConfirmBody: "该值会在此设备上显示，直到你隐藏它或离开页面。显示和复制都会记录在其历史中。",
+    revealConfirmBody: "该值会在此设备上显示，直到你隐藏它或离开页面。",
     revealConfirm: "显示",
     valueUnavailable: "已保存。当前无法在此设备上显示。",
     valueRefused: "无法显示该值，因此未显示任何内容。",

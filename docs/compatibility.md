@@ -258,6 +258,11 @@ typed publication failure, including `discussion_answer_policy_denied`. Reject/C
 still require the exact Artifact; pending approval metadata cannot carry that decision
 operand. This extends the existing closed development contract and requires matching
 0.3 readers and writers, without changing released approval history or native outcomes.
+The Home records this settlement on the original Session input after matching its
+Discussion, question, participant Session, and accepted turn. A pending approval
+reference, when present, binds the settlement to that Artifact. A non-retryable
+publication failure releases the return even while the native turn is still running.
+The turn owner can record the native outcome afterward without reopening the return.
 The same development-only storage route accepts an optional closed `runId` selector
 on `recovery.list`. Exact return/approval recovery requires the matching reader;
 older requests without it retain broad lifecycle recovery. It changes no stored shape
@@ -3998,36 +4003,11 @@ persisted. The 0.2 predecessor has no plugin SDK External Sessions author operat
 
 ### Attached bounded Run recovery (0.3 development)
 
-Explicit recovery uses the existing `session.message.send` Run recipient with
-the closed requested-action epoch `{ v: 2, kind: 'recover_execution_run' }`.
-Its Action input, Run routing identity, Pending mutation and Machine capability
-envelopes remain closed. Ordinary requested-action V1 and omitted legacy values
-retain their current reader/normalizer behavior; recovery never normalizes to
-ordinary enqueue. The existing Pending JSON column retains the new intent,
-without a migration, second writer or alternate recovery endpoint.
-
-This effect-bearing intent is negotiated through epoch 3 of the existing
-`sessionInputAdmission` Machine capability. A current Home refuses a target
-advertising only 1 or 2 with `session_input_target_update_required` before row
-creation. Ordinary main/Run input still requires only 1/2 respectively.
-An older strict requested-action reader rejects the new epoch; it cannot
-silently authorize ordinary input. The transport's existing target admission
-and settlement epochs are unchanged. No public SDK symbol is added.
-
-The inspected immutable CLI stable `cli-v0.2.17` and preview
-`cli-v0.2.17-preview.1` both resolve to
-`a2c45c86804b24e60ac0b76146a3ef36dfcaa15b`; their public Linux manifest
-metadata reports those versions/channels and the same build commit. Their
-`sessionMessages/pendingRequestedActionV1.ts` writes strict ordinary V1,
-Session Send has no exact Run recipient, and their daemon advertises no
-`sessionInputAdmission` capability. The clean scoped moving `../0.2` frontier
-at `29c845495702acde2824dae13067d8a09322b26b` has the same relevant shapes.
-Old-client/new-Home ordinary writes and retained old data remain supported;
-new recovery against an old daemon is an operation-scoped update refusal.
-A current recovery writer requires the current target-aware Home. Reading
-new recovery rows with old development binaries, or rolling this unreleased
-author contract back into 0.2, is outside the direct-cut support direction.
-No dual writer, rollout flag or operator mode is introduced.
+This v0.3 branch accepts ordinary V1 requested actions and omitted legacy
+actions. The strict Session Send and Pending intake schemas reject the upstream
+`{ v: 2, kind: 'recover_execution_run' }` intent before a row is created.
+`sessionInputAdmission` advertises at most epoch 2. Offline and online
+requests use the same admission contract. See [Execution-run targets](pending-delivery.md#execution-run-targets).
 
 Machine operation-capability stored reads evaluate each declared leaf independently
 through `machines/operationProtocolCapabilitiesV1.ts`. An unknown version or

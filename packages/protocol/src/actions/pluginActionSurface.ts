@@ -36,6 +36,7 @@ export function isInternalActionId(actionId: string): actionId is InternalAction
 
 /** Interactive Account operations whose inputs or outputs contain human credentials. */
 export const HUMAN_SECRET_API_EXCLUSION_REASONS = Object.freeze({
+  'secrets.shared.reveal': 'Saved Secret display is bound to the mounted app.',
   'account.password.enroll': 'Password enrollment carries a prepared password credential and reauthentication proof material.',
   'account.password.change': 'Password change accepts current/new password or E2EE proof material.',
   'account.password.remove': 'Password removal accepts current-password or E2EE proof material.',
@@ -67,6 +68,7 @@ export function isHumanSecretApiExcludedActionId(
  */
 export const PLUGIN_SURFACE_EXCLUSION_REASONS = Object.freeze({
   ...INTERNAL_ACTION_REASONS,
+  'secrets.shared.reveal': 'Only the present person in the app may display a Saved Secret.',
   'session.view.toolCalls.set': 'Plan 60 §6 reserves transcript visibility for the human reading the conversation.',
   'plugin.webhook.delivery.movePending': 'Host-requestable delivery control through UI/CLI/Agent/MCP; direct plugin admission stays withheld.',
   'sessions.external.candidates.list': 'Machine/source-scoped discovery seam; authors use SessionsService.external.list, which delegates to this same candidate-query owner.',
