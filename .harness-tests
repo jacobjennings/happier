@@ -93,6 +93,12 @@
       "command": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" CI=1 HAPPIER_FEATURE_POLICY_ENV= node scripts/ci/run-with-pinned-node.mjs --label standalone-cli-approval-typecheck:suite -- ./apps/stack/bin/hstack-exec --local -- sh -ec 'result=0; pnpm run typecheck || result=$?; pnpm --dir packages/sync-client run typecheck || result=$?; exit \"$result\"'"
     },
     {
+      "name": "relay-access-fixture-compilation",
+      "host": "wb1",
+      "setup": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" node scripts/ci/run-with-pinned-node.mjs --label relay-access-fixture-compilation:setup -- sh -ec 'npm_config_prefix=\"$PWD/.harness-toolchain\" node scripts/ci/setup-pnpm.mjs; CI=1 HAPPIER_INSTALL_SCOPE=cli,server SHARP_IGNORE_GLOBAL_LIBVIPS=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip REDISMS_DISABLE_POSTINSTALL=1 pnpm install --frozen-lockfile --prefer-offline; node packages/protocol/scripts/generate-embedded-feature-policies.mjs; node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir=\"$PWD\"'",
+      "command": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" CI=1 HAPPIER_FEATURE_POLICY_ENV= node scripts/ci/run-with-pinned-node.mjs --label relay-access-fixture-compilation:suite -- ./apps/stack/bin/hstack-exec --local -- sh -ec 'result=0; for package in apps/cli apps/server; do status=0; pnpm --dir \"$package\" run typecheck || status=$?; printf \"%s typecheck exit: %s\\n\" \"$package\" \"$status\"; if [ \"$status\" -ne 0 ]; then result=$status; fi; done; pnpm --dir packages/cli-common exec vitest run --config vitest.config.ts src/relayAccess/providers/cloudflareNamed/index.test.ts src/relayAccess/publicUrl.test.ts src/tailscale/publicUrl.test.ts || result=$?; exit \"$result\"'"
+    },
+    {
       "name": "shared-saved-secret-reveal",
       "host": "wb1",
       "setup": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" node scripts/ci/run-with-pinned-node.mjs --label shared-saved-secret-reveal:setup -- sh -ec 'npm_config_prefix=\"$PWD/.harness-toolchain\" node scripts/ci/setup-pnpm.mjs; CI=1 HAPPIER_INSTALL_SCOPE=cli,ui SHARP_IGNORE_GLOBAL_LIBVIPS=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip REDISMS_DISABLE_POSTINSTALL=1 pnpm install --frozen-lockfile --prefer-offline; node packages/protocol/scripts/generate-embedded-feature-policies.mjs; node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir=\"$PWD\"'",
