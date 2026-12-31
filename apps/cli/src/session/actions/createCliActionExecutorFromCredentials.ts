@@ -1,7 +1,7 @@
 import { ActionOperationActionInputSchemasV1 } from '@happier-dev/protocol/actions/specs/actionOperations';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { executeActionOperationActionV1 } from '@happier-dev/protocol/actions/executor/actionOperationActions';
-import { readRpcRequestDisposition } from '@happier-dev/sync-client';
+import { callLiveCliApprovalDecision, readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { assertReviewedDeploymentArchiveSourceForHost } from '@/api/deploymentChildExecutionAuthorization';
 import { assertDeploymentArchiveChildCurrentForHost } from '@/api/deploymentChildExecutionAuthorization';
 import { createSessionFollowActionDeps, createSessionTrackedTargetCompatibilityDep } from '@/api/sessionFollowActionDeps';
@@ -117,6 +117,8 @@ import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invoca
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
+import { withUserScopedRpcSocket } from '@/session/transport/rpc/withUserScopedRpcSocket';
+import { resolveSessionControlSocketConnectTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { createCredentialedFilesystemTransferClient } from '@/machines/transfer/createCredentialedFilesystemTransferClient';
 import type { createPreparedFilesystemTransferClient } from '@/machines/transfer/preparedFilesystemTransferClient';
@@ -129,7 +131,7 @@ import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/cre
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
-import { requiresExactDaemonApprovalReplay } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { readLiveCliApprovalOriginScope, requiresExactDaemonApprovalReplay } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { isMachineTerminalActionId } from '@happier-dev/protocol/actions/specs/machineTerminal';
 import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -1184,6 +1186,20 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           if (readRpcRequestDisposition(error) === 'notSent') onReplayDispatched?.(false);
           throw error;
         };
+        const liveScope = decision === 'approve' ? readLiveCliApprovalOriginScope(request) : null;
+        if (liveScope && request.v === 2) {
+          if (!hasStoredSessionCredentialProvenance(credentials)
+            || !sameStoredCredentials(credentials, await readCurrentCredentials())) return actionFailure('credential_scope_retired');
+          return await withUserScopedRpcSocket({
+            token: credentials.token, serverUrl: approvalServerApiUrl, signal,
+            connectTimeoutMs: resolveSessionControlSocketConnectTimeoutMs(),
+            disconnectMessage: 'Live approval origin RPC disconnected',
+          }, async (socket, connect) => {
+            await connect();
+            return await callLiveCliApprovalDecision({ socket, scope: liveScope, artifactId, signal,
+              onDispatched: onReplayDispatched });
+          });
+        }
         if (decision) {
           const subject = 'requesterConfirmation' in request ? request.requesterConfirmation : undefined;
           if (!subject || !hasStoredSessionCredentialProvenance(credentials)

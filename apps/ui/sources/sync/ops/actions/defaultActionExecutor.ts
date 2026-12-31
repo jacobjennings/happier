@@ -56,7 +56,8 @@ import { startAgentSignInRpc, checkAgentSignInRpc } from '@/agents/machineAgents
 import { buildSessionPermissionRespondRpcParamsV1, buildSessionUserActionAnswerMap } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { buildMachineAgentsDetectRequest, projectMachineAgentsDetectResponse, projectAcpCatalogForMachineInventory, MachineAgentInventoryUnavailableError } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1, listApprovalArtifactsV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { StoredApprovalRequestSchema, readApprovalRequesterDecisionV1, requiresExactDaemonApprovalReplay, isMountedPluginBlockingApprovalEligibleForLiveClient, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { StoredApprovalRequestSchema, readApprovalRequesterDecisionV1, readLiveCliApprovalOriginScope, requiresExactDaemonApprovalReplay, isMountedPluginBlockingApprovalEligibleForLiveClient, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { liveCliApprovalRpcWithServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedLiveCliApprovalRpc';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { readOriginalAccountActionMachine } from '@/sync/api/externalActionAccountTransport';
@@ -2789,6 +2790,23 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         if (settled?.success) return { ok: true, result: settled.data };
         const failure = ActionExecuteFailureSchema.safeParse(result);
         return failure.success ? failure.data : { ok: false, errorCode: 'invalid_action_transport_output', error: 'invalid_action_transport_output' };
+      }
+      const liveScope = decision === 'approve' ? readLiveCliApprovalOriginScope(request) : null;
+      if (liveScope && accountContext) {
+        accountContext.assertCurrent();
+        const result = await withAccountLifetime(signal, ownedSignal => liveCliApprovalRpcWithServerAccountScope({
+          accountScope: accountContext.accountLifetime.scope,
+          token: accountContext.credentials.token,
+          originScope: liveScope,
+          artifactId,
+          signal: ownedSignal,
+          onDispatched: dispatched => {
+            if (dispatched !== false) context.assertDecisionAuthorityCurrent?.();
+            onReplayDispatched?.(dispatched);
+          },
+        }));
+        accountContext.assertResultCurrent(getActionSpec('approval.request.decide').sideEffectClass);
+        return result;
       }
       if (request.v !== 2) return null;
       // Currentness above has revalidated the daemon-produced source identity.

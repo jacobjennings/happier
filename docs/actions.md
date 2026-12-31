@@ -6793,6 +6793,12 @@ Re-run the original Action to supply fresh live inputs. An attached caller inste
 executes once with its retained input and receives its terminal result. Approval
 history never acquires the omitted inputs, and durable-input replay is unchanged.
 
+For an eligible standalone CLI Account Action, a person can approve from another
+client signed in to the same Account on the same Home. Home delivers the approval
+reference to the original CLI over its approval observation socket. The CLI opens
+the approved Artifact and matches it to its live invocation before resuming with
+its retained input.
+
 The development personal Saved Secret `secrets.create` and `secrets.update`
 Actions use this live-only input custody when carrying a value. Their observation
 projection omits the value. Present-user UI writes act directly, while Agent,
