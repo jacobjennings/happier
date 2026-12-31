@@ -247,6 +247,14 @@ function catalogContainsSensitiveRequestValue(
     || containsProviderRegisteredSensitiveValue(value, sensitivePublicHeaderValues)));
 }
 
+function usageProjectionContainsSensitiveValue(value: unknown, matches: (text: string) => boolean): boolean {
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+    return matches(String(value));
+  }
+  return value !== null && typeof value === 'object'
+    && Object.values(value).some(field => usageProjectionContainsSensitiveValue(field, matches));
+}
+
 async function defaultResolveAddresses(hostname: string): Promise<readonly string[]> {
   const answers = await lookup(hostname, { all: true, verbatim: true });
   return answers.map((answer) => answer.address);
@@ -723,11 +731,9 @@ export function createProviderProbeHttpClient(dependencies: Readonly<{
     async getUsage(input: ProviderUsageGetRequest): Promise<ProviderUsageParseResultV1> {
       const result = await getProjectedJson(input,
         body => ProviderUsageParseResultV1Schema.parse(input.parse(body)),
-        (value, lease, headerValues) => {
-          const serialized = JSON.stringify(value);
-          return (lease?.containsSensitiveValue(serialized) ?? false)
-            || containsProviderRegisteredSensitiveValue(serialized, headerValues.filter(Boolean));
-        }, false);
+        (value, lease, headerValues) => usageProjectionContainsSensitiveValue(value, text =>
+          (lease?.containsSensitiveValue(text) ?? false)
+          || containsProviderRegisteredSensitiveValue(text, headerValues)), false);
       return result.value;
     },
     async postModelLoad(input: ProviderModelLoadPostRequest): Promise<ProviderModelLoadPostResult> {

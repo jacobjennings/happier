@@ -89,7 +89,9 @@ export async function refreshProviderConnectionUsage<TTicket, TCredentialRef>(in
       });
       const providerId = connection.source.definition.id;
       const accountSubjectId = buildProviderAccountUsageOpaqueLocalCredentialRef({
-        providerId, kind: 'connection-usage', value: JSON.stringify({
+        // The qualified contribution in the value carries the full Provider
+        // identity. The opaque reference prefix has a smaller identifier limit.
+        providerId: 'provider', kind: 'connection-usage', value: JSON.stringify({
           contributionKey: connection.source.contributionKey, ...identity, sourceId: source.id,
           authorization: authorization.observationAuthorizationFingerprint,
         }),

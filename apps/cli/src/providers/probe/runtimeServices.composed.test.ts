@@ -1,3 +1,6 @@
+import { createPluginRegistrationScope } from '@happier-dev/plugin-sdk/host/registration';
+import { derivePluginDaemonContributionRegistrationRights } from '@happier-dev/protocol/plugins/contributions/catalog';
+import { parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { DaemonProviderUsageRefreshResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
@@ -104,11 +107,11 @@ function providerSnapshot(providerSettings: ProviderSettingsV1): ActiveAccountSe
   };
 }
 
-function grantedSettings(providerRegistry = registry) {
+function grantedSettings(providerRegistry = registry, sourceKey = contributionKey) {
   const base = ProviderSettingsV1Schema.parse({
     ...DEFAULT_PROVIDER_SETTINGS_V1,
     connections: [{
-      v: 1, id: connectionId, source: { kind: 'contribution', contributionKey }, role: 'default',
+      v: 1, id: connectionId, source: { kind: 'contribution', contributionKey: sourceKey }, role: 'default',
       displayName: 'Static provider', displayNameMode: 'automatic', revision: 0, createdAt: 1, updatedAt: 1,
     }],
     manualModelsByConnectionId: {
@@ -1412,14 +1415,42 @@ describe('runtime provider services', () => {
 it('refreshes declared Provider usage through the Machine Action with exact requester scope', async () => {
   const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-provider-usage-'));
   temporaryPaths.push(happyHomeDir);
-  const usageDefinition = ProviderContributionV1Schema.parse({ ...definition, usageSources: [{
-    id: 'key-usage', endpointTemplateId: 'chat', path: '/v1/key', parser: 'test-usage',
+  const providerId = 'static-provider-'.repeat(7).slice(0, -1);
+  const usageKey = `${contribution.pluginId}/${providerId}`;
+  const parserId = 'key.usage';
+  const billingSlot = 'billing';
+  const privateMarker = 'fixture "provider workspace"';
+  expect(parseProviderActionRequestV1('providers.connections.secrets.bind', {
+    action: 'bindSecret', connectionId, machineId: 'machine-a', scope: 'machine',
+    credentialSlotId: billingSlot, savedSecretId: 'billing-key',
+  }).input).toMatchObject({ credentialSlotId: billingSlot });
+  const usageDefinition = ProviderContributionV1Schema.parse({ ...definition, id: providerId,
+    endpointTemplates: definition.endpointTemplates.map(endpoint => ({
+      ...endpoint, publicHeaders: { 'x-workspace': privateMarker },
+    })), usageSources: [{
+    id: 'key-usage', endpointTemplateId: 'chat', path: '/v1/key', parser: parserId,
   }, {
-    id: 'credits', endpointTemplateId: 'chat', path: '/v1/credits', parser: 'test-usage',
-    billingCredential: { slotId: 'billing', destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' } },
+    id: 'credits', endpointTemplateId: 'chat', path: '/v1/credits', parser: parserId,
+    billingCredential: { slotId: billingSlot, destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' } },
   }] });
-  const usageRegistry = { providersByContributionKey: new Map([[contributionKey, { ...contribution, definition: usageDefinition }]]) };
-  const snapshot = providerSnapshot(grantedSettings(usageRegistry));
+  const scope = createPluginRegistrationScope({
+    pluginId: contribution.pluginId, target: { realm: 'daemon' },
+    rights: derivePluginDaemonContributionRegistrationRights({ providers: [usageDefinition] }),
+  });
+  scope.api.providers.registerUsageParser(providerId, parserId, body => ({ meters: [{
+    meterId: 'spend', label: (body as { label?: string }).label ?? 'Spend',
+    used: Number((body as { used: number }).used), limit: null,
+    unit: 'usd', utilizationPct: null, resetsAt: null, status: 'ok', source: 'provider_api', confidence: 'exact', details: {},
+  }] }));
+  const [registration] = scope.commit();
+  if (registration?.family !== 'providers' || !registration.value.usageParsers) {
+    throw new Error('The declared usage parser was not registered');
+  }
+  const parsersByFormat = registration.value.usageParsers;
+  const usageRegistry = { providersByContributionKey: new Map([[usageKey, {
+    ...contribution, identity: { pluginId: contribution.pluginId, localId: providerId }, definition: usageDefinition,
+  }]]) };
+  const snapshot = providerSnapshot(grantedSettings(usageRegistry, usageKey));
   const upstream = vi.fn(async (_request: ProviderProbeTransportRequest) => ({
     status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from('{"used":7}'),
   }));
@@ -1429,13 +1460,7 @@ it('refreshes declared Provider usage through the Machine Action with exact requ
     resolveAddresses: async () => ['1.1.1.1'],
     client: createProviderProbeHttpClient({ resolveAddresses: async () => ['1.1.1.1'], transport: upstream }),
     featureGate: { isEnabled: () => true },
-    resolveContributedUsageParsers: async () => ({
-      isCurrent: () => true,
-      parsersByFormat: { 'test-usage': body => ({ meters: [{
-        meterId: 'spend', label: 'Spend', used: Number((body as { used: number }).used), limit: null,
-        unit: 'usd', utilizationPct: null, resetsAt: null, status: 'ok', source: 'provider_api', confidence: 'exact', details: {},
-      }] }) },
-    }),
+    resolveContributedUsageParsers: async () => ({ isCurrent: () => true, parsersByFormat }),
   });
   const handlers: RpcHandlerMap = new Map();
   const method = RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH;
@@ -1468,7 +1493,7 @@ it('refreshes declared Provider usage through the Machine Action with exact requ
   const result = await refresh('machine-a');
   expect(result.ok && DaemonProviderUsageRefreshResponseV1Schema.parse(result.result)).toMatchObject({
     status: 'success', sources: [
-      { sourceId: 'key-usage', status: 'ok', snapshot: { meters: [{ used: 7 }] } },
+      { sourceId: 'key-usage', status: 'ok', snapshot: { providerId, meters: [{ used: 7 }] } },
       { sourceId: 'credits', status: 'not_configured' },
     ],
   });
@@ -1482,4 +1507,17 @@ it('refreshes declared Provider usage through the Machine Action with exact requ
     status: 'error', error: { code: 'provider_authorization_changed' },
   } });
   expect(upstream).toHaveBeenCalledTimes(1);
+
+  ingress = context;
+  upstream.mockResolvedValueOnce({
+    status: 200, headers: { 'content-type': 'application/json' },
+    body: Buffer.from(JSON.stringify({ used: 7, label: privateMarker })),
+  });
+  await expect(refresh('machine-a')).resolves.toMatchObject({ ok: true, result: {
+    status: 'success', sources: [
+      { sourceId: 'key-usage', status: 'error', error: { code: 'provider_probe_response_invalid' } },
+      { sourceId: 'credits', status: 'not_configured' },
+    ],
+  } });
+  expect(upstream).toHaveBeenCalledTimes(2);
 });

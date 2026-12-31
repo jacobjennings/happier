@@ -1,6 +1,7 @@
 import type { Disposable } from './contracts.js';
 import type { PluginContributionRegistrationRight } from '@happier-dev/protocol';
 import { PluginContributionLocalIdSchema } from '@happier-dev/protocol/plugins/contribution-identity';
+import { ProviderLocalIdSchema } from '@happier-dev/protocol/providers/ids';
 import { PROJECT_NATIVE_ADAPTER_ROLES_V1 } from '@happier-dev/protocol/plugins/contributions/projectNativeAdapters';
 import { normalizeWorkItemsRuntime } from './staticRegistrationSnapshots.js';
 import { snapshotConnectedAccountRuntime } from './connectedAccountSnapshots.js';
@@ -421,7 +422,9 @@ export function createPluginRegistrationScope(
         }),
         providers: Object.freeze({
             registerUsageParser: (id: string, parserId: string, parse: unknown) => {
-                assertRegistrationLocalId(parserId);
+                if (!ProviderLocalIdSchema.safeParse(parserId).success) {
+                    fail(`Plugin '${params.pluginId}' registered an invalid Provider usage parser id`);
+                }
                 return registerProviderFields(id, Object.freeze({ usageParsers: Object.freeze({ [parserId]: parse }) }), 'Provider usage parser');
             },
             register: (id: string, runtime: unknown) =>

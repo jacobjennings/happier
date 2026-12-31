@@ -518,7 +518,6 @@ export function resolveProviderProbeAuthorization(input: Readonly<{
         providerSettings,
         accountSettings: input.accountSettings,
         savedSecretResources: input.savedSecretResources,
-        savedSecretResources: input.savedSecretResources,
         connectionId: record.connectionId,
         machineId: input.request.machineId,
         credentialSlotId: credentialRequirement.slotId,
