@@ -92,9 +92,10 @@ multi-file writer and inverse-restore owner as workspace replacement; no native
 language-server command payload is an agent-facing execution authority.
 
 Administrator inspection uses Machine Use access. Policy updates use Machine
-Manage access and the installed daemon's policy writer. Managed creation
-continuations that change administrator access or Agent isolation are
-unavailable on this fork.
+Manage access and the installed daemon's policy writer. During managed Machine
+creation, Home binds administrator access and Agent isolation Actions to the
+retained enrollment review. The guest checks the reviewed policy before
+executing the Action.
 
 In 0.3 development, `machines reboot` uses the existing reviewed Machine
 Action. The daemon binds it to the current custodian and the requested Home,
@@ -118,9 +119,9 @@ second request to the native scheduler. An acknowledgement confirms scheduling.
 Confirm a completed reboot separately from the Machine's boot identity after
 it reconnects.
 
-The v0.3 fork returns `action_disabled` at CLI and daemon Action admission for
-Provider usage refresh, managed installation prompt responses and local computer
-setup. Their execution owners are absent from this fork.
+In 0.3 development, Provider usage refresh goes through the selected Machine's
+Provider runtime and uses the requester's connection. Managed installation
+prompt responses and local computer setup run in the answering client.
 
 The same unreleased review work extends `scm.diffSummary.reviewed.mark` and
 `scm.diffSummary.reviewed.unmark` with live source/content-key selectors; Keep
