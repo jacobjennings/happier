@@ -281,6 +281,13 @@ describe("Team credential recipient material", () => {
             sessionAuthentication: { env: process.env, authority: "present_user", authenticationEvidence: [] },
             authentication: { authenticationAuthority: "present_user" },
         }));
+        const readCatalog = () => inTx(tx => readTeamCredentialCatalogInTx(tx, {
+            teamId: team.id, actorAccountId: recipient.id,
+            authentication: { authenticationAuthority: 'present_user' },
+        }));
+        const readCensus = () => inTx(tx => readTeamCredentialDirectMaterialCensusInTx(tx, {
+            actorAccountId: custodian.id, teamId: team.id, resourceId: resource.id, cursor: null,
+        }));
         await expect(readCurrent()).resolves.toEqual({
             ok: false,
             outcome: "unavailable",
@@ -316,12 +323,7 @@ describe("Team credential recipient material", () => {
             }],
             nextCursor: null,
         });
-        await expect(inTx(tx => readTeamCredentialDirectMaterialCensusInTx(tx, {
-            actorAccountId: custodian.id,
-            teamId: team.id,
-            resourceId: resource.id,
-            cursor: null,
-        }))).resolves.toMatchObject({
+        await expect(readCensus()).resolves.toMatchObject({
             ok: true,
             recipients: [{ recipientAccountId: recipient.id, readiness: "ready" }],
         });
@@ -403,6 +405,12 @@ describe("Team credential recipient material", () => {
             expect(changed.ok).toBe(true);
             const stale = await readCurrent();
             expect(!stale.ok && stale.outcome === "unavailable" && stale.reason === "source_changed").toBe(true);
+            await expect(readCatalog()).resolves.toMatchObject({
+                ok: true, page: { resources: [expect.objectContaining({ id: resource.id, directMaterialState: 'stale' })] },
+            });
+            await expect(readCensus()).resolves.toMatchObject({
+                ok: true, recipients: [{ recipientAccountId: recipient.id, readiness: 'preparing' }],
+            });
             await expect(inTx(tx => upsertTeamCredentialRecipientMaterialInTx(tx, {
                 actorAccountId: custodian.id, resourceId: resource.id, recipientAccountId: recipient.id,
                 sourceMemberKey, sourceVersion, recipientMode: "plain",
@@ -471,6 +479,9 @@ describe("Team credential recipient material", () => {
         }))).resolves.toEqual({ ok: false, reason: "source_changed" });
         const refreshed = await readCurrent();
         expect(refreshed.ok && refreshed.sourceVersion === rotatedSourceVersion).toBe(true);
+        await expect(readCatalog()).resolves.toMatchObject({
+            ok: true, page: { resources: [expect.objectContaining({ id: resource.id, directMaterialState: 'current' })] },
+        });
         if (secretTeam) {
             expect(refreshed.ok && refreshed.stored.t === "plain"
                 && refreshed.stored.v.material.kind === "qualified_connected_account"
@@ -482,13 +493,6 @@ describe("Team credential recipient material", () => {
             expect(!withdrawn.ok && withdrawn.outcome === "unavailable" && withdrawn.reason === "source_changed").toBe(true);
             return;
         }
-        const readCatalog = () => inTx(tx => readTeamCredentialCatalogInTx(tx, {
-            teamId: team.id, actorAccountId: recipient.id,
-            authentication: { authenticationAuthority: 'present_user' },
-        }));
-        await expect(readCatalog()).resolves.toMatchObject({
-            ok: true, page: { resources: [expect.objectContaining({ id: resource.id, directMaterialState: 'current' })] },
-        });
         // Even with an unchanged Home basis, callers cannot fetch the obsolete
         // private snapshot by supplying its old full version, including a row
         // not yet replaced after another recipient advances publication.
@@ -509,12 +513,7 @@ describe("Team credential recipient material", () => {
             data: { sourceVersion: rotatedSourceVersion, storedMaterial: Buffer.from(JSON.stringify(rotatedStored)) },
         });
 
-        await expect(inTx(tx => readTeamCredentialDirectMaterialCensusInTx(tx, {
-            actorAccountId: custodian.id,
-            teamId: team.id,
-            resourceId: resource.id,
-            cursor: null,
-        }))).resolves.toMatchObject({
+        await expect(readCensus()).resolves.toMatchObject({
             ok: true,
             recipients: [{ recipientAccountId: recipient.id, readiness: "ready" }],
         });
