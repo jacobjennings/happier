@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, type RegistryUpdateCheckResultV1, type RegistryKindV1 } from '@happier-dev/protocol/registries';
+import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, type RegistryUpdateCheckResultV1, type RegistryAppUpdateDemandV1, type RegistryKindV1 } from '@happier-dev/protocol/registries';
 import type { MountedAuthoringActionExecute } from '@/sync/ops/actions/sessionAuthoringActions';
 
 export type RegistryUpdateCheckState = Readonly<{
@@ -20,9 +20,12 @@ export function useRegistryUpdateCheck(input: Readonly<{
     isCurrent: () => boolean;
     kind: RegistryKindV1;
     keys?: readonly string[];
+    environment?: RegistryAppUpdateDemandV1;
     retry: () => void;
 }>) {
     const { scopeKey, execute, isCurrent, kind, retry } = input;
+    const environmentId = input.environment?.environmentId;
+    const expectedRevision = input.environment?.expectedRevision;
     const keysKey = JSON.stringify(input.keys ?? null);
     const [state, setState] = React.useState(() => ({ key: scopeKey, check: EMPTY_CHECK }));
     const currentKey = React.useRef(scopeKey);
@@ -33,7 +36,12 @@ export function useRegistryUpdateCheck(input: Readonly<{
         setState(previous => ({ key: scopeKey, check: { ...(previous.key === scopeKey ? previous.check : EMPTY_CHECK), checking: true } }));
         try {
             const keys: string[] | null = JSON.parse(keysKey);
-            const result = await execute('registries.updates.check', { kind, ...(keys ? { keys } : {}) });
+            const result = await execute('registries.updates.check', {
+                kind, ...(keys ? { keys } : {}),
+                ...(environmentId !== undefined && expectedRevision !== undefined ? {
+                    environments: [{ environmentId, expectedRevision }],
+                } : {}),
+            });
             if (!current()) return;
             const parsed = result.ok ? REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.updates.check'].safeParse(result.result) : null;
             setState(previous => {
@@ -50,6 +58,6 @@ export function useRegistryUpdateCheck(input: Readonly<{
             if (current()) setState(previous => ({ key: scopeKey, check: { ...(previous.key === scopeKey ? previous.check : EMPTY_CHECK),
                 checking: false, failed: true, code: error instanceof Error ? error.message : 'unknown' } }));
         }
-    }, [scopeKey, execute, isCurrent, kind, keysKey, retry]);
+    }, [scopeKey, execute, isCurrent, kind, keysKey, environmentId, expectedRevision, retry]);
     return { check: state.key === scopeKey ? state.check : EMPTY_CHECK, checkNow };
 }
