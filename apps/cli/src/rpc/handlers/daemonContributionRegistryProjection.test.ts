@@ -1465,6 +1465,7 @@ describe('daemon contribution registry projection rpc handler', () => {
         const observed: { observation: Observation | undefined } = { observation: undefined };
         let replaceSourceDuringOpen = false;
         let environmentFeed: Parameters<typeof observeMachineServiceLogEnvironmentAccess>[0] | undefined;
+        let environmentReadable = true;
         const nativeRead = vi.fn(async ({ context }: Parameters<NonNullable<import('@happier-dev/protocol/actions/actionExecutor').ActionExecutorDeps['machineServiceLogsRead']>>[0]) => {
             if (context.machineServiceLogsResource?.expectedGeneration !== 'current') {
                 return { ok: false as const, errorCode: 'service_generation_changed', error: 'service_generation_changed' };
@@ -1473,6 +1474,7 @@ describe('daemon contribution registry projection rpc handler', () => {
             observed.observation = observation;
             if (observation && environmentFeed) {
                 const stopAccess = await observeMachineServiceLogEnvironmentAccess(environmentFeed, 'environment', observation.signal,
+                    async () => environmentReadable,
                     () => observation.emit({ kind: 'unavailable', reason: 'denied' }));
                 observation.accept({ async dispose() { await stopAccess(); await disposed(); } });
             } else observation?.accept({ dispose: disposed });
@@ -1617,6 +1619,7 @@ describe('daemon contribution registry projection rpc handler', () => {
                     .resolves.toMatchObject({ ok: true, result: { status: 'event', event: { kind: 'invalidated' } } });
                 const disposalCalls = disposed.mock.calls.length;
                 observed.observation?.emit(page('queued when access changes'));
+                environmentReadable = false;
                 changes.push(change('environment', 3));
                 await channel.hintAccountChange(3);
                 await vi.waitFor(() => expect(observed.observation?.signal.aborted).toBe(true));

@@ -37,7 +37,7 @@ const approvalBody = z.object({
     }).optional(),
 });
 
-test('approves only the live standalone CLI invocation and shows failure after retirement', async ({ page }) => {
+test('approves the live standalone CLI invocation and withdraws the interrupted request', async ({ page }) => {
     test.setTimeout(resolveUiWebBeforeAllTimeoutMs(process.env) + 240_000);
     const testDir = run.testDir('account-approval');
     const server = await startServerLight({ testDir, dbProvider: 'sqlite' });
@@ -149,12 +149,11 @@ test('approves only the live standalone CLI invocation and shows failure after r
         expect((await readApproval(retiredId)).status).toBe('open');
         expect(retired.child.kill()).toBe(true);
         await retired.done;
-        await page.getByTestId('approvals.approve').click();
-        await expect(page.getByTestId('approvals.execution-failure')).toBeVisible({ timeout: 60_000 });
         expect(await readApproval(retiredId)).toMatchObject({
-            status: 'failed',
-            execution: { errorCode: 'approval_stale', effectAttempted: false, details: { reason: 'live_invocation_unavailable' } },
+            status: 'canceled',
         });
+        expect(await readApproval(retiredId)).not.toHaveProperty('execution');
+        await expect(page.getByTestId('approvals.approve')).toHaveCount(0);
 
         const listed = await invoke(['actions', 'invoke', 'secrets.list', '--input-json', '{}']).done;
         expect(listed.code, listed.stderr).toBe(0);

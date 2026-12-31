@@ -20,7 +20,13 @@ export type ConnectedAccountCredentialSecretReader = Readonly<{
     readMaterial?(reference: string, options?: SecretReadOptions): Promise<Readonly<{
         value: string;
         fingerprint: string;
+        catalogFingerprint?: string | null;
     }> | null>;
+    /** Captures the resource revisions and the reader for the same admitted catalog. */
+    admitCredentialReplacement?(references: readonly string[], options?: SecretReadOptions): Promise<Readonly<{
+        resourcesByRef: ReadonlyMap<string, Readonly<{ resourceId: string; revision: number }>>;
+        read(reference: string): Promise<string | null>;
+    }>>;
 }>;
 
 export type ConnectedAccountCredentialOperationSecretReader = Pick<ConnectedAccountCredentialSecretReader, 'read' | 'readMaterial'>;
@@ -61,20 +67,22 @@ export async function resolveQualifiedConnectedAccountCredentialSecrets(
     payload: QualifiedConnectedAccountCredentialPayloadV1,
     secrets: ConnectedAccountCredentialSecretReader,
     signal?: AbortSignal,
-): Promise<Readonly<{ credential: QualifiedConnectedAccountCredentialPayloadV1; fingerprints: readonly string[] }>> {
+): Promise<Readonly<{ credential: QualifiedConnectedAccountCredentialPayloadV1; fingerprints: readonly string[]; catalogFingerprints: readonly string[] }>> {
     const refs = Object.values(payload.secretRefs ?? {});
-    if (refs.length === 0) return { credential: payload, fingerprints: [] };
+    if (refs.length === 0) return { credential: payload, fingerprints: [], catalogFingerprints: [] };
     const options = signal ? { signal } : undefined;
     const admitted = await secrets.admit(refs, options) ?? secrets;
     const fingerprints: string[] = [];
+    const catalogFingerprints: string[] = [];
     const credential = await resolveQualifiedConnectedAccountCredentialValuesV1(payload, async reference => {
         assertNotAborted(signal);
         if (!admitted.readMaterial) return await admitted.read(reference, options);
         const material = await admitted.readMaterial(reference, options);
         if (material) fingerprints.push(reference, material.fingerprint);
+        if (material?.catalogFingerprint) catalogFingerprints.push(material.catalogFingerprint);
         return material?.value ?? null;
     });
-    return { credential, fingerprints: Object.freeze(fingerprints) };
+    return { credential, fingerprints: Object.freeze(fingerprints), catalogFingerprints: Object.freeze(catalogFingerprints) };
 }
 
 /** One exact selected Account read. Selection/grants remain with the binding

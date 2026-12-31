@@ -64,7 +64,7 @@ import { createApprovalReplay } from './executor/approvalReplay.js';
 import { createBlockingApprovalDecisionResolver } from './executor/blockingApprovalDecision.js';
 import { approvalReadFailure as approvalContextUnavailable } from './executor/approvalRead.js';
 import { readApprovalReplayResult } from './executor/approvalResults.js';
-import { requiresLiveCliApprovalOrigin } from '../approvals/liveCliOrigin.js';
+import { liveCliApprovalUnavailable, matchesLiveCliApprovalDecision, requiresLiveCliApprovalOrigin } from '../approvals/liveCliOrigin.js';
 import { readPluginPublicationApprovalSubject } from '../approvals/creation.js';
 import { ProjectOrganizationUpdateInputV1Schema, ProjectOrganizationUpdateOutputV1Schema } from '../projects/projectOrganizationV1.js';
 import { deriveWorkflowDiscussionReplyLocalIdV1, deriveWorkflowReplacementId } from '../workflows/workflowInvocationIdentityV1.js';
@@ -1377,18 +1377,14 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
       return updateFailure ? await persistenceFailure(updateFailure) : finishExecution(nextFailed, failure);
     };
 
-    // A deciding client can report a missing route while the original CLI is
-    // settling its execution. Only an exact, still-unclaimed receipt may be
-    // replaced with a retirement refusal.
-    const settlingLiveCliRetirement = args.preExecutionFailure?.errorCode === 'approval_stale'
-      && requiresLiveCliApprovalOrigin(args.request);
+    const liveCliOrigin = requiresLiveCliApprovalOrigin(args.request);
     let latestRaw: unknown;
     try {
       latestRaw = deps.approvalsGet
         ? await deps.approvalsGet({ artifactId: args.artifactId, serverId: args.artifactServerId })
         : null;
     } catch {
-      if (settlingLiveCliRetirement) return approvalContextUnavailable();
+      if (liveCliOrigin) return approvalContextUnavailable();
       // An unreadable receipt cannot rule out another executor's claim.
       // The normal CAS writer either records that uncertainty or reports its
       // own persistence failure; it never publishes a false no-effect fact.
@@ -1406,8 +1402,12 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
         return executionOutcomeUnknown();
       }
     }
-    if (settlingLiveCliRetirement && (!latestRequest
+    // Missing or different storage cannot establish an unclaimed invocation.
+    if (liveCliOrigin && (!latestRequest
       || !sameStrictJsonValue(latestRequest, args.request, { omitUndefinedObjectMembers: true }))) {
+      return approvalContextUnavailable();
+    }
+    if (liveCliOrigin && args.liveOnlyActionArgs === undefined && !args.preExecutionFailure) {
       return approvalContextUnavailable();
     }
     if (args.preExecutionFailure) {
@@ -1532,6 +1532,7 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
             // A returned HTTP failure and a thrown/lost acknowledgement have
             // the same pre-effect recovery only when the exact approved input
             // is still unclaimed. A different receipt cannot invite replay.
+            if (liveCliOrigin) return claimThrew ? approvalContextUnavailable() : claimFailure;
             return await persistExecutionFailure(persisted, claimThrew ? approvalContextUnavailable() : claimFailure);
           }
         }
@@ -3281,7 +3282,39 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
             // another authenticated surface. A Session-turn Action cannot: once
             // its admitted source lifetime ends, no originating tool invocation
             // remains to receive or execute the decision, so settle that request.
-            if (ctx.signal?.aborted && !retainHostOperationApproval) {
+            if (ctx.signal?.aborted && requiresLiveCliApprovalOrigin(request)) {
+              // The original invocation has stopped before the claim. Reuse
+              // the Artifact transition owner for withdrawal or a no-effect refusal.
+              const withdrawn: ApprovalRequest = { ...settleApprovalRequestReplayInputs(request), status: 'canceled',
+                updatedAtMs: Math.max(Date.now(), request.updatedAtMs) };
+              try {
+                const updated = await deps.approvalsUpdate({ artifactId, request: withdrawn,
+                  serverId: effectiveServerId, expectedStatus: 'open' });
+                if (!readActionFailureEnvelope(updated)) {
+                  return { ok: false, errorCode: 'approval_canceled', error: 'approval_canceled', effectAttempted: false };
+                }
+              } catch {
+                // The write acknowledgement may be unavailable. Read the
+                // current Artifact before attempting another transition.
+              }
+              let current: unknown;
+              try {
+                current = await deps.approvalsGet?.({ artifactId, serverId: effectiveServerId });
+              } catch {
+                return approvalContextUnavailable();
+              }
+              const parsed = StoredApprovalRequestSchema.safeParse(current);
+              if (!parsed.success) return approvalContextUnavailable();
+              if (matchesLiveCliApprovalDecision(request, parsed.data)) {
+                const retired = await executeApprovedActionForRequest({ artifactId, request: parsed.data,
+                  artifactServerId: effectiveServerId, ctx, preExecutionFailure: liveCliApprovalUnavailable() });
+                return retired.ok ? retired.exec : retired;
+              }
+              if (parsed.data.status === 'canceled') {
+                return { ok: false, errorCode: 'approval_canceled', error: 'approval_canceled', effectAttempted: false };
+              }
+              return buildActionExecuteResultFromRecordedApprovalExecution(parsed.data) ?? approvalContextUnavailable();
+            } else if (ctx.signal?.aborted && !retainHostOperationApproval) {
               if (ctx.sessionInputSource === undefined) {
                 return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
               }
@@ -6391,6 +6424,9 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
         if (decision === 'approve' && existing.v === 2 && existing.status === 'executing') {
           return { ok: false, errorCode: 'approval_execution_outcome_unknown', error: 'approval_execution_outcome_unknown' };
         }
+        if (decision === 'approve' && existing.status === 'canceled' && requiresLiveCliApprovalOrigin(existing)) {
+          return { ok: false, errorCode: 'approval_canceled', error: 'approval_canceled', effectAttempted: false };
+        }
 
         if (decision === 'reject' && existing.status === 'rejected' && existing.decision?.kind === 'reject') {
           const settlementFailure = await settleDiscussionReview?.();
@@ -6572,11 +6608,16 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
             ? { ok: false as const, errorCode: 'approval_execution_outcome_unknown', error: 'approval_execution_outcome_unknown',
                 details: { reasonCode: failure.errorCode } }
             : failure;
-          if (liveCliOrigin && (settledFailure.errorCode !== 'approval_stale'
-            || settledFailure.effectAttempted !== false
-            || readRecord(settledFailure.details).reason !== 'live_invocation_unavailable')) {
-            // A read failure or uncertain delivery leaves settlement with the
-            // original CLI. The deciding client has no execution receipt.
+          if (liveCliOrigin) {
+            // Only the original invocation can attest retirement. Older origins
+            // can report a stale invocation when their socket changed during delivery.
+            if (settledFailure.errorCode === 'approval_context_unavailable'
+              || settledFailure.errorCode === 'approval_stale'
+                && readRecord(settledFailure.details).reason === 'live_invocation_unavailable') {
+              const observed = await executeApprovedActionForRequest({ artifactId, request: approvedRequest,
+                artifactServerId: effectiveServerId, ctx });
+              return observed.ok ? buildApprovalDecisionResult(observed.request) : observed;
+            }
             return settledFailure;
           }
           const settled = await executeApprovedActionForRequest({ artifactId, request: approvedRequest,

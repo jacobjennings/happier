@@ -595,6 +595,112 @@ test.describe('ui e2e: session composer draft continuity', () => {
         }
     });
 
+    test('keeps queued Composer media through a rejected PATCH and a text edit, then removes it', async ({ page }) => {
+        test.setTimeout(360_000);
+        if (!server || !token || !uiBaseUrl) throw new Error('missing Pending edit fixtures');
+
+        // Keep this Session detached from a runner so the queued row stays editable
+        // throughout the browser journey. The fixture represents already accepted media.
+        const session = await createPlainSession({ baseUrl: server.baseUrl, token, title: 'Queued Composer media' });
+        const localId = randomUUID();
+        const instanceId = 'retained-image';
+        const mediaId = 'stored-image';
+        const pendingUrl = `${server.baseUrl}/v2/sessions/${session.id}/pending`;
+        const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+        const text = 'Queued with an image';
+        const metadata = {
+            happierStructuredInputV1: { v: 1, composerAttachments: [{
+                v: 1, instanceId, attachment: { pluginId: 'fixture.pending-media', localId: 'image' },
+                key: 'queued-image', value: { label: 'Queued image' },
+                presentation: { label: 'Queued image', typeLabel: 'Image' },
+                content: { kind: 'sessionMedia', mediaId },
+            }] },
+            happier: { kind: 'session_media.v1', payload: { media: [{
+                id: mediaId, role: 'input', category: 'attachment', mediaKind: 'image', mimeType: 'image/png',
+                name: 'queued.png', path: '.happier/session-media/messages/queued.png', sizeBytes: 42,
+                sha256: 'a'.repeat(64), origin: { source: 'user-upload' },
+            }] } },
+        };
+        const enqueue = await fetchJson(pendingUrl, {
+            method: 'POST', headers,
+            body: JSON.stringify({ localId, messageRole: 'user', content: {
+                t: 'plain', v: { role: 'user', content: { type: 'text', text }, meta: metadata },
+            } }),
+        });
+        expect(enqueue.status).toBe(200);
+        async function readPendingRows() {
+            const response = await fetchJson<{ pending: readonly {
+                localId: string;
+                content: { t: 'plain'; v: { content: { text: string }; meta?: Record<string, unknown> } };
+            }[] }>(pendingUrl, { headers });
+            expect(response.status).toBe(200);
+            return response.data.pending;
+        }
+
+        const composer = await openSession({ page, uiBaseUrl, session });
+        const draft = 'A separate Session draft';
+        await fillAndFlushDraft(page, composer, draft);
+        const edit = page.getByTestId(`pendingMessages.edit:${localId}`);
+        await edit.click();
+        await expect(composer).toHaveValue(text);
+
+        const patchPath = `/v2/sessions/${session.id}/pending/${localId}`;
+        const patchUrl = `**${patchPath}`;
+        const submit = page.getByTestId('session-composer-send');
+        const editedText = 'Changed text with the same image';
+        await composer.fill(editedText);
+        await page.route(patchUrl, async route => {
+            if (route.request().method() !== 'PATCH') {
+                await route.continue();
+                return;
+            }
+            const origin = await route.request().headerValue('origin');
+            await route.fulfill({
+                status: 409,
+                headers: origin ? { 'access-control-allow-origin': origin, 'access-control-allow-credentials': 'true' } : {},
+                json: { error: 'pending-mutation-conflict' },
+            });
+        });
+        const rejected = page.waitForResponse(response =>
+            new URL(response.url()).pathname === patchPath && response.request().method() === 'PATCH');
+        await submit.click();
+        expect((await rejected).status()).toBe(409);
+        await expect(composer).toHaveValue(editedText);
+        expect(await readPendingRows()).toMatchObject([{ localId, content: { t: 'plain', v: {
+            content: { text }, meta: metadata,
+        } } }]);
+        await page.getByRole('button', { name: 'OK', exact: true }).click();
+        await page.unroute(patchUrl);
+
+        const accepted = page.waitForResponse(response =>
+            new URL(response.url()).pathname === patchPath && response.request().method() === 'PATCH');
+        await submit.click();
+        expect((await accepted).ok()).toBe(true);
+        await expect(composer).toHaveValue(draft);
+        expect(await readPendingRows()).toMatchObject([{ localId, content: { t: 'plain', v: {
+            content: { text: editedText }, meta: metadata,
+        } } }]);
+
+        await edit.click();
+        await page.getByRole('button', { name: 'Remove Image: Queued image', exact: true }).click();
+        const removed = page.waitForResponse(response =>
+            new URL(response.url()).pathname === patchPath && response.request().method() === 'PATCH');
+        await submit.click();
+        const removedResponse = await removed;
+        expect(removedResponse.ok()).toBe(true);
+        const successor = requireString((await removedResponse.json()).localId, 'Pending successor local id');
+        expect(successor).not.toBe(localId);
+        const rows = await readPendingRows();
+        expect(rows).toMatchObject([{ localId: successor, content: { t: 'plain', v: {
+            content: { text: editedText },
+        } } }]);
+        const successorMeta = rows[0]?.content.v.meta ?? {};
+        expect(successorMeta).not.toHaveProperty('happier');
+        expect(successorMeta).not.toHaveProperty('happierMedia');
+        expect(successorMeta).not.toHaveProperty('happierStructuredInputV1.composerAttachments');
+        await expect(composer).toHaveValue(draft);
+    });
+
     test('cycles only current-session user messages with repeated ArrowUp in per-session history scope', async ({ page }) => {
         test.setTimeout(300_000);
         if (!uiBaseUrl || !sessionA || !sessionB) throw new Error('missing composer history fixtures');
