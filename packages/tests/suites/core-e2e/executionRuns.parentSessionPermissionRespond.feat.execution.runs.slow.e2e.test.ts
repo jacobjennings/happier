@@ -25,6 +25,7 @@ import { fetchAllMessages, fetchAllSidechainMessages, fetchSessionV2 } from '../
 import { fetchJson } from '../../src/testkit/http';
 import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { waitForDaemonMachineIdFromCliSettings } from '../../src/testkit/uiE2e/daemonMachineId';
+import { startHttpRequestRecordingProxy } from '../../src/testkit/httpRequestRecordingProxy';
 
 const run = createRunDirs({ runLabel: 'core' });
 const historicalSourceRoot = process.env.HAPPIER_E2E_RECOVERY_PREDECESSOR_ROOT;
@@ -109,9 +110,11 @@ function requirePermissionRequest(
 describe('core e2e: execution runs (parent-session permission response)', () => {
   let server: StartedServer | null = null;
   let daemon: StartedDaemon | null = null;
+  let proxy: Awaited<ReturnType<typeof startHttpRequestRecordingProxy>> | null = null;
 
   afterAll(async () => {
     await daemon?.stop().catch(() => {});
+    await proxy?.stop();
     await server?.stop();
   }, 60_000);
 
@@ -127,6 +130,29 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
     const testDir = run.testDir(`execution-runs-parent-session-permission-${randomUUID()}`);
     server = await startServerLight({ testDir, dbProvider: 'sqlite' });
     const auth = await createTestAuth(server.baseUrl);
+    let suppressedAck: { localId: string; kind: 'claim' | 'accept'; count: number } | null = null;
+    proxy = daemonSourceRoot ? null : await startHttpRequestRecordingProxy({
+      targetBaseUrl: server.baseUrl,
+      rewriteResponseBody: {
+        when: request => request.method === 'GET' && request.path.startsWith('/v1/updates/'),
+        rewrite: (_request, body) => {
+          const fault = suppressedAck;
+          if (!fault) return body;
+          const previousCount = fault.count;
+          const packets = body.split('\x1e').filter(packet => {
+            if (!/^43\d+\[/.test(packet) || !packet.includes(`"localId":"${fault.localId}"`)) return true;
+            if (!packet.includes(fault.kind === 'claim' ? '"didMaterialize":true' : '"didResolve":true')) return true;
+            fault.count++;
+            return false;
+          });
+          // Lose the settlement response at the transport boundary and let the
+          // Session reconnect and reoffer its witnessed acceptance.
+          if (fault.kind === 'accept' && fault.count > previousCount) return '1';
+          // An Engine.IO no-op keeps a polling reply valid when it carried only the lost ACK.
+          return packets.join('\x1e') || '6';
+        },
+      },
+    });
 
     const daemonHomeDir = resolve(join(testDir, 'daemon-home'));
     const workspaceDir = resolve(join(testDir, 'workspace'));
@@ -134,7 +160,8 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
     await mkdir(workspaceDir, { recursive: true });
 
     const secret = auth.accountSigningSeed;
-    await seedCliAuthForTestAccount({ cliHome: daemonHomeDir, serverUrl: server.baseUrl, auth, mode: 'legacy' });
+    const daemonServerUrl = proxy?.baseUrl ?? server.baseUrl;
+    await seedCliAuthForTestAccount({ cliHome: daemonHomeDir, serverUrl: daemonServerUrl, auth, mode: 'legacy' });
 
     const fakeClaudePath = fakeClaudeFixturePath();
     const fakeClaudeLog = resolve(join(testDir, 'fake-claude.jsonl'));
@@ -143,7 +170,8 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
       HAPPIER_VARIANT: 'dev',
       HAPPIER_DISABLE_CAFFEINATE: '1',
       HAPPIER_HOME_DIR: daemonHomeDir,
-      HAPPIER_SERVER_URL: server.baseUrl,
+      HAPPIER_SERVER_URL: daemonServerUrl,
+      ...(proxy ? { HAPPIER_SOCKET_TRANSPORTS: 'polling', HAPPIER_SOCKET_FORCE_WEBSOCKET: '0' } : {}),
       HAPPIER_WEBAPP_URL: server.baseUrl,
       HAPPIER_CLAUDE_PATH: fakeClaudePath,
       HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeClaudeLog,
@@ -433,12 +461,13 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
         target: { runId: string; sidechainId: string },
         localId: string,
         marker: string,
+        predecessorMarker = marker.replace('_RECOVER_', '_FAIL_'),
       ) => {
         await assertRunInputDelivery(target, localId, marker);
         const providerInputs = (await readFile(fakeClaudeLog, 'utf8')).split('\n')
           .filter(line => line.includes('"type":"guarded_run_input"'))
           .map(line => JSON.parse(line) as { marker: string; sessionId: string });
-        const failed = providerInputs.find(input => input.marker === marker.replace('_RECOVER_', '_FAIL_'));
+        const failed = providerInputs.find(input => input.marker === predecessorMarker);
         expect(failed?.sessionId).toBeTypeOf('string');
         const delivered = providerInputs.filter(input => input.marker === marker);
         expect(delivered).toHaveLength(1);
@@ -449,9 +478,13 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
       const onlineId = randomUUID();
       const onlineMarker = 'HAPPIER_E2E_RUN_RECOVER_online';
       const onlineBody = createRunInput(online.runId, onlineId, onlineMarker);
+      const acceptanceFault = { localId: onlineId, kind: 'accept' as const, count: 0 };
+      suppressedAck = acceptanceFault;
       const duplicate = await Promise.all([sendRunInput(online.runId, onlineBody), sendRunInput(online.runId, onlineBody)]);
       expect(duplicate.map(result => result.status)).toEqual([200, 200]);
       await assertRecoveryDelivery(online, onlineId, onlineMarker);
+      expect(acceptanceFault.count).toBe(1);
+      suppressedAck = null;
       expect((await sendRunInput(online.runId, onlineBody)).status).toBe(200);
 
       const offline = await startFailedBoundedRun('offline');
@@ -492,6 +525,52 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
       expect(await readFile(fakeClaudeLog, 'utf8')).not.toContain(competingMarker);
       const withdrawn = await fetchJson(`${runPendingUrl(offline.runId)}/${competingId}`, { method: 'DELETE', headers });
       expect(withdrawn.status).toBe(200);
+
+      const interrupted = await startFailedBoundedRun('interrupted');
+      const interruptedId = randomUUID();
+      const interruptedMarker = 'HAPPIER_E2E_RUN_RECOVER_interrupted';
+      const claimFault = { localId: interruptedId, kind: 'claim' as const, count: 0 };
+      suppressedAck = claimFault;
+      expect((await sendRunInput(interrupted.runId, createRunInput(interrupted.runId, interruptedId, interruptedMarker))).status).toBe(200);
+      await waitFor(() => claimFault.count > 0, { timeoutMs: 45_000 });
+      const readInterruptedPending = () => fetchJson<{ pending: {
+        localId: string; deliveryStatus?: { status: string; reason?: string };
+      }[] }>(
+        runPendingUrl(interrupted.runId), { headers },
+      );
+      expect((await readInterruptedPending()).data.pending).toContainEqual(expect.objectContaining({
+        localId: interruptedId, deliveryStatus: { status: 'delivering' },
+      }));
+      const tracked = await daemonControlPostJson<{ children: { happySessionId: string; startedBy: string; pid: number }[] }>({
+        port: daemon.state.httpPort, path: '/list', controlToken: daemon.state.controlToken, body: {},
+      });
+      expect(tracked.status).toBe(200);
+      const ownRunners = tracked.data.children.filter(child => child.happySessionId === sessionId && child.startedBy === 'daemon');
+      expect(ownRunners).toHaveLength(1);
+      const runnerPid = ownRunners[0]!.pid;
+      expect(Number.isSafeInteger(runnerPid) && runnerPid > 1 && runnerPid !== daemon.state.pid).toBe(true);
+      process.kill(runnerPid, 'SIGKILL');
+      await daemon.stop();
+      daemon = null;
+      suppressedAck = null;
+
+      daemon = await bootDaemon();
+      expect((await spawn(daemon, sessionId)).data).toMatchObject({ success: true, sessionId });
+      await waitFor(async () => (await readInterruptedPending()).data.pending.some(row =>
+        row.localId === interruptedId
+        && row.deliveryStatus?.status === 'blocked' && row.deliveryStatus.reason === 'delivery_outcome_uncertain'),
+      { timeoutMs: 60_000 });
+      const successorId = randomUUID();
+      const successorMarker = 'HAPPIER_E2E_RUN_RECOVER_successor';
+      expect((await sendRunInput(interrupted.runId, createRunInput(interrupted.runId, successorId, successorMarker))).status).toBe(200);
+      await assertRecoveryDelivery(interrupted, successorId, successorMarker, 'HAPPIER_E2E_RUN_FAIL_interrupted');
+      expect(await readFile(fakeClaudeLog, 'utf8')).not.toContain(interruptedMarker);
+      expect((await transcriptByLocalId(interruptedId)).status).toBe(404);
+      expect((await listPendingQueueV2({ baseUrl, token: auth.token, sessionId })).data.pending).toEqual([]);
+      expect((await readInterruptedPending()).data.pending).toContainEqual(expect.objectContaining({
+        localId: interruptedId, deliveryStatus: { status: 'blocked', reason: 'delivery_outcome_uncertain' },
+      }));
+
       const legacyTarget = await startFailedBoundedRun('legacy');
       await daemon.stop();
       daemon = null;
@@ -518,6 +597,8 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
     } finally {
       ui.disconnect();
       await daemon?.stop().catch(() => {});
+      await proxy?.stop();
+      proxy = null;
       await server?.stop().catch(() => {});
       daemon = null;
       server = null;

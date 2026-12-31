@@ -550,6 +550,14 @@ with `unavailable` / `noClient`; a rejected draft revision reports
 `outcome_uncertain`: inspect the exact draft before requesting another deletion.
 Homes without draft synchronization retain local-only deletion.
 
+In 0.3 development, another authenticated client can approve an Account Action
+whose private input is held by a standalone CLI. The original invocation keeps
+its decision route through settlement. Overlapping approvals can acknowledge the
+same delivery, and the Artifact's execution claim permits one effect. If the
+origin cannot read the Artifact while receiving the decision, approval returns
+`approval_context_unavailable` and the person can retry. A missing route with
+an unchanged, unclaimed approval can settle with `live_invocation_unavailable`.
+
 Ordinary public sign-in link Copy, Share, QR and Open, route-only navigation,
 and local draft/result disclosure are client presentation. The public member
 sign-in URL is already readable through `teams.identity.connections.list`;
@@ -3446,6 +3454,13 @@ details remain `unavailable`. The app-shell host derives Account bindings from
 the existing credential owner and cancels uncommitted navigation on retirement.
 The keyboard reference is generated from the same command registry.
 
+`session.pending.edit` addresses one loaded queued input by Session and local
+id. The answering client uses the captured Account's Pending writer. An edit
+with an issued Session attachment goes through daemon preparation. An empty
+selection clears ordinary attachments. A queued input with existing Composer
+media refuses edits that would change that media's custody. The result carries
+the Home-acknowledged local id, admitted structured input and settlement status.
+
 ### Detached Run responses (development)
 
 `execution.run.permission.respond` answers an exact detached Run request with
@@ -4364,6 +4379,19 @@ typed unavailable results. The family remains a reversible view operation with i
 default approval policy; user Action settings can still require approval. Arrangement is the
 declared `appearance.paneArrangement` setting through `settings.get/set`, not another Action family.
 See [App shell panes](app-shell-panes.md) for visibility and layout ownership.
+
+`discussion.list.view.get/set/reset` reach the focused Discussion list for
+the addressed Home and Account. `settings.column.filter.get/set/clear` reach
+the presented Settings column for that scope. The MCP Servers column supports
+Status, Runs on and search over its loaded rows. Clear resets conditions and
+keeps the search query. Missing or ambiguous mounted owners return
+`client_surface_unavailable`.
+
+`file.view.preference.set` writes through the answering Account's Settings
+owner. Its receipt includes the acknowledged settings version. An optional
+expected version makes a stale write fail with a typed conflict.
+`links.openExternal` uses the answering client's platform opener and reports
+`external_link_unavailable` if that opener refuses.
 
 Client-placed Actions operate on the answering client's current owners, not an
 arbitrary remote window. In 0.3 development, an admitted Agent, MCP or other

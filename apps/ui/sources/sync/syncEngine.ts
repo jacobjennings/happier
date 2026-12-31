@@ -622,7 +622,6 @@ import { ExternalSessionOperationSharedPresentationV1Schema } from '@happier-dev
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { hasRawComposerAttachmentSelectionV1, type HappierStructuredInputV1, type RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { SessionUserMessageSendResponseSchema } from '@happier-dev/protocol/sessions/userMessageRpc';
-import type { ComposerContentHandleV1 } from '@happier-dev/protocol/runtime/input/composerContentV1';
 import type { PendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { PendingResetStartSetInputV1Schema, type PendingRequestedActionV1, type PendingResetStartBindingV1, type PendingResetStartSetInputV1, type PendingResetStartSetResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { ParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
@@ -710,7 +709,7 @@ import {
     setPendingMessageSendState,
     restoreDiscardedPendingMessageV2,
     updatePendingMessageV2,
-    type PendingMessageComposerAdmissionAcceptedFactV1,
+    type PendingMessageEditAcceptedFactV1,
     updatePendingRequestedActionV2,
 } from './engine/pending/pendingQueueV2';
 import {
@@ -6815,24 +6814,21 @@ class Sync {
         structuredInput?: RawIngressStructuredInputV1 | HappierStructuredInputV1,
         options?: Readonly<{
             replacementLocalId?: string;
-            preparedComposerAdmission?: Readonly<{
-                stagedMediaHandles: readonly ComposerContentHandleV1[];
-                stagedMediaReleaseIntents?: import('@happier-dev/protocol/sessions/userMessageRpc').SessionPendingMessageComposerAdmissionAcceptedRequestV1['stagedMediaReleaseIntents'];
-                sessionMediaMetadata?: Readonly<{
-                    key: 'happier' | 'happierMedia';
-                    envelope: import('@happier-dev/protocol').SessionMediaMessageMetaV1;
-                }>;
-            }>;
+            preparedComposerAdmission?: Pick<Extract<import('@happier-dev/protocol/sessions/userMessageRpc').SessionPendingMessageComposerAdmissionPrepareResponseV1, { ok: true }>,
+                'stagedMediaHandles' | 'stagedMediaReleaseIntents' | 'sessionMediaMetadata' | 'sessionAttachmentMetadata'>;
+            signal?: AbortSignal;
+            replacesSessionAttachments?: boolean;
             serverId?: string | null;
             accountLifetime?: ServerAccountScopeLifetime;
             session?: Session;
         }>,
-    ): Promise<PendingMessageComposerAdmissionAcceptedFactV1 | undefined> {
+    ): Promise<PendingMessageEditAcceptedFactV1 | undefined> {
         return await this.withPendingQueueOwnerContext(sessionId, async ({ outboxScope, request, isCurrent, encryption }) => await updatePendingMessageV2({
             sessionId,
             pendingId,
             text,
             structuredInput,
+            replacesSessionAttachments: options?.replacesSessionAttachments,
             replacementLocalId: options?.replacementLocalId,
             preparedComposerAdmission: options?.preparedComposerAdmission,
             encryption,
@@ -6842,7 +6838,7 @@ class Sync {
             } : {}),
             request,
             outboxScope,
-            isCurrent,
+            isCurrent: async () => !options?.signal?.aborted && await isCurrent(),
             ...(options?.session ? { session: options.session } : {}),
         }), undefined, options?.serverId, options?.accountLifetime);
     }
