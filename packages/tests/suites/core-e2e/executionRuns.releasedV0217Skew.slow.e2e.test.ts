@@ -247,7 +247,7 @@ describe.skipIf(releaseRoot === undefined)('core e2e: Run recovery with stable 0
       const sent = await callLegacyEncryptedSessionRpc({
         ui: sessionSocket, sessionId, secret,
         method: SESSION_RPC_METHODS.EXECUTION_RUN_SEND,
-        req: { runId: live.runId, message: runText },
+        req: { runId: live.runId, message: runText, delivery: 'steer_if_supported' },
         schema: ExecutionRunSendResponseSchema, timeoutMs: 45_000,
       });
       expect(sent.ok).toBe(true);
