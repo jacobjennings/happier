@@ -270,7 +270,7 @@ async function machineRpcWithServerTransport<R, A>(
             await resolveTransferPolicyAllowsMachineRpcDirect({ serverId: params.serverId ?? undefined, timeoutMs, signal: params.signal }))
         : true;
     const policyPreferScoped = guarded && !allowDirect;
-    const initialPreferScoped = params.preferScoped === true || params.requireEncryptedPayload === true || policyPreferScoped;
+    const initialPreferScoped = params.preferScoped === true || params.requireEncryptedPayload === true || params.expectedInstallationId !== undefined || policyPreferScoped;
     const requestedServerId = normalizeId(params.serverId);
     const requestedAccountId = normalizeId(params.accountId);
     const activeServerId = normalizeId(getActiveServerSnapshot().serverId);
@@ -477,6 +477,9 @@ async function machineRpcWithServerTransport<R, A>(
                         error: `Machine encryption not found for ${context.machineId}`,
                         errorCode: 'MACHINE_ENCRYPTION_UNAVAILABLE',
                     });
+                }
+                if (params.expectedInstallationId !== undefined && machineTransport.installationId !== params.expectedInstallationId) {
+                    throw createRpcCallError({ error: 'The reviewed Machine installation changed', errorCode: 'plan_changed' });
                 }
                 const usePlaintextTransport = machineTransport.mode === 'plain';
                 let requestPayload: unknown = params.payload;
@@ -696,7 +699,7 @@ export async function machineRpcWithServerScope<R, A>(params: ServerScopedMachin
     const socketRpcAbortScope = { issued: false };
 
     try {
-        const result = effectiveParams.onIssued || effectiveParams.requireEncryptedPayload || effectiveParams.waitForResultOnCancel
+        const result = effectiveParams.onIssued || effectiveParams.requireEncryptedPayload || effectiveParams.expectedInstallationId !== undefined || effectiveParams.waitForResultOnCancel
             ? await machineRpcWithServerTransport<R, A>(effectiveParams, socketRpcAbortScope, timeoutBudget, onNoEffect, observeScope)
             : await withMachineRpcAbort(
                 effectiveParams.method,
