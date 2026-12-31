@@ -3376,6 +3376,16 @@ final send to Channels while retaining `happier.triage/entry`; Channels remains
 the sender and delivery-custody owner. This is an unreleased host implementation
 rule, with no new SDK option, protocol field or grant.
 
+In 0.3 development, the mounted Pending editor and the reviewed
+`session.pending.edit` Action submit through the same Pending write and
+settlement path. A text edit carries forward an unchanged attachment's
+already admitted SessionMedia reference and descriptor. New staged media
+goes through Session admission, and the Home PATCH writes the selected
+references and descriptors together. The daemon settles newly prepared media
+after acceptance or abandons its preparation after a definitive refusal.
+A removed attachment's durable file follows the existing Session media
+lifecycle.
+
 ### Composer inline references and decorations (0.3 development)
 
 The host's composer document is the one owner of text, selection, typed
