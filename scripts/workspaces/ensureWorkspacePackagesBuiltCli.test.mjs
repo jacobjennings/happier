@@ -23,13 +23,12 @@ test('root workspace preparation uses configured capture scratch and reuses curr
   const captureRoot = process.env.HAPPIER_WORKSPACE_CAPTURE_ROOT || join(fixtureRoot, 'captures');
   mkdirSync(repoRoot);
   writeFileSync(join(repoRoot, 'package.json'), JSON.stringify({ private: true }));
-  writeFileSync(join(repoRoot, 'pnpm-lock.yaml'), '# fixture\n');
   writeFileSync(join(repoRoot, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n  - packages/*\n');
   const packageDir = join(repoRoot, 'packages/example');
   mkdirSync(join(packageDir, 'src'), { recursive: true });
   writeFileSync(join(packageDir, 'src/index.ts'), 'export const value = "source";\n');
   writeFileSync(join(packageDir, 'package.json'), JSON.stringify({
-    name: '@happier-dev/example', type: 'module', main: './dist/index.js',
+    name: '@happier-dev/example', version: '0.0.0', type: 'module', main: './dist/index.js',
     scripts: { build: 'node compile.mjs' },
   }));
   // The fixture compiler is a genuine child process. Admission, fingerprints,
@@ -43,12 +42,18 @@ mkdirSync(output, {recursive: true});
 writeFileSync(join(output, 'index.js'), 'export const value = ' + JSON.stringify(process.env.FIXTURE_PREPARATION_VALUE ?? 'missing') + ';\\n');
 writeFileSync(join(output, 'capture-directory.json'), JSON.stringify(resolve(process.cwd(), '../../..')));
 `);
+  const exampleSpecifier = 'workspace:*';
+  const importers = { '.': {}, 'packages/example': {} };
   for (const app of ['cli', 'ui', 'server']) {
     const dir = join(repoRoot, 'apps', app);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: `@fixture/${app}`,
-      dependencies: { '@happier-dev/example': '0.0.0' }, bundledDependencies: ['@happier-dev/example'] }));
+      dependencies: { '@happier-dev/example': exampleSpecifier }, bundledDependencies: ['@happier-dev/example'] }));
+    importers[`apps/${app}`] = {
+      dependencies: { '@happier-dev/example': { specifier: exampleSpecifier, version: 'link:../../packages/example' } },
+    };
   }
+  writeFileSync(join(repoRoot, 'pnpm-lock.yaml'), yaml.dump({ lockfileVersion: '9.0', importers }));
   const env = {
     ...process.env,
     FIXTURE_PREPARATION_VALUE: 'from-root-preparation',

@@ -1004,9 +1004,8 @@ export const defaultWorkspaceBuildBoundary = {
 
 async function captureWorkspacePackage({ monorepoRoot, packageDir, dependencyDirs, env }) {
   const configuredCaptureRoot = env.HAPPIER_WORKSPACE_CAPTURE_ROOT;
-  const captureRoot = configuredCaptureRoot ? resolve(configuredCaptureRoot) : tmpdir();
-  if (configuredCaptureRoot) await mkdir(captureRoot, { recursive: true, mode: 0o700 });
-  const directory = await mkdtemp(join(captureRoot, 'happier-workspace-capture-'));
+  if (configuredCaptureRoot) await mkdir(configuredCaptureRoot, { recursive: true, mode: 0o700 });
+  const directory = await mkdtemp(join(configuredCaptureRoot || tmpdir(), 'happier-workspace-capture-'));
   const repoDir = join(directory, 'repo');
   const capturedDirs = [packageDir, ...dependencyDirs];
   try {
@@ -1500,7 +1499,12 @@ async function ensureWorkspacePackageBuilt(packageDir, {
   return await withWorkspaceBuildResources(resources, publish);
 }
 
-async function ensureWorkspacePackageNamesBuilt(monorepoRoot, packageNames, options) {
+async function ensureWorkspacePackageNamesBuilt(monorepoRoot, packageNames, { env, ...options }) {
+  // Resolve the caller's override before package workers start in their own directories.
+  const configuredCaptureRoot = env.HAPPIER_WORKSPACE_CAPTURE_ROOT;
+  const buildEnv = configuredCaptureRoot
+    ? { ...env, HAPPIER_WORKSPACE_CAPTURE_ROOT: resolve(configuredCaptureRoot) }
+    : env;
   const built = [];
   const refreshed = [];
   const pluginFailures = [];
@@ -1508,6 +1512,7 @@ async function ensureWorkspacePackageNamesBuilt(monorepoRoot, packageNames, opti
   return await withSingleTrailingBuildPass({
     run: async (trailing) => await ensureWorkspacePackageNamesBuiltPass(monorepoRoot, packageNames, {
       ...options,
+      env: buildEnv,
       trailingPass: trailing,
       // Preserve explicit force for packages not reached before drift, while
       // completed siblings go through ordinary declaration admission again.
