@@ -4900,7 +4900,8 @@ export class ApiSessionClient extends EventEmitter {
         // Claiming Pending is host custody, not native dispatch. Preserve the
         // exact pre-effect fact before a successor inherits these claims.
         for (const localId of this.materializationRuntime.pendingQueueMaterializedLocalIds) {
-            if (this.executionRunPendingCustody.has(localId)
+            const executionRun = this.executionRunPendingCustody.get(localId);
+            if ((executionRun && executionRun.recoveryLocalId !== localId)
                 || this.dispatchedPendingProviderInputLocalIds.has(localId)
                 || this.terminalPendingSettlementLocalIds.has(localId)) continue;
             void this.observeProviderInputSettlement({ kind: 'rejected_before_effect', localId,
@@ -5067,18 +5068,19 @@ export class ApiSessionClient extends EventEmitter {
         }));
     }
 
-    async blockExecutionRunPendingDelivery(runId: string, localId: string): Promise<boolean> {
+    async blockExecutionRunPendingDelivery(
+        runId: string,
+        localId: string,
+        reason: 'session_input_target_unavailable' | 'delivery_outcome_uncertain' = 'session_input_target_unavailable',
+    ): Promise<boolean> {
         const result = await blockPendingExecutionRunDelivery({
             signal: this.socketAckAbortController.signal,
             socket: this.socket,
             sessionId: this.sessionId,
             recipient: { kind: 'execution_run', runId },
             localId,
-            reason: 'session_input_target_unavailable',
+            reason,
         });
-        if (result.pendingQueueState && this.materializationRuntime.applyPendingQueueState(result.pendingQueueState)) {
-            this.emit('metadata-updated');
-        }
         return result.didUpdate;
     }
 
@@ -5477,6 +5479,7 @@ export class ApiSessionClient extends EventEmitter {
         if (outcome.kind === 'rejected_before_effect' && (
             !isReversibleSessionProviderInputBlockReason(outcome.reason)
             || outcome.retireLocalCustodyAfterDurableBlock === true
+            || executionRun?.recoveryLocalId === localId
         )) {
             this.deletePendingProviderInputLocalState(localId);
             if (executionRun) this.executionRunPendingCustody.delete(localId);
