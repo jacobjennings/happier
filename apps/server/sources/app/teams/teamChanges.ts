@@ -238,9 +238,12 @@ export async function readAccountCredentialSourceTeamAdmissionAccountIdsInTx(
 /** Admit source changes with their caller's strongest intent across the complete
  * publication scope. Return the same census check for a later source fence. */
 export async function acquireAccountCredentialSourceTeamAdmissionInTx(
-    tx: Tx, input: Readonly<{ accountId: string; intent: AccountAdmissionIntent }>,
+    tx: Tx, input: Readonly<{ accountId: string; intent: AccountAdmissionIntent; additionalAccountIds?: readonly string[] }>,
 ): Promise<() => Promise<void>> {
-    const accountIds = await readAccountCredentialSourceTeamAdmissionAccountIdsInTx(tx, input);
+    const accountIds = [
+        ...await readAccountCredentialSourceTeamAdmissionAccountIdsInTx(tx, input),
+        ...(input.additionalAccountIds ?? []),
+    ];
     await acquireAccountChangePublicationLocksInTx(tx, accountIds, { includeSingleAccount: true, intent: input.intent });
     const admitted = new Set(accountIds);
     const recheck = async () => {

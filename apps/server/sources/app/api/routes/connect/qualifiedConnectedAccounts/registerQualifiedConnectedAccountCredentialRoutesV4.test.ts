@@ -1,3 +1,6 @@
+import { formatSharedSavedSecretRefV1 } from "@happier-dev/protocol/account/settings/savedSecretReferenceV1";
+import { listSavedSecretResourceMaterialsForAccountInTx, updateSavedSecretResourceInTx } from "@/app/account/savedSecrets/savedSecretResourceService";
+import { inTx } from "@/storage/inTx";
 import Fastify, { type FastifyRequest } from "fastify";
 import {
     buildConnectedServiceCredentialRecord,
@@ -67,6 +70,9 @@ function createTestApp(): HappierFastify {
         app.withTypeProvider<ZodTypeProvider>() as HappierFastify;
     typed.decorate("authenticate", async (request: FastifyRequest) => {
         request.userId = accountId;
+        const automation = request.headers["x-test-authority"] === "automation";
+        request.authAuthority = automation ? "account_automation" : "present_user";
+        request.authTokenKind = automation ? "api_token" : "account";
     });
     return typed;
 }
@@ -99,7 +105,7 @@ describe("qualified Connected Account V4 credential routes", () => {
         await harness.close();
     });
 
-    it("saves an admitted Account-direct credential and reads back the acknowledged revision", async () => {
+    it("saves an admitted Account-direct credential with Saved Secret custody", async () => {
         const app = createTestApp();
         apps.push(app);
         registerQualifiedConnectedAccountCredentialRoutesV4(app);
@@ -108,6 +114,9 @@ describe("qualified Connected Account V4 credential routes", () => {
             accountDirectSave: { fieldKeys: { token: "apiKey" } },
             fields: [{ id: "token", title: "Token", secret: true, schema: { type: "string", minLength: 1 } }],
         });
+        const resourceId = "synthetic-resource";
+        const secretRef = formatSharedSavedSecretRefV1(resourceId);
+        const storedContent = (value: string) => ({ t: "plain" as const, v: { v: 1 as const, name: "Token", kind: "apiKey" as const, value } });
         let modeAvailable = false;
         const executor = createActionExecutor({
             isActionApprovalRequired: () => false,
@@ -115,6 +124,17 @@ describe("qualified Connected Account V4 credential routes", () => {
                 assertCurrent() {},
                 credentialSave: {
                     resolveMode: async () => modeAvailable ? mode : null,
+                    createResourceId: () => resourceId,
+                    open: async envelope => envelope.t === "plain" ? envelope.v : null,
+                    prepareSecretCreates: async secrets => secrets.map(secret => ({
+                        resourceId, displayName: "Token", kind: "apiKey", encryptionMode: "plain",
+                        storedContent: storedContent(secret.value),
+                    })),
+                    prepareSecretRotations: async secrets => {
+                        const held = await db.savedSecretResource.findUniqueOrThrow({ where: { id: resourceId } });
+                        return secrets.map(secret => ({ resourceId: secret.resourceId, expectedRevision: held.revision,
+                            displayName: "Token", kind: "apiKey" as const, storedContent: storedContent(secret.value) }));
+                    },
                     seal: async (payload) => sealQualifiedConnectedAccountContentEnvelope({
                         kind: "credential", accountMode: "plain", payload, randomBytes: () => { throw new Error("unexpected_sealing"); },
                     }),
@@ -136,9 +156,11 @@ describe("qualified Connected Account V4 credential routes", () => {
             }, actionId, input),
         });
         const syntheticValue = "synthetic-action-save-fixture";
-        const save = (expectedCredentialRevision?: string, token = syntheticValue) => executor.execute(
+        const save = (expectedCredentialRevision?: string, token = syntheticValue, selectedRevision?: number) => executor.execute(
             "connectedServices.accounts.credentials.save",
-            { account: ref, modeId: "token", fields: { token }, ...(expectedCredentialRevision ? { expectedCredentialRevision } : {}) },
+            { account: ref, modeId: "token", ...(selectedRevision === undefined ? { fields: { token } } : {
+                fields: {}, selectedSecrets: { token: { ref: secretRef, resourceRevision: selectedRevision } },
+            }), ...(expectedCredentialRevision ? { expectedCredentialRevision } : {}) },
             { surface: "cli", authority: "present_user" },
         );
         const query = encodeURIComponent(encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountRefSchema, ref));
@@ -160,10 +182,24 @@ describe("qualified Connected Account V4 credential routes", () => {
             ref, authenticationModeId: "token", plaintext: snapshot.content.v,
         });
         // Compare fixture material without printing it if the comparison fails.
-        expect(payload.values.apiKey === syntheticValue && !Object.hasOwn(payload.values, "token")).toBe(true);
+        expect(payload.secretRefs?.apiKey === secretRef && Object.keys(payload.values).length === 0).toBe(true);
+        const held = await db.savedSecretResource.findUniqueOrThrow({ where: { id: resourceId } });
+        const readSecretValueMatches = async (value: string) => {
+            const rows = await inTx(tx => listSavedSecretResourceMaterialsForAccountInTx(tx, accountId));
+            const row = rows.find(candidate => "resourceId" in candidate && candidate.resourceId === resourceId);
+            return row !== undefined && "storedContent" in row && row.storedContent?.t === "plain" && row.storedContent.v.value === value;
+        };
+        expect(await readSecretValueMatches(syntheticValue)).toBe(true);
+        const selected = await save(snapshot.credentialRevision, undefined, held.revision);
+        expect(selected.ok).toBe(true);
+        const selectedSnapshot = (await read()).json();
+        expect(selected).toEqual({ ok: true, result: {
+            applied: true, account: ref, credentialRevision: selectedSnapshot.credentialRevision,
+        } });
+        expect((await db.savedSecretResource.findUniqueOrThrow({ where: { id: resourceId } })).revision).toBe(held.revision);
 
         const replacementValue = "synthetic-replacement-fixture";
-        const replaced = await save(snapshot.credentialRevision, replacementValue);
+        const replaced = await save(selectedSnapshot.credentialRevision, replacementValue);
         const nextRead = await read();
         expect(nextRead.statusCode).toBe(200);
         const next = nextRead.json();
@@ -171,7 +207,9 @@ describe("qualified Connected Account V4 credential routes", () => {
         expect(replaced).toEqual({ ok: true, result: {
             applied: true, account: ref, credentialRevision: next.credentialRevision,
         } });
-        expect(await save(snapshot.credentialRevision)).toMatchObject({ ok: false, errorCode: "connect_credential_mutation_superseded" });
+        expect(await save(snapshot.credentialRevision, undefined, held.revision + 1)).toMatchObject({
+            ok: false, errorCode: "connect_credential_mutation_superseded",
+        });
         const afterStale = await read();
         expect(afterStale.statusCode).toBe(200);
         const retained = afterStale.json();
@@ -179,7 +217,40 @@ describe("qualified Connected Account V4 credential routes", () => {
         const retainedPayload = parseQualifiedConnectedAccountCredentialPlaintextV1({
             ref, authenticationModeId: "token", plaintext: retained.content.v,
         });
-        expect(retainedPayload.values.apiKey === replacementValue).toBe(true);
+        expect(retainedPayload.secretRefs?.apiKey === secretRef && Object.keys(retainedPayload.values).length === 0).toBe(true);
+        const rotated = await db.savedSecretResource.findUniqueOrThrow({ where: { id: resourceId } });
+        expect(rotated.revision).toBe(held.revision + 1);
+        expect(await readSecretValueMatches(replacementValue)).toBe(true);
+        expect(await save(next.credentialRevision, undefined, held.revision)).toMatchObject({
+            ok: false, errorCode: "connect_saved_secret_changed",
+        });
+        const afterSecretConflict = await db.savedSecretResource.findUniqueOrThrow({ where: { id: resourceId } });
+        expect((await read()).json().credentialRevision).toBe(next.credentialRevision);
+        expect(afterSecretConflict.revision === rotated.revision && afterSecretConflict.storedContent === rotated.storedContent).toBe(true);
+
+        // Simulate another admitted rotation after the Action has captured a revision.
+        const request = { resourceId, expectedRevision: rotated.revision, displayName: "Token", kind: "apiKey" as const };
+        const independent = await inTx(tx => updateSavedSecretResourceInTx(tx, {
+            accountId, ...request, storedContent: storedContent("synthetic-independent-rotation"),
+        }));
+        expect(independent.ok).toBe(true);
+        const rotation = {
+            ref, authenticationModeId: "token", content: next.content, metadata: next.metadata,
+            expectedCredentialRevision: next.credentialRevision, expectedConfigurationRevision: null,
+            savedSecretResourceIds: [resourceId],
+            savedSecretCustody: { rotations: [{ ...request, storedContent: storedContent("synthetic-stale-rotation") }] },
+        };
+        const post = await app.inject({ method: "POST", url: "/v4/connect/qualified/credential", payload: rotation });
+        expect(post.statusCode).toBe(409);
+        expect(post.json()).toEqual({ error: "connect_saved_secret_changed" });
+        expect((await read()).json().credentialRevision).toBe(next.credentialRevision);
+        expect((await db.savedSecretResource.findUniqueOrThrow({ where: { id: resourceId } })).revision).toBe(rotated.revision + 1);
+        expect(await readSecretValueMatches("synthetic-independent-rotation")).toBe(true);
+
+        const denied = await app.inject({ method: "POST", url: "/v4/connect/qualified/credential",
+            headers: { "x-test-authority": "automation" }, payload: rotation });
+        expect(denied.statusCode).toBe(403);
+        expect(denied.json()).toEqual({ error: "present_user_required" });
     });
 
     it("registers the complete atomic V4 route family before capability advertisement", async () => {

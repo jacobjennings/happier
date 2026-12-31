@@ -9,6 +9,9 @@ import { QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnec
 import { QualifiedConnectedAccountRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 
+import { decodeSavedSecretResourceEnvelopes } from "../../account/registerSavedSecretResourceRoutes";
+import { PresentUserRequiredResponseSchema, requirePresentUser } from "@/app/api/utils/requirePresentUser";
+import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorContext";
 import type { Fastify } from "../../../types";
 import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 import {
@@ -204,15 +207,38 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                 400: z.strictObject({
                     error: z.literal("invalid-params"),
                 }),
+                403: PresentUserRequiredResponseSchema,
                 409: QualifiedConnectedAccountCredentialErrorV4Schema,
             },
         },
     }, async (request, reply) => {
-        const result =
-            await mutateQualifiedConnectedServiceCredential({
+        const { savedSecretCustody, ...write } = request.body;
+        const creates = [];
+        if (savedSecretCustody) {
+            const refusal = await requirePresentUser(request, reply);
+            if (refusal !== undefined) return reply;
+            for (const { keyEnvelopes, ...resource } of savedSecretCustody.creates ?? []) {
+                const decoded = decodeSavedSecretResourceEnvelopes(keyEnvelopes);
+                if (!decoded) return reply.code(400).send({ error: "invalid-params" });
+                creates.push({ ...resource, keyEnvelopes: decoded });
+            }
+        }
+        const result = await mutateQualifiedConnectedServiceCredential({
             accountId: request.userId,
-            ...request.body,
+            ...write,
+            ...(savedSecretCustody ? { savedSecretCustody: {
+                selected: savedSecretCustody.selected,
+                rotations: savedSecretCustody.rotations,
+                creates,
+                authentication: readTeamOperationAuthenticationFromRequest(request),
+            } } : {}),
         });
+        if (result.status === "saved_secret_changed") {
+            return reply.code(409).send({ error: "connect_saved_secret_changed" });
+        }
+        if (result.status === "saved_secret_unavailable") {
+            return reply.code(409).send({ error: "connected_account_credential_secret_unavailable" });
+        }
         if (result.status === "storage_mode_mismatch") {
             return reply.code(400).send({ error: "invalid-params" });
         }

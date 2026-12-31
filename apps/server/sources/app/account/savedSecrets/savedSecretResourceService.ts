@@ -463,9 +463,10 @@ async function isSavedSecretAudienceEligibleInTx(
 async function listAuthorizedAccountIdsForResourceInTx(
     tx: Tx,
     resourceId: string,
+    ownerAccountId?: string,
 ): Promise<readonly string[]> {
     const row = await tx.savedSecretResource.findUnique({
-        where: { id: resourceId },
+        where: { id: resourceId, ...(ownerAccountId ? { ownerAccountId } : {}) },
         select: {
             ownerAccountId: true,
             accountGrants: { select: { accountId: true } },
@@ -509,6 +510,12 @@ async function listAuthorizedAccountIdsForResourceInTx(
             .map((member) => member.accountId)),
         ...row.groupGrants.flatMap((grant) => grant.teamGroup.memberships.map((member) => member.teamMembership.accountId)),
     ])];
+}
+
+/** A paired writer admits the resource owners' existing publication audiences before taking Account locks. */
+export async function readSavedSecretRotationAudienceInTx(tx: Tx, accountId: string, resourceIds: readonly string[]): Promise<readonly string[]> {
+    if (getDbProviderFromEnv(process.env, 'postgres') === 'sqlite') return [];
+    return (await Promise.all(resourceIds.map(id => listAuthorizedAccountIdsForResourceInTx(tx, id, accountId)))).flat();
 }
 
 async function resolveSavedSecretAudienceAccountIdsInTx(
