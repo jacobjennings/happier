@@ -176,8 +176,14 @@
     {
       "name": "connected-service-credential-save-clients",
       "host": "wb1",
-      "setup": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" node scripts/ci/run-with-pinned-node.mjs --label connected-service-credential-save-clients:setup -- sh -ec 'npm_config_prefix=\"$PWD/.harness-toolchain\" node scripts/ci/setup-pnpm.mjs; CI=1 HAPPIER_INSTALL_SCOPE=cli,ui,server SHARP_IGNORE_GLOBAL_LIBVIPS=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip REDISMS_DISABLE_POSTINSTALL=1 pnpm install --frozen-lockfile --prefer-offline; node packages/protocol/scripts/generate-embedded-feature-policies.mjs; node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir=\"$PWD\"'",
+      "setup": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" node scripts/ci/run-with-pinned-node.mjs --label connected-service-credential-save-clients:setup -- sh -ec 'npm_config_prefix=\"$PWD/.harness-toolchain\" node scripts/ci/setup-pnpm.mjs; CI=1 HAPPIER_INSTALL_SCOPE=none SHARP_IGNORE_GLOBAL_LIBVIPS=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip REDISMS_DISABLE_POSTINSTALL=1 pnpm install --frozen-lockfile --prefer-offline; node packages/protocol/scripts/generate-embedded-feature-policies.mjs; node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir=\"$PWD\"; HAPPIER_BUILD_DB_PROVIDERS=sqlite pnpm --dir apps/server run generate:providers'",
       "command": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" CI=1 HAPPIER_FEATURE_POLICY_ENV= node scripts/ci/run-with-pinned-node.mjs --label connected-service-credential-save-clients:suite -- ./apps/stack/bin/hstack-exec --cwd=apps/server --local -- pnpm exec vitest run --config vitest.ui.integration.config.ts sources/app/api/routes/connect/qualifiedConnectedAccounts/credentialSaveClients.composed.integration.spec.ts"
+    },
+    {
+      "name": "connected-service-credential-custody-postgres",
+      "host": "compute",
+      "setup": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" node scripts/ci/run-with-pinned-node.mjs --label connected-service-credential-custody-postgres:setup -- sh -ec 'npm_config_prefix=\"$PWD/.harness-toolchain\" node scripts/ci/setup-pnpm.mjs; CI=1 HAPPIER_INSTALL_SCOPE=none SHARP_IGNORE_GLOBAL_LIBVIPS=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip REDISMS_DISABLE_POSTINSTALL=1 pnpm install --frozen-lockfile --prefer-offline; node packages/protocol/scripts/generate-embedded-feature-policies.mjs; node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir=\"$PWD\"; HAPPIER_BUILD_DB_PROVIDERS=postgres pnpm --dir apps/server run generate:providers'",
+      "command": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" CI=1 HAPPIER_FEATURE_POLICY_ENV= node scripts/ci/run-with-pinned-node.mjs --label connected-service-credential-custody-postgres -- ./apps/stack/bin/hstack-exec --local -- node packages/tests/scripts/run-extended-db-docker.mjs --db postgres --mode contract --contract-file sources/app/api/routes/connect/qualifiedConnectedAccounts/credentialSaveCustody.postgres.dbcontract.spec.ts"
     },
     {
       "name": "connected-service-credential-refresh",
@@ -189,7 +195,7 @@
       "name": "machine-setup-client-actions",
       "host": "wb1",
       "setup": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" node scripts/ci/run-with-pinned-node.mjs --label machine-setup-client-actions:setup -- sh -ec 'npm_config_prefix=\"$PWD/.harness-toolchain\" node scripts/ci/setup-pnpm.mjs; CI=1 HAPPIER_INSTALL_SCOPE=ui SHARP_IGNORE_GLOBAL_LIBVIPS=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip REDISMS_DISABLE_POSTINSTALL=1 pnpm install --frozen-lockfile --prefer-offline; node packages/protocol/scripts/generate-embedded-feature-policies.mjs; node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir=\"$PWD\"; node --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module --eval \"import { prepareNativeCustody } from \\\"./apps/cli/src/test-setup.ts\\\"; await prepareNativeCustody(process.argv[1]);\" \"$PWD/apps/cli\"'",
-      "command": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" CI=1 HAPPIER_FEATURE_POLICY_ENV= node scripts/ci/run-with-pinned-node.mjs --label machine-setup-client-actions:suite -- ./apps/stack/bin/hstack-exec --cwd=apps/ui --local --script=vitest:local -- run --config vitest.config.ts sources/sync/ops/actions/clientActionReverseDispatch.composed.test.ts --testNamePattern \"delivers the admitted Machine setup Actions\""
+      "command": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" CI=1 HAPPIER_FEATURE_POLICY_ENV= node scripts/ci/run-with-pinned-node.mjs --label machine-setup-client-actions:suite -- ./apps/stack/bin/hstack-exec --cwd=apps/ui --local --script=vitest:local -- run --config vitest.config.ts sources/sync/ops/actions/clientActionReverseDispatch.composed.test.ts sources/components/settings/machines/managed/ManagedMachineDetail.test.tsx --testNamePattern \"delivers the admitted Machine setup Actions|asks the managed installer question\""
     },
     {
       "name": "managed-installer-stale-response",
@@ -283,6 +289,12 @@
       "host": "wb1",
       "setup": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" node scripts/ci/run-with-pinned-node.mjs --label machine-service-logs-home:setup -- sh -ec 'npm_config_prefix=\"$PWD/.harness-toolchain\" node scripts/ci/setup-pnpm.mjs; CI=1 HAPPIER_INSTALL_SCOPE=cli,ui SHARP_IGNORE_GLOBAL_LIBVIPS=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip REDISMS_DISABLE_POSTINSTALL=1 pnpm install --frozen-lockfile --prefer-offline; node packages/protocol/scripts/generate-embedded-feature-policies.mjs; node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir=\"$PWD\"'",
       "command": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" CI=1 HAPPIER_FEATURE_POLICY_ENV= node scripts/ci/run-with-pinned-node.mjs --label machine-service-logs-home:suite -- ./apps/stack/bin/hstack-exec --cwd=apps/server --local --script=vitest:local -- run --config=vitest.integration.config.ts sources/app/api/routes/deployments/machineServiceLogAccess.composed.integration.spec.ts"
+    },
+    {
+      "name": "ui-project-source-team-move",
+      "host": "wb1",
+      "setup": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" node scripts/ci/run-with-pinned-node.mjs --label ui-project-source-team-move:setup -- sh -ec 'npm_config_prefix=\"$PWD/.harness-toolchain\" node scripts/ci/setup-pnpm.mjs; CI=1 HAPPIER_INSTALL_SCOPE=ui SHARP_IGNORE_GLOBAL_LIBVIPS=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip REDISMS_DISABLE_POSTINSTALL=1 pnpm install --frozen-lockfile --prefer-offline; node packages/protocol/scripts/generate-embedded-feature-policies.mjs; node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir=\"$PWD\"'",
+      "command": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" HAPPIER_FEATURE_POLICY_ENV= node scripts/ci/run-with-pinned-node.mjs --label ui-project-source-team-move:suite -- ./apps/stack/bin/hstack-exec --cwd=apps/ui --local --script=vitest:local -- run sources/sync/ops/actions/defaultActionExecutor.projectSourceMove.composed.test.ts"
     },
     {
       "name": "ui-settings-column-filters",

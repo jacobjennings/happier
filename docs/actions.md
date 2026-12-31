@@ -2199,13 +2199,14 @@ resource, creation operation, installer task, exact question and explicit approv
 The client reads that exact resource and operation, checks the retained native
 resource/controller and current unanswered question, and answers the existing
 `tool.systemTasks` task. The managed prompt union covers SSH host trust, host-key
-replacement, Account sign-in and remote background-service replacement. Trust
-questions use the task's host and current/new fingerprints for review. The response
-must match the current question, so a stale trust decision cannot approve a later
-sign-in question on the same task. Managed SSH uses its generated unencrypted
-keyfile; password entry remains with the ordinary SSH setup owner.
-The existing task response also carries the expected question kind, which the
-task owner checks synchronously when accepting the answer.
+replacement, Account sign-in and remote background-service replacement. While
+managed SSH enrollment waits for trust, the Machine detail and
+`action.operations.get` show the host, key type and new fingerprint. A
+replacement also shows the previous fingerprint when available. The Action
+rechecks the exact current key evidence before sending the decision. The task
+accepts the answer only for the expected question kind and, for current managed
+SSH prompts, the expected prompt ID. Managed SSH uses its generated unencrypted
+keyfile. Password entry remains with the ordinary SSH setup owner.
 The Action never accepts a caller-selected controller
 or arbitrary task answer. UI and Agent/MCP use the same executor and configurable
 dangerous-Action approval policy; automation defaults to Ask. Action approval
