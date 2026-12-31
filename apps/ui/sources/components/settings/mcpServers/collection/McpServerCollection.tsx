@@ -1,20 +1,13 @@
 import * as React from 'react';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
-import { View } from 'react-native';
-import { matchEntityFilterSetV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
-import type { SettingsColumnFilterV1 } from '@happier-dev/protocol/actions/scopeActionFamily';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
-import {
-    registerSettingsColumnFilterScopeActionOwner,
-    type SettingsColumnFilterScopeActionController,
-} from '@/sync/ops/actions/scopeActionFamily';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
+import { defineSettingsCollectionAdapter } from '@/components/settings/shell/settingsCollectionAdapter';
+import { useSettingsColumnFilter, useSettingsColumnSearch } from '@/components/settings/shell/useSettingsColumnFilter';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
@@ -58,13 +51,7 @@ import { McpServersEmpty, McpServersHomeHero } from '../home/McpServersHome';
 
 /** The collection offers a search field only once it no longer fits at a glance. */
 const SEARCH_THRESHOLD = 8;
-const EMPTY_MACHINE_IDS: ReadonlySet<string> = new Set();
-const EMPTY_FILTER: SettingsColumnFilterV1 = Object.freeze({});
-
-function matchesMcpColumnFilter(filters: SettingsColumnFilterV1, status: string | undefined, runsOn: ReadonlySet<string>) {
-    return (!filters.status || matchEntityFilterSetV1(filters.status, value => value === status ? 'match' : 'miss') === 'match')
-        && (!filters.runsOn || matchEntityFilterSetV1(filters.runsOn, value => runsOn.has(value) ? 'match' : 'miss') === 'match');
-}
+const mcpColumnAdapter = defineSettingsCollectionAdapter(['status', 'runsOn']);
 
 /**
  * The MCP servers collection: what other agents run on your machines (Found) first, the Account's
@@ -81,16 +68,7 @@ export const McpServerCollection = React.memo(function McpServerCollection(props
     const pathname = usePathname().replace(/\/+$/, '');
     const { settings, scope, snapshot } = useMcpServersSettings();
     const lifetime = useActiveServerAccountScopeLifetime();
-    const layoutPresented = useLayoutPresentationActive();
-    const screenFocused = useOptionalScreenIsFocused();
-    const [query, setQuery] = React.useState('');
-    const [filters, setFilters] = React.useState<SettingsColumnFilterV1>(EMPTY_FILTER);
-    const [draftLifetime, setDraftLifetime] = React.useState(lifetime);
-    if (draftLifetime !== lifetime) {
-        setDraftLifetime(lifetime);
-        setQuery('');
-        setFilters(EMPTY_FILTER);
-    }
+    const [query, setQuery] = useSettingsColumnSearch(lifetime);
     const rows = React.useMemo(() => buildMcpServerCollection(settings, query), [query, settings]);
     const { machines: reachMachines } = useReachMachines();
     const placeMachines = React.useMemo(() => reachMachines.map((machine) => ({ machineId: machine.machineId, name: machine.name ?? machine.machineId })), [reachMachines]);
@@ -111,42 +89,43 @@ export const McpServerCollection = React.memo(function McpServerCollection(props
         }
         return ids;
     }, [settings.bindings]);
-    const filteredRows = React.useMemo(() => Object.keys(filters).length === 0 ? rows : rows.filter(row =>
-        matchesMcpColumnFilter(filters, row.unbound ? 'off' : statuses.get(row.server.id)?.kind,
-            runsOnByServer.get(row.server.id) ?? EMPTY_MACHINE_IDS)), [filters, rows, runsOnByServer, statuses]);
-    const inUse = React.useMemo(() => filteredRows.filter(row => !row.unbound), [filteredRows]);
-    const off = React.useMemo(() => filteredRows.filter(row => row.unbound), [filteredRows]);
     const { items: pluginItems, coverage: pluginCoverage } = usePluginMcpServerItemsSnapshot();
-    const plugins = React.useMemo(() => {
+    const queriedPlugins = React.useMemo(() => {
         const normalizedQuery = query.trim().toLocaleLowerCase();
         return pluginItems
-            .filter((item) => (!normalizedQuery || (item.title ?? item.name).toLocaleLowerCase().includes(normalizedQuery))
-                && matchesMcpColumnFilter(filters, undefined, runsOnByServer.get(item.id) ?? EMPTY_MACHINE_IDS))
+            .filter((item) => !normalizedQuery || (item.title ?? item.name).toLocaleLowerCase().includes(normalizedQuery))
             .sort((a, b) => (a.title ?? a.name).localeCompare(b.title ?? b.name));
-    }, [filters, pluginItems, query, runsOnByServer]);
-    const filterOwner = React.useRef<SettingsColumnFilterScopeActionController | null>(null);
-    React.useLayoutEffect(() => {
-        filterOwner.current = lifetime && areServerAccountScopesEqual(lifetime.scope, scope) ? {
-            column: 'mcp',
-            lifetime,
-            presented: layoutPresented && screenFocused,
-            filters,
-            searchQuery: query,
-            result: {
-                matchedCount: filteredRows.length + plugins.length,
-                coverage: snapshot.status === 'ready' && !snapshot.stale && pluginCoverage === 'complete' ? 'complete'
-                    : snapshot.value || pluginCoverage !== 'unavailable' ? 'partial' : 'unavailable',
-            },
-            set(next, searchQuery) {
-                if (Object.keys(next).some(key => key !== 'status' && key !== 'runsOn')) return false;
-                setFilters(next);
-                if (searchQuery !== undefined) setQuery(searchQuery);
-                return true;
-            },
-            clear: () => setFilters(EMPTY_FILTER),
-        } : null;
+    }, [pluginItems, query]);
+    const facts = React.useMemo(() => [
+        ...rows.map(row => {
+            const status = row.unbound ? 'off' : statuses.get(row.server.id)?.kind;
+            return { key: `managed:${row.server.id}`, fields: {
+                // An Account row can be checked and have no attention status.
+                status: status ? [status] : [],
+                runsOn: [...(runsOnByServer.get(row.server.id) ?? [])],
+            } };
+        }),
+        ...queriedPlugins.map(item => ({ key: `plugin:${item.id}`, fields: {
+            status: null,
+            runsOn: [...(runsOnByServer.get(item.id) ?? [])],
+        } })),
+    ], [queriedPlugins, rows, runsOnByServer, statuses]);
+    const columnFilter = useSettingsColumnFilter({
+        column: 'mcp',
+        lifetime,
+        presented: lifetime != null && areServerAccountScopesEqual(lifetime.scope, scope),
+        adapter: mcpColumnAdapter,
+        facts,
+        coverage: snapshot.status === 'ready' && !snapshot.stale && pluginCoverage === 'complete' ? 'complete'
+            : snapshot.value || pluginCoverage !== 'unavailable' ? 'partial' : 'unavailable',
+        search: { value: query, set: setQuery },
     });
-    React.useEffect(() => registerSettingsColumnFilterScopeActionOwner(() => filterOwner.current), []);
+    const { active, matches } = columnFilter;
+    const filteredRows = React.useMemo(() => active ? rows.filter(row => matches(`managed:${row.server.id}`)) : rows, [active, matches, rows]);
+    const inUse = React.useMemo(() => filteredRows.filter(row => !row.unbound), [filteredRows]);
+    const off = React.useMemo(() => filteredRows.filter(row => row.unbound), [filteredRows]);
+    const plugins = React.useMemo(() => active ? queriedPlugins.filter(item => matches(`plugin:${item.id}`)) : queriedPlugins,
+        [active, matches, queriedPlugins]);
     const total = settings.servers.length;
     const rail = props.variant === 'rail';
 

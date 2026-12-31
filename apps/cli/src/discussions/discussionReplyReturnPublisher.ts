@@ -18,6 +18,10 @@ import { deriveWorkflowDiscussionReplyLocalIdV1 } from '@happier-dev/protocol/wo
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { WorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows';
+import { buildWorkflowActionContext } from '@/daemon/workflows/buildWorkflowActionContext';
+import { DiscussionPostResultV1Schema } from '@happier-dev/protocol/discussions/actions';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 /** Account composition supplies policy and resource crypto, never a second writer. */
 export function createDiscussionReplyReturnPublisher(params: Readonly<{
@@ -28,7 +32,7 @@ export function createDiscussionReplyReturnPublisher(params: Readonly<{
   signal: AbortSignal;
   isCurrent(): Promise<boolean>;
   actionsSettingsProvider?: RuntimeActionSettingsProvider;
-  workflowAuthorization?: import('@happier-dev/protocol/workflows').WorkflowAcceptedSnapshotV1['authorization'];
+  acceptedWorkflow?: Pick<WorkflowAcceptedSnapshotV1, 'authorization' | 'origin'>;
   recordPublication?: (original: DiscussionSessionReplyReturnPublication, operation: SessionMessageReplyMachineDiscussionPublicationV1,
     signal: AbortSignal) => Promise<SessionMessageReplyMutationResultV1>;
   postWorkflowMessage?: (publication: DiscussionWorkflowPostPublicationV1 | DiscussionAgentPostPublicationV1,
@@ -38,6 +42,7 @@ export function createDiscussionReplyReturnPublisher(params: Readonly<{
     resolveCurrentMachineId: () => params.machineId });
   const isCapturedHome = (serverId: string, identity: string) => areServerProfileIdentifiersEquivalent(serverId, params.serverId,
     id => id === params.serverId || id === identity ? identity : null);
+  const acceptedWorkflow = params.acceptedWorkflow;
   return async (original, options) => {
     const denied = (): DiscussionAgentPostResponseV1 => ({ v: 1, ok: false, error: 'discussion_post_denied' });
     const unavailable = (): DiscussionAgentPostResponseV1 => ({ v: 1, ok: false, error: 'discussions_unavailable' });
@@ -54,7 +59,7 @@ export function createDiscussionReplyReturnPublisher(params: Readonly<{
       ? AbortSignal.any([params.signal, options.signal]) : params.signal;
     const current = async () => !signal.aborted && await params.isCurrent() && !signal.aborted;
     if ('kind' in original) {
-      if (!params.postWorkflowMessage || !params.workflowAuthorization) return unavailable();
+      if (!params.postWorkflowMessage || !acceptedWorkflow) return unavailable();
       if (!await current()) return denied();
       const origin = await resolveCurrentOrigin(signal);
       const accountId = readAccountIdFromToken(params.credentials.token);
@@ -79,8 +84,9 @@ export function createDiscussionReplyReturnPublisher(params: Readonly<{
         } });
       const result = await executor.execute('discussion.reply', { discussionId: original.discussion.discussion.discussionId, localId,
         replyTarget: { kind: 'message', messageId: original.discussion.messageId }, content: original.content }, {
-        serverId: params.serverId, surface: 'agent', authority: 'account_automation',
-        actionCaller: { kind: 'workflowRun', runId: original.workflow.runId, authorization: params.workflowAuthorization },
+        ...buildWorkflowActionContext({ runId: original.workflow.runId, authorization: acceptedWorkflow.authorization,
+          ...(acceptedWorkflow.origin ? { origin: acceptedWorkflow.origin } : {}) }),
+        serverId: params.serverId,
         runtimeAccountId: accountId, defaultSessionMachineId: params.machineId,
         discussionReplyReturn: { kind: 'workflow_invocation', serverId: origin.serverIdentityId,
           producer: original.producer, origin: original.discussion,
@@ -88,14 +94,32 @@ export function createDiscussionReplyReturnPublisher(params: Readonly<{
         actionRequestId: localId, signal,
       });
       if (receipt.failure) throw receipt.failure;
-      if (!receipt.value) logger.warnLocalFile('[Discussion reply return] Action has no publication receipt', {
+      if (receipt.value) return receipt.value;
+      if (signal.aborted) return unavailable();
+      if (result.ok) {
+        // The Action receipt is an opened reply, while the live Machine ACK
+        // carries stored content. Preserve the receipt in its original form.
+        const confirmed = DiscussionPostResultV1Schema.safeParse(result.result);
+        const message = confirmed.success ? confirmed.data.message : undefined;
+        if (confirmed.success && message && message.localId === localId
+          && isCapturedHome(confirmed.data.serverId, origin.serverIdentityId)
+          && message.discussionId === original.discussion.discussion.discussionId
+          && message.replyTarget?.kind === 'message' && message.replyTarget.messageId === original.discussion.messageId
+          && sameStrictJsonValue(message.producerV1, original.producer)
+          && sameStrictJsonValue(message.content, original.content)) {
+          return { kind: 'workflow_publication_confirmed', receipt: confirmed.data };
+        }
+      } else if (result.errorCode === 'approval_rejected' || result.errorCode === 'approval_canceled') {
+        return denied();
+      }
+      logger.warnLocalFile('[Discussion reply return] Action has no publication receipt', {
         errorCode: result.ok ? 'publication_pending' : result.errorCode, phase: 'workflow_publication',
       });
-      return receipt.value ?? withoutReceipt(result);
+      return withoutReceipt(result);
     }
     if (!original.workflow && original.serverId !== params.serverId
       || original.discussion.participantSessionId !== original.requestSessionId || !await current()) return denied();
-    if (original.workflow && !params.workflowAuthorization) return denied();
+    if (original.workflow && !acceptedWorkflow) return denied();
     const origin = await resolveCurrentOrigin(signal);
     if (!origin) return unavailable();
     if (original.workflow && !isCapturedHome(original.serverId, origin.serverIdentityId) || !await current()) return denied();
@@ -178,8 +202,8 @@ export function createDiscussionReplyReturnPublisher(params: Readonly<{
       content: original.content ?? { v: 1, parts: [{ t: 'text', text: original.message }] },
     }, { serverId: params.serverId, surface: 'agent', authority: 'account_automation',
       defaultSessionId: original.requestSessionId, defaultSessionMachineId: params.machineId,
-      actionCaller: original.workflow && params.workflowAuthorization
-        ? { kind: 'workflowRun', runId: original.workflow.runId, authorization: params.workflowAuthorization } : { kind: 'host' },
+      actionCaller: original.workflow && acceptedWorkflow
+        ? { kind: 'workflowRun', runId: original.workflow.runId, authorization: acceptedWorkflow.authorization } : { kind: 'host' },
       discussionReplyReturn: { serverId: origin.serverIdentityId, requestLocalId: original.requestLocalId,
         ...(original.workflow ? { workflow: original.workflow } : {}),
         ...(original.acceptedTurnId ? { acceptedTurnId: original.acceptedTurnId } : {}) },

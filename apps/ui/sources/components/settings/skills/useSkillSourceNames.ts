@@ -16,6 +16,6 @@ export function useSkillSourceNames() {
   const registrySourcesById = useAppShellPluginUiProjection(value => value.pluginUiProjection?.registrySourcesById);
   return React.useMemo(() => createSkillSourceNameResolver(listRegistrySourcesV1({
     record: snapshot.value ?? NO_CONFIGURED_SOURCES,
-    pluginSources: projectPluginRegistrySources(registrySourcesById ? { registrySourcesById } : null),
+    pluginSources: projectPluginRegistrySources(registrySourcesById ? { registrySourcesById } : null).sources,
   })), [registrySourcesById, snapshot.value]);
 }

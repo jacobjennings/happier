@@ -1,5 +1,6 @@
 import { definePlugin } from '@happier-dev/plugin-sdk';
 
+import { parseDeepSeekBalance } from './provider/usage/parsers.js';
 import { DEEPSEEK_PROVIDER_CONTRIBUTION } from './provider/contribution.js';
 
 export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
@@ -12,8 +13,14 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
     'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },
   },
   engines: { happier: '^0.0.0' }, runtime: { apiVersion: 1 },
+  entrypoints: { daemon: './.happier-plugin/daemon.js' },
   hostAccess: { required: [], optional: [] },
   providers: {
-    deepseek: { declaration: DEEPSEEK_PROVIDER_CONTRIBUTION },
+    deepseek: {
+      declaration: DEEPSEEK_PROVIDER_CONTRIBUTION,
+      usageParsers: {
+        'deepseek-balance': parseDeepSeekBalance,
+      },
+    },
   },
 });

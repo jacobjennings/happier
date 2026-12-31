@@ -10,7 +10,7 @@ import { ExternalActionRequestEnvelopeSchema, type ExternalActionRequestEnvelope
 import { isReadOnlyMachineRpcMethod } from '@happier-dev/protocol/actions/actionSpecs';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createRpcCallError, readRpcErrorCode, RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
-import { LIVE_CLI_APPROVAL_DECIDE_METHOD, liveCliApprovalUnavailable } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { LIVE_CLI_APPROVAL_DECIDE_METHOD } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ActionExecuteResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readProjectServiceMoveChildEffectV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import { WorkspaceSyncSourceExecutionV1Schema, WorkspaceSyncSeedRoutingV1Schema,
@@ -270,7 +270,9 @@ export async function callLiveCliApprovalDecision(params: Readonly<{
       params.onDispatched?.(false);
       const code = readRpcErrorCode(error);
       if (code === RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE || code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
-        || code === RPC_ERROR_CODES.METHOD_NOT_FOUND) return liveCliApprovalUnavailable();
+        || code === RPC_ERROR_CODES.METHOD_NOT_FOUND || code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE) {
+        return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable', effectAttempted: false };
+      }
     }
     throw error;
   }

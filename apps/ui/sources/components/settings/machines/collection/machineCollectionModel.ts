@@ -6,7 +6,7 @@ import { buildMachineOwnershipGroups, describeMachineSharedOwnership, describeMa
 import { t } from '@/text';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
-import { describeManagedCreation } from '../managed/managedCreationPresentation';
+import { describeManagedCreation, managedMachineEnrolledDetailId } from '../managed/managedCreationPresentation';
 import type { MachinesDoor } from '@/components/machines/page/machinesDoor';
 import { isMachineSubPageId } from '@/components/machines/page/machineSubPages';
 import { MACHINES_COLLECTION_ROOT, MACHINES_RAIL_ROOT, machinesIndexHref, machinePageHref } from '@/components/machines/page/machinePageHref';
@@ -146,10 +146,16 @@ export function buildMachineCollection(input: Readonly<{
         const names = resolveMachineDisplayNameParts(group.machines.map(machine => ({ ...machine,
             managedName: managedByMachineId.get(machine.id)?.launch.name })));
         const managedMachines = (input.managedByServerId?.[group.serverId] ?? [])
-            .filter(machine => machine.archivedAt !== undefined || !machine.enrolledMachineId || !enrolledIds.has(machine.enrolledMachineId));
+            .filter(machine => {
+                const machineId = managedMachineEnrolledDetailId(machine);
+                return !machineId || !enrolledIds.has(machineId);
+            });
         // Your machines, then the ones Happier created for you, then each Home member's shared machines (lab `R`);
         // retired created machines close the list.
-        const joinedCreations = group.machines.filter(machine => managedByMachineId.has(machine.id));
+        const joinedCreations = group.machines.filter(machine => {
+            const creation = managedByMachineId.get(machine.id);
+            return creation && managedMachineEnrolledDetailId(creation);
+        });
         const ownership = buildMachineOwnershipGroups(group.machines.filter(machine => !managedByMachineId.has(machine.id)))
             .filter(ownershipGroup => managedMachines.length === 0 && joinedCreations.length === 0 || ownershipGroup.machines.length > 0);
         const created = (key: 'managed' | 'managedArchived') => managedMachines.some(machine =>
@@ -194,11 +200,12 @@ export function buildMachineCollection(input: Readonly<{
                     .map((machine): MachineCollectionRow => {
                         const awaitingConsent = input.awaitingConsent?.has(managedMachineConsentKey(group.serverId, machine.id)) === true;
                         const creation = describeManagedCreation(machine);
+                        const enrolledMachineId = managedMachineEnrolledDetailId(machine);
                         return { kind: 'managed', managedId: machine.id,
                         serverId: group.serverId, title: machine.launch.name, titleParts: { name: machine.launch.name, hint: null }, host: null, platformLabel: '', online: false, status: 'offline',
                         presence: awaitingConsent ? t('approvals.waitingForYou') : creation.line,
                         ...(!awaitingConsent && creation.word ? { presenceWord: creation.word } : {}), reason: null, ownership: null, ownerName: null,
-                        ...(machine.enrolledMachineId && machine.archivedAt === undefined ? { enrolledMachineId: machine.enrolledMachineId } : {}) };
+                        ...(enrolledMachineId ? { enrolledMachineId } : {}) };
                     })
                     .filter(row => !query || row.title.toLocaleLowerCase().includes(query));
                 rows.push(...managedRows);

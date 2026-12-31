@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, onTestFailed } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdir, readFile } from 'node:fs/promises';
@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema, SessionExecutionRunPendingEnqueueRequestV1Schema, buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, withParticipantRecipientV1 } from '@happier-dev/protocol';
 import { getActionSpec } from '@happier-dev/protocol/actions';
+import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -13,7 +14,7 @@ import { startServerLight, type StartedServer } from '../../src/testkit/process/
 import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { fetchMachineIdentity } from '../../src/testkit/machineIdentity';
 import { createTestAuth } from '../../src/testkit/auth';
-import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
+import { createMachineScopedSocketCollector, createUserScopedSocketCollector } from '../../src/testkit/socketClient';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { waitFor } from '../../src/testkit/timing';
@@ -29,6 +30,7 @@ import { startHttpRequestRecordingProxy } from '../../src/testkit/httpRequestRec
 
 const run = createRunDirs({ runLabel: 'core' });
 const historicalSourceRoot = process.env.HAPPIER_E2E_RECOVERY_PREDECESSOR_ROOT;
+const correctedRollbackSourceRoot = process.env.HAPPIER_E2E_RECOVERY_CORRECTED_ROLLBACK_ROOT;
 
 function readRetainedCapabilityRow(server: StartedServer, machineId: string) {
   using db = new DatabaseSync(join(server.dataDir, 'happier-server-light.sqlite'), { readOnly: true });
@@ -127,6 +129,8 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
   ];
 
   it.each(roundTrips)('$title', async ({ daemonSourceRoot }) => {
+    let phase = 'start Home';
+    onTestFailed(() => console.error(`Execution Run admission last phase: ${phase}`));
     const testDir = run.testDir(`execution-runs-parent-session-permission-${randomUUID()}`);
     server = await startServerLight({ testDir, dbProvider: 'sqlite' });
     const auth = await createTestAuth(server.baseUrl);
@@ -205,6 +209,7 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
         },
         timeoutMs: 120_000,
       });
+    phase = 'start daemon and parent Session';
     daemon = await bootDaemon();
     const spawnRes = await spawn(daemon);
     expect(spawnRes.status).toBe(200);
@@ -220,6 +225,7 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
     await waitFor(() => ui.isConnected(), { timeoutMs: 20_000 });
 
     try {
+      phase = 'wait for parent Session permission request';
       const started = await callLegacyEncryptedSessionRpc({
         ui,
         sessionId,
@@ -271,6 +277,7 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
       // Exercise the actual Run-target HTTP boundary while the live Run awaits
       // permission, then remove these inputs before continuing its approval flow.
       // Target summaries must never leak into the parent Session's main queue.
+      phase = 'admit explicit and omitted V1 requests';
       const targetMachineId = await waitForDaemonMachineIdFromCliSettings({ cliHomeDir: daemonHomeDir });
       const baseUrl = server.baseUrl;
       const runPendingUrl = (runId: string) =>
@@ -347,6 +354,7 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
         await assertTargetSummary(targetLocalIds.length, targetLocalIds.length);
       }
 
+      phase = 'settle the parent Session permission response';
       const approved = await callLegacyEncryptedSessionRpc({
         ui,
         sessionId,
@@ -424,6 +432,7 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
       };
 
       if (daemonSourceRoot) {
+        phase = 'check recovery refusal and V1 delivery with the predecessor daemon';
         expect(await readHomePendingInputVersion(baseUrl)).toBeGreaterThanOrEqual(6);
         await waitForMachineAdmission(baseUrl, auth.token, targetMachineId, [1, 2]);
         const failed = await startFailedBoundedRun('predecessor');
@@ -451,6 +460,7 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
         return;
       }
 
+      phase = 'deliver a V1 Run request';
       const ordinaryLocalId = randomUUID();
       const ordinaryText = 'HAPPIER_E2E_RUN_ORDINARY_live';
       expect((await sendRunInput(started.runId, createRunInput(started.runId, ordinaryLocalId, ordinaryText, false))).status).toBe(200);
@@ -474,6 +484,7 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
         expect(delivered[0]?.sessionId).toBe(failed?.sessionId);
       };
 
+      phase = 'recover an online Run after a lost acknowledgement';
       const online = await startFailedBoundedRun('online');
       const onlineId = randomUUID();
       const onlineMarker = 'HAPPIER_E2E_RUN_RECOVER_online';
@@ -487,6 +498,7 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
       suppressedAck = null;
       expect((await sendRunInput(online.runId, onlineBody)).status).toBe(200);
 
+      phase = 'admit recovery while the daemon is offline';
       const offline = await startFailedBoundedRun('offline');
       await daemon.stop();
       daemon = null;
@@ -508,6 +520,7 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
       const competingMarker = 'HAPPIER_E2E_RUN_RECOVER_competing';
       expect((await sendRunInput(offline.runId, createRunInput(offline.runId, competingId, competingMarker))).status).toBe(200);
 
+      phase = 'reopen the Session and deliver offline recovery';
       daemon = await bootDaemon();
       const reopened = await spawn(daemon, sessionId);
       expect(reopened.data).toMatchObject({ success: true, sessionId });
@@ -526,6 +539,7 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
       const withdrawn = await fetchJson(`${runPendingUrl(offline.runId)}/${competingId}`, { method: 'DELETE', headers });
       expect(withdrawn.status).toBe(200);
 
+      phase = 'reconcile an interrupted recovery claim';
       const interrupted = await startFailedBoundedRun('interrupted');
       const interruptedId = randomUUID();
       const interruptedMarker = 'HAPPIER_E2E_RUN_RECOVER_interrupted';
@@ -571,6 +585,7 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
         localId: interruptedId, deliveryStatus: { status: 'blocked', reason: 'delivery_outcome_uncertain' },
       }));
 
+      phase = 'refuse recovery with a V1 Machine capability';
       const legacyTarget = await startFailedBoundedRun('legacy');
       await daemon.stop();
       daemon = null;
@@ -607,12 +622,14 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
 });
 
 if (historicalSourceRoot) {
-  it('version-skew: predecessor Home reads a retained epoch-3 row and current daemon negotiates epoch 2', async () => {
+  it('version-skew: corrected rollback Home preserves independent capabilities from a retained epoch-3 row', async () => {
+    if (!correctedRollbackSourceRoot) throw new Error('Corrected rollback Home source is required for this suite');
     const testDir = run.testDir('execution-runs-machine-capability-rollback');
     let home = await startServerLight({ testDir, dbProvider: 'sqlite' });
     let daemon: StartedDaemon | undefined;
 
     try {
+      expect(await readHomePendingInputVersion(home.baseUrl)).toBe(6);
       const auth = await createTestAuth(home.baseUrl);
       const bootCurrentDaemon = async (label: string) => {
         const cliHome = resolve(testDir, label);
@@ -638,6 +655,7 @@ if (historicalSourceRoot) {
       await waitForMachineAdmission(home.baseUrl, auth.token, retainedId, [1, 2, 3]);
       const original = await fetchMachineIdentity({ baseUrl: home.baseUrl, token: auth.token, machineId: retainedId });
       expect(original.operationProtocolCapabilities).toMatchObject({ pluginWebhookClaim: { protocolVersions: [1] } });
+      expect(original.operationProtocolCapabilitiesRevision).toBeGreaterThan(0);
 
       await daemon!.stop();
       daemon = undefined;
@@ -657,8 +675,7 @@ if (historicalSourceRoot) {
       expect(readRetainedCapabilityRow(home, retainedId)).toEqual(retained);
 
       const rolledBack = await fetchMachineIdentity({ baseUrl: home.baseUrl, token: auth.token, machineId: retainedId });
-      // This binary is the immutable pre-epoch-3 baseline. Capture its actual
-      // reader failure while the original writer remains offline.
+      // The unmodified pre-epoch-3 reader sees the row with its writer offline.
       expect(rolledBack.operationProtocolCapabilities).toBeNull();
       expect(rolledBack.operationProtocolCapabilitiesRevision).toBeNull();
       console.info('version-skew: predecessor Home hid a valid webhook-claim leaf on the retained epoch-3 projection');
@@ -668,6 +685,39 @@ if (historicalSourceRoot) {
       await waitForMachineAdmission(home.baseUrl, auth.token, negotiatedId, [1, 2]);
       expect(readRetainedCapabilityRow(home, retainedId)).toEqual(retained);
       console.info('version-skew: current daemon published [1,2] on predecessor Home, retained epoch-3 row unchanged');
+
+      await daemon!.stop();
+      daemon = undefined;
+      await home.stop();
+      home = await startServerLight({
+        testDir: resolve(testDir, 'corrected-rollback-home'),
+        dataDir,
+        dbProvider: 'sqlite',
+        dataDirMode: 'reuse-existing',
+        port,
+        sourceRoot: correctedRollbackSourceRoot,
+      });
+      expect(await readHomePendingInputVersion(home.baseUrl)).toBe(5);
+      const corrected = await fetchMachineIdentity({ baseUrl: home.baseUrl, token: auth.token, machineId: retainedId });
+      expect(corrected.operationProtocolCapabilities).toMatchObject({ pluginWebhookClaim: { protocolVersions: [1] } });
+      expect(corrected.operationProtocolCapabilities).not.toHaveProperty('sessionInputAdmission');
+      expect(corrected.operationProtocolCapabilitiesRevision).toBe(original.operationProtocolCapabilitiesRevision);
+      console.info('version-skew: corrected Pending V5 Home preserved webhook claim and its accepted revision, omitted epoch-3 admission');
+
+      const socket = createMachineScopedSocketCollector(home.baseUrl, auth.token, retainedId, { autoReconnect: false });
+      try {
+        socket.connect();
+        await waitFor(() => socket.isConnected(), { timeoutMs: 20_000 });
+        const result = await socket.emitWithAck(MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, {
+          machineId: retainedId,
+          capabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3] } },
+        });
+        expect(result).toEqual({ v: 1, result: 'error', code: 'invalid_request' });
+      } finally {
+        socket.close();
+      }
+      expect(readRetainedCapabilityRow(home, retainedId)).toEqual(retained);
+      console.info('version-skew: corrected Home rejected authenticated epoch-3 publication and kept the retained row');
     } finally {
       await daemon?.stop().catch(() => {});
       await home.stop();

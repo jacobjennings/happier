@@ -15,6 +15,7 @@ import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowReadResponseV
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { NOTIFICATION_CHANNELS_ROUTE_V1, NotificationChannelCatalogReadResponseV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowReadResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { Item } from '@/components/ui/lists/Item';
 import type { IModal } from '@/modal';
 import { createManagedResourceDependencyFixture } from '@/dev/testkit/fixtures/managedResourceDependencyFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -191,21 +192,144 @@ async function initializeRemovalSettings(scope: ServerAccountScope, waiveApprova
 }
 
 describe('Saved Secrets editor continuity through the settings screen', () => {
-    it('displays only the confirmed shared value and clears it on collapse', async () => {
-        const { screen, entries } = await mount(false);
+    it('records the confirmed shared reveal and reads its history after hiding the value', async () => {
+        const { screen, scope, entries } = await mount(false);
+        const activity = '/v1/account/saved-secrets/resources/activity';
+        const ref = entries[0]!.ref;
+        const historyEntryId = 'reveal-history-a';
+        const input = { ref, expectedRevision: 3 };
+        let requested = false;
+        let settled = false;
+        harness.answer(scope.serverId, activity, { select: body => {
+            if (requested) {
+                expect(body).toEqual({ ...input, historyEntryId, outcome: 'displayed' });
+                settled = true;
+            } else {
+                expect(body).toEqual({ ...input, outcome: 'requested' });
+                requested = true;
+            }
+            return { body: { historyEntryId } };
+        } });
+        harness.answer(scope.serverId, `${activity}/read`, { select: body => {
+            expect(body).toEqual({ ref });
+            return { body: { items: settled ? [{
+                id: historyEntryId, resourceRevision: 3, createdAt: '2026-12-15T12:00:00.000Z', outcome: 'displayed',
+            }] : [], nextCursor: null } };
+        } });
         const prefix = `saved-secret:${entries[0]!.ref}`;
         await screen.pressByTestIdAsync(`${prefix}:header`);
         await vi.waitFor(() => expect(screen.findByTestId(`${prefix}:reveal`)?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync(`${prefix}:reveal`);
         expect(screen.getTextContent()).not.toContain('test-value-secret-a');
+        expect(harness.requestsFor(activity)).toHaveLength(0);
+        expect(harness.requestsFor(`${activity}/read`)).toHaveLength(0);
 
         confirm.mockResolvedValueOnce(true);
         await screen.pressByTestIdAsync(`${prefix}:reveal`);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('test-value-secret-a'));
         expect(screen.getTextContent()).not.toContain('test-value-secret-b');
+        expect(settled).toBe(true);
+        expect(harness.requestsFor(activity)).toHaveLength(2);
 
         await screen.pressByTestIdAsync(`${prefix}:header`);
         expect(screen.getTextContent()).not.toContain('test-value-secret-a');
+        await screen.pressByTestIdAsync(`${prefix}:header`);
+        await screen.pressByTestIdAsync(`${prefix}:history`);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('secretsSettings.historyRevealed'));
+        expect(screen.getTextContent()).not.toContain('test-value-secret-a');
+    });
+
+    it('keeps open reveal history visible through a refresh and continues paging from the loaded tail', async () => {
+        const { screen, scope, entries } = await mount(false);
+        const ref = entries[0]!.ref;
+        const prefix = `saved-secret:${ref}`;
+        const activity = '/v1/account/saved-secrets/resources/activity';
+        const history = `${activity}/read`;
+        const refresh = createDeferred<void>();
+        const first = { id: 'reveal-1', resourceRevision: 3, createdAt: '2026-12-15T12:00:00.000Z', outcome: 'displayed' };
+        const second = { ...first, id: 'reveal-2', createdAt: '2026-12-15T12:01:00.000Z' };
+        const boundary = { ...first, id: 'boundary', createdAt: '2026-12-15T11:59:00.000Z', outcome: 'requested' };
+        const older = { ...first, id: 'older', createdAt: '2026-12-15T11:58:00.000Z', outcome: 'refused' };
+        const oldest = { ...boundary, id: 'oldest', createdAt: '2026-12-15T11:57:00.000Z' };
+        let revealCount = 0;
+        harness.answer(scope.serverId, activity, { select: body => {
+            if ((body as { outcome: string }).outcome === 'requested') revealCount++;
+            return { body: { historyEntryId: revealCount === 1 ? first.id : second.id } };
+        } });
+        harness.answer(scope.serverId, history, { select: body => {
+            if ((body as { cursor?: string }).cursor === 'older-page') {
+                return { body: { items: [older], nextCursor: 'oldest-page' } };
+            }
+            if ((body as { cursor?: string }).cursor === 'oldest-page') {
+                return { body: { items: [oldest], nextCursor: null } };
+            }
+            expect(body).toEqual({ ref });
+            return revealCount === 1
+                ? { body: { items: [first, boundary], nextCursor: 'older-page' } }
+                : { body: { items: [second, first], nextCursor: 'shifted-head' }, respondAfter: refresh.promise };
+        } });
+        const rowsWithTitle = (title: string) => screen.findAllByType(Item).filter(row => row.props.title === title);
+        const visibleReveals = () => rowsWithTitle('secretsSettings.historyRevealed');
+        const showOlder = () => act(async () => {
+            const [row] = rowsWithTitle('secretsSettings.historyOlder');
+            expect(row).toBeDefined();
+            row!.props.onPress();
+        });
+        const reveal = async () => {
+            await vi.waitFor(() => expect(screen.findByTestId(`${prefix}:reveal`)?.props.disabled).toBe(false));
+            confirm.mockResolvedValueOnce(true);
+            await screen.pressByTestIdAsync(`${prefix}:reveal`);
+            await vi.waitFor(() => expect(screen.findByTestId(`${prefix}:hide`)).not.toBeNull());
+        };
+
+        await screen.pressByTestIdAsync(`${prefix}:header`);
+        await reveal();
+        expect(harness.requestsFor(history)).toHaveLength(0);
+        await screen.pressByTestIdAsync(`${prefix}:history`);
+        await vi.waitFor(() => expect(visibleReveals()).toHaveLength(1));
+        const firstRevealTimestamp = visibleReveals()[0]!.props.subtitle;
+        await showOlder();
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('secretsSettings.historyNotShown'));
+
+        await screen.pressByTestIdAsync(`${prefix}:hide`);
+        try {
+            await reveal();
+            await vi.waitFor(() => expect(harness.requestsFor(history)).toHaveLength(3));
+            expect(visibleReveals()).toHaveLength(1);
+            expect(screen.getTextContent()).toContain('secretsSettings.historyNotShown');
+        } finally {
+            await act(async () => { refresh.resolve(); });
+        }
+        await vi.waitFor(() => expect(visibleReveals()).toHaveLength(2));
+        const [newReveal, firstReveal] = visibleReveals();
+        expect(newReveal!.props.subtitle).not.toBe(firstRevealTimestamp);
+        expect(firstReveal!.props.subtitle).toBe(firstRevealTimestamp);
+        expect(screen.getTextContent()).toContain('secretsSettings.historyNotShown');
+        await showOlder();
+        await vi.waitFor(() => expect(rowsWithTitle('secretsSettings.historyUnconfirmed')).toHaveLength(2));
+        expect(screen.getTextContent()).not.toContain('secretsSettings.historyOlder');
+        expect(harness.requestsFor(history).map(request => request.input)).toEqual([
+            { ref }, { ref, cursor: 'older-page' }, { ref }, { ref, cursor: 'oldest-page' },
+        ]);
+    });
+
+    it.each([
+        ['older Home with no activity route', 'Not found', true],
+        ['current Home that reports a missing resource', 'resource_not_found', false],
+    ] as const)('keeps the mounted reveal scoped to the %s response', async (_description, error, allowed) => {
+        const { screen, scope, entries } = await mount(false);
+        const prefix = `saved-secret:${entries[0]!.ref}`;
+        harness.answer(scope.serverId, '/v1/account/saved-secrets/resources/activity', {
+            status: 404, body: { error },
+        });
+        confirm.mockResolvedValueOnce(true);
+        await screen.pressByTestIdAsync(`${prefix}:header`);
+        await vi.waitFor(() => expect(screen.findByTestId(`${prefix}:reveal`)?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync(`${prefix}:reveal`);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(
+            allowed ? 'test-value-secret-a' : 'secretsSettings.valueRefused',
+        ));
+        if (!allowed) expect(screen.getTextContent()).not.toContain('test-value-secret-a');
     });
 
     it.each(['approve', 'reject', 'dismiss', 'collapse'] as const)(
@@ -214,6 +338,9 @@ describe('Saved Secrets editor continuity through the settings screen', () => {
             const secret = entries[0]!;
             const prefix = `saved-secret:${secret.ref}`;
             const materialPath = '/v1/account/saved-secrets/resources/materials';
+            const historyPath = '/v1/account/saved-secrets/resources/activity';
+            const historyEntryId = 'approved-reveal-history';
+            harness.answer(scope.serverId, historyPath, { body: { historyEntryId } });
             const artifactStore = harness.artifacts(scope.serverId);
             const readsBeforeReveal = harness.requestsFor(materialPath).length;
 
@@ -224,6 +351,7 @@ describe('Saved Secrets editor continuity through the settings screen', () => {
             await vi.waitFor(() => expect(screen.findByTestId(`${prefix}:approval:approve`)).not.toBeNull());
             expect(screen.getTextContent()).not.toContain('test-value-');
             expect(harness.requestsFor(materialPath)).toHaveLength(readsBeforeReveal);
+            expect(harness.requestsFor(historyPath)).toHaveLength(0);
             expect(artifactStore.list()).toHaveLength(1);
             const artifactId = artifactStore.list()[0]!.id;
             const readApproval = () => ApprovalRequestV2Schema.parse(JSON.parse(artifactStore.readPlainBody(artifactId)!));
@@ -236,11 +364,13 @@ describe('Saved Secrets editor continuity through the settings screen', () => {
             ));
             expect(artifactStore.readPlainBody(artifactId)).not.toContain('test-value-');
             if (decision === 'approve') {
-                expect(readApproval().execution).toMatchObject({ ok: true, result: { status: 'displayed' } });
+                expect(readApproval().execution).toMatchObject({ ok: true, result: { status: 'displayed', historyEntryId } });
+                expect(harness.requestsFor(historyPath)).toHaveLength(2);
                 expect(screen.getTextContent()).toContain('test-value-secret-a');
                 expect(screen.getTextContent()).not.toContain('test-value-secret-b');
             } else {
                 expect(harness.requestsFor(materialPath)).toHaveLength(readsBeforeReveal);
+                expect(harness.requestsFor(historyPath)).toHaveLength(0);
                 expect(screen.getTextContent()).not.toContain('test-value-');
             }
         },

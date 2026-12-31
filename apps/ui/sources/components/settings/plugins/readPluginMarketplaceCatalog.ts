@@ -85,7 +85,7 @@ function discoverListingKey(sourceId: string, pluginId: string): string {
     return `${sourceId.length}:${sourceId}:${pluginId}`;
 }
 
-function discoverEntryKey(entry: PluginMarketplaceCatalogEntry): string {
+export function discoverEntryKey(entry: PluginMarketplaceCatalogEntry): string {
     return discoverListingKey(entry.sourceId, entry.id);
 }
 

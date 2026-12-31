@@ -940,6 +940,8 @@ export async function deleteAccountForErasure(input: Readonly<{
         await tx.accountPushToken.deleteMany({ where: { accountId: input.accountId } });
         await tx.accountPluginUiArtifact.deleteMany({ where: { release: { accountId: input.accountId } } });
         await tx.accountPluginRelease.deleteMany({ where: { accountId: input.accountId } });
+        // Retire Account-owned Sources and their defaults before deleting their content Artifacts.
+        await tx.projectSource.deleteMany({ where: { ownerAccountId: input.accountId } });
         await tx.artifact.deleteMany({ where: { accountId: input.accountId } });
         await tx.uploadedFile.deleteMany({ where: { accountId: input.accountId } });
         // Manual responsibility destroys Account custody, not the native resource.

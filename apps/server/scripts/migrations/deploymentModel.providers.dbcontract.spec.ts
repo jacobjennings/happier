@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { PrismaClient as PostgresClient } from '@prisma/client';
 import { describe, expect, it } from 'vitest';
+import { expectProjectSourceErasureContract } from '@/app/projects/sources/projectSourceErasure.testkit';
+import { db as serverDb, getDbProviderFromEnv, initDbMysql, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { PrismaClient as MysqlClient } from '../../generated/mysql-client/index.js';
 import { applySqliteMigrations } from '../prismaMigrations';
 import { runPrismaCli } from '../prismaCli';
@@ -17,16 +19,20 @@ import { deploymentParentIdentitySql, deploymentS0Migrations, deploymentTargetLi
 
 const serverRoot = join(import.meta.dirname, '../..');
 const root = (provider: DeploymentMigrationProvider) => join(serverRoot, 'prisma', ...(provider === 'postgres' ? [] : [provider]));
+const sourceGenesis = '20261008131000_add_project_sources';
+
+async function stageMigration(provider: DeploymentMigrationProvider, stage: string, migration: string) {
+    await mkdir(join(stage, 'migrations', migration), { recursive: true });
+    await copyFile(join(root(provider), 'migrations', migration, 'migration.sql'), join(stage, 'migrations', migration, 'migration.sql'));
+}
 
 async function stageS0(provider: DeploymentMigrationProvider, stage: string) {
     await mkdir(join(stage, 'migrations', '00000000000000_contract_parent_identities'), { recursive: true });
-    await writeFile(join(stage, 'migrations', '00000000000000_contract_parent_identities', 'migration.sql'), deploymentParentIdentitySql(provider));
+    await writeFile(join(stage, 'migrations', '00000000000000_contract_parent_identities', 'migration.sql'),
+        deploymentParentIdentitySql(provider, ['Account', 'Machine', 'Artifact', 'Automation']));
     await copyFile(join(root(provider), 'schema.prisma'), join(stage, 'schema.prisma'));
     await copyFile(join(root(provider), 'migrations', 'migration_lock.toml'), join(stage, 'migrations', 'migration_lock.toml'));
-    for (const migration of deploymentS0Migrations) {
-        await mkdir(join(stage, 'migrations', migration), { recursive: true });
-        await copyFile(join(root(provider), 'migrations', migration, 'migration.sql'), join(stage, 'migrations', migration, 'migration.sql'));
-    }
+    for (const migration of [sourceGenesis, ...deploymentS0Migrations]) await stageMigration(provider, stage, migration);
 }
 
 async function stageWidening(provider: DeploymentMigrationProvider, stage: string) {
@@ -38,7 +44,9 @@ async function stageWidening(provider: DeploymentMigrationProvider, stage: strin
 
 async function proveWidening(provider: DeploymentMigrationProvider, stage: string, db: DeploymentMigrationDatabase, deploy: () => Promise<unknown>) {
     await deploy();
-    await seedDeploymentS0Rows(provider, db);
+    await seedDeploymentS0Rows(provider, db, `INSERT INTO "ProjectSource"
+        ("id", "createdByAccountId", "name", "repository", "audience", "attachments", "updatedAt")
+        VALUES ('source', 'owner', 'Moved Source', '{}', '[]', '[]', CURRENT_TIMESTAMP)`);
     const original = await readDeploymentS0Custody(provider, db);
     const oldLedger = await db.query('SELECT migration_name,checksum FROM _prisma_migrations ORDER BY migration_name');
     await stageWidening(provider, stage);
@@ -145,6 +153,56 @@ async function proveWidening(provider: DeploymentMigrationProvider, stage: strin
     expect(await db.query(`SELECT * FROM ${q('DeploymentDomain')} ORDER BY ${q('id')}`)).toEqual(domains);
     expect(await db.query('SELECT migration_name,checksum FROM _prisma_migrations ORDER BY migration_name')).toEqual(domainLedger);
     expect(await readDeploymentS0Custody(provider, db)).toEqual(beforeCapture);
+
+    for (const migration of [
+        '20261027073500_add_project_deployment_defaults',
+        '20261027150000_add_deployment_environment_secret_reference_captures',
+        '20261028183000_add_deployment_promotion_lineage',
+        '20261029054500_add_deployment_preview_relations',
+        '20261029103300_capture_deployment_teardown_proof',
+        '20261029203400_capture_deployment_root_digest',
+        '20261231170000_add_project_source_owner',
+    ]) await stageMigration(provider, stage, migration);
+    await deploy();
+    const sql = (statement: string) => db.execute(statement.replace(/"([^"\n]+)"/g, (_match, name: string) => q(name)));
+    const teamOwner = provider === 'postgres' ? `jsonb_build_object('kind','team','teamId','builders')`
+        : `json_object('kind','team','teamId','builders')`;
+    await sql(`UPDATE "ProjectSource" SET "owner"=${teamOwner},"revision"=8 WHERE "id"='source'`);
+    const accountOwner = provider === 'postgres' ? `jsonb_build_object('kind','account','accountId','owner')`
+        : `json_object('kind','account','accountId','owner')`;
+    await sql(`INSERT INTO "ProjectSource" ("id","createdByAccountId","name","repository","audience","attachments","updatedAt")
+        VALUES ('legacy','owner','Account Source','{}','[]','[]',CURRENT_TIMESTAMP)`);
+    await sql(`INSERT INTO "ProjectSource" ("id","createdByAccountId","owner","name","repository","audience","attachments","updatedAt")
+        VALUES ('explicit','owner',${accountOwner},'Explicit Account Source','{}','[]','[]',CURRENT_TIMESTAMP)`);
+    await sql(`INSERT INTO "ProjectDeploymentDefaults" ("projectSourceId","revision","contentArtifactId",
+        "contentHeaderVersion","contentBodyVersion","updatedAt") VALUES ('source',3,'private-environment',1,1,CURRENT_TIMESTAMP)`);
+    await sql(`INSERT INTO "ProjectDeploymentDefaults" ("projectSourceId","updatedAt") VALUES ('legacy',CURRENT_TIMESTAMP)`);
+
+    await stageMigration(provider, stage, '20261231180000_separate_project_source_ownership_and_attribution');
+    await deploy();
+    const readOwners = () => db.query(`SELECT ${['id', 'revision', 'ownerAccountId', 'ownerTeamId', 'createdByAccountId'].map(q)}
+        FROM ${q('ProjectSource')} ORDER BY ${q('id')}`);
+    expect(await readOwners()).toEqual([
+        { id: 'explicit', revision: 1, ownerAccountId: 'owner', ownerTeamId: null, createdByAccountId: 'owner' },
+        { id: 'legacy', revision: 1, ownerAccountId: 'owner', ownerTeamId: null, createdByAccountId: 'owner' },
+        { id: 'source', revision: 8, ownerAccountId: null, ownerTeamId: 'builders', createdByAccountId: 'owner' },
+    ]);
+    expect(await readDeploymentS0Custody(provider, db)).toEqual(beforeCapture);
+    await sql(`DELETE FROM "Account" WHERE "id"='owner'`);
+    await deploy();
+    expect(await readOwners()).toEqual([
+        { id: 'source', revision: 8, ownerAccountId: null, ownerTeamId: 'builders', createdByAccountId: null },
+    ]);
+    expect(await db.query(`SELECT ${['projectSourceId', 'revision', 'contentArtifactId'].map(q)} FROM ${q('ProjectDeploymentDefaults')}`))
+        .toEqual([{ projectSourceId: 'source', revision: 3, contentArtifactId: 'private-environment' }]);
+    expect(await readDeploymentS0Custody(provider, db)).toEqual({
+        links: beforeCapture.links.map(row => ({ ...row, createdByAccountId: null })),
+        members: beforeCapture.members,
+        environments: beforeCapture.environments.map(row => ({ ...row, createdByAccountId: null })),
+        receipts: beforeCapture.receipts.map(row => ({ ...row, requestedByAccountId: null })),
+    });
+    await expect(sql(`DELETE FROM "Machine" WHERE "id"='runtime-a'`)).rejects.toThrow();
+    await expect(sql(`DELETE FROM "Artifact" WHERE "id"='private-environment'`)).rejects.toThrow();
 }
 
 describe('deployment target identity canonical migration deployment', () => {
@@ -192,3 +250,18 @@ describe('deployment target identity canonical migration deployment', () => {
         }, 120_000);
     }
 });
+
+const activeProvider = getDbProviderFromEnv(process.env, 'postgres');
+it.runIf(Boolean(process.env.DATABASE_URL) && (activeProvider === 'mysql' || activeProvider === 'postgres'))(
+    'erases a former creator and preserves Team-owned Sources, defaults, and deployment inventory',
+    async () => {
+        if (activeProvider === 'mysql') await initDbMysql();
+        else initDbPostgres();
+        try {
+            await serverDb.$connect();
+            await expectProjectSourceErasureContract();
+        } finally {
+            await shutdownDbClient();
+        }
+    },
+);

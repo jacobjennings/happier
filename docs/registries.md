@@ -68,9 +68,12 @@ catalog. A packaged app source declares a portable package-relative catalog
 path. The supplying Machine resolves it inside the admitted package root before
 reading. Registry RPC requests identify the source without carrying filesystem
 paths. The Account union retains proven Machine suppliers, including retained
-offline declarations for the same Account. Supplier retirement removes the
-declaration. Enablement is Account state, not permission to edit the declaration
-or disclose credentials. See [plugin ownership](plugin-platform.md).
+offline declarations for the same Account. A supplier's changed package
+materialization or runtime occurrence invalidates cached catalog results, even
+at the same package version. The serving Machine stamps the item reference
+with its installation identity. Supplier retirement removes the declaration.
+Enablement is Account state, not permission to edit the declaration or disclose
+credentials. See [plugin ownership](plugin-platform.md).
 
 ## Fetch and installation
 
@@ -226,10 +229,15 @@ act directly; deletion and installation follow their declared confirmations.
 Agent, CLI and MCP requests ask by default. The generated Action reference owns
 the exact inputs and outputs.
 
-Read memos are scoped to the captured Account and source revision. They do not
-grant access or replace current source authority. Failed refresh can preserve
-last-known items only for the same Account/query/source identity; removal,
-disablement or supplier retirement withdraws old results and install authority.
+In 0.3 development, mounted reads and UI memos track the sources each read
+selects by kind and, when given, source ID. Reads of packaged items also track
+the supplying installations and runtime occurrences. Replacing a package at
+the same version refreshes reads that include its catalog. Other reads keep
+their warm results. Memo entries belong to the captured Account. A failed
+refresh can preserve last-known items for the same Account, query, and source
+revision. An acknowledged source edit invalidates affected memo entries even
+when the reads are unmounted. Removal, disablement, or supplier retirement
+withdraws affected results and install authority.
 Acknowledged content/native exports survive a later failure as explicit partial
 receipts: callers must repair the unfinished step rather than repeat the write.
 

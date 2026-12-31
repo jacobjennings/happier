@@ -710,6 +710,7 @@ import {
     restoreDiscardedPendingMessageV2,
     updatePendingMessageV2,
     type PendingMessageEditAcceptedFactV1,
+    type PendingComposerEdit,
     updatePendingRequestedActionV2,
 } from './engine/pending/pendingQueueV2';
 import {
@@ -6816,6 +6817,7 @@ class Sync {
             replacementLocalId?: string;
             preparedComposerAdmission?: Pick<Extract<import('@happier-dev/protocol/sessions/userMessageRpc').SessionPendingMessageComposerAdmissionPrepareResponseV1, { ok: true }>,
                 'stagedMediaHandles' | 'stagedMediaReleaseIntents' | 'sessionMediaMetadata' | 'sessionAttachmentMetadata'>;
+            composerEdit?: PendingComposerEdit;
             signal?: AbortSignal;
             replacesSessionAttachments?: boolean;
             serverId?: string | null;
@@ -6831,6 +6833,7 @@ class Sync {
             replacesSessionAttachments: options?.replacesSessionAttachments,
             replacementLocalId: options?.replacementLocalId,
             preparedComposerAdmission: options?.preparedComposerAdmission,
+            composerEdit: options?.composerEdit,
             encryption,
             ...(!options?.accountLifetime ? {
                 fetchArtifactWithBody: (artifactId: string) => this.fetchArtifactWithBody(artifactId),
