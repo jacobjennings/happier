@@ -206,7 +206,10 @@ it('recovers a refused reply advertisement and delivers a fresh Workflow leaf th
   } finally { await client.shutdown(); }
 });
 
-it.each([false, true])('recovers a Discussion result through the actual Session publisher without admitting a new Session input (hosted requester: %s)', async hostedRequester => {
+it.each([
+  { hostedRequester: false, refused: false }, { hostedRequester: true, refused: false },
+  { hostedRequester: false, refused: true },
+])('recovers a Discussion result through the actual Session publisher (hosted: $hostedRequester, refusal: $refused)', async ({ hostedRequester, refused }) => {
   vi.stubEnv('HAPPY_ENABLE_V2_CHANGES', 'false');
   const pair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(51));
   os.identity = { version: 1, installationId: '11111111-1111-4111-8111-111111111111', createdAt: 1,
@@ -228,8 +231,10 @@ it.each([false, true])('recovers a Discussion result through the actual Session 
   const discussion = { discussionId: 'discussion-1', messageId: 'question-1', throughSeq: 1,
     participantSessionId: requestSessionId };
   let returned = false;
-  const progress = () => ({ v: 1, mode: 'return', disposition: returned ? 'returned' : 'return_pending',
-    acceptedTurnId: 'accepted-turn', discussion, outcome: { kind: 'pass' } });
+  let recordedFailure: unknown;
+  const progress = () => ({ v: 1, mode: 'return', disposition: returned ? 'returned' : recordedFailure ? 'released' : 'return_pending',
+    acceptedTurnId: 'accepted-turn', discussion, outcome: { kind: 'pass' },
+    ...(recordedFailure ? { returnPublication: recordedFailure } : {}) });
   const accountId = hostedRequester ? 'bob' : 'owner';
   const actionRequestAttributionV1 = materializeActionRequestAttributionV1({ requestRef: 'original',
     requester: { serverId: configuration.activeServerId, accountId },
@@ -252,7 +257,7 @@ it.each([false, true])('recovers a Discussion result through the actual Session 
     if (url.includes('/session-message-replies/pending')) {
       if (requester) requesterReads++; else installedReads++;
       return { status: 200, data: { v: 1,
-        entries: returned || hostedRequester && !requester ? [] : [
+        entries: returned || recordedFailure || hostedRequester && !requester ? [] : [
           ...(hostedRequester ? [{ requestSessionId: otherSessionId, requestLocalId: 'must-not-open',
             progress: { ...progress(), discussion: { ...discussion, participantSessionId: otherSessionId } } }] : []),
           { requestSessionId, requestLocalId: 'original', progress: progress() }], nextAfter: null } };
@@ -288,8 +293,19 @@ it.each([false, true])('recovers a Discussion result through the actual Session 
     sessions: { enabled: true, conversations: { enabled: true } }, sharing: { enabled: true, session: { enabled: true } },
   }, capabilities: { serverIdentity: { serverIdentityId: 'srv_reply_home' } } }), { status: 200 })));
   const machineSocket = createApiSessionSocketStub({ emit: acknowledgeRegistration, emitWithAck: (event, raw) => {
-    if (event === SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1 || event === SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1)
-      throw new Error('Discussion return cannot create or mark a Session return');
+    if (event === SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1) throw new Error('Discussion return cannot create a Session input');
+    if (event === SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1) {
+      const observation = SessionMessageReplyMachineMutationV1Schema.parse(raw);
+      expect(refused).toBe(true);
+      expect(observation).toMatchObject({ requestSessionId, requestLocalId: 'original', operation: {
+        kind: 'discussion_publication', discussionId: discussion.discussionId, messageId: discussion.messageId,
+        acceptedTurnId: 'accepted-turn', publication: { kind: 'failed', failure: {
+          code: 'discussion_post_denied', phase: 'session_publisher', retryable: false } },
+      } });
+      if (observation.operation.kind !== 'discussion_publication') throw new Error('Expected publisher observation');
+      recordedFailure = observation.operation.publication;
+      return { v: 1, ok: true, progress: progress() };
+    }
     return event === MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1
       ? { v: 1, result: 'success', revision: 1 }
       : { result: 'success', version: 1, daemonState: (raw as { daemonState: string }).daemonState };
@@ -305,6 +321,7 @@ it.each([false, true])('recovers a Discussion result through the actual Session 
     publications.push(request);
     expect(request.replyReturn).toEqual({ serverId: 'srv_reply_home', requestLocalId: 'original', acceptedTurnId: 'accepted-turn' });
     expect(request.request.replyTarget).toEqual({ kind: 'message', messageId: 'question-1' });
+    if (refused) return { ok: true, result: { v: 1, ok: false, error: 'discussion_post_denied' } };
     returned = true;
     return { ok: true, result: { v: 1, ok: true, value: { messageSeq: 2, message: {
       id: 'returned-pass', discussionId: discussion.discussionId, localId: request.request.localId, seq: 2,
@@ -379,6 +396,18 @@ it.each([false, true])('recovers a Discussion result through the actual Session 
       publisherEvents: publisherSocket.emitWithAck.mock.calls.map(([event]) => event),
       resourceReads: vi.mocked(axios.request).mock.calls.map(([request]) => ({ method: request.method, url: request.url })),
     })).toHaveLength(1));
+    if (refused) {
+      await vi.waitFor(() => expect(recordedFailure).toMatchObject({ kind: 'failed' }));
+      await Reflect.get(client, 'sessionMessageReplyRecovery')?.promise;
+      const before = installedReads;
+      machineSocket.trigger('ephemeral', { type: 'session-message-reply-pending-v1', v: 1,
+        sessionId: requestSessionId, requestLocalId: 'original' });
+      await vi.waitFor(() => expect(installedReads).toBeGreaterThan(before));
+      await Reflect.get(client, 'sessionMessageReplyRecovery')?.promise;
+      expect(publications).toHaveLength(1);
+      expect(returned).toBe(false);
+      return;
+    }
     expect(returned).toBe(true);
     if (hostedRequester) {
       expect(requesterReads).toBeGreaterThan(0);

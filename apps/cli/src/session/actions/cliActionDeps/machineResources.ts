@@ -42,7 +42,7 @@ export function createCliMachineResourceActionDeps(
     deploymentStorage: NonNullable<ActionExecutorDeps['deploymentAction']>;
     executionRunActionFailure: (code: string, message?: string, details?: unknown) => CliProjectAdmissionFailure;
   }>,
-): Pick<ActionExecutorDeps, 'machineReachabilityAction' | 'machineStorageAction' | 'machineProcessesAction' | 'machineVitalsAction' | 'machineAgentIsolationAction' | 'machineServiceAction' | 'machineServiceScope' | 'machineServiceControl' | 'machineServiceLogsRead' | 'machineAdminAccessAction' | 'machineResourcesPolicyAction' | 'machineGuardAction' | 'usageSourceAction'> {
+): Pick<ActionExecutorDeps, 'machineReachabilityAction' | 'machineStorageAction' | 'machineProcessesAction' | 'machineVitalsAction' | 'machineAgentIsolationAction' | 'machineServiceAction' | 'machineServiceScope' | 'machineServiceControl' | 'machineServiceLogsRead' | 'machineReboot' | 'machineAdminAccessAction' | 'machineResourcesPolicyAction' | 'machineGuardAction' | 'usageSourceAction'> {
   // The incumbent log reader and inventory projection consume one captured Account read.
   // Keep log refusal codes unchanged; inventory receives only the resulting read fact.
   const canReadServiceEnvironment = async (serverId: string, environmentId: string,
@@ -297,6 +297,28 @@ export function createCliMachineResourceActionDeps(
         }
         return result;
       });
+    },
+    machineReboot: async ({ input, context, signal }) => {
+      const denied = await projectAccountAdmission(input.serverId, context);
+      if (denied) return denied;
+      return withProjectHome(() => executeCapturedMachineAction({ actionId: 'machines.reboot', assertCurrent: async () => {
+        signal?.throwIfAborted();
+        if (params.isCredentialCurrent && !await params.isCredentialCurrent()) {
+          throw Object.assign(new Error('scope-retired'), { code: 'scope-retired' });
+        }
+        await assertProjectRequesterCurrent(context);
+        signal?.throwIfAborted();
+      }, invoke: options => {
+        const direct = params.machineActionDirectTargetTransport;
+        if (direct?.machineId === input.machineId && direct.machineReboot) {
+          return direct.machineReboot({ input, context, signal });
+        }
+        return callMachineAction({ machineId: input.machineId, serverId: input.serverId,
+          method: RPC_METHODS.MACHINES_REBOOT, request: input, authority: context.authority,
+          context, effectActionId: 'machines.reboot', exactMachine: true, requireCurrentMachine: true,
+          ...(context.actionRequestId ? { requestId: context.actionRequestId } : {}),
+          ...(signal ? { signal } : {}), ...options });
+      } }));
     },
     machineAdminAccessAction: async ({ actionId, input, context, signal }) => {
       const serverId = input.serverId ?? context.serverId ?? projectHomeId;

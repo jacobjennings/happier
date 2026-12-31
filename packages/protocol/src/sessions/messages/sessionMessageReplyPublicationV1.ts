@@ -33,7 +33,8 @@ export function classifySessionMessageReplyPublicationFailureV1(code: unknown,
 }
 
 export const SessionMessageReplyPublicationV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('failed'), failure: SessionMessageReplyPublicationFailureV1Schema }),
+  z.strictObject({ kind: z.literal('failed'), failure: SessionMessageReplyPublicationFailureV1Schema,
+    approvalArtifactId: z.optional(z.string().check(z.minLength(1))) }),
   z.strictObject({ kind: z.literal('approval_pending'), artifactId: z.string().check(z.minLength(1)) }),
 ]));
 export type SessionMessageReplyPublicationV1 = z.infer<typeof SessionMessageReplyPublicationV1Schema>;
