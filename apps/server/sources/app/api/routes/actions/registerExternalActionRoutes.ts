@@ -1,4 +1,4 @@
-import { isForeignEncryptedManagedAcquisitionV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isForeignEncryptedManagedCreationPolicyRootV1, matchesManagedCreationPolicyRootV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readExternalActionManagedRecoveryAdmission } from '@/app/auth/externalActionManagedAdmission';
 import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
@@ -433,12 +433,10 @@ async function readManagedGuestContinuation(
         || actionId === 'session.spawn_new' && (!spawnAdmission || spawnAdmission.executionTarget?.machineId !== body.machineId
             || spawnAdmission.executionTarget?.serverId !== root.serverIdentityId)) return null;
     const continuation = body.managedContinuation;
-    const retry = policyChild && root.managedAdmission?.actionId === 'machines.managed.bootstrap.retry'
-        ? root.managedAdmission.input : null;
-    if (retry ? retry.managedId !== continuation.managedId || retry.expectedIntentRevision !== continuation.expectedIntentRevision
+    if (policyChild ? !matchesManagedCreationPolicyRootV1(root, continuation)
         : root.actionId !== 'machines.managed.acquire' || root.requestId !== continuation.creationRequestId) return null;
     const codec = body.envelope.v === 2 ? body.envelope.managedCreationCodec : undefined;
-    if (Boolean(codec) !== (policyChild && isForeignEncryptedManagedAcquisitionV1(root))) return null;
+    if (Boolean(codec) !== (policyChild && isForeignEncryptedManagedCreationPolicyRootV1(root))) return null;
     const principal = await verifyCurrentExternalActionPrincipal(root);
     if (!principal) return null;
     // An accepted Session caller's request identity is part of its installed
@@ -458,7 +456,7 @@ async function readManagedGuestContinuation(
             : acquisition.continuation?.requestEnvelopeDigest;
         if (row.custodianAccountId !== root.custodianAccountId || row.enrolledMachineId !== body.machineId
             || row.allocation !== 'bound' || !row.resource || row.desired === 'delete'
-            || !digest || (!retry && digest !== root.requestEnvelopeDigest)
+            || !digest || (root.actionId === 'machines.managed.acquire' && digest !== root.requestEnvelopeDigest)
             || actionId === 'session.spawn_new' && setup && !['succeeded', 'skipped'].includes(setup.state)
             || actionId === 'machines.environment.apply' && (!setup || ['succeeded', 'skipped'].includes(setup.state))) {
             throw new ManagedMachineError('request_conflict');

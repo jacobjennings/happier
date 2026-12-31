@@ -113,6 +113,7 @@ export function buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile
     && mode !== 'extended'
     && mode !== 'session-system-record-upgrade'
     && mode !== 'automation-summary-upgrade'
+    && mode !== 'upgrade-contract'
   ) {
     throw new Error(`Unsupported mode: ${String(mode)}`);
   }
@@ -120,7 +121,7 @@ export function buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile
     throw new Error('Missing databaseUrl');
   }
   if (contractFile !== undefined && (mode === 'e2e' || typeof contractFile !== 'string' || !contractFile.trim() || contractFile.startsWith('-'))) {
-    throw new Error('A contract file filter requires contract or extended mode and a test file path');
+    throw new Error('A contract file filter requires a nonempty test file path and a mode other than e2e');
   }
 
   /** @type {Array<{kind: string, command: string, args: string[], env: Record<string, string>}>} */
@@ -192,6 +193,15 @@ export function buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile
       DATABASE_URL: String(databaseUrl),
     },
   };
+
+  if (mode === 'upgrade-contract') {
+    if (contractFile === undefined) throw new Error('An upgrade contract requires a test file path');
+    // The witness owns the migration sequence and must start with an empty database.
+    return [{
+      ...contractStep,
+      env: { ...migrateStep.env, HAPPIER_TEST_DB_UPGRADE_CONTRACT: '1' },
+    }];
+  }
 
   if (mode === 'automation-summary-upgrade') {
     // The contract itself deploys the released baseline before running the current migrator.

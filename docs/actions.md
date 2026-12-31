@@ -569,7 +569,8 @@ its decision route through settlement. Overlapping approvals can acknowledge the
 same delivery, and the Artifact's execution claim permits one effect. If the
 origin cannot read the Artifact while receiving the decision, or Home cannot
 reach the origin, approval returns `approval_context_unavailable`. The Artifact
-keeps the recorded consent so a deciding CLI can retry delivery after reconnect.
+keeps the recorded consent so the Inbox approval detail and the deciding CLI can
+retry delivery after reconnect.
 
 Ordinary public sign-in link Copy, Share, QR and Open, route-only navigation,
 and local draft/result disclosure are client presentation. The public member
@@ -678,6 +679,21 @@ and plugin installation remain configurable; they do not declare this restrictio
 Default in-place UI confirmation and app-owned approval replay share the same
 present-user host predicate, excluding external credentials, external execution
 authorization and Session RPC authority.
+
+In 0.3 development, when Action admission resolves a Machine or Environment,
+an Account's saved preference for that exact Action, scope, and invoking
+surface takes precedence over the Account-wide preference. Ask first wins
+when both choices are saved for the same scope and surface. With no matching
+choice, the Account-wide preference and then the Action's confirmation default
+apply. Editing the Account-wide choice preserves scoped preferences. A saved
+Allowed choice is subject to non-waivable confirmation and normal execution
+authority.
+
+Opening a log watch for an adopted Machine service with UI Ask first creates
+an Action approval before attaching to native logs. Other Machines use their
+own matching preference or the Account-wide fallback. Services admitted as
+Environment services use their Environment scope. The receiving daemon applies
+this policy for both plain and end-to-end encrypted Accounts.
 
 Connected-account authentication declares the same direct present-user UI
 default for starting, continuing, submitting and cancelling an attempt. The
@@ -2199,13 +2215,14 @@ resource, creation operation, installer task, exact question and explicit approv
 The client reads that exact resource and operation, checks the retained native
 resource/controller and current unanswered question, and answers the existing
 `tool.systemTasks` task. The managed prompt union covers SSH host trust, host-key
-replacement, Account sign-in and remote background-service replacement. Trust
-questions use the task's host and current/new fingerprints for review. The response
-must match the current question, so a stale trust decision cannot approve a later
-sign-in question on the same task. Managed SSH uses its generated unencrypted
-keyfile; password entry remains with the ordinary SSH setup owner.
-The existing task response also carries the expected question kind, which the
-task owner checks synchronously when accepting the answer.
+replacement, Account sign-in and remote background-service replacement. While
+managed SSH enrollment waits for trust, the Machine detail and
+`action.operations.get` show the host, key type and new fingerprint. A
+replacement also shows the previous fingerprint when available. The Action
+rechecks the exact current key evidence before sending the decision. The task
+accepts the answer only for the expected question kind and, for current managed
+SSH prompts, the expected prompt ID. Managed SSH uses its generated unencrypted
+keyfile. Password entry remains with the ordinary SSH setup owner.
 The Action never accepts a caller-selected controller
 or arbitrary task answer. UI and Agent/MCP use the same executor and configurable
 dangerous-Action approval policy; automation defaults to Ask. Action approval
@@ -4403,9 +4420,25 @@ See [App shell panes](app-shell-panes.md) for visibility and layout ownership.
 
 `discussion.list.view.get/set/reset` reach the focused Discussion list for
 the addressed Home and Account. `settings.column.filter.get/set/clear` reach
-the presented Settings column for that scope. The MCP Servers column supports
-Status, Runs on and search over its loaded rows. Clear resets conditions and
-keeps the search query. Missing or ambiguous mounted owners return
+the presented Settings column for that scope. The development client accepts
+these condition fields and reuses the column's search draft.
+
+| Presented column | Condition fields |
+| --- | --- |
+| Connected Services rail | `service`, `status` |
+| Skills | `source`, `machine` |
+| MCP Servers | `status`, `runsOn` |
+| Agents | `status`, `machine` |
+| Providers | `status`, `source` |
+| Plugins Installed | `status` |
+| Store Browse | `kind`, `source`, `category`, `job`, `verified` |
+
+Store applies kind and source to registry demand. Its Plugin listings carry
+native categories where available. Coverage remains partial while retained
+listings are being refreshed for a new query or source selection. Editorial jobs
+and publisher verification are unknown in this view, so filtering on those
+fields can also return partial coverage. Clear resets conditions and keeps the search query. A missing,
+hidden, retired, wrong-Account or ambiguous owner returns
 `client_surface_unavailable`.
 
 `file.view.preference.set` writes through the answering Account's Settings
@@ -4425,6 +4458,15 @@ already-satisfied approval step for that exact parent Action, and cannot grant
 additional authority. A client plugin Action's nested host Actions do not inherit
 that bypass: they enter ordinary plugin-surface policy with their own caller
 provenance, so defaults, explicit Ask-first settings and waivers apply separately.
+
+In 0.3 development, `projects.sources.moveToTeam` sends CLI, MCP and Agent
+proposals to the answering App before approval. The daemon consumes its ingress
+target and sends the Move operands for the App's signed-in Account. The App
+reads the Source and deployment inventory under that Account and returns the approval
+Artifact reference. When a person answers it, the existing approval executor
+compares the retained child plan with the current plan before admitting any
+child effect. The Move holds while bindings, CI tokens or trigger approvals
+need continuity work.
 
 The server selects eligible handlers in that Account's machine/method room,
 excluding the calling socket. Every client-routed UI Action uses the shared
@@ -6860,13 +6902,22 @@ For an eligible standalone CLI Account Action, a person can approve from another
 client signed in to the same Account on the same Home. Home delivers the approval
 reference to the original CLI over its approval observation socket. The CLI opens
 the approved Artifact and matches it to its live invocation before resuming with
-its retained input. If Home cannot reach the origin, or the Artifact read before
-the execution claim is unavailable, the unclaimed decision stays approved without
-an execution receipt. If the original CLI is still waiting, repeat
-`approval.request.decide` with `decision: 'approve'` from another CLI after it
-reconnects. If the original CLI has exited without recording retirement, use
-`decision: 'cancel'` on the old approval from the CLI and re-run the command to
-supply fresh input.
+its retained input. If Home cannot deliver the decision, consent stays recorded
+and the original invocation can receive it on a later retry. The Inbox approval
+detail offers Retry and Cancel for that exact request until the execution claim
+or a terminal receipt takes over.
+Retry calls `approval.request.decide` with `decision: 'approve'` to redeliver
+the recorded consent after reconnect. Cancel uses `decision: 'cancel'` to
+record a no-effect cancellation. The CLI exposes the same decisions. If the
+original CLI has exited without recording retirement, cancel the old approval
+and re-run the command to supply fresh input.
+
+If the original CLI receives the decision but its next Artifact read fails
+before the claim, it retires the invocation. Its settlement can record a
+no-effect refusal only after the Artifact writer verifies the same approval is
+still unclaimed and commits against that revision. Repeat Approve reads the
+refusal. If the outage also prevents settlement, the person can cancel the
+unclaimed approval and re-run the original command.
 
 A command interrupted while waiting withdraws an open request as `canceled`.
 If consent already won and execution has yet to be claimed, the originating CLI

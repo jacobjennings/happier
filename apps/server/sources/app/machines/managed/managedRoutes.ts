@@ -1,4 +1,4 @@
-import { isForeignEncryptedManagedAcquisitionV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isForeignEncryptedManagedCreationPolicyRootV1, matchesManagedCreationPolicyRootV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { FastifyRequest, FastifyReply } from "fastify";
 import { z } from 'zod/mini';
 import type { Fastify } from "@/app/api/types";
@@ -300,12 +300,14 @@ export function registerManagedMachineRoutes(app: Fastify): void {
             if (!request.body.includeEnrollmentInstallation) return { machine: await projectManagedMachineInTx(tx, current), requestId };
             const root = request.externalActionExecutionAuthorizationBinding;
             const reviewed = readManagedEnrollmentPolicy(readManagedAdmissionState(current.admittedInput));
-            if (requestAuthority !== 'creation' || !root || !isForeignEncryptedManagedAcquisitionV1(root)
-                || root.requestId !== requestId || reviewed?.digest !== root.requestEnvelopeDigest) {
+            if (requestAuthority !== 'creation' || !root || !isForeignEncryptedManagedCreationPolicyRootV1(root)
+                || !matchesManagedCreationPolicyRootV1(root, { ...request.body, creationRequestId: requestId })
+                || !reviewed || (root.actionId === 'machines.managed.acquire' && reviewed.digest !== root.requestEnvelopeDigest)) {
                 throw new ManagedMachineError('permission_denied');
             }
             const enrollmentInstallation = await requireManagedEnrollmentInstallationInTx(tx, current);
-            return { machine: await projectManagedMachineInTx(tx, current), requestId, enrollmentInstallation };
+            return { machine: await projectManagedMachineInTx(tx, current), requestId, enrollmentInstallation,
+                ...(root.actionId === 'machines.managed.bootstrap.retry' ? { acquireRequestEnvelopeDigest: reviewed.digest } : {}) };
         });
     }));
     app.post("/v1/machines/managed/controller/current", { preHandler: app.authenticate, schema: { body: ManagedControllerCurrentInputV1Schema } }, async (request, reply) => respond(reply, async () => {

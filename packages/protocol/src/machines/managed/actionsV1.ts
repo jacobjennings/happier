@@ -164,6 +164,7 @@ export const ManagedControllerContextInputV1Schema = lazyZodSchema(() => z.stric
 }));
 export const ManagedControllerContextOutputV1Schema = lazyZodSchema(() => z.strictObject({
     machine: ManagedMachineV1Schema, requestId: id(), enrollmentInstallation: z.optional(MachineInstallationPublicIdentityV1Schema),
+    acquireRequestEnvelopeDigest: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u))),
 }));
 export const ManagedControllerMachineOutputV1Schema = lazyZodSchema(() => z.strictObject({ machine: ManagedMachineV1Schema }));
 export const ManagedControllerSubmitOutputV1Schema = lazyZodSchema(() => z.strictObject({ machine: ManagedMachineV1Schema, submitted: mini.boolean() }));

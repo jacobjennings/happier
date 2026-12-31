@@ -1,4 +1,4 @@
-import { isForeignEncryptedManagedAcquisitionV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isForeignEncryptedManagedCreationPolicyRootV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import {
     MachineAdminAccessFieldV1, MachineAdminAccessMutationResultV1Schema,
     MachineAgentIsolationPreviewResultV1Schema, MachineAgentIsolationSetResultV1Schema,
@@ -28,7 +28,7 @@ export async function applyManagedEnrollmentPolicy(machine: ManagedMachineV1, in
     }
     const target = { serverId: machine.homeId, machineId: machine.enrolledMachineId };
     const requester = readRequesterAccountActionContext(authorization);
-    const needsRequesterEncryption = root.accountEncryptionMode === 'e2ee' && !isForeignEncryptedManagedAcquisitionV1(root);
+    const needsRequesterEncryption = root.accountEncryptionMode === 'e2ee' && !isForeignEncryptedManagedCreationPolicyRootV1(root);
     const encryption = needsRequesterEncryption
         ? await (requester?.resolveEncryption ?? input.resolveEnrollmentPolicyEncryption)?.(signal, authorization) : undefined;
     if (needsRequesterEncryption && encryption?.serverIdentityId !== machine.homeId)

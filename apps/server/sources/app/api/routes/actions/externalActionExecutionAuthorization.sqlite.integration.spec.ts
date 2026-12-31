@@ -4964,7 +4964,7 @@ describe("external Action execution authorization", () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const source = await db.projectSource.create({ data: { id: crypto.randomUUID(), name: 'Requester Source', revision: 1,
-            createdByAccountId: fixture.account.id, audience: [], attachments: [], repository: {
+            createdByAccountId: fixture.account.id, ownerAccountId: fixture.account.id, audience: [], attachments: [], repository: {
                 provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                 repository: { nameWithOwner: 'requester/project', cloneUrl: 'https://github.com/requester/project.git', visibility: 'private' },
                 protocol: 'https' } } });
@@ -4987,7 +4987,7 @@ describe("external Action execution authorization", () => {
             if (actionId === 'projects.open') {
                 expect(read.json()).toMatchObject({ ok: true, source: { id: source.id, createdByAccountId: fixture.account.id }, canManage: true });
                 // Source visibility still belongs to the original requester, never the installed custodian.
-                await db.projectSource.update({ where: { id: source.id }, data: { createdByAccountId: custodian.id } });
+                await db.projectSource.update({ where: { id: source.id }, data: { ownerAccountId: custodian.id } });
                 const hidden = await app.inject({ method: 'GET', url: path, headers: machineHeaders({ authorizationToken: authorization.token,
                     effectActionId: actionId, method: 'GET', path, body: undefined, privateKey: fixture.keyPair.secretKey }) });
                 expect(hidden.statusCode, hidden.body).toBe(404);

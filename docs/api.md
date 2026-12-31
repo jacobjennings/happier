@@ -1009,8 +1009,12 @@ it actually exists. Protected requests carry a strict compute-only
 input before effects. Agent continuation text stays sealed. The protected
 bootstrap Retry projection carries only the Home, managed resource, and intent
 revision. Matching 0.3 development producers and readers use it to bind reviewed
-policy continuation to that Retry. Earlier protected Retry envelopes without the
-projection can still perform bootstrap.
+policy continuation to that Retry. First enrollment by a foreign encrypted
+Retry uses the enrolled installation's sealed carrier for the three policy
+Actions. Home's recipient response for Retry includes the retained acquisition
+digest, and each child uses the Retry request ID with the original creation
+correlation. Earlier protected Retry envelopes without the projection can still
+perform bootstrap.
 
 The acquiring Account's creation preference is checked by the shared Action
 origination owner before approval or forwarding. An opened
@@ -2606,7 +2610,7 @@ not a claim of Account or Home authority.
 | --- | --- | --- |
 | GET | `/v1/projects/sources` | `serverId`, optional `query`, JSON-encoded `audience` PrincipalRef, `cursor`, and positive `limit` query parameters |
 | GET | `/v1/projects/sources/:id` | `serverId` query parameter |
-| POST | `/v1/projects/sources` | `{serverId,requestKey,name,repository,defaultRef?,subdir?,audience?}` |
+| POST | `/v1/projects/sources` | `{serverId,requestKey,name,repository,owner?,defaultRef?,subdir?,audience?}` |
 | PATCH | `/v1/projects/sources/:id` | `{serverId,sourceId,expectedRevision,patch}` |
 | DELETE | `/v1/projects/sources/:id` | `{serverId,sourceId,expectedRevision}` |
 
@@ -2614,6 +2618,41 @@ PATCH and DELETE require body `sourceId` to equal the path id. Source metadata
 uses PATCH for its revision-checked update; unknown fields are rejected.
 Repository selection is credential-free SCM metadata, not executable clone
 input. `defaultRef:null` or `subdir:null` in a patch clears that field.
+
+The current owner and explicit audience govern Source access. Existing Sources
+keep their recorded owner. Older Sources that predate explicit ownership use
+their creator as their initial Account owner. The reviewed
+`projects.sources.moveToTeam` Action prepares Team grants before updating ownership.
+The Home accepts the owner update at the expected Source revision from the
+current Account owner and requires management access to the destination Team.
+It checks current deployment references, Machine grants, and Artifact recipient
+access before committing the Source update. Missing continuity returns
+`source_backend_unavailable`.
+
+Account erasure removes Sources still owned by that Account and their defaults
+when deployment references permit deletion. Team-owned Sources and their defaults
+survive erasure of their former creator when their deployment custody survives.
+The Source, Environment, target link and domain headers return
+`createdByAccountId: null` when the creator was erased. Deployment receipts
+return `requestedByAccountId: null` when the requester was erased. Machines,
+Artifacts and deployment resources retain their existing custody requirements.
+
+For transfer preparation, an authenticated Source manager can request
+`GET /v1/deployments/environments?serverId=…&projectSourceId=…&includeDeleted=true`
+for paged live and retained Environment metadata. The matching Environment
+detail accepts `includeRetainedTargetLinkCleanup=true` and includes the IDs
+whose cleanup can be established. In the 0.3 development fork, the Home recognizes
+own-server predecessors recorded as transferred and settled teardown receipts
+that match the retained revision and installation subjects. For plugin targets
+without a Machine placement, the receipt's captured controller supplies the
+teardown subject. A retained target that still needs a Machine and has no proved
+placement blocks transfer preparation. The `/deployments` and `/domains` subpaths
+page receipt and domain headers. Domain headers include current and retained
+placement references needed to prepare destination grants.
+`GET /v1/projects/:projectSourceId/deployment-defaults`
+takes the Home identity as `serverId` and returns the Source revision and current
+defaults Artifact reference, or a null reference when defaults have no content.
+Artifact bodies remain available through their own reader.
 
 The safe, Machine-placed `scm.hostingRepository.resolveAddress` Action accepts
 `{address}` with the existing Machine target selector in the Action context.

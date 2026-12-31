@@ -7,11 +7,12 @@ import { ProjectSourcesMoveToTeamInputV1Schema, type ProjectSourcesFailureV1,
 import { DeploymentDomainListResultV1Schema, DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentListResultV1Schema,
     DeploymentReceiptListResultV1Schema, deploymentInProgressStates,
     type DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { ProjectDeploymentDefaultsOutputV1Schema } from '@happier-dev/protocol/projects/projectDeploymentDefaultsV1';
+import { ProjectDeploymentDefaultsFailureV1Schema, ProjectDeploymentDefaultsOutputV1Schema } from '@happier-dev/protocol/projects/projectDeploymentDefaultsV1';
 import { WorkflowTriggerListResultV1Schema, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { isDeploymentActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { MachineAccessGrantsListResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import type { DeploymentDomainPlacementV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployment-protocol/v1';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -84,7 +85,9 @@ export async function readProjectSourceTeamMoveInventory(account: LazyActionAcco
             || !areServerProfileIdentifiersEquivalent(detail.environment.serverId, input.serverId)) return refuse('deployment_invalid');
         if (detail.environment.revision !== header.revision) return refuse('deployment_conflict');
         if (detail.targetLinks.some(link => link.environmentId !== header.id)) return refuse('deployment_invalid');
+        const targetLinkIds = new Set(detail.targetLinks.map(link => link.id));
         const domainArtifactIds: string[] = [];
+        const domainPlacements: DeploymentDomainPlacementV1[] = [];
         let domainCursor: string | null = null;
         do {
             const response = await deploymentAction('deployments.domains.list', { serverId: input.serverId,
@@ -93,7 +96,21 @@ export async function readProjectSourceTeamMoveInventory(account: LazyActionAcco
             const page = DeploymentDomainListResultV1Schema.parse(response);
             if (!page.ok) return refuse(page.error);
             if (page.environmentId !== header.id) return refuse('deployment_invalid');
-            domainArtifactIds.push(...page.domains.map(domain => domain.contentArtifactId));
+            if (page.revision !== detail.environment.revision) return refuse('deployment_conflict');
+            for (const domain of page.domains) {
+                if (domain.environmentId !== header.id || !targetLinkIds.has(domain.targetLinkId)) {
+                    return refuse('deployment_invalid');
+                }
+                if (!domain.placements?.length) return refuse('deployment_content_unavailable');
+                domainArtifactIds.push(domain.contentArtifactId);
+                for (const placement of domain.placements) {
+                    if (!targetLinkIds.has(placement.placement.targetLinkId)) return refuse('deployment_invalid');
+                    domainPlacements.push(placement);
+                    domainArtifactIds.push(placement.content.contentArtifactId);
+                    if (placement.environmentContent) domainArtifactIds.push(placement.environmentContent.contentArtifactId);
+                    if (placement.targetLinkContent) domainArtifactIds.push(placement.targetLinkContent.contentArtifactId);
+                }
+            }
             domainCursor = page.nextCursor;
         } while (domainCursor);
         const receipts = [];
@@ -108,11 +125,12 @@ export async function readProjectSourceTeamMoveInventory(account: LazyActionAcco
             receipts.push(...page.items);
             receiptCursor = page.nextCursor ?? undefined;
         } while (receiptCursor);
-        return { ...detail, retainedTargetLinkCleanupCompleteIds: detail.retainedTargetLinkCleanupCompleteIds, receipts, domainArtifactIds };
+        return { ...detail, retainedTargetLinkCleanupCompleteIds: detail.retainedTargetLinkCleanupCompleteIds, receipts, domainArtifactIds, domainPlacements };
     }));
     const defaults = await requestHomeDomain({ scope: account.accountLifetime.scope,
         path: `/v1/projects/${encodeURIComponent(source.id)}/deployment-defaults?serverId=${encodeURIComponent(account.serverIdentityId ?? input.serverId)}`,
-        method: 'GET', input: undefined, schema: ProjectDeploymentDefaultsOutputV1Schema, effect: 'read', signal: context.signal, requestAuthority: account });
+        method: 'GET', input: undefined, schema: ProjectDeploymentDefaultsOutputV1Schema,
+        errorSchema: ProjectDeploymentDefaultsFailureV1Schema.shape.error, effect: 'read', signal: context.signal, requestAuthority: account });
     if (!defaults.ok) refuse(homeDomainFailureCode(defaults.failure));
     if (!defaults.value.ok) refuse(defaults.value.error);
     if (defaults.value.sourceRevision !== source.revision || defaults.value.projectSourceId !== source.id) refuse('source_conflict');
@@ -163,6 +181,7 @@ export async function readProjectSourceTeamMoveInventory(account: LazyActionAcco
                 if (retained) addMachine(machineId, 'cleanup');
             }
         }
+        for (const { placement } of detail.domainPlacements) addMachine(placement.machineId, 'edge');
         for (const receipt of detail.receipts) {
             if (!activeReceiptStates.has(receipt.state)) continue;
             addMachine(receipt.acceptedExecution?.controller.machineId, 'controller');

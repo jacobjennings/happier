@@ -115,12 +115,12 @@ export function createCliActionExecutorHarness(
       && (!params.actionsSettingsProvider || params.actionsSettingsProvider.getAccountSettings)
       && ctx.surface === 'cli' && !ctx.externalActionCredential && !ctx.externalActionExecutionAuthorization
       && !ctx.rpcSessionAuthorization && (!ctx.actionCaller || ctx.actionCaller.kind === 'host');
-  const readApprovalRequired: NonNullable<ActionExecutorDeps['isActionApprovalRequired']> = (id, ctx, input, defaultUiConfirmation?: boolean) =>
+  const readApprovalRequired: NonNullable<ActionExecutorDeps['isActionApprovalRequired']> = (id, ctx, input, defaultUiConfirmation, _approvedOperation, approvalScope) =>
     // A contained Workflow invitation retains its admitted restrictions; a
     // later provider waiver is not consent. Current restrictions still apply.
     (hasAcceptedReservationPolicy(id, ctx) && isApprovalRequiredByActionsSettings(id, ctx.actionsSettings!, {
       surface: ctx.surface ?? null, authority: ctx.authority, presentUserConfirmation: ctx.presentUserConfirmation,
-    }, undefined, undefined, input, defaultUiConfirmation)) || isApprovalRequiredByActionsSettings(
+    }, undefined, undefined, input, defaultUiConfirmation, undefined, undefined, approvalScope)) || isApprovalRequiredByActionsSettings(
       id,
       params.actionsSettingsProvider?.getActionsSettings()
         ?? ctx.actionsSettings
@@ -130,12 +130,12 @@ export function createCliActionExecutorHarness(
         authority: ctx.authority,
         presentUserConfirmation: ctx.presentUserConfirmation,
       },
-      undefined, undefined, input, defaultUiConfirmation,
+      undefined, undefined, input, defaultUiConfirmation, undefined, undefined, approvalScope,
     );
-  const isActionApprovalRequired: NonNullable<ActionExecutorDeps['isActionApprovalRequired']> = (id, ctx, input, defaultUiConfirmation) =>
+  const isActionApprovalRequired: NonNullable<ActionExecutorDeps['isActionApprovalRequired']> = (id, ctx, ...policyArgs) =>
     // projectAction refuses a policy that cannot survive admission before it
     // sends anything. The receiver persists Ask with the signed Machine root.
-    requiresOriginalCliFiniteAdmission(id, ctx) ? false : readApprovalRequired(id, ctx, input, defaultUiConfirmation);
+    requiresOriginalCliFiniteAdmission(id, ctx) ? false : readApprovalRequired(id, ctx, ...policyArgs);
   const rawDeps: MutableActionExecutorDeps = {
     ...baseDepsForRuntime,
     projectAction: async args => {
