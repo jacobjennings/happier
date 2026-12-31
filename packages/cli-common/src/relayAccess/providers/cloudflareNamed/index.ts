@@ -1,125 +1,52 @@
 import type { RelayAccessConfig } from '../../types.js';
-import { parseRelayAccessConfig } from '../../catalog.js';
-import { readBuiltinRelayAccessProviderId } from '../../catalog.js';
+import { parseRelayAccessConfig, readBuiltinRelayAccessProviderId, relayAccessProviderDescriptorsById } from '../../catalog.js';
 import type { RelayAccessProvider, RelayAccessProviderDescriptor, RelayAccessStatus } from '../../types.js';
-
-import { relayAccessProviderDescriptorsById } from '../../catalog.js';
-
-type CloudflareNamedConfig = Readonly<{
-    providerId: 'cloudflareNamed';
-    hostname: string;
-    token: string;
-}>;
-
-type CloudflareNamedStatusResolution = Readonly<{
-    status: RelayAccessStatus;
-    config: CloudflareNamedConfig | null;
-}>;
 
 const descriptor: RelayAccessProviderDescriptor = relayAccessProviderDescriptorsById.cloudflareNamed;
 
-function normalizeCloudflareNamedConfig(config: unknown): CloudflareNamedConfig | null {
-    if (!config || typeof config !== 'object' || Array.isArray(config)) {
-        return null;
-    }
-
-    const record = config as Record<string, unknown>;
-    if (record.providerId !== 'cloudflareNamed') {
-        return null;
-    }
-
-    const hostname = typeof record.hostname === 'string' ? record.hostname.trim() : '';
-    if (!hostname) {
-        return null;
-    }
-
-    const token = typeof record.token === 'string' ? record.token.trim() : '';
-    if (!token) {
-        return null;
-    }
-
+function isValidHostname(hostname: string): boolean {
     if (/[\s\r\n\0/]/.test(hostname)) {
-        return null;
+        return false;
     }
 
     try {
         const parsed = new URL(`https://${hostname}`);
-        if (parsed.protocol !== 'https:' || parsed.hostname !== hostname) {
-            return null;
-        }
+        return parsed.protocol === 'https:' && parsed.hostname === hostname;
     } catch {
-        return null;
+        return false;
+    }
+}
+
+function resolveCloudflareNamedStatus(selection: RelayAccessConfig | null): RelayAccessStatus {
+    if (!selection || readBuiltinRelayAccessProviderId(selection.provider) !== descriptor.id) {
+        return { state: 'unknown' };
     }
 
-    return {
-        providerId: 'cloudflareNamed',
-        hostname,
-        token,
-    };
-}
+    const config = selection.config;
+    const hostname = config !== null && typeof config === 'object' && 'hostname' in config && typeof config.hostname === 'string'
+        ? config.hostname.trim()
+        : '';
+    if (!hostname) {
+        return { state: 'error', details: { reason: 'missing_hostname' } };
+    }
+    if (!selection.credentialRefs.some(ref => ref.purpose === 'tunnel.manage')) {
+        return { state: 'error', details: { reason: 'missing_token' } };
+    }
+    if (!isValidHostname(hostname)) {
+        return { state: 'error', details: { reason: 'invalid_hostname' } };
+    }
 
-function buildMissingConfigStatus(reason: 'missing_hostname' | 'missing_token'): RelayAccessStatus {
-    return {
-        state: 'error',
-        details: { reason },
-    };
-}
-
-function buildEnabledStatus(config: CloudflareNamedConfig): RelayAccessStatus {
     return {
         state: 'enabled',
-        shareUrl: `https://${config.hostname}`,
-        details: {
-            managed: false,
-        },
-    };
-}
-
-function resolveCloudflareNamedStatus(config: unknown): CloudflareNamedStatusResolution {
-    const normalized = normalizeCloudflareNamedConfig(config);
-    if (normalized) {
-        return {
-            config: normalized,
-            status: buildEnabledStatus(normalized),
-        };
-    }
-
-    if (!config || typeof config !== 'object' || Array.isArray(config)) {
-        return {
-            config: null,
-            status: { state: 'unknown' },
-        };
-    }
-
-    const record = config as Record<string, unknown>;
-    const hostname = typeof record.hostname === 'string' ? record.hostname.trim() : '';
-    const token = typeof record.token === 'string' ? record.token.trim() : '';
-    if (!hostname) {
-        return {
-            config: null,
-            status: buildMissingConfigStatus('missing_hostname'),
-        };
-    }
-    if (!token) {
-        return {
-            config: null,
-            status: buildMissingConfigStatus('missing_token'),
-        };
-    }
-
-    return {
-        config: null,
-        status: {
-            state: 'error',
-            details: { reason: 'invalid_hostname' },
-        },
+        shareUrl: `https://${hostname}`,
+        details: { managed: false },
     };
 }
 
 export const cloudflareNamedRelayAccessProvider: RelayAccessProvider = {
     descriptor,
-    configure: ({ config }) => resolveCloudflareNamedStatus(config).status,
-    status: ({ config }) => resolveCloudflareNamedStatus(config).status,
+    configure: ({ config }) => resolveCloudflareNamedStatus(config),
+    status: ({ config }) => resolveCloudflareNamedStatus(config),
     disable: () => {
         return undefined;
     },

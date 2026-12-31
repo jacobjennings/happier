@@ -539,7 +539,7 @@ it('reads same-Account offline declarations, routes only to suppliers, retries u
         ]);
         projected = unionPluginUiProjections([{ machineId: 'supplier-a', serverId: account.serverId, phase: 'retainedOffline',
             interactionEnabled: false, projection: publicModel }]).pluginUiProjection;
-        await act(async () => { screen.tree.update(content()); });
+        await screen.update(content());
         storage.setState({ machines: {}, machineListByServerId: { ...previousMachines, [account.serverId]: [] } });
         setRuntimeFetch(async (url, init) => String(url) === DEFAULT_CURATED_MARKETPLACE_SOURCE_URL
             ? new Response(null, { status: 503 }) : new URL(String(url)).origin === new URL(homes.homes.home!.serverUrl).origin
@@ -551,7 +551,7 @@ it('reads same-Account offline declarations, routes only to suppliers, retries u
         expect(transport.calls.length).toBe(callsBeforeDirect);
         projected = unionPluginUiProjections([]).pluginUiProjection;
         phase = 'supplier retirement and memo withdrawal';
-        await act(async () => { screen.tree.update(content()); });
+        await screen.update(content());
         expect(REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.list'].parse(await host.execute('registries.sources.list', { kind: 'skill' })).sources.some(source => source.id === entry.id)).toBe(false);
         expect(REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.list'].parse(await host.execute('registries.items.list', { kind: 'skill', sourceIds: [entry.id] })).pages).toEqual([]);
         await homes.switchAccount('home', 'another-account');
@@ -559,9 +559,9 @@ it('reads same-Account offline declarations, routes only to suppliers, retries u
         expect(readCurrentAppShellPluginUiProjection({ scope: account, declarationsOnly: true })).toBeNull();
         await expect(host.execute('registries.sources.list', {})).rejects.toThrow();
     } finally {
+        await screen.unmount();
         clearMachineRequestReachabilityForTest();
         storage.setState({ machines: previousActiveMachines, machineListByServerId: previousMachines });
-        await act(async () => { screen.tree.unmount(); });
     }
 });
 
@@ -654,8 +654,10 @@ it('invalidates app list and read when the serving supplier replaces its package
             otherDetail: useRegistryItem(otherRead), skill: useRegistryItems(skillList), mcp: useRegistryItems(mcpList) };
     }
     let mounted: ReturnType<typeof useReads>;
+    let readMounts = 0;
     function Reads() {
         const reads = useReads();
+        React.useLayoutEffect(() => { readMounts += 1; }, []);
         React.useLayoutEffect(() => { mounted = reads; });
         return null;
     }
@@ -708,8 +710,8 @@ it('invalidates app list and read when the serving supplier replaces its package
         });
         const requestsFor = (sourceId: string) => transport.calls.filter(({ payload }) =>
             'sourceId' in payload && payload.sourceId === sourceId);
-        await expectCatalog('App on B', 'package-b');
         await waitForHomeGovernance(() => {
+            expect(mounted.app.sourceRevision).not.toBe('unavailable');
             expect(mounted.other.items).toMatchObject([{ title: 'Other app' }]);
             expect(mounted.otherDetail.item?.summary.title).toBe('Other app');
             expect(mounted.other.loading || mounted.otherDetail.loading).toBe(false);
@@ -718,6 +720,7 @@ it('invalidates app list and read when the serving supplier replaces its package
                 expect(read.loading).toBe(false);
             }
         });
+        await expectCatalog('App on B', 'package-b');
         // A second cacheable MCP request stays in flight across the app publication.
         const pendingMcpList = { ...mcpList, sourceIds: [mcp.id, app.id] };
         const beforePending = mcpRequests.length;
@@ -741,10 +744,14 @@ it('invalidates app list and read when the serving supplier replaces its package
             expect(mcpRequests).toHaveLength(warm.mcpCalls);
         };
         const initialRequests = requestsFor(app.id).length;
+        const initialRevision = mounted.app.sourceRevision;
+        const initialMounts = readMounts;
         expect(initialRequests).toBeGreaterThanOrEqual(2);
         packages.set('supplier-b', { materializationId: 'package-b-replacement', title: 'New app on B' });
         projected = accountProjection();
-        await act(async () => { screen.tree.update(content()); });
+        await screen.update(content());
+        expect(readMounts).toBe(initialMounts);
+        expect(mounted.app.sourceRevision).not.toBe(initialRevision);
         await expectCatalog('New app on B', 'package-b-replacement');
         expect(requestsFor(app.id).slice(initialRequests).map(call => call.machineId)).toEqual(['supplier-b', 'supplier-b']);
         const sameMcp = host.execute('registries.items.list', pendingMcpList);
@@ -757,7 +764,7 @@ it('invalidates app list and read when the serving supplier replaces its package
         // Runtime catch-up alone leaves the serving package and occurrence unchanged.
         models.set('supplier-b', supplierBProjection('package-b-replacement', 'runtime-b'));
         projected = accountProjection();
-        await act(async () => { screen.tree.update(content()); });
+        await screen.update(content());
         await expectCatalog('New app on B', 'package-b-replacement');
         await host.execute('registries.items.list', appList);
         await host.execute('registries.items.read', appRead);
@@ -766,7 +773,7 @@ it('invalidates app list and read when the serving supplier replaces its package
         packages.set('supplier-b', { materializationId: 'package-b-replacement', title: 'App on B after reinstall' });
         models.set('supplier-b', supplierBProjection('package-b-replacement', 'runtime-b-reinstall'));
         projected = accountProjection();
-        await act(async () => { screen.tree.update(content()); });
+        await screen.update(content());
         await expectCatalog('App on B after reinstall', 'package-b-replacement');
         expect(requestsFor(app.id)).toHaveLength(initialRequests + 4);
         await expectUnrelatedWarm();
@@ -809,7 +816,7 @@ it('invalidates app list and read when the serving supplier replaces its package
             models.set(machineId, normalizePluginInstalledUiDeclarations({}, undefined, installed, remoteDeclarations));
         }
         projected = accountProjection();
-        await act(async () => { screen.tree.update(content()); });
+        await screen.update(content());
         await waitForHomeGovernance(() => {
             expect(mounted.app.pages).toEqual([]);
             expect(mounted.app.loading).toBe(false);
@@ -818,10 +825,11 @@ it('invalidates app list and read when the serving supplier replaces its package
         });
         expect(requestsFor(app.id)).toHaveLength(requestsBeforeDisable + 5);
         await expectUnrelatedWarm();
+        expect(readMounts).toBe(initialMounts);
     } finally {
         releaseMcpResponse.resolve();
+        await screen.unmount();
         transport.fetchApp = undefined;
         storage.setState({ machines: previousActiveMachines, machineListByServerId: previousMachines });
-        await act(async () => { screen.tree.unmount(); });
     }
 });
