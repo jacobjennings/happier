@@ -704,10 +704,21 @@ async function main() {
   run(opts, binPath, ['--help'], { cwd: repoRoot, env: baseEnv, stdio: opts.dryRun ? 'inherit' : ['ignore', 'inherit', 'inherit'], timeoutMs: 30_000 });
   run(opts, binPath, ['--version'], { cwd: repoRoot, env: baseEnv, stdio: opts.dryRun ? 'inherit' : ['ignore', 'inherit', 'inherit'], timeoutMs: 10_000 });
 
-  const doctor = run(opts, binPath, ['doctor', '--help'], { cwd: repoRoot, env: baseEnv, stdio: ['ignore', 'pipe', 'inherit'], timeoutMs: 10_000 });
-  if (!opts.dryRun && doctor) {
-    process.stdout.write(doctor);
-    if (!doctor.endsWith('\n')) process.stdout.write('\n');
+  for (const args of [
+    ['doctor', '--help'],
+    ['doctor', 'repair', '--report-only', '--help', '--'],
+    ['doctor', 'clean', '-h', '--'],
+  ]) {
+    const doctorHelp = run(opts, binPath, args, { cwd: repoRoot, env: baseEnv, stdio: ['ignore', 'pipe', 'inherit'], timeoutMs: 10_000 });
+    if (opts.dryRun) continue;
+
+    process.stdout.write(doctorHelp);
+    if (!doctorHelp.endsWith('\n')) process.stdout.write('\n');
+    const invocation = `happier ${args.join(' ')}`;
+    assertSmoke(doctorHelp.includes('Usage:') && doctorHelp.includes('happier doctor [--json]'),
+      `Expected \`${invocation}\` to print doctor usage`);
+    assertSmoke(!doctorHelp.includes('Happier CLI doctor'),
+      `Expected \`${invocation}\` to exit without running diagnostics`);
   }
 
   const daemonHelp = run(opts, binPath, ['daemon', '--help'], { cwd: repoRoot, env: baseEnv, stdio: ['ignore', 'pipe', 'inherit'], timeoutMs: 10_000 });
