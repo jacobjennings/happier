@@ -3011,9 +3011,14 @@ the selected native generation. Read and watch continuations also bind the
 source revision returned by that page. The installed daemon routes the admitted
 continuations through its Resource handlers. Watch events carry an invalidation
 digest, and the page read obtains redacted bytes through the same Action.
-A retired generation or source stops follow for that selection. The Machine
-page closes the watch when Services is hidden and checks the selected
-generation again when the tab is shown.
+A retired generation or source stops follow for that selection. The daemon
+also releases the requester's watches when Home reports final Machine access
+loss, including between polls. An Environment-backed watch retains the
+requester's Account change subscription. An invalidation for its Environment,
+a feed reset, or loss of feed continuity ends that watch and drops queued
+digests. Opening again requires a fresh Environment read. The Machine page
+closes the watch when Services is hidden and checks the selected generation
+again when the tab is shown.
 
 Preparation must establish read admission, not merely prepare remote delivery.
 The current API-token preparation path defers server grant checks until
