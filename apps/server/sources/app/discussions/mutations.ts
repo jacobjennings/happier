@@ -418,7 +418,8 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
         || candidateProducer.kind !== 'agent' || runtime && runtime.sessionId !== candidateProducer.sessionId)) return discussionFailure('discussion_post_denied');
     const returnProgress = returned?.success && candidateProducer?.kind === 'agent' && parsed.data.replyTarget?.kind === 'message'
         ? await readSessionInputDiscussionReplyReturnInTx(tx, { accountId: input.actorAccountId, sessionId: candidateProducer.sessionId,
-            ...returned.data, discussionId: input.discussionId, parentMessageId: parsed.data.replyTarget.messageId, localId: parsed.data.localId }) : null;
+            ...returned.data, discussionId: input.discussionId, parentMessageId: parsed.data.replyTarget.messageId, localId: parsed.data.localId,
+            approvalArtifactId: input.draftReview?.artifactId }) : null;
     if (returned && !returnProgress) return discussionFailure('discussion_post_denied');
     if (candidateProducer?.kind === 'workflow') {
         const custody = input.workflowReturn;
@@ -462,12 +463,9 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
     // Decline releases the original return; it is never a public reply outcome.
     const originalOutcome = returnProgress?.outcome;
     if (originalOutcome?.kind === 'declined') return discussionFailure('discussion_post_denied');
-    // A committed explicit body answers the original, even when its native
-    // final was empty or failed before the person approved publication. Only
-    // the verified host final-return path preserves a non-answer outcome.
-    const terminalOutcome = input.terminalReturn && originalOutcome && originalOutcome.kind !== 'answer'
-        ? { kind: originalOutcome.kind }
-        : undefined;
+    // A verified host final return publishes the existing native outcome.
+    // An explicit reply instead records the Discussion message as the answer.
+    const terminalOutcome = input.terminalReturn ? originalOutcome : undefined;
     if (returned?.success && producer?.kind === 'agent' && returnProgress) producer = { ...producer,
         ...(returnProgress.workflow ? { runId: returnProgress.workflow.runId } : {}),
         ...(returnProgress.actionRequestAttributionV1 ? { actionRequestAttributionV1: returnProgress.actionRequestAttributionV1 } : {}),
@@ -531,7 +529,7 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
     if (addressed.value.addressedSessionIds.length) await invalidateSessionRelationProjectionsInTx(tx, addressed.value.addressedSessionIds);
     if (returned?.success && producer?.kind === 'agent' && !await settleSessionInputDiscussionReplyReturnInTx(tx, {
         accountId: input.actorAccountId, sessionId: producer.sessionId, requestLocalId: returned.data.requestLocalId,
-        acceptedTurnId: returned.data.acceptedTurnId, localId: intent.localId,
+        acceptedTurnId: returned.data.acceptedTurnId, localId: intent.localId, approvalArtifactId: input.draftReview?.artifactId,
         workflow: returned.data.workflow,
         publicationRef: { kind: 'discussion', discussion: { serverId: returned.data.serverId, discussionId: discussion.id }, messageId: message.id },
         outcome: terminalOutcome ?? { kind: 'answer', publicationRef: { kind: 'discussion',

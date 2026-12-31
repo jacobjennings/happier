@@ -74,13 +74,13 @@ export async function watchJournal(selected: JournalSelection, request: ManagedS
             while (dirty && !closed && !signal.aborted) {
                 dirty = false;
                 if (!await checkSource(await sample())) return;
-                // A source change admits one finite page. Historical continuation
-                // belongs to the consumer's next cursor read, never a watch drain.
+                // A cursorless watch observes the same recent snapshot as its
+                // reader. Only callers that supplied a cursor follow forward.
                 const result = await readJournalContent(selected, { kind: 'read', maxBytes: request.maxBytes,
                     ...(cursor ? { cursor } : {}), signal }, source.sourceRevision, context);
                 if (closed || signal.aborted || !await checkSource(await sample())) return;
                 if (result.kind !== 'page') { emit(result); return; }
-                cursor = result.page.nextCursor ?? cursor;
+                if (cursor) cursor = result.page.nextCursor ?? cursor;
                 if (result.page.text) emit(result);
             }
         };

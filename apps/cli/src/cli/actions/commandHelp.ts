@@ -1,3 +1,4 @@
+import { ACTION_CLI_PROJECT_TARGET_OPTIONS } from './actionMachineTarget';
 import { buildFieldOptionRows } from './fieldHelp';
 export { buildFieldOptionRows } from './fieldHelp';
 import { ActionCliHelpRow, ActionCliHelpModel, renderActionCliHelpModel } from './helpModel';
@@ -37,6 +38,8 @@ function buildCliOptionRows(command: CompiledActionCliCommand): readonly ActionC
     ...(command.routesByTransportMachineId
       ? [{ label: `${command.transportMachineIdFlags.join(', ')} <machineId>`, description: 'Route this invocation to an exact machine' }]
       : []),
+    ...ACTION_CLI_PROJECT_TARGET_OPTIONS.filter(({ flag }) => command.transportProjectFlags.includes(flag))
+      .map(({ flag, value, description }) => ({ label: `${flag} ${value}`, description })),
     ...(command.acceptsServerId
       ? [{
           label: `${ACTION_CLI_SERVER_ID_FLAG} <serverId>`,

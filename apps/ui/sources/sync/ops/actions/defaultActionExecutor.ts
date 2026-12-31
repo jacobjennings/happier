@@ -56,7 +56,8 @@ import { startAgentSignInRpc, checkAgentSignInRpc } from '@/agents/machineAgents
 import { buildSessionPermissionRespondRpcParamsV1, buildSessionUserActionAnswerMap } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { buildMachineAgentsDetectRequest, projectMachineAgentsDetectResponse, projectAcpCatalogForMachineInventory, MachineAgentInventoryUnavailableError } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1, listApprovalArtifactsV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { StoredApprovalRequestSchema, readApprovalRequesterDecisionV1, requiresExactDaemonApprovalReplay, isMountedPluginBlockingApprovalEligibleForLiveClient, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { StoredApprovalRequestSchema, readApprovalRequesterDecisionV1, readLiveCliApprovalOriginScope, requiresExactDaemonApprovalReplay, isMountedPluginBlockingApprovalEligibleForLiveClient, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { liveCliApprovalRpcWithServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedLiveCliApprovalRpc';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { readOriginalAccountActionMachine } from '@/sync/api/externalActionAccountTransport';
@@ -444,6 +445,11 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import { executeAccountPluginDataEraseAction } from '@/sync/domains/plugins/settings/accountPluginDataEraseAction';
 import { createPluginExecutionOriginActionDeps } from './pluginExecutionOriginActionDeps';
 import { createUiPluginSettingsAdministrationAction } from './pluginSettingsAdministrationAction';
+import { ScopeActionInputSchemas } from '@happier-dev/protocol/actions/scopeActionFamily';
+import { applyWorkspaceFileViewerPreferenceMutationV1 } from '@happier-dev/protocol/account/settings/workspaceFileViewerPreferencesV1';
+import { requireOneShotAccountSettingsMutationApplied } from '@/sync/engine/settings/syncSettings';
+import { openExternalUrl } from '@/utils/url/openExternalUrl';
+import { createUiPendingEditAction } from './pendingEdit';
 import { invokeScopeAction } from './scopeActionFamily';
 import { invokeDiagnosticAction } from '@/components/settings/diagnosis/diagnosticsActionRuntime';
 import { signOutEverywhere } from '@/sync/api/account/signOutEverywhere';
@@ -1059,6 +1065,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
   const usageActions = accountContext ? createUiUsageActionPorts(accountContext, opts?.usageRecapRender) : undefined;
   const scmActionExecute = opts?.scmActionExecute ?? createUiScmAction(accountContext, { onDispatched: opts?.onScmDispatched });
   const publicProfileHome = opts?.homeDomainAction ?? capturedFamilyPorts?.homeDomainAction;
+  const pendingEdit = accountContext && createUiPendingEditAction(accountContext);
   let deps: ActionExecutorDeps = {
     buildApprovalPreview: async ({ actionId, input, context, defaultPreview }) => {
       if (actionId !== 'session.spawn_new' || !accountContext || !machineAccessAction) return defaultPreview;
@@ -1269,6 +1276,26 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
     scopeAction: async ({ actionId, input, context }) => {
       throwIfAborted(context.signal);
       accountContext?.assertCurrent();
+      if (actionId === 'file.view.preference.set') {
+        if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+        const requested = ScopeActionInputSchemas[actionId].parse(input);
+        try {
+          const result = await accountContext.mutateRawSettings(raw => ({
+            ...applyWorkspaceFileViewerPreferenceMutationV1(raw, requested.mutation),
+          }), { signal: context.signal, observeOutcome: true,
+            ...(requested.expectedSettingsVersion === undefined ? {} : {
+              expectedSettingsVersion: requested.expectedSettingsVersion, rebaseOnConflict: false,
+            }),
+          });
+          const applied = requireOneShotAccountSettingsMutationApplied(result);
+          return { status: 'applied', settingsVersion: applied.settingsVersion };
+        } catch (error) {
+          if (error instanceof Error && 'code' in error && typeof error.code === 'string') {
+            return { ok: false, errorCode: error.code, error: error.message };
+          }
+          throw error;
+        }
+      }
       return await invokeScopeAction(actionId, input, context);
     },
     diagnosticsAction: async ({ actionId, context }) => {
@@ -1289,6 +1316,14 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
     bugReportSubmit: createBugReportSubmitAction(accountContext ?? null),
     appUpdateAction: executeAppUpdateAction,
     updatesAction: createUpdatesAction(accountContext),
+    externalUrlOpen: async ({ url, signal }) => {
+      throwIfAborted(signal);
+      accountContext?.assertCurrent();
+      // Keep the platform open in this invocation: no pre-opened popup on refusal,
+      // deferred task, retry, URL publication or second opener.
+      return await openExternalUrl(url) ? { status: 'opened' }
+        : { ok: false, errorCode: 'external_link_unavailable', error: 'external_link_unavailable' };
+    },
     clipboardWrite: async ({ text, signal }) => {
       throwIfAborted(signal);
       accountContext?.assertCurrent();
@@ -1296,6 +1331,10 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       throwIfAborted(signal);
       accountContext?.assertCurrent();
       return copied ? { status: 'copied' } : { ok: false, errorCode: 'clipboard_unavailable', error: 'clipboard_unavailable' };
+    },
+    sessionPendingEdit: async args => {
+      if (!pendingEdit) return { ok: false, errorCode: 'client_surface_unavailable', error: 'client_surface_unavailable' };
+      return await pendingEdit(args);
     },
     hostExternalSessionAction: executeExternalSessionBrowseAction,
     settingsDeclarationAction: createSettingsDeclarationAction({
@@ -2001,6 +2040,8 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
           actionId, input, ...(signal ? { signal } : {}),
           transport: async request => await actionMachineRpc({
             ...request,
+            ...(actionId === 'action.operations.task.respond' && accountContext
+              ? { accountId: accountContext.accountId, preferScoped: true } : {}),
             ...(actionId === 'action.operations.get' && 'waitForTerminal' in input && input.waitForTerminal
               ? { operationTimeoutMs: null } : {}),
           }),
@@ -2789,6 +2830,23 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         if (settled?.success) return { ok: true, result: settled.data };
         const failure = ActionExecuteFailureSchema.safeParse(result);
         return failure.success ? failure.data : { ok: false, errorCode: 'invalid_action_transport_output', error: 'invalid_action_transport_output' };
+      }
+      const liveScope = decision === 'approve' ? readLiveCliApprovalOriginScope(request) : null;
+      if (liveScope && accountContext) {
+        accountContext.assertCurrent();
+        const result = await withAccountLifetime(signal, ownedSignal => liveCliApprovalRpcWithServerAccountScope({
+          accountScope: accountContext.accountLifetime.scope,
+          token: accountContext.credentials.token,
+          originScope: liveScope,
+          artifactId,
+          signal: ownedSignal,
+          onDispatched: dispatched => {
+            if (dispatched !== false) context.assertDecisionAuthorityCurrent?.();
+            onReplayDispatched?.(dispatched);
+          },
+        }));
+        accountContext.assertResultCurrent(getActionSpec('approval.request.decide').sideEffectClass);
+        return result;
       }
       if (request.v !== 2) return null;
       // Currentness above has revalidated the daemon-produced source identity.

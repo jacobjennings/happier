@@ -22,6 +22,36 @@ Declare the `providers` row with its endpoint templates and catalog facts. Do
 not supply a runtime and do not call `api.providers.register(...)`: the
 descriptor itself is the contribution.
 
+## External Provider usage
+
+In 0.3 development, an external Provider can report usage through
+`providers.usage.refresh` when the Home enables Providers. Add a `usageSources`
+entry to the Provider declaration and name one of its endpoint templates.
+The path is relative to that endpoint's origin.
+
+```ts
+usageSources: [{
+  id: 'key-usage',
+  endpointTemplateId: 'chat',
+  path: '/v1/key-usage',
+  parser: 'keyUsage',
+}]
+```
+
+With `definePlugin`, supply `usageParsers: { keyUsage: parseKeyUsage }` on the
+same Provider definition. When authoring `activate` directly, register it with
+`api.providers.registerUsageParser('my-provider', 'keyUsage', parseKeyUsage)`.
+The parser receives the decoded JSON body and returns `{ meters }` in the
+Connected Account quota meter format.
+
+If the endpoint needs a separate billing key, declare `billingCredential` on
+that source with its own `slotId` and `destination`. Bind a Saved Secret to
+that slot through `providers.connections.secrets.bind`. An unbound billing
+source returns `not_configured` without contacting the Provider. For example,
+the bundled OpenRouter Provider uses the connection key to read its spend and
+allowance. To read account credits, bind an OpenRouter management key to
+`managementKey`.
+
 ## Managed Provider
 
 Choose this only when the Provider needs one host-supervised local service.

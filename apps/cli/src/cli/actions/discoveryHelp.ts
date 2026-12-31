@@ -1,5 +1,6 @@
 import { renderHelpPage } from '@happier-dev/cli-common/output';
 import { BUNDLED_ACTION_CLI_HELP } from '@/plugins/projection/registry/sources/generatedBundledActionCliHelp';
+import { ACTION_CLI_PROJECT_TARGET_OPTIONS } from '@/cli/actions/actionMachineTarget';
 import { ACTION_CLI_JSON_OUTPUT_FLAG } from '@/cli/actions/flags';
 
 export function showHelp(): void {
@@ -20,8 +21,7 @@ export function showHelp(): void {
       { title: 'Options:', rows: [
         { label: '--server-id <id>', description: 'Use credentials and endpoint for an exact saved Home' },
         { label: '--machine-id <id>', description: 'Target an exact machine' },
-        { label: '--project-directory <path>', description: 'Bind a Machine-local Workflow project directory' },
-        { label: '--workspace-ref-id <id>', description: 'Bind the saved Workspace reference for the project' },
+        ...ACTION_CLI_PROJECT_TARGET_OPTIONS.map(({ flag, value, description }) => ({ label: `${flag} ${value}`, description })),
         { label: '--source-path <path>', description: 'Local prepared filesystem upload source (never sent as Action input)' },
         { label: '--destination-path <path>', description: 'Local prepared filesystem download destination (never sent as Action input)' },
         { label: '--<field> <value>', description: 'Ordinary Action input field for invoke' },

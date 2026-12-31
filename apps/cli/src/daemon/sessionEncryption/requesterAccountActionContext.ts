@@ -23,11 +23,9 @@ export type RequesterAccountActionContext = Readonly<{
   retain(): () => Promise<void>;
   dispose(): Promise<void>;
 
-subscribeEnvironmentAccess(listener: (event: RequesterEnvironmentAccessObservation) => void): () => void;
-
-
-
-deploymentChildExecution?: import('@happier-dev/protocol/socketRpc').WorkspaceSyncSourceExecutionV1;
+  subscribeEnvironmentAccess(listener: (event: RequesterEnvironmentAccessObservation) => void): () => void;
+  waitForEnvironmentAccessBaseline(signal: AbortSignal): Promise<void>;
+  deploymentChildExecution?: import('@happier-dev/protocol/socketRpc').WorkspaceSyncSourceExecutionV1;
 }>;
 
 export const requesterActionContext = Symbol('admittedRequesterAccountActionContext');

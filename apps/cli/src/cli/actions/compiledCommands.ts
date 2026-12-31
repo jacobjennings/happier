@@ -1,3 +1,4 @@
+import { ACTION_CLI_PROJECT_TARGET_FLAGS } from './actionMachineTarget';
 import { compileActionCliFieldsFromJsonSchema, type ActionCliField } from './fieldCompiler';
 export { compileActionCliFieldsFromJsonSchema } from './fieldCompiler';
 export type { ActionCliField, ActionCliFieldKind } from './fieldCompiler';
@@ -40,6 +41,7 @@ export type CompiledActionCliCommand = Readonly<{
    */
   routesByTransportMachineId: boolean;
   transportMachineIdFlags: readonly string[];
+  transportProjectFlags: readonly string[];
   /** This command preserves the established command-local exact-Home selector. */
   acceptsServerId: boolean;
   /** This command may not borrow the device's ambient active Home. */
@@ -137,10 +139,12 @@ function readUnrepresentableSchemaReason(error: unknown): string | null {
 function compileDeclaredActionCliCommand(
   { spec, binding }: ReturnType<typeof listActionCliCommandDeclarations>[number],
 ): CompiledActionCliCommand {
+  const transportProjectFlags = spec.id === 'workflow.run.start' ? ACTION_CLI_PROJECT_TARGET_FLAGS : [];
   const { fields, callerSchema } = compileActionCliFields(spec, {
     reservedFlags: [
       ...(spec.cli?.acceptsServerId === true ? [ACTION_CLI_SERVER_ID_FLAG] : []),
       ...(spec.cli?.transportMachineIdAliases ?? []),
+      ...transportProjectFlags,
     ],
   });
   const fieldsByPath = new Map(fields.map((field) => [field.path, field]));
@@ -179,6 +183,7 @@ function compileDeclaredActionCliCommand(
     { fields, positionals },
     { reservedFlags: [
       ...transportMachineIdFlags,
+      ...transportProjectFlags,
       ...(spec.cli?.acceptsServerId === true ? [ACTION_CLI_SERVER_ID_FLAG] : []),
     ] },
   );
@@ -203,6 +208,7 @@ function compileDeclaredActionCliCommand(
     binding,
     routesByTransportMachineId,
     transportMachineIdFlags,
+    transportProjectFlags,
     acceptsServerId: spec.cli?.acceptsServerId === true,
     requiresServerId: spec.cli?.requiresServerId === true,
     requestTimeout: spec.cli?.requestTimeout,

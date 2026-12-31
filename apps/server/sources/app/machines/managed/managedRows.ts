@@ -73,6 +73,7 @@ const StoredManagedAdmissionSchema = z.strictObject({
     computeInput: z.optional(ManagedAdmissionComputeInputV1Schema),
     continuation: z.optional(z.nullable(z.strictObject({ requestEnvelopeDigest: z.string().check(z.minLength(1)) }))),
     environmentSetup: z.optional(z.strictObject({ requestEnvelopeDigest: z.string().check(z.minLength(1)) })),
+    enrollmentPolicy: z.optional(z.strictObject({ requestEnvelopeDigest: z.string().check(z.minLength(1)) })),
     currentAdmission: z.optional(z.discriminatedUnion("kind", [
         z.strictObject({ kind: z.literal("control"), request: ManagedControlAdmissionInputV1Schema,
             rebuildSettled: z.optional(z.literal(true)) }),
@@ -88,6 +89,16 @@ export function readManagedAdmissionState(value: unknown) {
     if (!parsed.success) throw new ManagedMachineError("request_conflict");
     return parsed.data;
 }
+export function readManagedEnrollmentPolicy(admission: ReturnType<typeof readManagedAdmissionState>) {
+    const enrollmentIdentity = admission.computeInput?.enrollmentIdentity;
+    if (enrollmentIdentity?.kind !== 'dedicatedDaemonUser') return null;
+    // Earlier acquisitions may already have bound the same root envelope
+    // digest for a Session continuation or environment setup.
+    const digest = admission.enrollmentPolicy?.requestEnvelopeDigest ?? admission.continuation?.requestEnvelopeDigest
+        ?? admission.environmentSetup?.requestEnvelopeDigest;
+    return digest ? { enrollmentIdentity, digest } : null;
+}
+
 export function readManagedAcquisitionIdentity(value: unknown) {
     const { computeInput, continuation } = readManagedAdmissionState(value);
     return { computeInput, continuation };

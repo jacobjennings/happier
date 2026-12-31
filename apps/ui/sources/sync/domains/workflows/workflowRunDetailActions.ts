@@ -1,6 +1,8 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { WorkflowInvocationCompleteReviewRequestV1Schema, WorkflowInvocationCompleteReviewResultV1Schema, WorkflowInvocationGetResultV1Schema, WorkflowInvocationListRequestV1Schema, WorkflowInvocationListResultV1Schema, WorkflowInvocationPublishDraftRequestV1Schema, WorkflowInvocationPublishDraftResultV1Schema, WorkflowInvocationRetryResultV1Schema, WorkflowRunControlResultV1Schema, WorkflowRunDeleteResultV1Schema, WorkflowRunGetResultV1Schema, type WorkflowInvocationCompleteReviewRequestV1, type WorkflowInvocationPublishDraftRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { WorkflowRunReadStateSetRequestV1Schema, WorkflowRunReadStateSetResultV1Schema,
+    type WorkflowRunReadStateSetRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowInvocationLifecycleV1, WorkflowInvocationRetryInputV1, WorkflowResumeInputV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { callWorkflowAction, type WorkflowActionExecute } from './callWorkflowAction';
@@ -51,6 +53,9 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
     return {
         getRun: (runId: string, signal?: AbortSignal) =>
             call('workflow.run.get', { runId }, (value) => WorkflowRunGetResultV1Schema.parse(value), signal),
+        markFailureSeen: (input: WorkflowRunReadStateSetRequestV1, signal?: AbortSignal) =>
+            call('workflow.run.read_state.set', WorkflowRunReadStateSetRequestV1Schema.parse(input),
+                (value) => WorkflowRunReadStateSetResultV1Schema.parse(value), signal),
 
         /**
          * One page of a Run's invocations. `lifecycles` asks the server's

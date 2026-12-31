@@ -72,6 +72,11 @@ export const actionOperationInboxTranslations = {
             notFound: 'This action is no longer available to cancel.',
             failed: 'Cancellation could not be requested. The action may still be running.',
         },
+        rebootAttendance: {
+            password: ({ username }: { username: string }) => `Administrator password for ${username}`,
+            submit: 'Authorize reboot',
+            failed: 'The password could not be sent. Check whether the reboot still needs an answer.',
+        },
         failureGeneric: 'The action did not finish.',
         unavailableTitle: 'Status unavailable',
         unavailableDescription: 'This action is no longer available in the current activity history.',

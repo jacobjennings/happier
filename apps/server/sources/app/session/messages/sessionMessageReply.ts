@@ -4,7 +4,7 @@ import { SessionMessageReplyProgressV1Schema, deriveSessionMessageReplyReturnLoc
     type SessionMessageReplyReadResultV1, type SessionMessageReplyPendingPageV1, type SessionMessageReplyOperationV1,
     type SessionMessageReplyMachineMutationV1, type SessionMessageReplyMachinePendingPageV1,
     type SessionMessageReplySourceTurnReleaseV1, type SessionMessageReplySourceTurnReleaseResultV1, type SessionMessageReplyAccountMutationV1,
-    SessionMessageReplyPendingHintV1Schema, type SessionMessageDiscussionReplyReturnV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+    SessionMessageReplyPendingHintV1Schema, type SessionMessageDiscussionReplyReturnV1, type SessionMessageReplyPublicationV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { parseStoredSessionTurnTranscriptAnchors } from '@/app/session/turns/parseSessionTurnState';
 import { resolveEffectiveSessionAccessForSessionsInTx, resolveSessionAccessForOperation } from '@/app/session/access/sessionAccess';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
@@ -362,13 +362,19 @@ export async function isDiscussionReplyDestinationCurrentInTx(tx: Tx, params: Re
         destination: { kind: 'session', sessionId: discussion.participantSessionId } })).ok;
 }
 
+function readBoundApprovalArtifactId(publication?: SessionMessageReplyPublicationV1): string | undefined {
+    return publication?.kind === 'approval_pending' ? publication.artifactId : publication?.approvalArtifactId;
+}
+
 /** Only protected original custody can classify a Discussion publication as an informational return. */
 export async function readSessionInputDiscussionReplyReturnInTx(tx: Tx, params: Readonly<{
     accountId: string; sessionId: string; requestLocalId: string; acceptedTurnId?: string;
     discussionId: string; parentMessageId: string; localId: string; workflow?: SessionMessageDiscussionReplyReturnV1['workflow'];
+    approvalArtifactId?: string;
 }>): Promise<SessionMessageReplyProgressV1 | null> {
     const original = await readOriginal(tx, params.sessionId, params.requestLocalId);
     const progress = original?.progress;
+    const boundArtifactId = readBoundApprovalArtifactId(progress?.returnPublication);
     const workflow = progress?.workflow;
     const invocation = workflow && params.workflow ? await readWorkflowReplyInvocationInTx(tx, params.accountId, workflow) : null;
     const workflowReturn = workflow !== undefined && params.workflow !== undefined && progress?.mode === 'wait'
@@ -380,6 +386,7 @@ export async function readSessionInputDiscussionReplyReturnInTx(tx: Tx, params: 
     if (!progress?.discussion || (workflow ? !workflowReturn : progress.mode !== 'return' || params.workflow !== undefined)
         || progress.discussion.participantSessionId !== params.sessionId || progress.discussion.discussionId !== params.discussionId
         || progress.discussion.messageId !== params.parentMessageId || progress.acceptedTurnId !== params.acceptedTurnId
+        || boundArtifactId && boundArtifactId !== params.approvalArtifactId
         || !params.acceptedTurnId && (!progress.outcome || !['failed', 'cancelled'].includes(progress.outcome.kind))
         || !(workflowReturn ? ['observing', 'inline', 'returned'] : ['return_pending', 'returned']).includes(progress.disposition)
         || params.localId !== deriveSessionMessageReplyReturnLocalIdV1({ sessionId: params.sessionId,
@@ -396,6 +403,7 @@ export async function settleSessionInputDiscussionReplyReturnInTx(tx: Tx, params
     accountId: string; sessionId: string; requestLocalId: string; acceptedTurnId?: string;
     publicationRef: DiscussionMessageRefV1; localId: string; workflow?: SessionMessageDiscussionReplyReturnV1['workflow'];
     outcome: SessionMessageReplyOutcomeV1;
+    approvalArtifactId?: string;
 }>): Promise<boolean> {
     const original = await readOriginal(tx, params.sessionId, params.requestLocalId);
     const progress = original?.progress;
@@ -542,41 +550,7 @@ export async function mutateSessionMessageReplyForAccountInTx(tx: Tx, params: Re
         if (session?.accountId !== params.accountId || (await resolveSessionAccessForOperation(tx, {
             accountId: params.accountId, sessionId: params.sessionId, authentication: params.authentication,
             capability: 'submitAgentInput' })).status !== 'allowed') return { v: 1, ok: false, error: 'forbidden' };
-        const current = original.progress;
-        const workflowDraft = current.mode === 'wait' && current.workflow !== undefined;
-        if ((!workflowDraft && current.mode !== 'return') || current.discussion?.discussionId !== discussionMutation.discussionId
-            || current.discussion.messageId !== discussionMutation.messageId || current.discussion.participantSessionId !== params.sessionId
-            || current.acceptedTurnId !== discussionMutation.acceptedTurnId) return { v: 1, ok: false, error: 'conflict' };
-        if (discussionMutation.kind === 'discussion_review' && current.disposition === 'released' && current.outcome?.kind === 'declined') {
-            return { v: 1, ok: true, progress: current };
-        }
-        if (current.outcome?.kind === 'declined' || current.outcome?.kind === 'answer'
-            && (!('result' in current.outcome) || current.outcome.result.sessionId !== params.sessionId)) {
-            return { v: 1, ok: false, error: 'conflict' };
-        }
-        const active = (workflowDraft ? ['observing', 'inline'] : ['return_pending']).includes(current.disposition);
-        if (discussionMutation.kind === 'discussion_publication') {
-            const { publication, approvalArtifactId } = discussionMutation;
-            const previous = current.returnPublication;
-            const releasesReturn = publication.kind === 'failed' && !publication.failure.retryable;
-            if (isDeepStrictEqual(previous, publication) && (active || releasesReturn && current.disposition === 'released')) {
-                return { v: 1, ok: true, progress: current };
-            }
-            if (!active || previous?.kind === 'approval_pending'
-                && previous.artifactId !== (publication.kind === 'approval_pending' ? publication.artifactId : approvalArtifactId)) {
-                return { v: 1, ok: false, error: 'conflict' };
-            }
-            const progress: SessionMessageReplyProgressV1 = { ...current, returnPublication: publication,
-                disposition: releasesReturn ? 'released' : current.disposition };
-            await writeOriginal(tx, original, progress);
-            return { v: 1, ok: true, progress };
-        }
-        if (!active) return { v: 1, ok: false, error: 'conflict' };
-        // Rejection discloses no source/body and needs no source-key admission.
-        // The private Artifact retains reject versus cancel; C2 only closes the return.
-        const progress: SessionMessageReplyProgressV1 = { ...current, disposition: 'released', outcome: { kind: 'declined' } };
-        await writeOriginal(tx, original, progress);
-        return { v: 1, ok: true, progress };
+        return settleDiscussionPublicationForOriginalInTx(tx, original, discussionMutation);
     }
     if ((params.kind !== 'inline' && params.kind !== 'release') || original.progress.sourceSession || original.progress.discussion) {
         return { v: 1, ok: false, error: 'forbidden' };
@@ -598,6 +572,56 @@ export async function mutateSessionMessageReplyForAccountInTx(tx: Tx, params: Re
     if (params.kind === 'inline' && (!current.outcome || !['observing', 'inline'].includes(current.disposition))) return { v: 1, ok: false, error: 'conflict' };
     const progress: SessionMessageReplyProgressV1 = params.kind === 'inline' ? { ...current, disposition: 'inline' }
         : current.disposition === 'observing' ? { ...current, disposition: 'released' } : current;
+    await writeOriginal(tx, original, progress);
+    return { v: 1, ok: true, progress };
+}
+
+/** Serialize observations from the admitted publisher and decisions from the original Account. */
+async function settleDiscussionPublicationForOriginalInTx(tx: Tx, original: Original,
+    discussionMutation: Extract<SessionMessageReplyAccountMutationV1, { kind: 'discussion_publication' | 'discussion_review' }>,
+): Promise<SessionMessageReplyMutationResultV1> {
+    const current = original.progress;
+    if (!current) return { v: 1, ok: false, error: 'unavailable' };
+    const workflowDraft = current.mode === 'wait' && current.workflow !== undefined;
+    if ((!workflowDraft && current.mode !== 'return') || current.discussion?.discussionId !== discussionMutation.discussionId
+        || current.discussion.messageId !== discussionMutation.messageId || current.discussion.participantSessionId !== original.sessionId
+        || current.acceptedTurnId !== discussionMutation.acceptedTurnId) return { v: 1, ok: false, error: 'conflict' };
+    if (discussionMutation.kind === 'discussion_review' && current.disposition === 'released' && current.outcome?.kind === 'declined') {
+        return { v: 1, ok: true, progress: current };
+    }
+    if (current.outcome?.kind === 'declined' || current.outcome?.kind === 'answer'
+        && (!('result' in current.outcome) || current.outcome.result.sessionId !== original.sessionId)) {
+        return { v: 1, ok: false, error: 'conflict' };
+    }
+    const active = (workflowDraft ? ['observing', 'inline'] : ['return_pending']).includes(current.disposition);
+    const previous = current.returnPublication;
+    const boundArtifactId = readBoundApprovalArtifactId(previous);
+    const { approvalArtifactId } = discussionMutation;
+    const observation: SessionMessageReplyPublicationV1 | undefined = discussionMutation.kind === 'discussion_publication'
+        ? discussionMutation.publication
+        : boundArtifactId ? { kind: 'failed', failure: { code: discussionMutation.decision === 'reject'
+            ? 'approval_rejected' : 'approval_canceled', phase: 'action_admission', retryable: false } } : undefined;
+    if (observation) {
+        const publication = observation.kind === 'failed' && approvalArtifactId ? { ...observation, approvalArtifactId } : observation;
+        if (boundArtifactId && boundArtifactId !== (publication.kind === 'approval_pending' ? publication.artifactId : approvalArtifactId)) {
+            return { v: 1, ok: false, error: 'conflict' };
+        }
+        const releasesReturn = publication.kind === 'failed' && !publication.failure.retryable;
+        if (isDeepStrictEqual(previous, publication) && (active || releasesReturn && current.disposition === 'released')) {
+            return { v: 1, ok: true, progress: current };
+        }
+        if (!active || previous?.kind === 'failed' && boundArtifactId && publication.kind === 'approval_pending') {
+            return { v: 1, ok: false, error: 'conflict' };
+        }
+        const progress: SessionMessageReplyProgressV1 = { ...current, returnPublication: publication,
+            disposition: releasesReturn ? 'released' : current.disposition };
+        await writeOriginal(tx, original, progress);
+        return { v: 1, ok: true, progress };
+    }
+    if (!active) return { v: 1, ok: false, error: 'conflict' };
+    // Rejection discloses no source/body and needs no source-key admission.
+    // The private Artifact retains reject versus cancel; C2 only closes the return.
+    const progress: SessionMessageReplyProgressV1 = { ...current, disposition: 'released', outcome: { kind: 'declined' } };
     await writeOriginal(tx, original, progress);
     return { v: 1, ok: true, progress };
 }
@@ -658,6 +682,13 @@ export async function mutateSessionMessageReplyForMachineInTx(tx: Tx, params: Re
     const original = await readOriginal(tx, mutation.requestSessionId, mutation.requestLocalId);
     if (!original || !await canRecoverOriginalReplyInTx(tx, original, { ...params, machineId: mutation.machineId })) {
         return { v: 1, ok: false, error: 'forbidden' };
+    }
+    if (mutation.operation.kind === 'discussion_publication') {
+        if (!await canRead(tx, params.accountId, original.sessionId, params.authentication)) return { v: 1, ok: false, error: 'unavailable' };
+        if (original.progress?.mode !== 'return' || original.progress.workflow || !original.progress.outcome) {
+            return { v: 1, ok: false, error: 'conflict' };
+        }
+        return settleDiscussionPublicationForOriginalInTx(tx, original, mutation.operation);
     }
     const visible = await readSessionMessageReplyInTx(tx, { ...params, sessionId: mutation.requestSessionId, localId: mutation.requestLocalId });
     if (visible.status !== 'available') return { v: 1, ok: false, error: 'unavailable' };

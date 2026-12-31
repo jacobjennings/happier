@@ -186,6 +186,7 @@ const ACTION_SPEC_RPC_METHOD_IDS = Object.freeze({
   [RPC_METHODS.DAEMON_LSP_FORMAT_APPLY]: 'code.format.apply',
   [RPC_METHODS.DAEMON_LSP_IMPORTS_ORGANIZE_APPLY]: 'code.imports.organize',
   [RPC_METHODS.MACHINE_ADMIN_ACCESS_SET]: 'machines.setup.adminAccess.set',
+  [RPC_METHODS.MACHINES_REBOOT]: 'machines.reboot',
   [RPC_METHODS.MACHINE_ADMIN_ACCESS_INSPECT]: 'machines.setup.adminAccess.inspect',
   [RPC_METHODS.DAEMON_WORKSPACE_FILES_REPLACE_PREVIEW]: 'workspace.files.replace.preview',
   [RPC_METHODS.DAEMON_WORKSPACE_FILES_REPLACE_APPLY]: 'workspace.files.replace',

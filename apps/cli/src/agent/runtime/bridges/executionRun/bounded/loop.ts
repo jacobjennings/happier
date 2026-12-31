@@ -30,6 +30,7 @@ import type { ExecutionRunTranscriptPublisher } from '../executionRunTranscriptP
 import { settleExecutionRunController } from '../settleExecutionRunController';
 import type { ExecutionRunTurnResultV1, JsonValue } from '@happier-dev/protocol';
 import { projectExecutionRunInputTurn } from '../runOccurrenceWitness';
+import type { SessionProviderInputOutcome } from '@/agent/runtime/session/input/providerInputOutcome';
 
 const UNPROBEABLE_LIVENESS_SETTLE_GRACE_MS = 50;
 const MAX_UNPROBEABLE_LIVENESS_SETTLE_GRACE_MS = 250;
@@ -49,6 +50,8 @@ export async function executeBoundedBackendRun(args: Readonly<{
   boundedTimeoutMs: number | null;
   finishRun: FinishExecutionRun;
   onPublicStateUpdated?: (runId: string) => void;
+  beforeInitialInputDispatch?: () => void;
+  onInitialInputRefused?: (outcome: SessionProviderInputOutcome) => void;
   /** Admission result for a caller that recovered this bounded Run together with its next input. */
   initialInputAdmission?: Readonly<{
     resolve: () => void;
@@ -67,8 +70,10 @@ export async function executeBoundedBackendRun(args: Readonly<{
   const shouldMaterializeInTranscript = params.sessionId !== null
     && profile.transcriptMaterialization !== 'none';
   const ctrl = args.controllers.get(runId);
-  if (!ctrl) return;
-  if (ctrl.kind !== 'backend') return;
+  if (ctrl?.kind !== 'backend') {
+    args.initialInputAdmission?.reject(createExecutionRunCodedError('execution_run_not_allowed', 'Run is unavailable'));
+    return;
+  }
   const backendCtrl = ctrl as ExecutionRunBackendController;
   let initialInputAdmissionSettled = false;
   const resolveInitialInputAdmission = (): void => {
@@ -148,6 +153,12 @@ export async function executeBoundedBackendRun(args: Readonly<{
           : undefined,
       );
       if (result.status !== 'admitted') {
+        if (!initialInputAdmissionSettled && exactInput) {
+          args.onInitialInputRefused?.({
+            kind: 'rejected_before_effect', localId: exactInput.localInputId, userMessageSeq: null,
+            reason: 'provider_rejected_before_acceptance', diagnostic: result.diagnostic, retryable: result.retryable,
+          });
+        }
         throw createExecutionRunDiagnosticError(result.diagnostic, args.getNowMs());
       }
       resolveInitialInputAdmission();
@@ -192,7 +203,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
       const sendPromptPromise = sendTurnPrompt(
         turnPrompt,
         params.causalPermissionAuthority,
-        params.localInputId
+        params.localInputId && (!args.beforeInitialInputDispatch || !initialInputAdmissionSettled)
           ? {
               localInputId: params.localInputId,
               ...(params.resultContract ? { resultContract: params.resultContract } : {}),
@@ -349,6 +360,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
       }
       args.onPublicStateUpdated?.(runId);
     }
+    args.beforeInitialInputDispatch?.();
     const runPromise = runTurnWithLiveInterventions(prompt);
 
     async function probeTurnLiveness(): Promise<unknown> {
@@ -461,6 +473,10 @@ export async function executeBoundedBackendRun(args: Readonly<{
     if (backendCtrl.cancelled) {
       return;
     }
+    if (args.beforeInitialInputDispatch && await backendCtrl.pendingInputAcceptance !== 'accepted') {
+      throw createExecutionRunCodedError('execution_run_not_allowed', 'Run input acceptance is unavailable');
+    }
+    if (backendCtrl.cancelled) return;
 
     const rawText = backendCtrl.buffer.trim();
     const finishedAtMs = args.getNowMs();
