@@ -31,6 +31,7 @@ export default defineConfig({
         include: [
             'sources/app/artifacts/artifactInventoryPublications.composed.integration.spec.ts',
             'sources/app/api/routes/connect/qualifiedConnectedAccounts/usagePageProjection.composed.integration.spec.ts',
+            'sources/app/api/routes/connect/qualifiedConnectedAccounts/credentialSaveClients.composed.integration.spec.ts',
             'sources/app/session/sessionSharedActionConfirmation.sqlite.composed.integration.spec.ts',
             'sources/app/automations/automationCrudService.composed.integration.spec.ts',
             'sources/app/workflows/workflowRunAttention.composed.integration.spec.ts',
