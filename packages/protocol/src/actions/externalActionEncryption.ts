@@ -174,6 +174,7 @@ export function openExternalActionRequestV2(params: Readonly<{
     phase = 'managed_admission';
     const managedAdmission = projectExternalActionManagedAdmissionV1(decoded.data.actionId, decoded.data.input);
     if ((managedAdmission && managedAdmission.actionId !== 'machines.managed.acquire'
+      && managedAdmission.actionId !== 'machines.managed.bootstrap.retry'
       || envelope.managedAdmission && envelope.managedAdmission.actionId !== 'machines.managed.acquire')
       && !sameStrictJsonValue(managedAdmission, envelope.managedAdmission)) return refused();
     phase = 'reset_admission';

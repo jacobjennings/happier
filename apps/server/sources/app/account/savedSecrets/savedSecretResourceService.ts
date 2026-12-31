@@ -76,6 +76,7 @@ import {
     encodeSensitiveContentForAtRestStorage,
 } from "@/app/encryption/sensitiveContentAtRestStorage";
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { getDbProviderFromEnv } from '@/storage/prisma';
 
 type StoredResourceRow = Readonly<{
@@ -396,6 +397,29 @@ function savedSecretRowTeamIds(row: SavedSecretTeamDerivedRow): readonly string[
         ...arms.teamGrants.map((grant) => grant.teamId),
         ...arms.groupGrants.map((grant) => grant.teamGroup.teamId),
     ];
+}
+
+/**
+ * Durable provenance for an already exported copy. The exporter still admits
+ * and opens each secret under its own credential. Here there is no secret
+ * disclosure or custodian authentication: only the revision and current grant
+ * arms are needed to invalidate a retained Team copy.
+ */
+export async function readSavedSecretPublicationRevisionsInTx(
+    tx: Tx,
+    accountId: string,
+    resourceIds: readonly string[],
+): Promise<ReadonlyMap<string, number>> {
+    const { accountGrants, teamGrants, groupGrants } = authorizedSavedSecretRowSelect(accountId);
+    const chunks = portableQueryChunks({ values: resourceIds, bindingsPerValue: 1 });
+    const rows = (await Promise.all(chunks.map(ids => tx.savedSecretResource.findMany({
+        where: { id: { in: [...ids] } },
+        select: { id: true, ownerAccountId: true, revision: true, accountGrants, teamGrants, groupGrants },
+    })))).flat();
+    return new Map(rows.flatMap(row => (
+        isDirectlyAuthorizedSavedSecretRow(row, accountId) || savedSecretRowTeamIds(row).length > 0
+            ? [[row.id, row.revision] as const] : []
+    )));
 }
 
 /**
