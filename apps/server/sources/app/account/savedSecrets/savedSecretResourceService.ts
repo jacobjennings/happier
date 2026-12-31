@@ -1,4 +1,5 @@
 import { canManageSavedSecretResource, qualifySavedSecretResourceManagement } from "./resourceManagement";
+import { hasQualifiedConnectedCredentialSavedSecretInTx } from "@/app/api/routes/connect/qualifiedConnectedAccounts/credentialStoredMetadataAdapter";
 import { type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { formatSharedSavedSecretRefV1, SHARED_SAVED_SECRET_REF_V1_PREFIX } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { isSessionEncryptionModeAllowedByStoragePolicy } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
@@ -464,9 +465,10 @@ async function isSavedSecretAudienceEligibleInTx(
 async function listAuthorizedAccountIdsForResourceInTx(
     tx: Tx,
     resourceId: string,
+    ownerAccountId?: string,
 ): Promise<readonly string[]> {
     const row = await tx.savedSecretResource.findUnique({
-        where: { id: resourceId },
+        where: { id: resourceId, ...(ownerAccountId ? { ownerAccountId } : {}) },
         select: {
             ownerAccountId: true,
             accountGrants: { select: { accountId: true } },
@@ -510,6 +512,12 @@ async function listAuthorizedAccountIdsForResourceInTx(
             .map((member) => member.accountId)),
         ...row.groupGrants.flatMap((grant) => grant.teamGroup.memberships.map((member) => member.teamMembership.accountId)),
     ])];
+}
+
+/** A paired writer admits the resource owners' existing publication audiences before taking Account locks. */
+export async function readSavedSecretRotationAudienceInTx(tx: Tx, accountId: string, resourceIds: readonly string[]): Promise<readonly string[]> {
+    if (getDbProviderFromEnv(process.env, 'postgres') === 'sqlite') return [];
+    return (await Promise.all(resourceIds.map(id => listAuthorizedAccountIdsForResourceInTx(tx, id, accountId)))).flat();
 }
 
 async function resolveSavedSecretAudienceAccountIdsInTx(
@@ -1892,7 +1900,10 @@ export async function deleteSavedSecretResourceInTx(
     const census = await readSavedSecretReferenceCensusInTx(tx, input);
     if (!census.ok) return census;
     const referenceCandidate = `${SHARED_SAVED_SECRET_REF_V1_PREFIX}${input.resourceId}`;
-    if (census.value.notificationChannelResourceRefs.includes(referenceCandidate)) return { ok: false, error: 'resource_in_use' };
+    if (await hasQualifiedConnectedCredentialSavedSecretInTx(tx, input.accountId, input.resourceId)
+        || census.value.notificationChannelResourceRefs.includes(referenceCandidate)) {
+        return { ok: false, error: 'resource_in_use' };
+    }
     const presets = await tx.managedMachinePreset.findMany({ select: { environment: true } });
     if (presets.some(preset => listSavedSecretReferenceCarrierPathsV1(preset.environment, { secretId: referenceCandidate }).length > 0)
         || census.value.remoteHostResourceRefs.includes(referenceCandidate)) return { ok: false, error: 'resource_in_use' };

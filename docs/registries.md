@@ -261,7 +261,12 @@ nothing. A registry Agent update remains an explicitly approved
 `agents.acp.backends.installFromRegistry` Action. Plugins retain their existing
 update policy.
 An explicit packaged app check selects Environment ids and expected revisions.
-The Environment reader supplies the saved template pin. The check reports
+In v0.3, Home reads live Environment metadata after checking project source read
+access. A signed Machine Action binds the selected ids and revisions. Its
+Artifact read opens only the matching Environment content revision, with the
+caller's existing Artifact access. The selected Machine opens the saved template
+pin using the ordinary Artifact codec. A stale revision requires a fresh
+Environment selection. The check reports
 changes to the selected entry's content across package versions, including when
 the same declaration moves its catalog file. It reports
 removal only after reading a catalog that omits the entry. The observations
