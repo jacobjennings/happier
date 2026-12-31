@@ -949,7 +949,6 @@
     "src/daemon/local/services/inventory/workspaces.ts",
     "src/daemon/local/services/launch/feed.ts",
     "src/daemon/local/services/launch/leaves.ts",
-    "src/daemon/local/services/launch/machineServiceLogEnvironmentAccess.ts",
     "src/daemon/local/services/launch/nativeComposeLifecycle.ts",
     "src/daemon/local/services/launch/projectDeclarations.ts",
     "src/daemon/local/services/launch/routes.ts",
