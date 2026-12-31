@@ -351,7 +351,8 @@ describe("Team credential recipient material", () => {
         // Removing visibility preserves the durable selection intent but denies
         // the very next material open through the current Session-use owner.
         await db.sessionTeamGrant.delete({ where: { sessionId_teamId: { sessionId: session.id, teamId: team.id } } });
-        await expect(readCurrent()).resolves.toEqual({ ok: false, outcome: "unavailable", reason: "access_removed" });
+        const notVisible = await readCurrent();
+        expect(!notVisible.ok && notVisible.outcome === "unavailable" && notVisible.reason === "access_removed").toBe(true);
         await expect(db.sessionTeamCredentialBinding.count({ where: { sessionId: session.id } })).resolves.toBe(1);
         await db.sessionTeamGrant.create({ data: {
             sessionId: session.id, teamId: team.id, accessLevel: "edit",
@@ -400,7 +401,7 @@ describe("Team credential recipient material", () => {
             }));
             expect(changed.ok).toBe(true);
             const stale = await readCurrent();
-            expect(!stale.ok && stale.reason === "source_changed").toBe(true);
+            expect(!stale.ok && stale.outcome === "unavailable" && stale.reason === "source_changed").toBe(true);
             await expect(inTx(tx => upsertTeamCredentialRecipientMaterialInTx(tx, {
                 actorAccountId: custodian.id, resourceId: resource.id, recipientAccountId: recipient.id,
                 sourceMemberKey, sourceVersion, recipientMode: "plain",
@@ -477,7 +478,7 @@ describe("Team credential recipient material", () => {
             // own revision intact. The publisher must still have a live arm.
             await db.team.update({ where: { id: secretTeam.id }, data: { archivedAt: new Date() } });
             const withdrawn = await readCurrent();
-            expect(!withdrawn.ok && withdrawn.reason === "source_changed").toBe(true);
+            expect(!withdrawn.ok && withdrawn.outcome === "unavailable" && withdrawn.reason === "source_changed").toBe(true);
             return;
         }
         const readCatalog = () => inTx(tx => readTeamCredentialCatalogInTx(tx, {
