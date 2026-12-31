@@ -25,7 +25,13 @@ export const parseZaiCodingPlanQuota: ProviderUsageParser = (body) => {
   const limits = wireLimits.map(record);
   return {
     meters: CODING_PLAN_WINDOWS.flatMap(({ unit, number, meterId, label }) => {
-      const limit = limits.find(row => row.type === 'CREDIT_LIMIT' && row.unit === unit && row.number === number);
+      const matchesWindow = (row: Record<string, unknown>) => row.unit === unit && row.number === number;
+      const creditLimit = limits.find(row => row.type === 'CREDIT_LIMIT' && matchesWindow(row));
+      const limit = creditLimit ?? limits.find(row => row.type === 'TOKENS_LIMIT' && (
+        matchesWindow(row)
+        // Z.AI's usage plugin identifies an unqualified token limit as the five-hour window.
+        || (meterId === 'coding-plan-5-hour' && row.unit == null && row.number == null)
+      ));
       if (!limit) return [];
       const { percentage, nextResetTime } = limit;
       if (typeof percentage !== 'number' || !Number.isFinite(percentage) || percentage < 0 || percentage > 100) {

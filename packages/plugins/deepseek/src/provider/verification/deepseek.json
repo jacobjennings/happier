@@ -1,7 +1,7 @@
 {
   "v": 1,
   "contributionKey": "happier.provider.deepseek/deepseek",
-  "reviewedAt": "2026-07-12",
+  "reviewedAt": "2026-12-31",
   "sources": [
     { "id": "balance-api", "kind": "official-doc", "url": "https://api-docs.deepseek.com/api/get-user-balance/", "accessedAt": "2026-10-27", "revision": "current-2026-10-27" },
     { "id": "v4-release", "kind": "official-doc", "url": "https://api-docs.deepseek.com/news/news260424/", "accessedAt": "2026-07-12", "revision": "2026-04-24-v4-preview" },

@@ -1,7 +1,7 @@
 {
   "v": 1,
   "contributionKey": "happier.provider.openrouter/openrouter",
-  "reviewedAt": "2026-07-12",
+  "reviewedAt": "2026-12-31",
   "sources": [
     { "id": "key-limits", "kind": "official-doc", "url": "https://openrouter.ai/docs/api/reference/limits", "accessedAt": "2026-10-28", "revision": "current-2026-10-28" },
     { "id": "credits-api", "kind": "official-doc", "url": "https://openrouter.ai/docs/api/api-reference/credits/get-credits", "accessedAt": "2026-10-28", "revision": "current-2026-10-28" },
