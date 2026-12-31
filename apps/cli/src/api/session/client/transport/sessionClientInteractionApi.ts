@@ -51,7 +51,7 @@ import type { SessionCatchUpRequest } from '../../sessionChangesSyncOnConnect';
 import { coerceSessionUserPromptV1 } from '@happier-dev/protocol/sessions/messages/coerceSessionUserPromptV1';
 import { SessionInputAdmissionReceiptV1Schema, SessionInputRequestSchema, assertSessionInputAdmissionReceiptForAuthorityV1, assertSessionInputAdmissionReceiptForRequest, SESSION_INPUT_REQUEST_META_KEY, SESSION_MESSAGE_PROVENANCE_META_KEY, readSessionInputRequest, readSessionInputAuthority, readSessionInputSenderSessionIdV1, readSessionMessageProvenance, settleSessionInputRequestV2, settleSessionMessageProvenanceV1, settleSessionMessageProvenanceV2, withSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { PENDING_INPUT_PROTOCOL_VERSION_V3, PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientCompatibility/primitives';
+import { PENDING_INPUT_PROTOCOL_VERSION_V3, PENDING_INPUT_PROTOCOL_VERSION_V5, PENDING_INPUT_PROTOCOL_VERSION_V6 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { settleSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionBroadcastContainerSchema } from '@happier-dev/protocol/updates';
 import type { SessionInputRequest, SessionInputAuthority, SessionInputSettlementValidationV1, SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol';
@@ -622,7 +622,8 @@ export function createSessionClientInteractionApi(
             && (contractResult.pendingInputProtocolVersion ?? 0) < PENDING_INPUT_PROTOCOL_VERSION_V5) {
             return { didMaterialize: false, result: { type: 'unsupported', code: 'session_input_target_update_required' } };
         }
-        if (target && (contractResult.pendingInputProtocolVersion ?? 0) < PENDING_INPUT_PROTOCOL_VERSION_V3) {
+        if (target && (contractResult.pendingInputProtocolVersion ?? 0)
+            < (target.recoveryLocalId ? PENDING_INPUT_PROTOCOL_VERSION_V6 : PENDING_INPUT_PROTOCOL_VERSION_V3)) {
             return {
                 didMaterialize: false,
                 result: { type: 'unsupported', code: 'session_input_target_update_required' },

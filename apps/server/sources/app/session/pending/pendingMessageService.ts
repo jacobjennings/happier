@@ -807,9 +807,10 @@ async function enqueuePendingMessageWithAdmission(
         return { ok: false, error: "invalid-params" };
     }
     const requestedAction = requestedActionResult.data;
-    if (requestedAction.kind === 'recover_execution_run' && (targetExecutionRunId === null
+    const isRunRecovery = requestedAction.kind === 'recover_execution_run';
+    if (isRunRecovery && (targetExecutionRunId === null
         || params.resumeWhenAvailable === true || params.followDeliveryV1 !== undefined
-        || (params.messageRole !== undefined && params.messageRole !== 'user'))) {
+        || (params.messageRole != null && params.messageRole !== 'user'))) {
         return { ok: false, error: 'invalid-params' };
     }
     if (params.nextTurnNote !== undefined && (params.nextTurnNote !== 'file_review_note.v1'
@@ -1020,7 +1021,7 @@ async function enqueuePendingMessageWithAdmission(
                     || targetAccess.machine.operationProtocolCapabilitiesRevision < 1
                     || !supportsMachineSessionInputAdmissionProtocolVersion(
                         targetAccess.machine.operationProtocolCapabilities,
-                        requestedAction.kind === 'recover_execution_run' ? 3 : targetExecutionRunId === null ? 1 : 2,
+                        isRunRecovery ? 3 : targetExecutionRunId === null ? 1 : 2,
                     ))
                 ) {
                     return {
@@ -1105,14 +1106,14 @@ async function enqueuePendingMessageWithAdmission(
             const sessionEncryptionMode: "e2ee" | "plain" = session.encryptionMode === "plain" ? "plain" : "e2ee";
             const messageRole = resolveSessionMessageRole({
                 content,
-                suppliedRole: directTokenInput ? (content.t === "encrypted" ? "user" : undefined) : params.messageRole,
+                suppliedRole: directTokenInput || isRunRecovery ? (content.t === "encrypted" ? "user" : undefined) : params.messageRole,
                 telemetry: {
                     sessionId,
                     storageMode: sessionEncryptionMode,
                     source: "pending-message",
                 },
             }).messageRole;
-            if (directTokenInput && messageRole !== "user") return { ok: false, error: "invalid-params" } as const;
+            if ((directTokenInput || isRunRecovery) && messageRole !== "user") return { ok: false, error: "invalid-params" } as const;
             if (requestedAction.kind === 'reset_start' && !await readCurrentPendingResetStartTargetInTx(tx, sessionId, {
                 messageRole, authorAccountId: actorUserId, inputAdmissionReceipt,
             }, actorUserId)) return { ok: false, error: 'invalid-params',
@@ -4288,7 +4289,10 @@ export async function sendPendingDeliveryAsNew(params: {
                 },
             });
             if (!existing) return { ok: false, error: "not-found" } as const;
-            if (!projectPendingDeliveryRecovery(existing).canSendAsNew) return { ok: false, error: 'delivery-settlement-conflict' } as const;
+            const originalAction = PendingRequestedActionV1StoredSchema.safeParse(existing.requestedAction);
+            if (!projectPendingDeliveryRecovery(existing.replyProgress, originalAction.data).canSendAsNew) {
+                return { ok: false, error: 'delivery-settlement-conflict' } as const;
+            }
             const existingStatus = readPendingDeliveryStatus(existing);
 
             const replacement = await tx.sessionPendingMessage.findUnique({

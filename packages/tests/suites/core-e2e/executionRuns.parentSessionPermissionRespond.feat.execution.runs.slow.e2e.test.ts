@@ -232,7 +232,8 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
       const createRunInput = (runId: string, localId: string, text: string, recovery = true) => {
         const recipient = { kind: 'execution_run', runId } as const;
         return JSON.stringify({
-          v: 1, localId, targetMachineId, messageRole: 'user',
+          v: 1, localId, targetMachineId,
+          ...(recovery ? {} : { messageRole: 'user' }),
           requestedAction: recovery ? requestedAction : { v: 1, kind: 'enqueue' },
           content: { t: 'encrypted', c: encryptLegacyBase64({
             role: 'user', content: { type: 'text', text },
@@ -368,6 +369,7 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
       const duplicate = await Promise.all([sendRunInput(online.runId, onlineBody), sendRunInput(online.runId, onlineBody)]);
       expect(duplicate.map(result => result.status)).toEqual([200, 200]);
       await assertRecoveryDelivery(online, onlineId, onlineMarker);
+      expect((await sendRunInput(online.runId, onlineBody)).status).toBe(200);
 
       const offline = await startFailedBoundedRun('offline');
       await daemon.stop();
@@ -395,10 +397,13 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
       expect(reopened.data).toMatchObject({ success: true, sessionId });
       await assertRecoveryDelivery(offline, offlineId, offlineMarker);
       await waitFor(async () => {
-        const target = await fetchJson<{ pending: { localId: string; deliveryState?: string }[] }>(
+        const target = await fetchJson<{ pending: { localId: string; deliveryState?: string; recovery?: { canSendAsNew: boolean } }[] }>(
           runPendingUrl(offline.runId), { headers },
         );
-        return target.data.pending.some(row => row.localId === competingId && row.deliveryState === 'blocked');
+        const competing = target.data.pending.find(row => row.localId === competingId);
+        if (competing?.deliveryState !== 'blocked') return false;
+        expect(competing.recovery).toEqual({ canSendAsNew: false });
+        return true;
       }, { timeoutMs: 45_000, intervalMs: 250 });
       expect((await transcriptByLocalId(competingId)).status).toBe(404);
       expect(await readFile(fakeClaudeLog, 'utf8')).not.toContain(competingMarker);

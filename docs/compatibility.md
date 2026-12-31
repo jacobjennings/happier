@@ -4011,17 +4011,13 @@ Older daemons receive `session_input_target_update_required` before row creation
 Ordinary V1 actions and omitted actions keep their established admission epochs.
 See [Execution-run targets](pending-delivery.md#execution-run-targets).
 
-Machine operation-capability stored reads evaluate each declared leaf independently
-through `machines/operationProtocolCapabilitiesV1.ts`. An unknown version or
-malformed known value withdraws only that leaf's support; valid siblings remain
-available. Exact version tuples and other known values are still validated, while
-unknown outer and nested properties retain the existing drop-on-read policy.
+Machine operation-capability stored reads validate the projection through
+`machines/operationProtocolCapabilitiesV1.ts`. Unknown properties are dropped.
+An unrecognized value in a known field can make the stored projection unreadable.
 Authenticated complete-projection publication and event admission stay strict.
-Admission V3 advertisement still uses the existing Home Pending V3 negotiation:
-the immutable `server-v0.2.17` and `server-v0.2.17-preview.1` source and inspected
-moving predecessor advertise Pending V2, so they receive primary-only admission.
-Target-aware pre-admission-V3 readers are unreleased development intermediates;
-older QA server processes must reload current source to consume V3 publications.
+Home Pending V3 through V5 receives admission epochs 1 and 2. The immutable
+`server-v0.2.17` and `server-v0.2.17-preview.1` source advertises Pending V2,
+which receives primary-only admission. Epoch 3 requires Pending V6.
 
 The development Composer region placement `statusStrip` extends the existing
 closed executable declaration in manifest V2; Composer surface input remains

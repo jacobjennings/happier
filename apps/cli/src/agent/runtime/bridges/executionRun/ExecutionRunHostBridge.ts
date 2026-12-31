@@ -2481,8 +2481,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           const subscribe = controller?.kind === 'backend' ? controller.backend.subscribeProviderInputOutcomes : undefined;
           if (controller?.kind !== 'backend' || !subscribe) {
             const error = { code: 'execution_run_not_allowed', message: 'Run backend cannot report native input acceptance' };
-            await this.finishRun(runId, { status: 'failed', summary: error.message, error, finishedAtMs: this.getNowMs() },
-              { output: { error }, isError: true });
+            try {
+              await this.finishRun(runId, { status: 'failed', summary: error.message, error, finishedAtMs: this.getNowMs() },
+                { output: { error }, isError: true });
+            } finally {
+              if (controller) await settleExecutionRunController({ runId, controller, controllers: this.controllers });
+              this.emitPublicStateUpdated(runId);
+            }
             return { ok: false, errorCode: error.code, error: error.message };
           }
           const signal = controller.backend.getRuntimeLifetimeSignal();
@@ -2924,7 +2929,6 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       await host.blockExecutionRunPendingDelivery(runId, localId);
     }
   }
-
 
   private attachBoundedRunRecoveryInput(
     failedRun: ExecutionRunState,

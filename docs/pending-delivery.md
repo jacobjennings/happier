@@ -902,9 +902,9 @@ The Run bridge claims only that recovery row for the failed checkpoint. It
 observes the native input outcome through the existing Pending settlement
 owner. The accepted user row commits before the recovered Run publishes output.
 A duplicate request with the same input identity rejoins existing custody.
-Ordinary Run claims skip recovery rows, and a competing recovery cannot become
-an ordinary prompt. The initial Session snapshot and later pending-version
-updates both wake the same Run bridge.
+Ordinary Run claims skip recovery rows. The Pending recovery controls also keep
+these rows out of Send as new, which creates an ordinary prompt. The initial
+Session snapshot and later pending-version updates both wake the same Run bridge.
 
 In 0.3 development, native team-member and broadcast recipients have no supported native input route. The send owner refuses them with `session_input_target_update_required` before Pending admission or inactive-session resume; it does not reinterpret them as main-conversation input. A retained `participant_message.v1` envelope reaching primary intake is likewise refused before batching or steer. Main input and the separately admitted exact execution-run route retain their existing contracts.
 
