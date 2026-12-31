@@ -115,6 +115,30 @@ export function createCliConnectedServiceAction(params: Readonly<{
             ? { kind: 'credential', accountMode: 'plain', envelope }
             : { kind: 'credential', accountMode: 'e2ee', material: storage.material, envelope });
         },
+        readSelectedSecrets: async selections => {
+          const { readSavedSecretMaterializerForOperation, SavedSecretOperationAdmissionError } = await import('@/settings/secrets/savedSecretCatalogRead');
+          const { resolveAccountSettingsScopeKey } = await import('@/settings/accountSettings/accountSettingsScopeKey');
+          await assertReadCurrent();
+          try {
+            const { materializer } = await readSavedSecretMaterializerForOperation({
+              expectedScopeKey: resolveAccountSettingsScopeKey(params.credentials),
+              references: selections.map(({ ref, resourceRevision }) => ({ ref, revision: resourceRevision })),
+              operationContext: params.operationContext, signal,
+            });
+            await assertReadCurrent();
+            const valuesByRef = new Map<string, string>();
+            for (const { ref } of selections) {
+              const material = materializer.resolve(ref);
+              if (material.status !== 'ready') return { status: 'unavailable' };
+              valuesByRef.set(ref, material.value);
+            }
+            return { status: 'ready', valuesByRef };
+          } catch (error) {
+            await assertReadCurrent();
+            return { status: error instanceof SavedSecretOperationAdmissionError && error.reason === 'reference_stale'
+              ? 'changed' : 'unavailable' };
+          }
+        },
         prepareSecretCreates: async secrets => {
           const { prepareSavedSecretResourceCreateForOperation } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
           const accountId = readAccountIdFromToken(params.credentials.token);
