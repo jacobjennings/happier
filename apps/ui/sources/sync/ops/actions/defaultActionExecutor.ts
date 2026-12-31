@@ -568,6 +568,14 @@ export function resolveApprovalReplayRoute(approval: Readonly<{
   };
 }
 
+async function readApprovalReplayRpc<T>(response: Promise<T>, onDispatched?: (dispatched?: boolean) => void): Promise<T> {
+  const result = await response.catch((error: unknown) => {
+    if (readRpcRequestDisposition(error) === 'notSent') onDispatched?.(false);
+    throw error;
+  });
+  return readMachineActionRpcResult(result);
+}
+
 export async function replayApprovalRequestAtExactDaemon(input: Readonly<{
   artifactId: string;
   decision: 'approve' | 'reject';
@@ -581,9 +589,9 @@ export async function replayApprovalRequestAtExactDaemon(input: Readonly<{
     originServerId?: string;
   }>;
   signal?: AbortSignal;
-  onDispatched?: () => void;
+  onDispatched?: (dispatched?: boolean) => void;
 }>): Promise<unknown> {
-  return readMachineActionRpcResult(await machineRpcWithServerScope({
+  return readApprovalReplayRpc(machineRpcWithServerScope({
     serverId: input.executionTarget.serverId,
     machineId: input.executionTarget.machineId,
     method: RPC_METHODS.APPROVAL_REQUEST_DECIDE,
@@ -601,7 +609,7 @@ export async function replayApprovalRequestAtExactDaemon(input: Readonly<{
         : {}),
     },
     ...(input.signal === undefined ? {} : { signal: input.signal }),
-  }));
+  }), input.onDispatched);
 }
 
 /**
@@ -620,9 +628,9 @@ export async function replayApprovedApprovalRequestAtExactDaemon(input: Readonly
     originServerId?: string;
   }>;
   signal?: AbortSignal;
-  onDispatched?: () => void;
+  onDispatched?: (dispatched?: boolean) => void;
 }>): Promise<ActionExecuteResult> {
-  return readMachineActionRpcResult(await machineRpcWithServerScope<ActionExecuteResult, Readonly<{ artifactId: string }>>({
+  return readApprovalReplayRpc(machineRpcWithServerScope<ActionExecuteResult, Readonly<{ artifactId: string }>>({
     serverId: input.executionTarget.serverId,
     machineId: input.executionTarget.machineId,
     method: RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED,
@@ -630,7 +638,7 @@ export async function replayApprovedApprovalRequestAtExactDaemon(input: Readonly
     operationTimeoutMs: null,
     payload: { artifactId: input.artifactId },
     ...(input.signal === undefined ? {} : { signal: input.signal }),
-  }));
+  }), input.onDispatched);
 }
 
 async function settleAccountSecurityAction<T>(operation: () => Promise<T>) {

@@ -558,7 +558,6 @@ export async function mutateSessionMessageReplyForAccountInTx(tx: Tx, params: Re
         if (discussionMutation.kind === 'discussion_publication') {
             const { publication, approvalArtifactId } = discussionMutation;
             const previous = current.returnPublication;
-            if (!current.outcome) return { v: 1, ok: false, error: 'conflict' };
             const releasesReturn = publication.kind === 'failed' && !publication.failure.retryable;
             if (isDeepStrictEqual(previous, publication) && (active || releasesReturn && current.disposition === 'released')) {
                 return { v: 1, ok: true, progress: current };

@@ -1571,7 +1571,9 @@ describe('createDefaultActionExecutor approvals', () => {
         { surface: 'cli', delivery: 'confirmed' },
         { surface: 'ui', delivery: 'confirmed' },
         { surface: 'cli', delivery: 'ambiguous' },
+        { surface: 'cli', delivery: 'incomplete_receipt' },
         { surface: 'cli', delivery: 'refused' },
+        { surface: 'cli', delivery: 'no_responder' },
     ] as const)('settles a daemon-retained plugin install ($surface, $delivery) through the exact replay RPC', async ({ surface, delivery }) => {
         homes.answer(homeId, '/v1/machines/machine-exact', { body: { machine: {
             ...createPlainMachineRowFixture({ id: 'machine-exact', accountId: 'account-a' }),
@@ -1618,10 +1620,17 @@ describe('createDefaultActionExecutor approvals', () => {
                 actionArgs: { path: '/plugins/acme', dev: true }, summary: 'Install plugin',
                 pluginInstall: { permissionsDisclosure: 'daemonEvaluated', pendingReview } },
         }));
-        const expectedStatus = { confirmed: 'executed', ambiguous: 'outcome_unknown', refused: 'failed' }[delivery];
+        const expectedStatus = {
+            confirmed: 'executed', ambiguous: 'outcome_unknown', incomplete_receipt: 'outcome_unknown',
+            refused: 'failed', no_responder: 'failed',
+        }[delivery];
         if (delivery === 'confirmed') {
-            rpcResult = { ok: true, result: { status: 'executed', execution: { ok: true,
+            rpcResult = { ok: true, result: { ok: true, status: 'executed', execution: { ok: true, executedAtMs: 4,
                 result: { ok: true, kind: 'plugins_install', outcome: 'applied' } } } };
+        } else if (delivery === 'incomplete_receipt') {
+            rpcResult = { ok: true, result: { ok: true, status: 'executed' } };
+        } else if (delivery === 'no_responder') {
+            rpcAcknowledgement = { ok: false, error: 'No responder', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
         } else {
             rpcResult = { errorCode: 'action_failed', error: 'action_failed',
                 ...(delivery === 'refused' ? { effectAttempted: false } : {}) };
@@ -1632,7 +1641,7 @@ describe('createDefaultActionExecutor approvals', () => {
             result: { status: expectedStatus } });
         if (delivery !== 'confirmed') {
             expect(persistedApproval('approval-plugin-install')).toMatchObject({
-                status: expectedStatus, execution: { ok: false, effectAttempted: delivery === 'ambiguous' },
+                status: expectedStatus, execution: { ok: false, effectAttempted: expectedStatus === 'outcome_unknown' },
             });
         }
         expect(outgoing).toMatchObject([{ method: 'machine-exact:' + RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED,

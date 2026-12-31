@@ -1,6 +1,7 @@
 import { ActionOperationActionInputSchemasV1 } from '@happier-dev/protocol/actions/specs/actionOperations';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { executeActionOperationActionV1 } from '@happier-dev/protocol/actions/executor/actionOperationActions';
+import { readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { assertReviewedDeploymentArchiveSourceForHost } from '@/api/deploymentChildExecutionAuthorization';
 import { assertDeploymentArchiveChildCurrentForHost } from '@/api/deploymentChildExecutionAuthorization';
 import { createSessionFollowActionDeps, createSessionTrackedTargetCompatibilityDep } from '@/api/sessionFollowActionDeps';
@@ -1179,6 +1180,10 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           }) satisfies NonNullable<ActionExecutorDeps['targetActionApprovalReplay']> }
           : {}),
       approvalRequestApprovedReplay: async ({ artifactId, request, decision, context, requestId, signal, onReplayDispatched }) => {
+        const preserveTransportRefusal = (error: unknown): never => {
+          if (readRpcRequestDisposition(error) === 'notSent') onReplayDispatched?.(false);
+          throw error;
+        };
         if (decision) {
           const subject = 'requesterConfirmation' in request ? request.requesterConfirmation : undefined;
           if (!subject || !hasStoredSessionCredentialProvenance(credentials)
@@ -1196,7 +1201,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
               method: `${transport.sessionId}:${RPC_METHODS.APPROVAL_REQUEST_DECIDE}`,
               request: { artifactId, sessionId: transport.sessionId, decision }, timeoutMs: null, onIssued: onReplayDispatched,
               ...buildTerminalAuthorityCeiling({ token: credentials.token, serverHttpBaseUrl: approvalServerApiUrl }),
-              ...(signal ? { signal } : {}) });
+              ...(signal ? { signal } : {}) }).catch(preserveTransportRefusal);
           });
           if (!sameStoredCredentials(credentials, await readCurrentCredentials())) return actionFailure('credential_scope_retired');
           const replay = readMachineActionRpcResult(result);
@@ -1236,7 +1241,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           method: RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED, request: { artifactId }, onIssued: onReplayDispatched,
           ...(requestId ? { requestId } : {}), requireCurrentMachine: true, timeoutMs: null,
           ...buildTerminalAuthorityCeiling({ token: credentials.token, serverHttpBaseUrl: approvalServerApiUrl }),
-          ...(signal ? { signal } : {}) }));
+          ...(signal ? { signal } : {}) }).catch(preserveTransportRefusal));
         const result = readRecord(replay);
         if (result?.ok === true && Object.hasOwn(result, 'result')) return { ok: true, result: result.result };
         const failure = ActionExecuteFailureSchema.safeParse(replay);

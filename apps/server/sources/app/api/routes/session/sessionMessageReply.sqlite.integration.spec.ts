@@ -960,7 +960,8 @@ describe('original Session input reply custody', () => {
     });
 
     it.each([{ decision: 'reject', native: 'answer' }, { decision: 'cancel', native: 'none' },
-        { decision: 'reject', native: 'failed' }, { decision: 'publication', native: 'answer' }] as const)(
+        { decision: 'reject', native: 'failed' }, { decision: 'publication', native: 'answer' },
+        { decision: 'publication', native: 'running' }] as const)(
         'settles a private Discussion $decision ($native) on the exact original without publication or a late return', async ({ decision, native }) => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -988,8 +989,9 @@ describe('original Session input reply custody', () => {
         if (!admitted) throw new Error('Missing original Discussion review');
         const localId = randomUUID(), acceptedTurnId = native !== 'none' ? randomUUID() : undefined;
         const finalMessage = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 2, messageRole: 'agent', content: { t: 'plain', v: {} } } });
-        const progress = SessionMessageReplyProgressV1Schema.parse({ ...admitted, ...(acceptedTurnId ? { acceptedTurnId,
-            outcome: native === 'failed' ? { kind: 'failed' } : { kind: 'answer', result: { sessionId: session.id, messageId: finalMessage.id } } } : {}) });
+        const nativeAnswer = { kind: 'answer' as const, result: { sessionId: session.id, messageId: finalMessage.id } };
+        const progress = SessionMessageReplyProgressV1Schema.parse({ ...admitted, ...(acceptedTurnId ? { acceptedTurnId } : {}),
+            ...(native === 'answer' ? { outcome: nativeAnswer } : native === 'failed' ? { outcome: { kind: 'failed' } } : {}) });
         await db.sessionMessage.create({ data: { sessionId: session.id, localId, seq: 1, messageRole: 'user', content: { t: 'plain', v: {} },
             replyDisposition: 'return_pending', replyProgress: progress } });
         await db.sessionPendingMessage.create({ data: { sessionId: session.id, localId, position: 0, content: { t: 'plain', v: {} },
@@ -1020,10 +1022,15 @@ describe('original Session input reply custody', () => {
                 const settled = { discussion, disposition: 'released', outcome: progress.outcome, returnPublication: publication };
                 expect((await post(payload)).json()).toMatchObject({ ok: true, progress: settled });
                 expect((await post(payload)).json()).toMatchObject({ ok: true, progress: settled });
+                if (native === 'running' && acceptedTurnId) await inTx(tx => projectSessionInputRepliesFromTurnInTx(tx, {
+                    sessionId: session.id, turnId: acceptedTurnId, status: 'completed',
+                    transcriptAnchorsJson: JSON.stringify({ userMessageSeqs: [1], finalAssistantMessageSeq: 2 }),
+                }));
+                const expectedProgress = native === 'running' ? { ...settled, outcome: nativeAnswer } : settled;
                 for (const row of [
                     await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } }),
                     await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } }),
-                ]) expect(row).toMatchObject({ replyDisposition: 'released', replyProgress: settled });
+                ]) expect(row).toMatchObject({ replyDisposition: 'released', replyProgress: expectedProgress });
                 return;
             }
             expect((await app.inject({ method: 'POST', url, headers, payload })).json()).toMatchObject({ ok: true,

@@ -47,9 +47,10 @@ let conflictOnDelete = false;
 let loseDeleteResponse = false;
 let relayRequests: string[];
 let replayRpcRequests: string[];
+let replayFailure: 'ambiguous' | 'no_responder' | undefined;
 let replaySocketBoundary: ReturnType<typeof installDisconnectedServerSocketBoundary> | undefined;
 
-beforeEach(() => { mutations = []; relayRequests = []; replayRpcRequests = []; conflictOnDelete = false; loseDeleteResponse = false; resetSessionDraftRepositoryForTests(); });
+beforeEach(() => { mutations = []; relayRequests = []; replayRpcRequests = []; replayFailure = undefined; conflictOnDelete = false; loseDeleteResponse = false; resetSessionDraftRepositoryForTests(); });
 afterEach(async () => {
     axios.defaults.adapter = originalAxiosAdapter;
     vi.unstubAllGlobals();
@@ -176,6 +177,8 @@ async function setup(mode: 'plain' | 'e2ee', connected = true, synchronized = tr
                 throw new Error('Missing approved Artifact identity');
             }
             replayRpcRequests.push(payload.method);
+            if (replayFailure === 'no_responder') return { ok: false, error: 'No responder', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
+            if (replayFailure === 'ambiguous') return { ok: false, error: 'Reply unavailable' };
             const result = await cli.replayApprovedApprovalRequest({ artifactId: input.artifactId, callerAuthority: 'present_user' });
             return { ok: true, result: await socketRpcCodec.encodeResponse(rpcContent, result, decoded.callId) };
         });
@@ -235,6 +238,23 @@ describe('CLI approved draft delete through the executing app', () => {
         expect(record.content).toBeNull();
         expect(relayRequests).toEqual([]);
         expect(replayRpcRequests).toEqual([`fix73-machine:${RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED}`]);
+    });
+
+    it.each(['ambiguous', 'no_responder'] as const)('settles a standalone CLI replay after %s delivery', async delivery => {
+        const { standaloneCli, serverId } = await setup('plain');
+        const created = await standaloneCli.execute('session.draft.delete', { draftId },
+            { surface: 'cli', authority: 'present_user', actionRequestId: 'standalone-uncertain-replay' });
+        if (!created.ok) throw new Error(JSON.stringify(created));
+        const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(created.result);
+        replayFailure = delivery;
+        const status = delivery === 'ambiguous' ? 'outcome_unknown' : 'failed';
+        const execution = { ok: false, effectAttempted: delivery === 'ambiguous' };
+        expect(await standaloneCli.execute('approval.request.decide', { artifactId, decision: 'approve' },
+            { surface: 'cli', authority: 'present_user' })).toMatchObject({ ok: true, result: { status, execution } });
+        expect(await createDefaultActionExecutor().execute('approval.request.get', { artifactId }, { surface: 'ui', serverId }))
+            .toMatchObject({ ok: true, result: { request: { status, execution } } });
+        expect(replayRpcRequests).toEqual([`fix73-machine:${RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED}`]);
+        expect(mutations).toEqual([]);
     });
     it.each(['plain', 'e2ee'] as const)('deletes a cold %s draft and persists a successful approval receipt', async mode => {
         const { cli, credentials, serverId, accountId, address } = await setup(mode);
