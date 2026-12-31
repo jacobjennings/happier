@@ -90,7 +90,7 @@ describe('createActionExecutor (Account Security)', () => {
   );
 
   it('dispatches reveal only to the mounted person port and observes only the receipt', async () => {
-    const savedSecretRevealAction = vi.fn(async () => ({ status: 'displayed' as const }));
+    const savedSecretRevealAction = vi.fn(async () => ({ status: 'displayed' as const, historyEntryId: 'reveal-event-1' }));
     const observeActionExecution = vi.fn();
     const executor = createActionExecutor(createDeps({ savedSecretRevealAction, observeActionExecution }));
     const id = 'secrets.shared.reveal';
@@ -106,10 +106,15 @@ describe('createActionExecutor (Account Security)', () => {
       .resolves.toMatchObject({ ok: false });
     expect(savedSecretRevealAction).not.toHaveBeenCalled();
 
-    const result = { ok: true, result: { status: 'displayed' } };
+    const result = { ok: true, result: { status: 'displayed', historyEntryId: 'reveal-event-1' } };
     await expect(executor.execute(id, input, context)).resolves.toEqual(result);
     expect(savedSecretRevealAction).toHaveBeenCalledWith(expect.objectContaining({ input }));
     expect(observeActionExecution).toHaveBeenCalledWith(expect.objectContaining({ actionId: id, input, result }));
+    observeActionExecution.mockClear();
+    const invalidReceipt = { ...result.result, status: 'displayed' as const, value: 'private-disclosure-sentinel' };
+    savedSecretRevealAction.mockResolvedValueOnce(invalidReceipt);
+    await expect(executor.execute(id, input, context)).resolves.toMatchObject({ ok: false });
+    expect(JSON.stringify(observeActionExecution.mock.calls)).not.toContain(invalidReceipt.value);
   });
 
   it('dispatches only present-user input and removes password material from execution history', async () => {

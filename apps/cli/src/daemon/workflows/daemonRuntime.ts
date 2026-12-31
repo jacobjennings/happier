@@ -1,10 +1,8 @@
 import type {
-  ActionExecutorContext,
   AccountApiTokensListActionOutputV1,
   WorkflowAcceptedAuthorizationV1,
   WorkflowAcceptedOriginV1,
 } from '@happier-dev/protocol';
-import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { WorkflowConversationUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
@@ -47,6 +45,7 @@ import { waitForDaemonAdmission, type DaemonAdmissionDrain } from '../lifecycle/
 import { createSpawnConnectedServicesTeamResourceCatalogResolver } from '@/session/services/spawnConnectedServicesDefaults';
 import { RequesterWorkAttributionV1Schema, type RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
+import { buildWorkflowActionContext } from './buildWorkflowActionContext';
 import { createWorkflowDiscussionResultPublisher } from './workflowDiscussionPublication';
 import { createDiscussionReplyReturnPublisher } from '@/discussions/discussionReplyReturnPublisher';
 
@@ -70,34 +69,7 @@ import { lookupSessionsByTags } from '@/session/transport/http/sessionsHttp';
 
 type MachineAdmissionTransport = NonNullable<Parameters<typeof sendSessionMessage>[0]['machineAdmissionTransport']>;
 
-/** Host-private context from an accepted Workflow execution, never Action input. */
-export function buildWorkflowActionContext(execution: Readonly<{
-  runId: string;
-  authorization: WorkflowAcceptedAuthorizationV1;
-  origin?: WorkflowAcceptedOriginV1;
-  workspace?: Readonly<{ machineId: string }>;
-  signal?: AbortSignal;
-}>, requesterWorkAttributionV1?: RequesterWorkAttributionV1): ActionExecutorContext {
-  return {
-    surface: 'agent' as const,
-    authority: 'account_automation' as const,
-    actionCaller: {
-      kind: 'workflowRun' as const,
-      runId: execution.runId,
-      authorization: execution.authorization,
-      ...(!execution.origin?.actionRequestAttributionV1 && execution.origin?.authenticatedStarterV1
-        ? { authenticatedStarterV1: execution.origin.authenticatedStarterV1 } : {}),
-    },
-    executionRunWorkflowRunId: execution.runId,
-    ...(execution.origin?.actionRequestAttributionV1 ? {
-      actionRequestAttributionV1: materializeActionRequestAttributionV1(execution.origin.actionRequestAttributionV1),
-    } : {}),
-    ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
-    ...(execution.workspace ? { executionRunTargetMachineId: execution.workspace.machineId } : {}),
-    callerPermissionMode: execution.authorization.admittedPermissionCeiling,
-    ...(execution.signal ? { signal: execution.signal } : {}),
-  };
-}
+export { buildWorkflowActionContext } from './buildWorkflowActionContext';
 
 /** Only the loaded origin input queue can prove that a committed step was withdrawn. */
 export async function withdrawWorkflowOriginSessionInput(params: Readonly<{
@@ -586,7 +558,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
             origin: accepted.resultDelivery, isCurrent: current, ...(signal ? { signal } : {}),
             publish: createDiscussionReplyReturnPublisher({ credentials: params.credentials,
               machineId: input.machineId, serverId, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
-              workflowAuthorization: accepted.authorization,
+              acceptedWorkflow: accepted,
               signal: signal ?? new AbortController().signal, isCurrent: current,
               ...(input.postWorkflowMessage ? { postWorkflowMessage: input.postWorkflowMessage } : {}) }),
           });

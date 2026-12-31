@@ -124,6 +124,60 @@ describe("Saved Secret material route (SQLite integration)", () => {
 
     afterAll(async () => harness.close());
 
+    it("records and reads only value-free reveal facts through the mounted Home routes", async () => {
+        const [owner, recipient] = await Promise.all([0, 1].map(() =>
+            db.account.create({ data: { encryptionMode: "plain" }, select: { id: true } })));
+        const resourceId = "reveal-history-resource";
+        const ref = formatSharedSavedSecretRefV1(resourceId);
+        const value = "private-reveal-history-sentinel";
+        expect(await inTx(tx => createSavedSecretResourceInTx(tx, {
+            accountId: owner!.id, resourceId, displayName: "Reveal history key", kind: "apiKey",
+            encryptionMode: "plain", accountGrants: [recipient!.id],
+            storedContent: { t: "plain", v: { v: 1, name: "Reveal history key", kind: "apiKey", value } },
+        }))).toMatchObject({ ok: true });
+        const changesBefore = await db.accountChange.count();
+        const app = createAuthenticatedTestApp();
+        registerSavedSecretResourceRoutes(app);
+        const path = "/v1/account/saved-secrets/resources/activity";
+        const post = (suffix: string, accountId: string, payload: object, tokenKind = "account") => app.inject({
+            method: "POST", url: path + suffix, payload,
+            headers: { "x-test-user-id": accountId, "x-test-auth-token-kind": tokenKind },
+        });
+        const requested = { ref, expectedRevision: 1, outcome: "requested" };
+        try {
+            expect((await post("", recipient!.id, requested)).statusCode).toBe(403);
+            expect((await post("/read", recipient!.id, { ref })).statusCode).toBe(403);
+            expect((await post("", owner!.id, requested, "api_token")).statusCode).toBe(403);
+            expect((await post("/read", owner!.id, { ref }, "api_token")).statusCode).toBe(403);
+            expect((await post("", owner!.id, { ...requested, expectedRevision: 2 })).statusCode).toBe(409);
+            expect((await post("", owner!.id, { ...requested, value })).statusCode).toBe(400);
+
+            const request = await post("", owner!.id, requested);
+            expect(request.statusCode).toBe(200);
+            const { historyEntryId } = request.json();
+            expect(request.json()).toEqual({ historyEntryId: expect.any(String) });
+            const settled = { ref, expectedRevision: 1, historyEntryId, outcome: "displayed" };
+            expect((await post("", recipient!.id, settled)).statusCode).toBe(403);
+            expect((await post("", owner!.id, settled)).json()).toEqual({ historyEntryId });
+            expect((await post("", owner!.id, { ...settled, outcome: "refused" })).statusCode).toBe(409);
+
+            const read = await post("/read", owner!.id, { ref });
+            expect(read.statusCode).toBe(200);
+            expect(read.json()).toEqual({ items: [{
+                id: historyEntryId, resourceRevision: 1, createdAt: expect.any(String), outcome: "displayed",
+            }], nextCursor: null });
+            expect(read.body).not.toContain(value);
+            expect(await db.savedSecretRevealEvent.findMany({ where: { resourceId } })).toEqual([{
+                id: historyEntryId, resourceId, resourceRevision: 1, createdAt: expect.any(Date), outcome: "displayed",
+            }]);
+            expect(await db.accountChange.count()).toBe(changesBefore);
+            expect(await db.savedSecretResource.findUnique({ where: { id: resourceId }, select: { revision: true } }))
+                .toEqual({ revision: 1 });
+        } finally {
+            await app.close();
+        }
+    });
+
     it.each([true, false])('promotes a personal registry token through the real Action route and refuses its deletion (explicit mapping: %s)', async explicitMapping => {
         const personal = { id: 'registry-personal', name: 'Registry token', kind: 'token' as const,
             encryptedValue: { _isSecretValue: true as const, value: 'private-registry-token' }, createdAt: 1, updatedAt: 1 };
