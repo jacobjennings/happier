@@ -8,6 +8,7 @@ import { assertConnectedServiceCredentialRecordBinding } from '@happier-dev/prot
 import { createStoredReadSchema } from "@happier-dev/protocol/json/storedReadSchema";
 
 import { decryptString } from "@/modules/encrypt";
+import type { Tx } from "@/storage/inTx";
 import {
     deriveConnectedServiceCredentialStatus,
     parseQualifiedConnectedServiceCredentialStoredMetadataV4,
@@ -52,7 +53,21 @@ export type QualifiedConnectedAccountStoredMetadataProjection =
         | typeof CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1
         | null;
     contributionContractVersion: string | null;
+    savedSecretResourceIds?: readonly string[];
 }>;
+
+/** Own credentials retain a server-readable Saved Secret reference in either Account mode. */
+export async function hasQualifiedConnectedCredentialSavedSecretInTx(
+    tx: Tx, accountId: string, resourceId: string,
+): Promise<boolean> {
+    const rows = await tx.serviceAccountToken.findMany({
+        where: { accountId },
+        select: { id: true, metadata: true },
+    });
+    return rows.some(row => resolveQualifiedConnectedAccountStoredMetadata({
+        rowId: row.id, metadata: row.metadata,
+    }).savedSecretResourceIds?.includes(resourceId) === true);
+}
 
 function resolveStoredCredentialRevisionSemantics(
     metadata: unknown,
@@ -115,6 +130,7 @@ export function resolveQualifiedConnectedAccountStoredMetadata(
             status: deriveConnectedServiceCredentialStatus(stored),
             directExportContract: stored.directExportContract ?? null,
             contributionContractVersion: stored.contributionContractVersion ?? null,
+            savedSecretResourceIds: stored.savedSecretResourceIds,
         };
     }
     if (isConnectedServiceCredentialMetadataV2(params.metadata)) {
