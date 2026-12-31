@@ -2829,8 +2829,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
 
   /**
    * Reconciles one exact Pending target named by the parent Session's durable
-   * pending-version update. The Run registry is the only classification
-   * authority: absence or a transient resume failure leaves the rows queued.
+   * pending-version update. Pending owns the disposition of existing claims.
+   * The Run registry decides whether queued input can start or resume a Run.
    */
   async reconcilePendingExecutionRunTarget(runId: string): Promise<void> {
     await this.recoverRetainedRuns();
@@ -2855,6 +2855,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       this.boundedRecoveryInputs.delete(runId);
       void activeRecovery.consumer?.dispose();
     }
+    // A fresh bridge has no native outcome for an inherited claim. Publish
+    // that uncertainty through exact Pending settlement before offering later
+    // input. A live recovery above keeps its own settlement authority.
+    const inherited = statuses.find(entry => entry.status === 'delivering'
+      && entry.requestedAction?.kind === 'recover_execution_run');
+    if (inherited) await host.blockExecutionRunPendingDelivery(runId, inherited.localId, 'delivery_outcome_uncertain');
+    if (this.disposePromise || this.boundedRecoveryInputs.has(runId)) return;
     const queued = statuses.filter(entry => entry.status === 'queued');
     const runForRecovery = this.runs.get(runId);
     const recovery = queued.find(entry => entry.requestedAction?.kind === 'recover_execution_run');
