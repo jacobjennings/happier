@@ -2,7 +2,7 @@ import * as React from 'react';
 
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ComposerContentHandleV1Schema, type ComposerContentHandleV1 } from '@happier-dev/protocol/runtime/input/composerContentV1';
-import { ComposerInstanceIdSchema, MAX_COMPOSER_ATTACHMENT_INSTANCES_V1, type ComposerAttachmentViewV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { ComposerInstanceIdSchema, MAX_COMPOSER_ATTACHMENT_INSTANCES_V1, type ComposerAttachmentDraftV1, type ComposerAttachmentInputV1, type ComposerAttachmentViewV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { ComposerOperationV1Schema, ComposerTransactionV1Schema, type ComposerDecorationSetV1, type ComposerSnapshotV1, type ComposerTransactionResultV1, type ComposerInputLockRequestV1 } from '@happier-dev/protocol/plugins/ui/composer';
 import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
@@ -1096,8 +1096,8 @@ function composerStagedMediaHandleKey(handle: ComposerContentHandleV1): string {
 
 export function readReleasedComposerStagedMediaHandles(input: Readonly<{
     composer: ComposerRefV1;
-    previous: readonly ComposerAttachmentViewV1[];
-    next: readonly ComposerAttachmentViewV1[];
+    previous: readonly Pick<ComposerAttachmentDraftV1, 'instanceId' | 'content'>[];
+    next: readonly Pick<ComposerAttachmentDraftV1 | ComposerAttachmentInputV1, 'content'>[];
 }>): readonly Readonly<{
     handle: ComposerContentHandleV1;
     claimant: Readonly<{ composer: ComposerRefV1; attachmentInstanceId: string }>;
