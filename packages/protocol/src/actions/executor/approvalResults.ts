@@ -4,7 +4,7 @@ import { isActionOutcomeUnknownErrorCodeV1 } from '../actionExecutionResult.js';
 import { type ActionId } from '../actionIds.js';
 import type { ActionExecuteResult, ActionExecutorContext } from './types.js';
 import { getActionSpec } from '../actionSpecs.js';
-import { requiresExactDaemonApprovalReplay, type ApprovalRequest } from '../../approvals/approvalRequestV1.js';
+import { ApprovalExecutionV2Schema, requiresExactDaemonApprovalReplay, type ApprovalRequest } from '../../approvals/approvalRequestV1.js';
 import type { ActionExecuteFailure } from './types.js';
 import { normalizeId } from './inputReading.js';
 import { readApprovalExecutionFailure, ApprovalStaleFailureDetailsSchema } from '../../approvals/approvalExecutionFailure.js';
@@ -19,7 +19,20 @@ import { ActionExecuteResultSchema } from '../actionExecutionResult.js';
 /** Replay crosses a process boundary; malformed acknowledgements prove no outcome. */
 export function readApprovalReplayResult(result: unknown): ActionExecuteResult {
   const parsed = ActionExecuteResultSchema.safeParse(result);
-  return parsed.success ? parsed.data : {
+  if (parsed.success) {
+    if (!parsed.data.ok) return parsed.data;
+    const receipt = parsed.data.result;
+    if (receipt && typeof receipt === 'object' && !Array.isArray(receipt) && 'ok' in receipt && receipt.ok === true && 'status' in receipt) {
+      const execution = 'execution' in receipt ? receipt.execution : undefined;
+      if (receipt.status === 'approved' && execution === undefined) return parsed.data;
+      if (receipt.status === 'executed' || receipt.status === 'failed' || receipt.status === 'outcome_unknown') {
+        const terminal = ApprovalExecutionV2Schema.safeParse(execution);
+        if (terminal.success && terminal.data.ok === (receipt.status === 'executed')
+          && (receipt.status !== 'outcome_unknown' || terminal.data.effectAttempted === true)) return parsed.data;
+      }
+    }
+  }
+  return {
     ok: false, errorCode: 'invalid_action_transport_output', error: 'invalid_action_transport_output',
   };
 }

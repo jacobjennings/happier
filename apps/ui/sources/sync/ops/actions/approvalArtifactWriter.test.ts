@@ -27,7 +27,7 @@ import { fetchArtifactWithBodyFromApi, updateArtifactWithHeaderViaApi } from '@/
 import { writeApprovalRequestArtifact } from './approvalArtifactWriter';
 import { approvalArtifactBodyMatchesHeaderV1, buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
-import { ApprovalRequestSchema, ApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ApprovalRequestSchema, ApprovalRequestV1Schema, ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 
 const ARTIFACT_ID = 'approval-1';
@@ -91,9 +91,9 @@ const params = { credentials: { token: createAccountTokenForTests('account-1') }
 
 /** One UI client: the real read and the real CAS writer against the validated read. */
 function uiWriter() {
-    return async (request: ApprovalRequest | TargetActionApprovalRequestV1) => await writeApprovalRequestArtifact({
+    return async (request: ApprovalRequest | TargetActionApprovalRequestV1, expectedStatus?: ApprovalRequest['status']) => await writeApprovalRequestArtifact({
         artifactId: ARTIFACT_ID,
-        request,
+        request, expectedStatus,
         read: async (artifactId) => await fetchArtifactWithBodyFromApi({ ...params, artifactId }),
         write: async (basis: DecryptedArtifact, header: ArtifactHeader, body: string) => {
             await updateArtifactWithHeaderViaApi({
@@ -113,6 +113,25 @@ const claim = (request: ApprovalRequestV2): ApprovalRequestV2 => ({ ...request, 
 describe('UI approval Artifact writer', () => {
     beforeEach(() => {
         home.artifacts.clear();
+    });
+
+    it.each(['approved', 'executing'] as const)('keeps an ambiguous replay from %s and refuses stale writes', async status => {
+        const approved = approve(openRequest());
+        const basis = status === 'approved' ? approved : claim(approved);
+        await seed(basis);
+        const write = uiWriter();
+        const receipt = ApprovalRequestV2Schema.parse({
+            ...settleApprovalRequestReplayInputs(basis), status: 'outcome_unknown', updatedAtMs: 4,
+            execution: { executedAtMs: 4, ok: false, effectAttempted: true,
+                errorCode: 'approval_execution_outcome_unknown', error: 'approval_execution_outcome_unknown' },
+        });
+        const staleStatus = status === 'approved' ? 'executing' : 'approved';
+        await expect(write(receipt, staleStatus)).resolves.toMatchObject({ ok: false, errorCode: 'invalid_transition' });
+        await expect(write(receipt, status)).resolves.toEqual({ ok: true });
+        expect(stored()).toEqual(receipt);
+        expect(storedJson()).not.toContain(CLIENT_SECRET);
+        await expect(write(basis, status)).resolves.toMatchObject({ ok: false });
+        expect(stored()).toEqual(receipt);
     });
 
     it('keeps target Action subjects immutable and prevents a decision from overwriting a competing CAS', async () => {

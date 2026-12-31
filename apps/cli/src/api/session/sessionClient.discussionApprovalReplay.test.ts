@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { afterEach, expect, it, onTestFailed, vi } from 'vitest';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import { ApprovalRequestV2Schema, requiresExactDaemonApprovalReplay } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { DISCUSSION_AGENT_POST_EVENT_V1, DiscussionAgentPostRequestV1Schema, DiscussionAgentCreateRequestV1Schema,
   DiscussionAgentPostPublicationV1Schema, DiscussionAgentApprovedReplayPublicationV1Schema,
@@ -82,6 +83,7 @@ afterEach(() => { resetInMemoryAccountSettingsContextForTests(); vi.restoreAllMo
 it.each([
   { mode: 'plain', scope: 'draft creation' }, { mode: 'e2ee', scope: 'draft creation' },
   { mode: 'plain', scope: 'completed then late Stop' },
+  { mode: 'plain', scope: 'ambiguous approval settlement' },
   { mode: 'plain', scope: 'publication replay' }, { mode: 'e2ee', scope: 'publication replay' },
   { mode: 'plain', scope: 'publication identity' }, { mode: 'e2ee', scope: 'publication identity' },
   { mode: 'plain', scope: 'satisfied return' }, { mode: 'e2ee', scope: 'satisfied return' },
@@ -574,6 +576,36 @@ it.each([
       return created.artifactId;
     };
     await runWithServerHttpBaseUrl(serverUrl, async () => {
+      if (scope === 'ambiguous approval settlement') {
+        const artifactId = await approve();
+        const approved = ApprovalRequestV2Schema.parse(await store.approvalsGet({ artifactId, serverId }));
+        const receipt = ApprovalRequestV2Schema.parse({
+          ...settleApprovalRequestReplayInputs(approved), status: 'outcome_unknown', updatedAtMs: 4,
+          execution: { executedAtMs: 4, ok: false, effectAttempted: true,
+            errorCode: 'approval_execution_outcome_unknown', error: 'approval_execution_outcome_unknown' },
+        });
+        const update = (request: typeof receipt, expectedStatus: typeof receipt.status) =>
+          store.approvalsUpdate({ artifactId, serverId, request, expectedStatus });
+        expect(await update(receipt, 'executing')).toMatchObject({ ok: false, errorCode: 'invalid_transition' });
+        corruptNextAck = true;
+        expect(await fresh().replayApprovedApprovalRequest({ artifactId, callerAuthority: 'present_user' }))
+          .toMatchObject({ ok: true, result: { status: 'outcome_unknown', execution: { ok: false, effectAttempted: true } } });
+        expect(publications).toHaveLength(1);
+        expect(await store.approvalsGet({ artifactId, serverId }))
+          .toMatchObject({ status: 'outcome_unknown', execution: { ok: false, effectAttempted: true } });
+
+        const confirmedId = await approve();
+        const confirmed = ApprovalRequestV2Schema.parse({ ...receipt, status: 'executed',
+          execution: { executedAtMs: 4, ok: true, result: { status: 'published' } } });
+        expect(await store.approvalsUpdate({ artifactId: confirmedId, serverId, request: { ...approved, status: 'executing' } }))
+          .toEqual({ ok: true });
+        expect(await store.approvalsUpdate({ artifactId: confirmedId, serverId, request: confirmed, expectedStatus: 'executing' }))
+          .toEqual({ ok: true });
+        expect(await store.approvalsUpdate({ artifactId: confirmedId, serverId, request: receipt, expectedStatus: 'executing' }))
+          .toMatchObject({ ok: false, errorCode: 'invalid_transition' });
+        expect(await store.approvalsGet({ artifactId: confirmedId, serverId })).toEqual(confirmed);
+        return;
+      }
       if (scope === 'publication identity') {
         const artifactId = await approve();
         const approved = ApprovalRequestV2Schema.parse(await store.approvalsGet({ artifactId, serverId }));
@@ -1009,7 +1041,7 @@ it.each([
       const unknownArtifactId = await approve();
       corruptNextAck = true;
       expect(await fresh().replayApprovedApprovalRequest({ artifactId: unknownArtifactId, callerAuthority: 'present_user' }))
-        .toMatchObject({ ok: true, result: { status: 'failed', execution: { ok: false, errorCode: 'outcome_unknown', effectAttempted: true } } });
+        .toMatchObject({ ok: true, result: { status: 'outcome_unknown', execution: { ok: false, errorCode: 'outcome_unknown', effectAttempted: true } } });
       let lastHostApprovalArtifactId: string | undefined;
       const replayHostReturn = async (text: string, requestLocalId = 'terminal-original') => {
         const returnLocalId = deriveSessionMessageReplyReturnLocalIdV1({ sessionId, localId: requestLocalId, acceptedTurnId: 'retired-turn' });
