@@ -43,8 +43,9 @@ type PendingMessageComposerAdmittedDocument = Omit<PendingMessageComposerDocumen
 }>;
 
 export type PendingMessageComposerEditState = Readonly<{
+    /** The exact local id of the durable Pending row being edited. */
     pendingId: string;
-    /** The canonical pending-message identity used by the Composer admission scope. */
+    /** The mounted Composer address. A newer stage can keep it across a Pending row rotation. */
     localId: string;
     holdId: string;
     accountScope: ServerAccountScope | null;
@@ -125,6 +126,24 @@ export function hydratePendingMessageComposerAttachmentDrafts(
         status: 'ready',
         attachments,
     };
+}
+
+/** Adopt the accepted portable selections only where the user left the submitted draft intact. */
+export function reconcileAcceptedPendingComposerAttachments(input: Readonly<{
+    current: readonly ComposerAttachmentDraftV1[];
+    submitted: readonly ComposerAttachmentDraftV1[];
+    admitted: readonly ComposerAttachmentInputV1[];
+}>): readonly ComposerAttachmentDraftV1[] {
+    const submittedById = new Map(input.submitted.map(attachment => [attachment.instanceId, attachment]));
+    const admittedById = new Map(input.admitted.map(attachment => [attachment.instanceId, attachment]));
+    return input.current.map(attachment => {
+        const admitted = admittedById.get(attachment.instanceId);
+        if (!admitted || !sameStrictJsonValue(attachment, submittedById.get(attachment.instanceId))) return attachment;
+        // The Pending row owns the durable media reference. A portable selection
+        // lets the writer retain that exact reference on the next edit.
+        const { content: _content, ...portable } = admitted;
+        return portable;
+    });
 }
 
 /**

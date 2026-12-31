@@ -679,6 +679,14 @@ cleanup remain fenced by the captured Pending owner, including callers without a
 explicit Account lifetime. These are current-process admission effects, not a
 new durable attachment-settlement queue.
 
+After a mounted Pending edit is accepted, any unchanged submitted attachment
+becomes the portable selection for the accepted row's durable media. Text and
+attachment changes made during the PATCH stay in the editor. A newer stage
+keeps its mounted Composer address until it is submitted or removed, even as
+the edit follows the accepted Pending identity. The Composer releases an
+original when acceptance replaces or closes its selection. Definitive rejection
+abandons the submission preparation and leaves the mounted selection retryable.
+
 Upload attachment drafts remain in their shared in-memory owner until explicit
 clearing; opening additional Session or new-session scopes does not evict unsent
 drafts. Prompt recall reads authored `displayText` through Session-core and
