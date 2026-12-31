@@ -153,18 +153,20 @@ describe('Account-direct credential save from composed clients', () => {
         }, { authentication: 'real' });
     }, 120_000);
 
-    it('saves E2EE through the CLI Action command and opens the exact Home writer revision', async () => {
+    it('saves E2EE through the paired-terminal CLI Action and opens the exact Home writer revision', async () => {
         const secret = randomBytes(32);
         const material = { type: 'legacy' as const, secret };
         const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey;
         const account = await db.account.create({ data: {
             ...createSignedAccountContentBinding(contentPublicKey), encryptionMode: 'e2ee', settingsVersion: 1,
-            settingsContent: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+            settings: sealAccountScopedBlobCiphertext({
                 kind: 'account_settings', material, randomBytes,
                 payload: { actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { [actionId]: ['cli'] } } },
-            }) },
+            }),
         } });
-        const token = await issueToken(account.id);
+        // Account-kind CLI credentials enter the daemon's signed-root path.
+        // A paired terminal without a daemon invokes the Account Action locally.
+        const token = await auth.createToken(account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
         const credentials = { token, encryption: material };
         const ref = { service, accountId: 'cli-fixture' };
         const value = randomBytes(24).toString('hex');
