@@ -162,14 +162,24 @@ describe("qualified Connected Account V4 credential routes", () => {
         // Compare fixture material without printing it if the comparison fails.
         expect(payload.values.apiKey === syntheticValue && !Object.hasOwn(payload.values, "token")).toBe(true);
 
-        const replaced = await save(snapshot.credentialRevision, "synthetic-replacement-fixture");
-        const next = (await read()).json();
+        const replacementValue = "synthetic-replacement-fixture";
+        const replaced = await save(snapshot.credentialRevision, replacementValue);
+        const nextRead = await read();
+        expect(nextRead.statusCode).toBe(200);
+        const next = nextRead.json();
         expect(next.credentialRevision).not.toBe(snapshot.credentialRevision);
         expect(replaced).toEqual({ ok: true, result: {
             applied: true, account: ref, credentialRevision: next.credentialRevision,
         } });
         expect(await save(snapshot.credentialRevision)).toMatchObject({ ok: false, errorCode: "connect_credential_mutation_superseded" });
-        expect((await read()).json().credentialRevision).toBe(next.credentialRevision);
+        const afterStale = await read();
+        expect(afterStale.statusCode).toBe(200);
+        const retained = afterStale.json();
+        expect(retained.credentialRevision).toBe(next.credentialRevision);
+        const retainedPayload = parseQualifiedConnectedAccountCredentialPlaintextV1({
+            ref, authenticationModeId: "token", plaintext: retained.content.v,
+        });
+        expect(retainedPayload.values.apiKey === replacementValue).toBe(true);
     });
 
     it("registers the complete atomic V4 route family before capability advertisement", async () => {

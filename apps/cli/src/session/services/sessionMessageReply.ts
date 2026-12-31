@@ -138,9 +138,9 @@ export async function projectSessionMessageReplyOutcome(input: Readonly<{
     terminal_no_result: 'The requested session finished without an answer.' }[outcome.kind] };
 }
 
-/** Existing original-input mutation for observation or a non-publishing private review. */
+/** Existing original-input mutation for observation, private review, or publication settlement. */
 export async function mutateSessionMessageReplyObservation(input: ReplyAddress & Readonly<{
-  operation: 'inline' | 'release' | Extract<SessionMessageReplyAccountMutationV1, { kind: 'discussion_review' }>; sourceSession?: ReplyPublisher;
+  operation: 'inline' | 'release' | Extract<SessionMessageReplyAccountMutationV1, { kind: 'discussion_review' | 'discussion_publication' }>; sourceSession?: ReplyPublisher;
 }>) {
   if (input.sourceSession && typeof input.operation === 'string') return input.sourceSession.mutateSessionMessageReply({
     requestSessionId: input.sessionId, requestLocalId: input.localId, operation: { kind: input.operation },

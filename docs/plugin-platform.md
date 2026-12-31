@@ -5485,8 +5485,9 @@ requires the credential to have no Account-specific configuration. A stale
 revision returns the writer's typed conflict. The receipt confirms storage only.
 This fork's V4 writer takes live field values and cannot atomically verify
 Saved Secret selection revisions, so this Action refuses those selections.
-Machine-backed submission keeps the existing attempt contract. Team
-`directExport` does not grant this Account-save eligibility.
+`accountDirectSave` controls eligibility for this Action. Creating a credential
+here leaves it without the contribution version required for Team direct export.
+Machine-backed submission keeps the existing attempt contract.
 
 The Codex and Claude token-exchange owners classify HTTP 429 and unsuccessful
 server responses as `outcomeUnknown`, preserving the host's retryable health
