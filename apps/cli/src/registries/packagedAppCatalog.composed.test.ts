@@ -10,6 +10,7 @@ import type { PromptLibraryStackActionPortV1 } from '@happier-dev/protocol/promp
 import { reloadConfiguration } from '@/configuration';
 import { registerMachineRegistriesRpcHandlers } from '@/api/machine/rpcHandlers.registries';
 import type { RpcHandler } from '@/api/rpc/types';
+import { createPluginRegistryStateStore } from '@/plugins/store/registry/currentState';
 import { writeCommittedLocalPathPluginFixture } from '@/plugins/store/state.testkit';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -53,6 +54,9 @@ it('lists and reads installed package apps through the Machine host and checks o
             };
             await writeFile(join(root, 'apps.json'), JSON.stringify({ schemaVersion: 1, apps: [] }));
             await installCatalog(['steady', 'changed', 'removed'].map(itemId => ({ itemId, app })));
+            const { materializations } = await createPluginRegistryStateStore({ happyHomeDir: home }).readAvailabilityInventory();
+            const installation = materializations.find(entry => entry.pluginId === pluginId);
+            if (!installation) throw new Error('Expected a committed package materialization');
 
             const port: PromptLibraryStackActionPortV1 = {
                 serverId: 'home', assertCurrent: () => {},
@@ -88,7 +92,9 @@ it('lists and reads installed package apps through the Machine host and checks o
                 if (response.op !== 'read') throw new Error('Expected a Machine item read');
                 const { item } = response;
                 if (item.payload.kind !== 'app' || item.payload.state !== 'ready' || !item.summary.version) throw new Error('Expected an admitted packaged app');
-                expect(item.payload.ref.kind).toBe('packageContent');
+                expect(item.payload.ref).toMatchObject({
+                    kind: 'packageContent', occurrenceId: installation.materializationId, pluginVersion: installation.version,
+                });
                 pins.set(itemId, { sourceId, itemId, version: item.summary.version, ref: item.payload.ref });
             }
 
