@@ -6,15 +6,17 @@ import { createServer } from 'node:http';
 import { expect, it, onTestFinished } from 'vitest';
 import { accountSettingsParse, API_TOKEN_FULL_GRANT_V1, createWorkflowAccountRunActionOwner,
   materializeWorkflowAcceptedSnapshotV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
-  sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol';
+  sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol';
 import { ApprovalRequestV2Schema, requiresExactDaemonApprovalReplay } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
-import { WorkflowInvocationGetRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowActionOutputSchemasV1, WorkflowInvocationGetRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { projectWorkflowDiscussionProducerV1, projectWorkflowDiscussionResultContentV1 } from '@happier-dev/protocol/workflows/workflowDiscussionPublicationV1';
-import type { DiscussionWorkflowPostPublicationV1 } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_AGENT_POST_EVENT_V1, DiscussionMachinePublicationV2Schema,
+  type DiscussionWorkflowPostPublicationV1 } from '@happier-dev/protocol/discussions/api';
 import type { StoredCredentials } from '@/persistence';
 import { createWorkflowRunStorageTestkit } from '@/daemon/workflows/workflowRunStorage.testkit';
-import { DurableWorkflowCoordinatorStore } from '@/daemon/workflows/production';
+import { createProductionWorkflowRunCoordinator, DurableWorkflowCoordinatorStore } from '@/daemon/workflows/production';
 import { workflowInvocationKey } from '@/daemon/workflows/coordinator';
 import { createCredentialedWorkflowAcceptedAuthorizationCurrentness } from '@/daemon/workflows/daemonRuntime';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
@@ -25,9 +27,13 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createDiscussionReplyReturnPublisher } from './discussionReplyReturnPublisher';
+import { ApiMachineClient } from '@/api/apiMachine';
+import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 
 it.each(['publish', 'causal_requester', 'missing_requester', 'settled', 'stable_delivery', 'stable_replay_home',
-  'foreign_delivery', 'unknown_delivery', 'revoked', 'observation'] as const)('reopens the exact accepted Workflow result under configured Ask (%s)', async mode => {
+  'foreign_delivery', 'unknown_delivery', 'revoked', 'observation', 'resume', 'rejected', 'unknown_append',
+  'append_denied'] as const)('reopens the exact accepted Workflow result under configured Ask (%s)', async mode => {
+  const resumeRun = mode === 'resume' || mode === 'rejected' || mode === 'unknown_append' || mode === 'append_denied';
   const accountId = 'account';
   const machineId = 'machine';
   const serverId = 'profile';
@@ -106,7 +112,9 @@ it.each(['publish', 'causal_requester', 'missing_requester', 'settled', 'stable_
       revision: 1, endpoints: [{ kind: 'https', url: serverUrl }] } });
   // The daemon normally has its current Account settings loaded before replay.
   // Use the canonical in-memory environment fixture, not a policy mock.
-  runWithServerHttpBaseUrl(serverUrl, () => setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}),
+  const settings = accountSettingsParse({ actionsSettingsV1: normalizeActionsSettingsV1({ v: 1,
+    actions: { 'discussion.reply': { approvalRequiredSurfaces: ['agent'] } } }) });
+  runWithServerHttpBaseUrl(serverUrl, () => setActiveAccountSettingsSnapshot({ source: 'network', settings,
     settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) }));
   onTestFinished(() => resetActiveAccountSettingsSnapshotForTests());
   const materialized = await materializeWorkflowAcceptedSnapshotV1({ definition: { version: 1, inputs: [],
@@ -127,7 +135,10 @@ it.each(['publish', 'causal_requester', 'missing_requester', 'settled', 'stable_
   const root = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
     binding: { v: 1, purpose: 'invocation_progress', accountId, runId: workflow.runId, recordId: 'root', sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
     progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: '$root', scope: [] }, blockKind: 'root', attempt: '0', logicalInvocationRecordId: 'root' } }));
-  await storage.execute({ operation: 'initialize', runId: workflow.runId, expectedRevision: 0, checkpointEnvelope: 'unused', rootInvocation: { id: 'root', contentEnvelope: root } });
+  const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({ mode: 'plain',
+    binding: { v: 1, purpose: 'checkpoint', accountId, runId: workflow.runId }, checkpoint }));
+  await storage.execute({ operation: 'initialize', runId: workflow.runId, expectedRevision: 0, checkpointEnvelope,
+    rootInvocation: { id: 'root', contentEnvelope: root } });
   const durable = await DurableWorkflowCoordinatorStore.load({ accountId, runId: workflow.runId, parentAttempt: 0, rootRecordId: 'root',
     revision: storage.run().revision, checkpoint, storage, encryption: { witness: { mode: 'plain', version: 1, contentKeyFingerprint: null }, runCrypto: { mode: 'plain' } } });
   const key = workflowInvocationKey({ runId: workflow.runId, blockId: 'check', scope: [], attempt: 0 });
@@ -138,16 +149,65 @@ it.each(['publish', 'causal_requester', 'missing_requester', 'settled', 'stable_
   if (mode === 'observation') await storage.execute({ operation: 'transition', runId: workflow.runId,
     expectedRevision: storage.run().revision, state: 'interrupted', checkpointEnvelope: 'unused' });
   const observedRevision = storage.run().revision;
+  const acceptedCurrent = createCredentialedWorkflowAcceptedAuthorizationCurrentness({ credentials, accountId, serverId, serverHttpBaseUrl: serverUrl });
   const owner = createWorkflowAccountRunActionOwner({ storage, resolveAccountId: async () => accountId,
     definitions: { get: async () => { throw new Error('No mutable definition read'); } },
     resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+    isAcceptedAuthorizationCurrent: acceptedCurrent,
     normalizeAbsolutePath: path => path, randomBytes: () => { throw new Error('No plaintext keys'); } });
-  const acceptedCurrent = createCredentialedWorkflowAcceptedAuthorizationCurrentness({ credentials, accountId, serverId, serverHttpBaseUrl: serverUrl });
   const currentness = createDaemonApprovalExecutionOriginCurrentnessFromCredentials({ credentials, machineId, serverId,
     serverApiUrl: serverUrl, isWorkflowRunAuthorizationCurrent: acceptedCurrent });
   if (!currentness) throw new Error('Missing bound approval currentness');
   const store = createCliApprovalsArtifactStore({ credentials, serverId, serverHttpBaseUrl: serverUrl });
   const sent: DiscussionWorkflowPostPublicationV1[] = [];
+  const appended: DiscussionWorkflowPostPublicationV1[] = [];
+  const client = new ApiMachineClient(token, { id: machineId, encryptionMode: 'plain', metadata: null,
+    metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+  onTestFinished(() => client.shutdown());
+  Reflect.set(client, 'socket', createApiSessionSocketStub({ connected: true, emitWithAck: (event, raw) => {
+    expect(event).toBe(DISCUSSION_AGENT_POST_EVENT_V1);
+    const packet = DiscussionMachinePublicationV2Schema.parse(raw);
+    if (packet.operation !== 'workflow_result') throw new Error('Expected a sealed Workflow invocation publication');
+    expect(packet.machineId).toBe(machineId);
+    const publication = packet.publication;
+    sent.push(publication);
+    if (mode === 'append_denied') return { v: 1, ok: false, error: 'discussion_post_denied' };
+    appended.push(publication);
+    if (mode === 'unknown_append') return { v: 1, ok: false, error: 'outcome_unknown' };
+    return { v: 1, ok: true, value: { messageSeq: 2, message: { id: 'answer', discussionId: 'discussion', localId: publication.request.localId,
+      seq: 2, authorAccountId: accountId, accountActor: { v: 1, accountId, profile: null }, producerV1: publication.producer,
+      content: publication.request.content, mentionedAccountIds: [], replyTarget: publication.request.replyTarget, createdAt: 2 } } };
+  } }));
+  const witness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
+  const coordinate = runWithServerHttpBaseUrl(serverUrl, () => createProductionWorkflowRunCoordinator({
+    token, accountId, machineId, storage,
+    resolveControllerContext: async () => ({ surface: 'cli', authority: 'present_user' }),
+    resolveAccountEncryption: async () => ({ kind: 'available', witness }),
+    isAcceptedAuthorizationCurrent: acceptedCurrent,
+    execution: { credentials, serverId, serverIdentityId, postWorkflowMessage: (request, options) => client.postAgentDiscussionMessage(request, options),
+      machineAdmissionTransport: async () => { throw new Error('Unexpected Session admission'); },
+      resolveExistingSessionConversation: async () => { throw new Error('Unexpected Session lookup'); },
+      detachedRun: { actionExecutor: { execute: async () => { throw new Error('Unexpected detached execution'); } },
+        buildActionContext: () => { throw new Error('Unexpected detached execution context'); } } },
+    onCommittedTransition: () => {},
+  }));
+  const runClaim = () => runWithServerHttpBaseUrl(serverUrl, () => coordinate({ runId: workflow.runId, attempt: 0,
+    expectedRevision: storage.run().revision, accountCurrentness: witness, acceptedEnvelope }));
+  const expectPublicationAttention = async () => {
+    expect(await runClaim()).toMatchObject({ state: 'interrupted', reason: 'workflow_discussion_publication_unavailable' });
+    expect(storage.run()).toMatchObject({ state: 'interrupted', workflowCustodyState: 'pending', attentionRequired: true });
+    expect(storage.rowById(workflow.invocationRecordId)?.index.lifecycle).toBe('completed');
+  };
+  const retryPublication = async () => {
+    const retried = WorkflowActionOutputSchemasV1['workflow.run.invocations.retry'].parse(await owner.execute({
+      actionId: 'workflow.run.invocations.retry',
+      context: { surface: 'cli', authority: 'present_user', callerPermissionMode: 'yolo',
+        actionCaller: { kind: 'host' }, actionRequestId: 'retry-publication' },
+      input: { runId: workflow.runId, expectedRevision: storage.run().revision, invocation: { recordId: 'root' },
+        causalInvocationIds: ['root'], conversation: 'fresh_agent', input: { kind: 'original' } },
+    }));
+    expect(retried.invocation.attempt).toBe('1');
+  };
   const replayServerId = mode === 'stable_replay_home' ? serverIdentityId : serverId;
   const publishApproved = createApprovedWorkflowDiscussionPublisher({
     credentials, machineId, serverId: replayServerId, serverUrl, callerAuthority: 'present_user',
@@ -158,13 +218,7 @@ it.each(['publish', 'causal_requester', 'missing_requester', 'settled', 'stable_
     resolveCurrentMachineExecutionOriginContext: createCurrentMachineExecutionOriginContextResolver({
       serverUrl, resolveCurrentMachineId: () => machineId,
     }),
-    getClient: () => ({ postAgentDiscussionMessage: async publication => {
-      if (!('producer' in publication)) throw new Error('Expected a sealed Workflow invocation publication');
-      sent.push(publication);
-      return { v: 1, ok: true, value: { messageSeq: 2, message: { id: 'answer', discussionId: 'discussion', localId: publication.request.localId,
-        seq: 2, authorAccountId: accountId, accountActor: { v: 1, accountId, profile: null }, producerV1: publication.producer,
-        content: publication.request.content, mentionedAccountIds: [], replyTarget: publication.request.replyTarget, createdAt: 2 } } };
-    } }),
+    getClient: () => client,
   });
   const rejectedVariants: Awaited<ReturnType<typeof publishApproved>>[] = [];
   let verificationFailure: unknown;
@@ -175,7 +229,8 @@ it.each(['publish', 'causal_requester', 'missing_requester', 'settled', 'stable_
     postWorkflowMessage: async () => { throw new Error('Ask must not publish'); } });
   const publication = { kind: 'workflow_invocation' as const, serverId, workflow, discussion: origin, producer, content,
     ...(mode === 'observation' ? { expectedParentRevision: observedRevision } : {}) };
-  expect(await publisher(publication)).toMatchObject({ ok: false, error: 'discussions_unavailable' });
+  if (resumeRun) await expectPublicationAttention();
+  else expect(await publisher(publication)).toMatchObject({ ok: false, error: 'discussions_unavailable' });
   if (mode === 'missing_requester') {
     expect(artifacts.size).toBe(0);
     expect(resourceWrites).toBe(0);
@@ -183,15 +238,29 @@ it.each(['publish', 'causal_requester', 'missing_requester', 'settled', 'stable_
   }
   expect(artifacts.size).toBe(1);
   expect(await publisher(publication)).toMatchObject({ ok: false, error: 'discussions_unavailable' });
+  expect(sent).toEqual([]);
   expect(artifacts.size).toBe(1);
   const artifactId = [...artifacts.keys()][0]!;
   const captured = ApprovalRequestV2Schema.parse(await runWithServerHttpBaseUrl(serverUrl, () => store.approvalsGet({ artifactId })));
+  expect(captured.status).toBe('open');
   expect(requiresExactDaemonApprovalReplay(captured)).toBe(true);
   expect(captured.executionOriginV1).toMatchObject({ accountId, machineId, serverIdentityId,
     caller: { kind: 'workflowRun', runId: workflow.runId, authorization } });
   if (captured.executionOriginV1.caller.kind !== 'workflowRun') throw new Error('Expected Workflow caller');
   expect(captured.executionOriginV1.caller.authenticatedStarterV1).toEqual(mode === 'causal_requester' ? undefined : starter);
   expect(captured.executionOriginV1.actionRequestAttributionV1).toEqual(mode === 'causal_requester' ? cause : undefined);
+  if (mode === 'rejected') {
+    const rejected = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(captured),
+      status: 'rejected', updatedAtMs: captured.updatedAtMs + 1,
+      decision: { kind: 'reject', authority: 'present_user', decidedAtMs: captured.updatedAtMs + 1 } });
+    expect(await runWithServerHttpBaseUrl(serverUrl, () => store.approvalsUpdate({ artifactId, request: rejected }))).toEqual({ ok: true });
+    expect(await publisher(publication)).toMatchObject({ ok: false, error: 'discussion_post_denied' });
+    await retryPublication();
+    await expectPublicationAttention();
+    expect(sent).toEqual([]);
+    expect([...artifacts.keys()]).toEqual([artifactId]);
+    return;
+  }
   const approved = ApprovalRequestV2Schema.parse({ ...captured, status: 'approved', updatedAtMs: captured.updatedAtMs + 1,
     decision: { kind: 'approve', authority: 'present_user', decidedAtMs: captured.updatedAtMs + 1 } });
   expect(await runWithServerHttpBaseUrl(serverUrl, () => store.approvalsUpdate({ artifactId, request: approved }))).toEqual({ ok: true });
@@ -226,7 +295,16 @@ it.each(['publish', 'causal_requester', 'missing_requester', 'settled', 'stable_
       { ok: false, errorCode: refusedDelivery ? 'discussion_replay_delivery_mismatch' : 'discussion_replay_sealed_content_mismatch' },
     ]);
   }
-  if (mode === 'revoked') {
+  if (mode === 'unknown_append' || mode === 'append_denied') {
+    expect(replayed).toMatchObject({ ok: true, result: { status: mode === 'unknown_append' ? 'outcome_unknown' : 'failed' } });
+    expect(await publisher(publication)).toMatchObject({ ok: false,
+      error: mode === 'unknown_append' ? 'discussions_unavailable' : 'discussion_post_denied' });
+    await retryPublication();
+    await expectPublicationAttention();
+    expect(sent).toHaveLength(1);
+    expect(appended).toHaveLength(mode === 'unknown_append' ? 1 : 0);
+    expect([...artifacts.keys()]).toEqual([artifactId]);
+  } else if (mode === 'revoked') {
     expect(replayed).toMatchObject({ ok: true, result: { status: 'failed', execution: { errorCode: 'approval_stale' } } });
     expect(sent).toEqual([]);
   } else if (refusedDelivery) {
@@ -243,8 +321,20 @@ it.each(['publish', 'causal_requester', 'missing_requester', 'settled', 'stable_
     expect(await replay())
       .toMatchObject({ ok: true, result: { status: 'executed' } });
     expect(sent).toHaveLength(1);
-    expect(await publisher(publication)).toMatchObject({ ok: false });
-    expect(artifacts.size).toBe(1);
+    const executed = ApprovalRequestV2Schema.parse(await runWithServerHttpBaseUrl(serverUrl, () => store.approvalsGet({ artifactId })));
+    expect(executed.execution?.result).toMatchObject({ message: { id: 'answer', producerV1: producer, content }, messageSeq: 2 });
+    expect(await publisher(publication)).toEqual({ kind: 'workflow_publication_confirmed', receipt: executed.execution?.result });
+    if (mode === 'resume') {
+      expect(await publisher({ ...publication, content: { v: 1, parts: [{ t: 'text', text: 'Different result' }] } }))
+        .toMatchObject({ ok: false, error: 'discussions_unavailable' });
+      await retryPublication();
+      expect(await runClaim()).toMatchObject({ state: 'succeeded' });
+      expect(storage.run()).toMatchObject({ state: 'succeeded', workflowCustodyState: 'settled' });
+      expect(storage.rowById(workflow.invocationRecordId)?.index).toMatchObject({ lifecycle: 'completed', attempt: '0' });
+    }
+    expect(appended).toHaveLength(1);
+    expect(sent).toHaveLength(1);
+    expect([...artifacts.keys()]).toEqual([artifactId]);
   }
   expect(resourceWrites).toBe(0);
 });

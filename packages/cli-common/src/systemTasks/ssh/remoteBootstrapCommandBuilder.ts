@@ -205,8 +205,9 @@ export function buildRemoteBootstrapCommand(params: Readonly<{
   throw new Error(`Unsupported remote bootstrap command: ${params.label satisfies never}`);
 }
 
-export function buildBootstrapRootCommand(command: string): string {
-  const invocation = `sh -c ${safeBashSingleQuote(command)}`;
+export function buildBootstrapRootCommand(command: string, binaryPath?: string): string {
+  // Resolve the install path in the bootstrap user's shell, before sudo changes HOME.
+  const invocation = `sh -c ${safeBashSingleQuote(command)}${binaryPath === undefined ? '' : ` sh ${quoteRemotePathWithHomeExpansion(binaryPath)}`}`;
   return `if [ "$(id -u)" -eq 0 ]; then ${invocation}; else sudo -n -- ${invocation}; fi`;
 }
 

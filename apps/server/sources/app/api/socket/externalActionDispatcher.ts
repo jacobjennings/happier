@@ -1,4 +1,4 @@
-import { readExternalActionManagedControlAdmission } from '@/app/auth/externalActionManagedAdmission';
+import { readExternalActionManagedRecoveryAdmission } from '@/app/auth/externalActionManagedAdmission';
 import { randomUUID } from "node:crypto";
 
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, parseExternalActionDaemonDispatchResult, type ExternalActionActionIdV1, type ExternalActionDaemonDispatchRequest, type ParsedExternalActionDaemonDispatchResult, type ExternalActionDaemonPlacementV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1, type ExternalActionRequestEnvelope, type ExternalActionServerPrincipalV1, prepareExternalActionResponseEnvelopeV1, isExternalActionRequestVersionAllowedForAccountModeV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -644,7 +644,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 ? await readCurrentExternalActionHandoffBindingInTx(db, { accountId: request.principal.accountId,
                     handoffAdmission: request.envelope.handoffAdmission, requireSourceOnline: true }) : null;
             if (request.envelope.handoffAdmission && !handoffAdmission) throw new Error('handoff_admission_unavailable');
-            const managedAdmission = readExternalActionManagedControlAdmission(request.actionId, request.envelope);
+            const managedAdmission = readExternalActionManagedRecoveryAdmission(request.actionId, request.envelope);
             const routing = {
                 serverIdentityId: await getServerIdentityId(), machineId,
                 actionId: request.actionId, requestId: request.envelope.requestId ?? randomUUID(),

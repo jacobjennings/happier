@@ -14,9 +14,9 @@ function amount(value: unknown): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value)) throw new TypeError('Invalid OpenRouter USD amount');
   return value;
 }
-function meter(meterId: string, label: string, used: number | null, extra: Partial<UsageMeter> = {}): UsageMeter {
+function meter(meterId: string, label: string, used: number | null, extra: Partial<Omit<UsageMeter, 'details'>> = {}): UsageMeter {
   return { meterId, label, used, limit: null, unit: 'usd', utilizationPct: null, resetsAt: null,
-    status: 'ok', source: 'provider_api', confidence: 'exact', ...extra };
+    status: 'ok', source: 'provider_api', confidence: 'exact', details: {}, ...extra };
 }
 
 /** `/api/v1/key` describes this inference key, never the Account's credit balance. Its meters carry no

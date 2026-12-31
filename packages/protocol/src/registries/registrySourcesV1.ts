@@ -215,6 +215,13 @@ export function listRegistrySourcesV1(input: Readonly<{ record: RegistrySourcesR
       ? { ...source, kinds: [...source.kinds, 'agent' as const] } : source)
     .map(source => source.origin.kind === 'user' ? source : { ...source, enabled: !disabled.has(source.id) });
 }
+export function selectRegistrySourcesV1(sources: readonly RegistrySourceDescriptorV1[], demand: Readonly<{
+  kind?: RegistryKindV1; sourceIds?: readonly string[]; enabledOnly?: boolean;
+}>): readonly RegistrySourceDescriptorV1[] {
+  return sources.filter(source => (!demand.kind || source.kinds.some(kind => kind === demand.kind))
+    && (!demand.sourceIds || demand.sourceIds.includes(source.id))
+    && (!demand.enabledOnly || source.enabled));
+}
 export function resolveLegacyRegistrySourceRefV1(sourceId: string): string {
   return sourceId.startsWith('git:') ? sourceId.slice(4) : sourceId;
 }
