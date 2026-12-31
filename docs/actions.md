@@ -6845,19 +6845,26 @@ copied from a transcript alone cannot supply that Machine proof.
 such as passwords. The artifact carries only the declared input projection from creation, and a
 replay without the live invocation fails closed. CLI rows with either live-only custody declaration
 retain their blocking invocation; Agent and MCP blocking callers are unchanged.
-In 0.3 development, deciding a request whose live input invocation has ended settles
-the Artifact as `failed`, with `approval_stale`, reason `live_invocation_unavailable`
-and `effectAttempted: false`. The Approve Action returns that typed refusal, including
-on repeat decisions; the requester and Inbox can read the same terminal receipt.
-Re-run the original Action to supply fresh live inputs. An attached caller instead
-executes once with its retained input and receives its terminal result. Approval
-history never acquires the omitted inputs, and durable-input replay is unchanged.
+Re-run the original Action to supply fresh live inputs after retirement. An
+attached caller executes once with its retained input and receives its terminal
+result. Approval history never acquires the omitted inputs.
 
 For an eligible standalone CLI Account Action, a person can approve from another
 client signed in to the same Account on the same Home. Home delivers the approval
 reference to the original CLI over its approval observation socket. The CLI opens
 the approved Artifact and matches it to its live invocation before resuming with
-its retained input.
+its retained input. If Home cannot reach the origin, or the Artifact read before
+the execution claim is unavailable, the unclaimed decision stays approved without
+an execution receipt. Retry Approve when the original CLI is connected. If that CLI
+has exited without recording retirement, cancel the old approval and re-run the
+command to supply fresh input.
+
+A command interrupted while waiting withdraws an open request as `canceled`.
+If consent already won and execution has yet to be claimed, the originating CLI
+settles the Artifact as `failed` with `approval_stale`, reason
+`live_invocation_unavailable` and `effectAttempted: false`. Repeat Approve reads
+that same refusal. The Artifact transition and revision check arbitrate withdrawal
+and the execution claim.
 
 The development personal Saved Secret `secrets.create` and `secrets.update`
 Actions use this live-only input custody when carrying a value. Their observation
