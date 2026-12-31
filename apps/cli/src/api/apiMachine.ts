@@ -355,6 +355,10 @@ import { settleMachineCaddyFirewallForHost } from '@/machines/reachability/machi
 import { observeOwnDaemonReachability } from '@/machines/reachability/observeOwnDaemonReachability';
 import type { HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { prepareRequesterNativeOperation, type PrepareRequesterNativeOperationInput } from '@/daemon/agentIsolation/prepareNativeOperation';
+import { createMachineRebootAction } from '@/daemon/lifecycle/machineReboot';
+import { machineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
+import { resolveInstalledMachineEffectCli } from '@/machines/adminAccess/runElevatedEffect';
+import { registerDaemonMachineRebootRpcHandler } from '@/rpc/handlers/daemonMachineReboot';
 import { registerDaemonMachineAdminAccessRpcHandlers, type DaemonMachineAdminAccessRoutes } from '@/rpc/handlers/daemonMachineAdminAccess';
 import { registerDaemonMachineAgentIsolationRpcHandlers } from '@/rpc/handlers/daemonMachineAgentIsolation';
 import type { MachineElevationDependencies } from '@/machines/adminAccess/runElevatedEffect';
@@ -402,7 +406,9 @@ export const CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1:
         // Session/reconnect -> process Follow wake consumer. AccountChange adds
         // completeness invalidation when its optional feed is enabled.
         sessionFollow: { contextV1: true, wakeOnHumanChangeV1: true },
-        sessionInputAdmission: { protocolVersions: [1, 2] as const },
+        // This daemon's Session execution runtime installs exact bounded recovery.
+        // Publication below intersects this with the Home's claim contract.
+        sessionInputAdmission: { protocolVersions: [1, 2, 3] as const },
         sessionSpawn: { protocolVersions: [1, 2] as const },
         pluginWebhookClaim: { protocolVersions: [1] },
         externalActionExecutionAuthorization: { protocolVersions: [1] },
@@ -502,6 +508,7 @@ export type ApiMachineClientLifecycleDependencies = Readonly<{
     requesterSessionRuntime?: MachineRpcHandlerDeps['requesterSessionRuntime'];
     requesterBootstrapBoundary?: MachineRpcHandlerDeps['requesterBootstrapBoundary'];
     managedActivity?: Pick<ManagedActivityRpcOwner, 'activity' | 'admissionDrain'>;
+    readMachineBootedAt?: () => number | null;
     /** Pure observation of the daemon's incumbent Project admission. */
     readProjectFiniteLoad?: MachineWorkSummaryRpcOwner['readFiniteLoad'];
     createProjectFiniteRuntime?: MachineRpcHandlerDeps['createProjectFiniteRuntime'];
@@ -830,7 +837,7 @@ export class ApiMachineClient {
         return this.resolveInstalledMachineAccountRuntime(ingress);
     }
 
-    private async resolveInstalledMachineAccountRuntime(ingress: Pick<RpcHandlerContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent'> & Readonly<{ signal?: AbortSignal }>): Promise<(MachineTerminalAccountReadRuntime & Readonly<{ isCustodyCurrent(): Promise<boolean> }>) | null> {
+    async resolveInstalledMachineAccountRuntime(ingress: Pick<RpcHandlerContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent'> & Readonly<{ signal?: AbortSignal }>): Promise<(MachineTerminalAccountReadRuntime & Readonly<{ isCustodyCurrent(): Promise<boolean> }>) | null> {
         const admission = ingress.machineAdmission;
         if (!admission || !ingress.verifyMachineAdmissionCurrent
             || admission.machineId !== this.machine.id
@@ -1113,7 +1120,13 @@ export class ApiMachineClient {
                                     return snapshot.source === 'none' ? null : snapshot.settings;
                                 },
                             }) } : {}),
-                            signal: active.controller.signal, isCurrent }),
+                            signal: active.controller.signal, isCurrent,
+                            ...(scope === null ? { recordPublication: async (original, operation, signal) => {
+                                const payload = SessionMessageReplyMachineMutationV1Schema.parse({ v: 1, machineId: this.machine.id,
+                                    requestSessionId: original.requestSessionId, requestLocalId: original.requestLocalId, operation });
+                                return SessionMessageReplyMutationResultV1Schema.parse(await emitSocketWithAck({ socket,
+                                    event: SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, payload, signal }));
+                            } } : {}) }),
                         markReturned: async request => {
                             if (scope !== null || !await isCurrent()) return { v: 1, ok: false, error: 'unavailable' };
                             const payload = SessionMessageReplyMachineMutationV1Schema.parse({ v: 1, machineId: this.machine.id,
@@ -2139,6 +2152,7 @@ export class ApiMachineClient {
         });
         this.rpcLifecycleRegistrations.push(machineRpcLifecycleRegistration);
         this.liveWorkProducer.notifyChanged();
+        this.registerMachineRebootAction();
         if (!this.managedActivityPublicationCleanup && this.lifecycleDependencies.managedActivity) {
             this.managedActivityPublicationCleanup = this.lifecycleDependencies.managedActivity.activity.subscribe((decision) => {
                 void this.updateDaemonState((state) => ({ ...(state ?? { status: 'running' as const }), managedActivity: decision }))
@@ -2638,6 +2652,54 @@ export class ApiMachineClient {
             } }),
         });
     }
+
+    private machineRebootAction: NonNullable<ActionExecutorDeps['machineReboot']> | undefined;
+
+    private registerMachineRebootAction(): void {
+        const { managedActivity, readMachineBootedAt } = this.lifecycleDependencies;
+        this.machineRebootAction = managedActivity && readMachineBootedAt ? createMachineRebootAction({
+            admissionDrain: managedActivity.admissionDrain,
+            inventory: managedActivity.activity,
+            nativeAdmission: machineNativeEffectAdmission,
+            operations: this.actionOperationRuntime,
+            readBootedAt: readMachineBootedAt,
+            target: () => {
+                const current = this.machineAdminAccessRoutes?.target();
+                return !this.projectionSchedulingClosed && this.machineContentReady
+                    && current?.serverId === this.machineRuntimeServerId && current.machineId === this.machine.id
+                    && current.installationId === this.machineRuntimeInstallationId ? current : null;
+            },
+            captureElevation: target => ({
+                ...this.captureMachineAdminAccess(), installationId: target.installationId,
+                installedCli: resolveInstalledMachineEffectCli(),
+            }),
+        }) : undefined;
+        this.rpcHandlerManager.replaceOwnedHandlers('machine-reboot', () => {
+            registerDaemonMachineRebootRpcHandler(this.rpcHandlerManager, {
+                machineId: this.machine.id,
+                observeExecution: this.actionOperationRuntime.observeExecution,
+                resolveActionExecutor: () => ({
+                    execute: async (actionId, input, context) => {
+                        const owner = this.externalActionIngressOwner;
+                        const signed = SignedRootActionIdSchema.safeParse(actionId);
+                        if (!owner || !this.machineRebootAction || !signed.success) {
+                            return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+                        }
+                        const serverIdentityId = this.lifecycleDependencies.resolveCurrentServerIdentityId?.();
+                        return owner.executor.execute(signed.data, input, {
+                            ...context, serverId: owner.currentServerId,
+                            ...(serverIdentityId ? { serverIdentityId } : {}),
+                            externalActionTarget: { kind: 'machine', machineId: this.machine.id },
+                        });
+                    },
+                }),
+            });
+        });
+    }
+
+    readonly executeMachineRebootAction: NonNullable<ActionExecutorDeps['machineReboot']> = request =>
+        this.machineRebootAction?.(request)
+            ?? Promise.resolve({ ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' });
 
     registerMachineAdminAccessRoutes(options: DaemonMachineAdminAccessRoutes): void {
         if (this.machineAdminAccessRoutes !== options) this.machineAdminAccessInspectedTransport = null;
@@ -4217,7 +4279,9 @@ export class ApiMachineClient {
         // Capability publication consumes only the daemon-wide cache supplied by
         // composition. Absence is unknown and must not trigger a per-publication
         // feature request or advertise a target route an older server cannot own.
-        const sessionInputAdmission = resolveMachineSessionInputAdmissionCapability(snapshot);
+        const sessionInputAdmission = resolveMachineSessionInputAdmissionCapability(
+            snapshot, CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1.sessionInputAdmission?.protocolVersions[2] === 3,
+        );
         const sessionPendingResetStart = resolveMachinePendingResetStartCapability(snapshot, this.sessionPendingResetStartInstalled);
         const requirements = snapshot?.status === 'ready'
             ? snapshot.features.capabilities.accountStoredContentCompatibility
@@ -5159,6 +5223,7 @@ export class ApiMachineClient {
         // retention and active local observers.
         retirePluginAccountCollectionWatchScope(resolveAccountSettingsScopeKeyForToken(this.token));
         this.projectionSchedulingClosed = true;
+        this.machineRebootAction = undefined;
         await this.machineServicesBinding?.dispose();
         await this.accountEncryptionCurrentness?.dispose();
         this.accountEncryptionCurrentness = null;

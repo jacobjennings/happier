@@ -117,6 +117,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
   onPublicStateUpdated?: (runId: string) => void;
   onModelOutput?: () => void;
   requireReplayCapture?: boolean;
+  pendingInputAcceptance?: ExecutionRunBackendController['pendingInputAcceptance'];
   profileCatalog?: ExecutionRunProfileContributionCatalog;
   readNativeOfferedModel?: ExecutionRunController['readNativeOfferedModel'];
   nativeModelRegistry?: ExecutionRunController['nativeModelRegistry'];
@@ -135,7 +136,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     // occurrence's settlement before admitting a replacement, without reopening it.
     await retiringController.terminalPromise;
   }
-  if (args.controllers.has(args.runId)) {
+  if (args.controllers.has(args.runId) || (args.pendingInputAcceptance && args.runs.get(args.runId) !== args.run)) {
     return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Resume already in progress', resumeFailureKind: 'indeterminate' };
   }
 
@@ -241,6 +242,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     lastMarkerWriteAtMs: 0,
     failureSignal: failureSignal(),
     pendingHostBarrier: Promise.resolve(),
+    ...(args.pendingInputAcceptance ? { pendingInputAcceptance: args.pendingInputAcceptance } : {}),
     terminalPromise,
     resolveTerminal,
   };
@@ -338,7 +340,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
       onModelOutput: args.onModelOutput,
     });
     backend.subscribeMessages(onMessage);
-    if (resumeCtrl.backend.interaction && args.run.sessionId && args.attachRetainedRunSessionInput) {
+    if (!args.pendingInputAcceptance && resumeCtrl.backend.interaction && args.run.sessionId && args.attachRetainedRunSessionInput) {
       const attachment = args.attachRetainedRunSessionInput({
         runId: args.runId,
         sidechainId: args.run.sidechainId,

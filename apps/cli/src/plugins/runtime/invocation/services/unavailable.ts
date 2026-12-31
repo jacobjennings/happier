@@ -231,6 +231,7 @@ export type PluginInvocationServicesFactoryParams = Readonly<{
         resolvePath: Parameters<typeof createStablePluginExecService>[0]['resolvePath'];
         environment?: Readonly<Record<string, string>>;
         prepareAgentNativeLaunch?: import('./exec').HostAgentNativeLaunchPreparation;
+        executionKind?: import('./exec').HostPluginExecExecutionKind;
         assertLaunchCurrent?: (signal: AbortSignal) => Promise<void>;
         agentCli?: Parameters<typeof createStablePluginExecService>[0]['agentCli'];
         systemTools?: ExecSystemToolServiceV1;
@@ -335,6 +336,7 @@ function createAvailablePluginFileSystemService(
     return createPluginFileSystemService({
         roots: filesystemRoots,
         scopes: binding.filesystemScopes,
+        machineNative: params.exec?.executionKind === 'machine_native',
         signal: seed.signal,
         isOccurrenceCurrent: seed.isOccurrenceCurrent,
         recordDisclosureMismatch: (mismatch) => {
@@ -1039,6 +1041,7 @@ export function createPluginInvocationServicesFromDescriptors(
                 : seed.session ? { processOwner: { kind: 'session', sessionId: seed.session.id } } : {}),
             signal: seed.signal,
             isOccurrenceCurrent: seed.isOccurrenceCurrent,
+            ...(params.exec!.executionKind ? { executionKind: params.exec!.executionKind } : {}),
             ...(binding.execOutputObserver ? { observeProcessOutput: binding.execOutputObserver } : {}),
             ...(binding.execInvocationTimeoutMs === undefined ? {} : { invocationTimeoutMs: binding.execInvocationTimeoutMs }),
             async resolveExecutable(executable) {

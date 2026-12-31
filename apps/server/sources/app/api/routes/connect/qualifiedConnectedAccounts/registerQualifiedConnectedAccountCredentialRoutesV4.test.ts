@@ -17,7 +17,13 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { createActionExecutor } from "@happier-dev/protocol/actions";
 import { executeConnectedServiceConfigurationActionV1 } from "@happier-dev/protocol/connect/execute-configuration-action";
 import { PluginConnectedAccountAuthenticationModeV2Schema, type PluginConnectedAccountAuthenticationModeV2 } from "@happier-dev/protocol/connect/plugin-connected-account-authentication-v2";
-import { TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1, computeTeamCredentialSourceMemberKeyV1 } from "@happier-dev/protocol/teams/credentials/directMaterialV1";
+import { computeCanonicalDomainSeparatedDigest } from "@happier-dev/protocol/crypto/canonicalDigest";
+import {
+    TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1,
+    computeTeamCredentialConnectedAccountSourceVersionV1,
+    computeTeamCredentialSourceMemberKeyV1,
+    matchesTeamCredentialSourceVersionBasisV1,
+} from "@happier-dev/protocol/teams/credentials/directMaterialV1";
 import { parseQualifiedConnectedAccountCredentialPlaintextV1 } from "@happier-dev/protocol/connect/legacyConnectedServiceCompatibility";
 import { sealQualifiedConnectedAccountContentEnvelope } from "@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope";
 import type { Fastify as HappierFastify } from "../../../types";
@@ -178,6 +184,9 @@ describe("qualified Connected Account V4 credential routes", () => {
             if (!credential) throw new Error("Expected saved credential identity");
             return credential;
         };
+        const sourceMember = {
+            kind: "connected_account", service, connectedAccountId: ref.accountId,
+        } as const;
         const teamSource = async () => {
             const credential = await requireIdentity();
             return inTx(tx => resolveTeamCredentialSourceMemberCurrentnessInTx(tx, {
@@ -185,9 +194,7 @@ describe("qualified Connected Account V4 credential routes", () => {
                 deliveryMode: "direct",
                 source: { v: 1, kind: "connected_account", target: { kind: "account", account: ref },
                     credentialIncarnation: credential.incarnation },
-                sourceMemberKey: computeTeamCredentialSourceMemberKeyV1({
-                    kind: "connected_account", service, connectedAccountId: ref.accountId,
-                }),
+                sourceMemberKey: computeTeamCredentialSourceMemberKeyV1(sourceMember),
             }));
         };
         const expectExportRefused = async () => {
@@ -205,10 +212,32 @@ describe("qualified Connected Account V4 credential routes", () => {
         expect(created).toEqual({ ok: true, result: {
             applied: true, account: ref, credentialRevision: snapshot.credentialRevision,
         } });
-        expect(await identity()).toMatchObject({ contributionContractVersion: contribution.version,
+        const savedIdentity = await requireIdentity();
+        expect(savedIdentity).toMatchObject({ contributionContractVersion: contribution.version,
             directExportContract: TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1 });
-        expect(await teamSource()).toMatchObject({ status: "current", directExportSupport: "supported",
-            sourceVersion: expect.any(String) });
+        const resolvedSource = await teamSource();
+        expect(resolvedSource).toMatchObject({ status: "current", directExportSupport: "supported" });
+        if (resolvedSource.status !== "current" || resolvedSource.sourceVersion === null) {
+            throw new Error("Expected Team direct source version");
+        }
+        const runtimeSourceVersion = (occurrenceId: string) => computeTeamCredentialConnectedAccountSourceVersionV1({
+            sourceAccountId: ref.accountId,
+            credentialIncarnation: savedIdentity.incarnation,
+            sourceMember,
+            credentialRevision: snapshot.credentialRevision,
+            configurationRevision: null,
+            authenticationModeId: mode.id,
+            contributionContractVersion: computeCanonicalDomainSeparatedDigest(
+                TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1,
+                [occurrenceId],
+            ),
+        });
+        expect(matchesTeamCredentialSourceVersionBasisV1(
+            runtimeSourceVersion(contribution.version), resolvedSource.sourceVersion,
+        )).toBe(true);
+        expect(matchesTeamCredentialSourceVersionBasisV1(
+            runtimeSourceVersion("example.connected-accounts:11"), resolvedSource.sourceVersion,
+        )).toBe(false);
         const payload = parseQualifiedConnectedAccountCredentialPlaintextV1({
             ref, authenticationModeId: "token", plaintext: snapshot.content.v,
         });

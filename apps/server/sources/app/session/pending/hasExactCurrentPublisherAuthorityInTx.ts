@@ -118,6 +118,7 @@ export async function fenceExactCurrentPublisherAuthorityInTx(
 export async function hasCurrentPublisherTargetAdmissionCapabilityInTx(
     tx: Tx,
     authority: CurrentSessionPublisherAuthority,
+    version: 2 | 3 = 2,
 ): Promise<boolean> {
     if (!await hasCurrentSessionScopedMachineAccessInTx({ tx, ...authority })) return false;
     const machine = await tx.machine.findUnique({
@@ -126,5 +127,5 @@ export async function hasCurrentPublisherTargetAdmissionCapabilityInTx(
     });
     return machine !== null && machine.operationProtocolCapabilitiesRevision !== null
         && machine.operationProtocolCapabilitiesRevision >= 1
-        && supportsMachineSessionInputAdmissionProtocolVersion(machine.operationProtocolCapabilities, 2);
+        && supportsMachineSessionInputAdmissionProtocolVersion(machine.operationProtocolCapabilities, version);
 }

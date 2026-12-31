@@ -874,7 +874,8 @@ function requiresFamilyRegistration(family: string, value: Readonly<Record<strin
   }
   if (family === 'providers') {
     return declaresProviderManagedRuntimeV1(value)
-      || readContributedProviderCatalogParserIds(value).length > 0;
+      || readContributedProviderCatalogParserIds(value).length > 0
+      || readContributedProviderUsageParserIds(value).length > 0;
   }
   return false;
 }
@@ -892,6 +893,18 @@ export function declaresProviderManagedRuntimeV1(
     && typeof managedRuntime === 'object'
     && !Array.isArray(managedRuntime)
     && (managedRuntime as Readonly<Record<string, unknown>>).kind === 'managed';
+}
+
+/** The plugin's Provider activation supplies the parsers named by its usage sources. */
+export function readContributedProviderUsageParserIds(
+  value: Readonly<Record<string, unknown>>,
+): readonly string[] {
+  if (!Array.isArray(value.usageSources)) return [];
+  return Object.freeze([...new Set(value.usageSources.flatMap((source: unknown) => {
+    if (!source || typeof source !== 'object' || Array.isArray(source)) return [];
+    const parser = (source as Readonly<Record<string, unknown>>).parser;
+    return typeof parser === 'string' ? [parser] : [];
+  }))].sort());
 }
 
 /**
