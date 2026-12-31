@@ -182,6 +182,12 @@
       "host": "wb1",
       "setup": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" node scripts/ci/run-with-pinned-node.mjs --label packaged-app-home:setup -- sh -ec 'npm_config_prefix=\"$PWD/.harness-toolchain\" node scripts/ci/setup-pnpm.mjs; CI=1 HAPPIER_INSTALL_SCOPE=cli,ui SHARP_IGNORE_GLOBAL_LIBVIPS=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip REDISMS_DISABLE_POSTINSTALL=1 pnpm install --frozen-lockfile --prefer-offline; node packages/protocol/scripts/generate-embedded-feature-policies.mjs; node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir=\"$PWD\"'",
       "command": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" CI=1 HAPPIER_FEATURE_POLICY_ENV= node scripts/ci/run-with-pinned-node.mjs --label packaged-app-home:suite -- ./apps/stack/bin/hstack-exec --cwd=apps/server --local --script=vitest:local -- run --config=vitest.integration.config.ts sources/app/api/routes/artifacts/capabilitiesActions.composed.integration.spec.ts -t \"checks packaged apps from the CLI and the original Account Machine Action through Home\""
+    },
+    {
+      "name": "ui-project-source-team-move",
+      "host": "wb1",
+      "setup": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" node scripts/ci/run-with-pinned-node.mjs --label ui-project-source-team-move:setup -- sh -ec 'npm_config_prefix=\"$PWD/.harness-toolchain\" node scripts/ci/setup-pnpm.mjs; CI=1 HAPPIER_INSTALL_SCOPE=ui SHARP_IGNORE_GLOBAL_LIBVIPS=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip REDISMS_DISABLE_POSTINSTALL=1 pnpm install --frozen-lockfile --prefer-offline; node packages/protocol/scripts/generate-embedded-feature-policies.mjs; node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir=\"$PWD\"'",
+      "command": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" HAPPIER_FEATURE_POLICY_ENV= node scripts/ci/run-with-pinned-node.mjs --label ui-project-source-team-move:suite -- ./apps/stack/bin/hstack-exec --cwd=apps/ui --local --script=vitest:local -- run sources/sync/ops/actions/defaultActionExecutor.projectSourceMove.composed.test.ts"
     }
   ]
 }

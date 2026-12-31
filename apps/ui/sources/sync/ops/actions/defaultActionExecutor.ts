@@ -371,6 +371,7 @@ import { projectProjectListV1 } from '@happier-dev/protocol/workspaces';
 import { listProjectsForActions } from './listProjects';
 import { createUiProjectPagesList } from './projectPagesAction';
 import { createProjectSourceActionDeps } from '@/sync/api/projects/projectSourceActions';
+import { createProjectSourceTeamMoveDeps } from '@/sync/api/projects/projectSourceTeamMove';
 import { canUsePrivateProjectAccountAction, createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
 import { setProjectVisibilityV1 } from '@happier-dev/protocol/projects/projectVisibilityV1';
 import { updateProjectOrganizationV1 } from '@happier-dev/protocol/projects/projectOrganizationV1';
@@ -1014,6 +1015,10 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
   const approvalCoordinator = getSharedBlockingApprovalCoordinator();
   const capturedFamilyPorts = accountContext ? createCapturedScopeFamilyPorts(accountContext, opts?.discussionAttachmentSources) : null;
   const machineAccessAction = opts?.machineAccessAction ?? capturedFamilyPorts?.machineAccessAction;
+  const workflowAction = opts?.workflowAction ?? (accountContext ? createUiWorkflowAction({ account: accountContext }) : undefined);
+  const sourceTeamMove = accountContext && machineAccessAction && workflowAction
+    ? createProjectSourceTeamMoveDeps(accountContext, { machineAccessAction, workflowAction })
+    : undefined;
   const settingsHost = resolveSettingsHost();
   const accountRoleAction = accountContext ? createAccountRoleActionExecutorV1({
     accountId: accountContext.accountId,
@@ -1067,7 +1072,14 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
   const publicProfileHome = opts?.homeDomainAction ?? capturedFamilyPorts?.homeDomainAction;
   const pendingEdit = accountContext && createUiPendingEditAction(accountContext);
   let deps: ActionExecutorDeps = {
+    ...(sourceTeamMove ? {
+      prepareHostReviewedChildren: sourceTeamMove.prepareHostReviewedChildren,
+      projectSourcesMoveToTeam: sourceTeamMove.projectSourcesMoveToTeam,
+    } : {}),
     buildApprovalPreview: async ({ actionId, input, context, defaultPreview }) => {
+      if (actionId === 'projects.sources.moveToTeam' && sourceTeamMove) {
+        return sourceTeamMove.buildApprovalPreview(input, context, defaultPreview);
+      }
       if (actionId !== 'session.spawn_new' || !accountContext || !machineAccessAction) return defaultPreview;
       const parsed = SessionSpawnNewActionInputV2Schema.safeParse(input);
       if (!parsed.success || !areServerProfileIdentifiersEquivalent(parsed.data.executionTarget.serverId, accountContext.serverId)) return defaultPreview;
@@ -1537,11 +1549,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       read: (artifactId, options) => accountContext.readArtifactPublicLinkResource(artifactId, options?.signal),
       transport: accountContext.artifactAccessGrants,
     }) } : {}),
-    ...(opts?.workflowAction
-      ? { workflowAction: opts.workflowAction }
-      : accountContext
-        ? { workflowAction: createUiWorkflowAction({ account: accountContext }) }
-        : {}),
+    ...(workflowAction ? { workflowAction } : {}),
     ...(accountContext ? {
       readAdmittedInputTypeOptions: async ({ input, context }) => {
         const { consumer } = getActionSpec('action.options.resolve').inputSchema.parse(input) as PublicActionInputById['action.options.resolve'];
