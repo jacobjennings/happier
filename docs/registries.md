@@ -68,9 +68,12 @@ catalog. A packaged app source declares a portable package-relative catalog
 path. The supplying Machine resolves it inside the admitted package root before
 reading. Registry RPC requests identify the source without carrying filesystem
 paths. The Account union retains proven Machine suppliers, including retained
-offline declarations for the same Account. Supplier retirement removes the
-declaration. Enablement is Account state, not permission to edit the declaration
-or disclose credentials. See [plugin ownership](plugin-platform.md).
+offline declarations for the same Account. A supplier's changed package
+materialization or runtime occurrence invalidates cached catalog results, even
+at the same package version. The serving Machine stamps the item reference
+with its installation identity. Supplier retirement removes the declaration.
+Enablement is Account state, not permission to edit the declaration or disclose
+credentials. See [plugin ownership](plugin-platform.md).
 
 ## Fetch and installation
 

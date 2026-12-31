@@ -83,7 +83,11 @@ esac
         const appended = 'loaded daemon appended after the native page boundary';
         journal.append(appended);
         await expect(log).toContainText(appended, { timeout: 60_000 });
-        console.log(`Machine Services rendered: ${appended}`);
+        // The first change may have been picked up while the watch was opening.
+        const followed = 'loaded daemon followed a second append on the same source';
+        journal.append(followed);
+        await expect(log).toContainText(followed, { timeout: 60_000 });
+        console.log(`Machine Services rendered both appends: ${appended}; ${followed}`);
 
         const replacement = 'replacement native journal line';
         journal.replace(replacement);

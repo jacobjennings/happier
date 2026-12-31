@@ -1,5 +1,6 @@
 import { definePlugin } from '@happier-dev/plugin-sdk';
 
+import { parseOpenRouterKeyUsage, parseOpenRouterCredits } from './provider/usage/parsers.js';
 import { OPENROUTER_PROVIDER_CONTRIBUTION } from './provider/contribution.js';
 
 export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
@@ -12,8 +13,15 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
     'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },
   },
   engines: { happier: '^0.0.0' }, runtime: { apiVersion: 1 },
+  entrypoints: { daemon: './.happier-plugin/daemon.js' },
   hostAccess: { required: [], optional: [] },
   providers: {
-    openrouter: { declaration: OPENROUTER_PROVIDER_CONTRIBUTION },
+    openrouter: {
+      declaration: OPENROUTER_PROVIDER_CONTRIBUTION,
+      usageParsers: {
+        'openrouter-key-usage': parseOpenRouterKeyUsage,
+        'openrouter-account-credits': parseOpenRouterCredits,
+      },
+    },
   },
 });

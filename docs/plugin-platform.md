@@ -3017,9 +3017,14 @@ a forward continuation from its newest entry, including the remaining bytes
 when that entry exceeds the page budget. The daemon's Machine-native filesystem
 service observes journal metadata through the shared file watcher. The mounted
 tab refreshes the window when the watch reports a change.
-A retired generation or source stops follow for that selection. The Machine
-page closes the watch when Services is hidden and checks the selected
-generation again when the tab is shown.
+A retired generation or source stops follow for that selection. The daemon
+also releases the requester's watches when Home reports final Machine access
+loss, including between polls. An Environment-backed watch retains the
+requester's Account change subscription. An invalidation for its Environment,
+a feed reset, or loss of feed continuity ends that watch and drops queued
+digests. Opening again requires a fresh Environment read. The Machine page
+closes the watch when Services is hidden and checks the selected generation
+again when the tab is shown.
 
 Preparation must establish read admission, not merely prepare remote delivery.
 The current API-token preparation path defers server grant checks until
