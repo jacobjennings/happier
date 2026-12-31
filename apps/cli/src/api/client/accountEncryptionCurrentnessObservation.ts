@@ -51,6 +51,7 @@ type Observation = Readonly<{
     subscribeSessionFollowSources(listener: (sourceSessionId: string | null, receiver?: true, availabilityChanged?: boolean, sourceChanged?: false) => void): () => void;
     subscribeSessionInventory(listener: (event: RequesterSessionInventoryObservation) => void): () => void;
     subscribeEnvironmentAccess(listener: (event: RequesterEnvironmentAccessObservation) => void): () => void;
+    waitForEnvironmentAccessBaseline(signal: AbortSignal): Promise<void>;
     dispose(): Promise<void>;
 }>;
 type SharedObservation = Observation & {
@@ -187,6 +188,10 @@ export function acquireRequesterAccountEncryptionCurrentness(scope: Scope): Obse
             const retire = () => { listener({ kind: 'retired' }); release(); };
             subscriptions.add(retire);
             return () => { subscriptions.delete(retire); release(); };
+        },
+        waitForEnvironmentAccessBaseline(signal) {
+            if (released) throw new AccountEncryptionCurrentnessUnavailableError();
+            return owned.waitForEnvironmentAccessBaseline(AbortSignal.any([signal, retirement.signal]));
         },
         async dispose() {
             if (released) return;
@@ -554,6 +559,19 @@ function createObservation(scope: Scope): SharedObservation {
             listener({ kind: connected ? 'reset' : 'retired' });
             if (!alreadyDemanded) syncFollowChanges();
             return () => { environmentAccessListeners.delete(listener); };
+        },
+        async waitForEnvironmentAccessBaseline(signal) {
+            signal.throwIfAborted();
+            // The cursor catch-up may include historical hints. Subscribe first,
+            // settle that baseline, then admit the live read using current Home access.
+            const captured = lifetime;
+            if (!followSyncPending && !followCursorAcknowledged) syncFollowChanges();
+            const pending = followSyncPending;
+            if (pending) await waitForObservation(pending, signal);
+            signal.throwIfAborted();
+            if (disposed || !connected || !followCursorAcknowledged || captured !== lifetime) {
+                throw new AccountEncryptionCurrentnessUnavailableError();
+            }
         },
         async releaseCredential(token) {
             if (disposed || token !== activeToken || references.has(token)) return;

@@ -1127,7 +1127,7 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
      * mounted plugin UI surface. Caller-scoped exactly like `readUiResource`,
      * and absent when this generation admits no resources at all.
      */
-    hostResourceWatches?: Pick<import('./invocation/services/uiResourceWatch').PluginUiResourceWatchOwner, 'openHost' | 'next' | 'close'>;
+    hostResourceWatches?: Pick<import('./invocation/services/uiResourceWatch').PluginUiResourceWatchOwner, 'openHost' | 'next' | 'close' | 'listHostRequesterAccounts' | 'retireHostRequester'>;
     openUiResourceWatch?(params: Readonly<{
         expectedCallerOccurrenceId: string;
         callerPluginId: string;
