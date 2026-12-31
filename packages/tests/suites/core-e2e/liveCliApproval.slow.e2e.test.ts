@@ -130,15 +130,19 @@ it('preserves one live execution across a read failure and overlapping approvals
         failOriginReads = true;
         expect(await read('approval.request.decide', liveDecision))
             .toMatchObject({ ok: false, error: { code: 'approval_context_unavailable' } });
+        expect(originProxy.entries()).toContainEqual(expect.objectContaining({
+            method: 'GET', path: liveArtifactPath, statusCode: 502, error: 'Injected approval Artifact read outage',
+        }));
         expect((await read('approval.request.get', { artifactId: liveArtifactId })).data)
             .toMatchObject({ request: { status: 'approved' } });
         failOriginReads = false;
 
         const firstDecision = read('approval.request.decide', liveDecision);
         try {
-            await expect(firstDecision).resolves.toMatchObject({ ok: true });
+            await expect(firstDecision).resolves.toMatchObject({ ok: true, data: { status: 'approved' } });
             await waitFor(() => claimReached, { timeoutMs: 60_000, context: 'the original CLI reached the execution claim' });
-            expect(await read('approval.request.decide', liveDecision)).toMatchObject({ ok: true });
+            expect(await read('approval.request.decide', liveDecision))
+                .toMatchObject({ ok: true, data: { status: 'approved' } });
             expect((await read('approval.request.get', { artifactId: liveArtifactId })).data)
                 .toMatchObject({ request: { status: 'approved' } });
         } finally {

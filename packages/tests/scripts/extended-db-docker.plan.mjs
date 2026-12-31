@@ -112,6 +112,7 @@ export function buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile
     && mode !== 'contract'
     && mode !== 'extended'
     && mode !== 'session-system-record-upgrade'
+    && mode !== 'automation-summary-upgrade'
   ) {
     throw new Error(`Unsupported mode: ${String(mode)}`);
   }
@@ -191,6 +192,19 @@ export function buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile
       DATABASE_URL: String(databaseUrl),
     },
   };
+
+  if (mode === 'automation-summary-upgrade') {
+    // The contract itself deploys the released baseline before running the current migrator.
+    return [{
+      ...contractStep,
+      kind: 'automation-summary-upgrade',
+      args: [
+        '--filter', resolveServerAppWorkspaceName(), 'run', 'test:db-contract',
+        'sources/app/automations/legacyAutomationSummaryUpgrade.dbcontract.spec.ts',
+      ],
+      env: { ...migrateStep.env, HAPPIER_TEST_AUTOMATION_SUMMARY_UPGRADE: '1' },
+    }];
+  }
 
   if (mode === 'session-system-record-upgrade') {
     const fixtureStep = (operation) => ({
