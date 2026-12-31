@@ -19,6 +19,7 @@ import { createRunDirs } from '../../src/testkit/runDir';
 import { buildAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/buildAuthBootstrapStorageSnapshot';
 import { gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
 import { installAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/readLegacyAuthSecretFromLocalStorage';
+import { resolveCanonicalServerIdForUi } from '../../src/testkit/uiE2e/sessionFoldersDrag';
 
 const run = createRunDirs({ runLabel: 'live-cli-approval-browser' });
 const storageScope = `e2e-live-cli-approval-${run.runId}`;
@@ -43,7 +44,10 @@ test('approves only the live standalone CLI invocation and shows failure after r
     const children = new Map<ReturnType<typeof spawn>, Promise<CliResult>>();
     let ui: Awaited<ReturnType<typeof startUiWeb>> | undefined;
     try {
-        const auth = await createTestAuth(server.baseUrl);
+        const [auth, serverIdentityId] = await Promise.all([
+            createTestAuth(server.baseUrl),
+            resolveCanonicalServerIdForUi(server.baseUrl),
+        ]);
         const cliHome = join(testDir, 'cli-home');
         await seedCliAuthForTestAccount({ cliHome, serverUrl: server.baseUrl, auth, mode: 'dataKey' });
         const cliAccessKey = await readCliAccessKey(cliHome);
@@ -58,7 +62,7 @@ test('approves only the live standalone CLI invocation and shows failure after r
             } } },
         });
         await installAuthBootstrapStorageSnapshot(page, buildAuthBootstrapStorageSnapshot({
-            serverUrl: server.baseUrl, auth, mode: 'dataKey', storageScope,
+            serverUrl: server.baseUrl, auth, mode: 'dataKey', storageScope, serverIdentityId,
         }));
         ui = await startUiWeb({
             testDir,
@@ -154,9 +158,10 @@ test('approves only the live standalone CLI invocation and shows failure after r
 
         const listed = await invoke(['actions', 'invoke', 'secrets.list', '--input-json', '{}']).done;
         expect(listed.code, listed.stderr).toBe(0);
-        expect(JSON.parse(listed.stdout)).toMatchObject({ ok: true });
-        expect(listed.stdout).toContain(liveName);
-        expect(listed.stdout).not.toContain(retiredName);
+        expect(JSON.parse(listed.stdout)).toMatchObject({
+            ok: true,
+            data: { secrets: [{ name: liveName, kind: 'token' }] },
+        });
     } finally {
         for (const child of children.keys()) child.kill();
         try {
