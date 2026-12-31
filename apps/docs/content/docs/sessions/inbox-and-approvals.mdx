@@ -180,6 +180,12 @@ that could perform the same effect twice. If the effect may have completed but
 the final result could not be saved, the item stays executing and reports an
 unknown outcome instead of guessing or replaying it.
 
+In 0.3 development, a standalone CLI command can disconnect after you approve
+it in Inbox. Once the original command reconnects, choose **Retry** on that
+approval. If you’ve abandoned the command, choose **Cancel** to close the
+request before it runs. Both controls disappear once execution starts or a
+result is recorded.
+
 Historical approval items remain readable. Older items that do not contain the
 original execution authority cannot be executed by a current client; Happier
 reports that the approval is stale and asks you to start the operation again.
