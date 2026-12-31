@@ -208,8 +208,12 @@ export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   heldCount: z.optional(z.number().check(z.int(), z.nonnegative(), z.int())),
   /** Opened by the authorized list host; null is unreadable, omission is an operation that did not open it. */
   where: zMini.optional(zMini.nullable(WorkflowProjectTargetV1Schema)),
-  /** Current server attention membership; absent on projections that did not read it. */
+  /** Current server attention membership, combining the owner notice and genuine invocation holds. */
   attentionRequired: z.optional(z.boolean()),
+  failureUnseen: z.optional(z.boolean()),
+  invocationAttentionRequired: z.optional(z.boolean()),
+  /** Owner-private acknowledgement; non-owner projections redact it to null. */
+  attentionSeenFailureAt: z.optional(z.nullable(z.string().check(z.iso.datetime()))),
   sourceArtifactId: zMini.nullable(WorkflowDefinitionIdV1Schema),
   ownerAccountId: preservedBoundedNfcString(191, 'Account ids'),
   visibleTeamId: zMini.nullable(preservedBoundedNfcString(191, 'Team ids')),
@@ -227,8 +231,7 @@ export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   updatedAt: z.string().check(z.iso.datetime()),
   /**
    * When the Run reached its terminal state, as the server recorded that transition; null while it
-   * has not. Unlike `updatedAt`, later custody or delivery bookkeeping never moves it. Absent on a
-   * projection that did not read it.
+   * has not. Unlike `updatedAt`, later custody or delivery bookkeeping never moves it.
    */
   finishedAt: z.optional(z.nullable(z.string().check(z.iso.datetime()))),
 }));
@@ -858,6 +861,7 @@ export const WorkflowHttpErrorDetailsV1Schema = lazyZodSchema(() => z.strictObje
 }));
 
 const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
+  'approval_requester_unavailable',
   'not_authenticated',
   'run_not_found',
   'missing_reference', 'invalid_reference_scope',

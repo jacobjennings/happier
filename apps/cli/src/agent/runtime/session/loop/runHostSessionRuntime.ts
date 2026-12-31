@@ -2495,7 +2495,8 @@ export async function runHostSessionRuntime(
         if (source.kind === 'workflow_step') {
           await workflowStepWithdrawal.offerWorkflowStepInput({ localInputId: localId });
           return {
-            message: { text: source.text, localId, causalPermissionAuthority: source.causalPermissionAuthority, hostContextOnly: {
+            message: { text: source.text, localId, causalPermissionAuthority: source.causalPermissionAuthority,
+              ...(source.actionRequestAttributionV1 ? { actionRequestAttributionV1: source.actionRequestAttributionV1 } : {}), hostContextOnly: {
               ...source, withdrawal: workflowStepWithdrawal,
               isWorkflowStepDeliverable: async (input) => await readWorkflowInputPort()?.isWorkflowStepDeliverable(input) ?? false,
               commitHostEvent: () => commitContextOnlyHostEvent(localId, { type: 'message', message: WORKFLOW_STEP_INPUT_EVENT_MESSAGE }),

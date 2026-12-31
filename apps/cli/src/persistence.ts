@@ -799,7 +799,7 @@ export function sameStoredCredentials(
 export function hasStoredSessionCredentialProvenance(
   credentials: StoredCredentials | null | undefined,
 ): boolean {
-  return credentials?.credentialProvenance === 'stored_session';
+  return credentials?.credentialProvenance === 'stored_session' && !credentials.requesterSessionCredentialScope;
 }
 
 export async function readCredentials(): Promise<Credentials | null> {
@@ -866,6 +866,12 @@ async function readStoredCredentialsFile(path: string, options?: Readonly<{ inva
 export async function readStoredCredentialsForServerId(serverIdRaw: string): Promise<StoredCredentials | null> {
   const serverId = String(serverIdRaw ?? '').trim();
   if (!isServerIdFilesystemSafe(serverId)) return null;
+  const requesterCredentialFile = process.env.HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE;
+  if (requesterCredentialFile !== undefined) {
+    const { readRequesterSessionCredentialsForChild } = await import('./daemon/sessionEncryption/requesterSessionCredentials');
+    return serverId === configuration.activeServerId
+      ? await readRequesterSessionCredentialsForChild(requesterCredentialFile) : null;
+  }
   const primaryPath = join(configuration.serversDir, serverId, 'access.key');
   if (existsSync(primaryPath)) return await readStoredCredentialsFile(primaryPath);
   if (serverId === 'cloud' && existsSync(configuration.legacyPrivateKeyFile)) {
