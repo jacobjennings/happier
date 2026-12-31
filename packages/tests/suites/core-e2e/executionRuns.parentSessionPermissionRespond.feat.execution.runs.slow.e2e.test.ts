@@ -244,15 +244,20 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
       // permission, then remove these inputs before continuing its approval flow.
       // Target summaries must never leak into the parent Session's main queue.
       const targetMachineId = await waitForDaemonMachineIdFromCliSettings({ cliHomeDir: daemonHomeDir });
-      const pendingUrl = `${server.baseUrl}/v2/sessions/${sessionId}/execution-runs/${encodeURIComponent(started.runId)}/pending`;
+      const baseUrl = server.baseUrl;
+      const runPendingUrl = (runId: string) =>
+        `${baseUrl}/v2/sessions/${sessionId}/execution-runs/${encodeURIComponent(runId)}/pending`;
+      const pendingUrl = runPendingUrl(started.runId);
       const headers = { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json',
         ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) };
       const targetLocalIds: string[] = [];
-      const assertTargetSummary = async (pendingCount: number, pendingOwnerCount: number) => {
-        const target = await fetchJson<{ pending?: { localId: string; automated?: boolean; requestedAction?: unknown }[] }>(pendingUrl, { headers });
+      const assertTargetSummary = async (pendingCount: number, pendingOwnerCount: number, runId = started.runId) => {
+        const target = await fetchJson<{ pending?: { localId: string; automated?: boolean; requestedAction?: unknown }[] }>(
+          runPendingUrl(runId), { headers },
+        );
         expect(target.status).toBe(200);
         expect(target.data).toMatchObject({
-          recipient: { kind: 'execution_run', runId: started.runId }, pendingCount, pendingOwnerCount,
+          recipient: { kind: 'execution_run', runId }, pendingCount, pendingOwnerCount,
         });
         expect(target.data.pending?.map(row => row.localId).sort()).toEqual([...targetLocalIds].sort());
         expect(await fetchSessionV2(server!.baseUrl, auth.token, sessionId)).toMatchObject({ pendingCount: 0, pendingOwnerCount: 0 });
@@ -271,9 +276,6 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
         ...actionInput, recipient: { kind: 'execution_run', runId: started.runId },
       }).success).toBe(true);
 
-      const baseUrl = server.baseUrl;
-      const runPendingUrl = (runId: string) =>
-        `${baseUrl}/v2/sessions/${sessionId}/execution-runs/${encodeURIComponent(runId)}/pending`;
       const createRunInput = (runId: string, localId: string, text: string, recovery = true) => {
         const recipient = { kind: 'execution_run', runId } as const;
         return JSON.stringify({
@@ -352,47 +354,6 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
         : {};
       expect(finalCompletedRequests[resolvedPermissionRequest.requestId]).toMatchObject({ status: 'approved' });
 
-      if (daemonSourceRoot) {
-        expect(await readHomePendingInputVersion(baseUrl)).toBeGreaterThanOrEqual(6);
-        await waitForMachineAdmission(baseUrl, auth.token, targetMachineId, [1, 2]);
-        const refusedId = randomUUID();
-        const pendingBefore = await assertTargetSummary(0, 0);
-        const refused = await sendRunInput(started.runId, createRunInput(started.runId, refusedId, 'Incompatible recovery'));
-        expect(refused).toMatchObject({ status: 400, data: { code: 'session_input_target_update_required' } });
-        const pendingAfter = await assertTargetSummary(0, 0);
-        expect(pendingAfter).toEqual(pendingBefore);
-        expect((await transcriptByLocalId(refusedId)).status).toBe(404);
-        {
-          using db = new DatabaseSync(join(server.dataDir, 'happier-server-light.sqlite'), { readOnly: true });
-          expect(db.prepare('SELECT id FROM "SessionPendingMessage" WHERE "sessionId" = ? AND "localId" = ?')
-            .get(sessionId, refusedId)).toBeUndefined();
-        }
-
-        for (const form of ['explicit', 'omitted']) {
-          const localId = randomUUID();
-          const marker = `HAPPIER_E2E_RUN_ORDINARY_${form}`;
-          const body = JSON.parse(createRunInput(started.runId, localId, marker, false));
-          if (form === 'omitted') delete body.requestedAction;
-          expect((await sendRunInput(started.runId, JSON.stringify(body))).status).toBe(200);
-          await waitFor(async () => {
-            const rows = await fetchAllSidechainMessages({
-              baseUrl, token: auth.token, sessionId, sidechainId: started.sidechainId,
-            });
-            return rows.some(row => row.localId === localId && row.messageRole === 'user')
-              && rows.some(row => row.messageRole === 'agent'
-                && JSON.stringify(decryptLegacyBase64(row.content.c, secret)).includes(marker));
-          }, { timeoutMs: 45_000, intervalMs: 250 });
-        }
-        console.info('version-skew: predecessor daemon published [1,2], recovery refused before insertion, both V1 forms delivered');
-        return;
-      }
-
-      const ordinaryLocalId = randomUUID();
-      const ordinaryText = 'HAPPIER_E2E_RUN_ORDINARY_live';
-      expect((await sendRunInput(started.runId, createRunInput(started.runId, ordinaryLocalId, ordinaryText, false))).status).toBe(200);
-      await waitFor(async () => (await transcriptByLocalId(ordinaryLocalId)).status === 200,
-        { timeoutMs: 45_000, intervalMs: 250 });
-
       const startFailedBoundedRun = async (phase: string) => {
         const run = await callLegacyEncryptedSessionRpc({
           ui, sessionId, secret,
@@ -415,7 +376,7 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
         return run;
       };
 
-      const assertRecoveryDelivery = async (
+      const assertRunInputDelivery = async (
         target: { runId: string; sidechainId: string },
         localId: string,
         marker: string,
@@ -432,6 +393,48 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
         }, { timeoutMs: 60_000, intervalMs: 250 });
         const main = await fetchAllMessages(baseUrl, auth.token, sessionId);
         expect(main.some(row => row.localId === localId)).toBe(false);
+      };
+
+      if (daemonSourceRoot) {
+        expect(await readHomePendingInputVersion(baseUrl)).toBeGreaterThanOrEqual(6);
+        await waitForMachineAdmission(baseUrl, auth.token, targetMachineId, [1, 2]);
+        const failed = await startFailedBoundedRun('predecessor');
+        const refusedId = randomUUID();
+        const pendingBefore = await assertTargetSummary(0, 0, failed.runId);
+        const refused = await sendRunInput(failed.runId, createRunInput(failed.runId, refusedId, 'Incompatible recovery'));
+        expect(refused).toMatchObject({ status: 400, data: { code: 'session_input_target_update_required' } });
+        expect(await assertTargetSummary(0, 0, failed.runId)).toEqual(pendingBefore);
+        expect((await transcriptByLocalId(refusedId)).status).toBe(404);
+        {
+          using db = new DatabaseSync(join(server.dataDir, 'happier-server-light.sqlite'), { readOnly: true });
+          expect(db.prepare('SELECT id FROM "SessionPendingMessage" WHERE "sessionId" = ? AND "localId" = ?')
+            .get(sessionId, refusedId)).toBeUndefined();
+        }
+
+        for (const form of ['explicit', 'omitted']) {
+          const localId = randomUUID();
+          const marker = `HAPPIER_E2E_RUN_ORDINARY_${form}`;
+          const body = JSON.parse(createRunInput(started.runId, localId, marker, false));
+          if (form === 'omitted') delete body.requestedAction;
+          expect((await sendRunInput(started.runId, JSON.stringify(body))).status).toBe(200);
+          await assertRunInputDelivery(started, localId, marker);
+        }
+        console.info('version-skew: predecessor daemon published [1,2], bounded recovery refused before insertion, both V1 forms delivered');
+        return;
+      }
+
+      const ordinaryLocalId = randomUUID();
+      const ordinaryText = 'HAPPIER_E2E_RUN_ORDINARY_live';
+      expect((await sendRunInput(started.runId, createRunInput(started.runId, ordinaryLocalId, ordinaryText, false))).status).toBe(200);
+      await waitFor(async () => (await transcriptByLocalId(ordinaryLocalId)).status === 200,
+        { timeoutMs: 45_000, intervalMs: 250 });
+
+      const assertRecoveryDelivery = async (
+        target: { runId: string; sidechainId: string },
+        localId: string,
+        marker: string,
+      ) => {
+        await assertRunInputDelivery(target, localId, marker);
         const providerInputs = (await readFile(fakeClaudeLog, 'utf8')).split('\n')
           .filter(line => line.includes('"type":"guarded_run_input"'))
           .map(line => JSON.parse(line) as { marker: string; sessionId: string });
@@ -559,10 +562,11 @@ if (historicalSourceRoot) {
       daemon = undefined;
       const retained = readRetainedCapabilityRow(home, retainedId);
       expect(retained).toBeDefined();
-      const port = home.port;
+      const { dataDir, port } = home;
       await home.stop();
       home = await startServerLight({
-        testDir,
+        testDir: resolve(testDir, 'predecessor-home'),
+        dataDir,
         dbProvider: 'sqlite',
         dataDirMode: 'reuse-existing',
         port,

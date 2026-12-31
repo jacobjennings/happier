@@ -293,8 +293,8 @@ export type ServerStartLaunchSpec = Readonly<{
   env?: NodeJS.ProcessEnv;
 }>;
 
-let sharedDepsBuildPromise: Promise<void> | null = null;
-let sharedGenerateProvidersPromise: Promise<void> | null = null;
+const sharedDepsBuildByRoot = new Map<string, Promise<void>>();
+const sharedGenerateProvidersByRoot = new Map<string, Promise<void>>();
 
 export function resolveTestDbProvider(
   env: NodeJS.ProcessEnv,
@@ -786,12 +786,13 @@ async function prepareServerLightDataDir(params: {
 async function ensureServerSharedDepsBuilt(params: { testDir: string; env: NodeJS.ProcessEnv; rootDir: string }): Promise<void> {
   if (shouldSkipServerSharedDepsBuild(params.env)) return;
   const { rootDir } = params;
-  if (sharedDepsBuildPromise) {
-    await sharedDepsBuildPromise;
+  const existingBuild = sharedDepsBuildByRoot.get(rootDir);
+  if (existingBuild) {
+    await existingBuild;
     return;
   }
 
-  sharedDepsBuildPromise = withServerSharedDepsBuildLock(async () => {
+  const build = withServerSharedDepsBuildLock(async () => {
     // The canonical builder owns freshness and its no-op decision; output presence is not freshness.
     await runLoggedCommand({
       command: pnpmCommand(),
@@ -808,10 +809,11 @@ async function ensureServerSharedDepsBuilt(params: { testDir: string; env: NodeJ
     }
   }, { lockPath: resolve(rootDir, '.project', 'tmp', 'server-shared-deps-build.lock') });
 
+  sharedDepsBuildByRoot.set(rootDir, build);
   try {
-    await sharedDepsBuildPromise;
+    await build;
   } finally {
-    sharedDepsBuildPromise = null;
+    sharedDepsBuildByRoot.delete(rootDir);
   }
 }
 
@@ -828,28 +830,29 @@ export function shouldSkipServerGenerateProviders(env: NodeJS.ProcessEnv): boole
 }
 
 export async function ensureServerGeneratedProviderOutputs(params: Readonly<{
+  rootDir?: string;
   dbProvider: TestDbProvider;
   hasOutputs: (provider: TestDbProvider) => boolean;
   generate: (provider: TestDbProvider) => Promise<void>;
 }>): Promise<void> {
+  const rootDir = params.rootDir ?? repoRootDir();
   while (!params.hasOutputs(params.dbProvider)) {
-    if (sharedGenerateProvidersPromise) {
-      await sharedGenerateProvidersPromise;
+    const existingGeneration = sharedGenerateProvidersByRoot.get(rootDir);
+    if (existingGeneration) {
+      await existingGeneration;
       continue;
     }
 
     const generation = params.generate(params.dbProvider).then(() => {
       if (!params.hasOutputs(params.dbProvider)) {
-        throw new Error(`Generated server provider outputs missing or stale after generate:providers: ${repoRootDir()}`);
+        throw new Error(`Generated server provider outputs missing or stale after generate:providers: ${rootDir}`);
       }
     });
-    sharedGenerateProvidersPromise = generation;
+    sharedGenerateProvidersByRoot.set(rootDir, generation);
     try {
       await generation;
     } finally {
-      if (sharedGenerateProvidersPromise === generation) {
-        sharedGenerateProvidersPromise = null;
-      }
+      sharedGenerateProvidersByRoot.delete(rootDir);
     }
   }
 }
@@ -858,6 +861,7 @@ async function ensureServerGeneratedProviders(params: { testDir: string; env: No
   if (shouldSkipServerGenerateProviders(params.env)) return;
   const { rootDir } = params;
   await ensureServerGeneratedProviderOutputs({
+    rootDir,
     dbProvider: params.dbProvider,
     hasOutputs: (provider) => hasServerGeneratedProviderOutputs(rootDir, provider),
     generate: async (provider) => {
@@ -883,6 +887,8 @@ export async function startServerLight(params: {
   testDir: string;
   /** Use a separately installed historical source tree for compatibility captures. */
   sourceRoot?: string;
+  /** Reopen a Home's data with a separate directory for this launch's logs. */
+  dataDir?: string;
   extraEnv?: NodeJS.ProcessEnv;
   dbProvider?: TestDbProvider;
   dataDirMode?: 'fresh' | 'reuse-existing';
@@ -902,8 +908,9 @@ export async function startServerLight(params: {
   /** Test-only artifact preparation after server setup and immediately before each process spawn. */
   __beforeSpawnAttempt?: () => Promise<void>;
 }): Promise<StartedServer> {
-  const sourceRoot = params.sourceRoot ?? repoRootDir();
-  const dataDir = resolve(params.testDir, 'server-light-data');
+  const sourceRoot = resolve(params.sourceRoot ?? repoRootDir());
+  const dataDir = params.dataDir ?? resolve(params.testDir, 'server-light-data');
+  mkdirSync(params.testDir, { recursive: true });
   mkdirSync(dataDir, { recursive: true });
 
   const mergedEnv: NodeJS.ProcessEnv = {
