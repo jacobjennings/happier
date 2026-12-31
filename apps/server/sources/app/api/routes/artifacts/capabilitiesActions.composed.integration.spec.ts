@@ -1309,12 +1309,41 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
             const environments = rows.map(row => ({ environmentId: row.id, expectedRevision: row.revision }));
             const input = { kind: 'app', environments } as const;
             const expected = rows.map((row, index) => [row.id, ['current', 'update_available', 'removed_from_source'][index]]);
+            const assertPayload = (result: unknown) =>
+                expect(checkOutput.parse(result).results.map(row => [row.key, row.upstream.state])).toEqual(expected);
             const assertOutcomes = (result: Awaited<ReturnType<typeof executor.execute>>) => {
                 expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-                if (result.ok) expect(checkOutput.parse(result.result).results.map(row => [row.key, row.upstream.state])).toEqual(expected);
+                if (result.ok) assertPayload(result.result);
             };
             const cli = runWithServerHttpBaseUrl(origin, () => createExecutor());
-            assertOutcomes(await runWithServerHttpBaseUrl(origin, () => cli.execute(actionId, input, context)));
+            const command = findCompiledActionCliCommand(['registries', 'updates', 'check']);
+            if (!command) throw new Error('Expected compiled registry update CLI command');
+            const exitCode = process.exitCode;
+            let stdout = '';
+            const capture = vi.spyOn(process.stdout, 'write').mockImplementation((chunk, encodingOrCallback, callback) => {
+                stdout += String(chunk);
+                const completed = typeof encodingOrCallback === 'function' ? encodingOrCallback : callback;
+                completed?.();
+                return true;
+            });
+            try {
+                process.exitCode = 0;
+                await runCompiledActionCliCommand({ command, argv: ['registries', 'updates', 'check',
+                    '--input-json', JSON.stringify(input), '--server-id', serverId, '--json'], deps: {
+                    readCredentialsForServerIdFn: async id => id === serverId ? credentials : null,
+                    getServerProfileFn: async id => ({ id, name: 'Test Home', serverUrl: origin, webappUrl: origin,
+                        createdAt: 0, updatedAt: 0, lastUsedAt: 0 }),
+                    createExecutorFn: () => cli,
+                } });
+                expect(process.exitCode).toBe(0);
+                const envelope: unknown = JSON.parse(stdout.trim());
+                expect(envelope).toMatchObject({ ok: true });
+                if (!envelope || typeof envelope !== 'object' || !('data' in envelope)) throw new Error('Expected CLI results');
+                assertPayload(envelope.data);
+            } finally {
+                capture.mockRestore();
+                process.exitCode = exitCode;
+            }
             // This is the plain original-Account envelope used by the UI's Machine transport.
             const response = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}`, headers,
                 payload: { v: 1, requestId: randomUUID(), target, input } });
@@ -1339,7 +1368,11 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
             expect((await signedGet(selected, environmentPath(unrelated.id), 'deployments.environments.get')).statusCode).toBe(404);
             expect((await signedGet(selected, `/v1/artifacts/${first.contentArtifactId}`)).statusCode).toBe(200);
             expect((await signedGet(selected, `/v1/artifacts/${unrelated.contentArtifactId}`)).statusCode).toBe(404);
-            const stale = await issue([{ environmentId: first.id, expectedRevision: first.revision + 1 }]);
+            const staleSelection = [{ environmentId: first.id, expectedRevision: first.revision + 1 }];
+            const staleCli = await runWithServerHttpBaseUrl(origin,
+                () => cli.execute(actionId, { kind: 'app', environments: staleSelection }, context));
+            expect(staleCli).toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
+            const stale = await issue(staleSelection);
             expect((await signedGet(stale, environmentPath(first.id), 'deployments.environments.get')).json())
                 .toMatchObject({ ok: false, error: 'deployment_conflict' });
             expect((await signedGet(stale, `/v1/artifacts/${first.contentArtifactId}`)).statusCode).toBe(404);

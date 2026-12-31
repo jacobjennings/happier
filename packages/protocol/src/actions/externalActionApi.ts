@@ -33,6 +33,7 @@ import { ApiTokenGrantV1Schema, ApiTokenSessionSpawnAdmissionV1Schema } from '..
 import { AuthTokenAuthenticationEvidenceSnapshotV1Schema } from '../auth/authToken.js';
 import { ActionRequiredAuthoritySchema } from './metadata.js';
 import { ManagedAdmissionComputeInputV1Schema, ManagedAcquireInputV1Schema, ManagedPowerInputV1Schema, ManagedDeleteInputV1Schema } from '../machines/managed/actionsV1.js';
+import { ManagedMachineEnrollmentIdentityV1Schema } from '../machines/managed/enrollmentIdentityV1.js';
 import { ManagedControllerV1Schema } from '../machines/managed/managedMachineV1.js';
 import { AccountEncryptionModeSchema, type AccountEncryptionMode } from '../features/payload/capabilities/encryptionCapabilities.js';
 import { WorkflowProjectTargetV1Schema } from '../workflows/workflowWorkspaceV1.js';
@@ -1057,6 +1058,9 @@ export const ExternalActionManagedContinuationV1Schema = lazyZodSchema(() => z.s
   creationRequestId: ExternalActionRequestIdV1Schema,
   expectedIntentRevision: z.number().check(z.int(), z.nonnegative()),
   controller: ManagedControllerV1Schema,
+  // Home copies the reviewed policy from the retained acquisition. The child
+  // request schema picks only correlation fields and cannot supply this review.
+  enrollmentIdentity: z.optional(ManagedMachineEnrollmentIdentityV1Schema),
   acquireRequestEnvelopeDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
 }));
 export type ExternalActionManagedContinuationV1 = z.infer<typeof ExternalActionManagedContinuationV1Schema>;

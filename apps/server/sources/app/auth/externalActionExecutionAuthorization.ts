@@ -1,3 +1,4 @@
+import { MANAGED_CREATION_POLICY_CHILD_ACTION_IDS_V1, isManagedCreationPolicyChildActionV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import * as z from 'zod/mini';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { DaemonLocalServiceLauncherStartRequestV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
@@ -31,7 +32,7 @@ import { MANAGED_ACTIVITY_READ_RPC_METHOD, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_M
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { resolveMachineAdmission, resolveMachineAdmissionInTx } from "@/app/machines/machineAccess";
 import { ManagedMachineError, requireCurrentManagedMachineInTx, sameManagedInput, readManagedMachineInTx, readManagedAdmissionState, projectManagedMachine,
-    readMachineDevcontainerWorkspaceSyncRouteInTx, readMachineDevcontainerWorkspaceSyncEndpointInTx } from '@/app/machines/managed/managedRows';
+    readMachineDevcontainerWorkspaceSyncRouteInTx, readMachineDevcontainerWorkspaceSyncEndpointInTx, readManagedEnrollmentPolicy } from '@/app/machines/managed/managedRows';
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
@@ -447,8 +448,10 @@ async function readCurrentExternalActionPrincipal(
             && !await hasCurrentExternalActionWorkflowOriginInTx(reader, binding))) return null;
     if (binding.managedContinuation) {
         const continuation = binding.managedContinuation;
-        if (!['session.spawn_new', 'machines.environment.apply'].includes(binding.actionId) || binding.target.kind !== 'machine'
-            || binding.target.machineId !== binding.machineId) return null;
+        const policyChild = isManagedCreationPolicyChildActionV1(binding.actionId);
+        if (!(policyChild || binding.actionId === 'session.spawn_new' || binding.actionId === 'machines.environment.apply')
+            || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId
+            || policyChild && binding.requestId !== continuation.creationRequestId) return null;
         try {
             const row = await requireCurrentManagedMachineInTx(reader, { homeId: binding.serverIdentityId,
                 managedId: continuation.managedId, requestId: continuation.creationRequestId,
@@ -456,7 +459,9 @@ async function readCurrentExternalActionPrincipal(
                 { requestAuthority: 'creation' });
             const admissionState = readManagedAdmissionState(row.admittedInput);
             const setup = projectManagedMachine(row).environmentSetup;
-            const acquisitionDigest = binding.actionId === 'machines.environment.apply'
+            const policy = policyChild ? readManagedEnrollmentPolicy(admissionState) : null;
+            if (!sameManagedInput(policy?.enrollmentIdentity, continuation.enrollmentIdentity)) return null;
+            const acquisitionDigest = policyChild ? policy?.digest : binding.actionId === 'machines.environment.apply'
                 ? admissionState.environmentSetup?.requestEnvelopeDigest : admissionState.continuation?.requestEnvelopeDigest;
             if (row.custodianAccountId !== binding.custodianAccountId || row.enrolledMachineId !== binding.machineId
                 || row.allocation !== 'bound' || !row.resource
@@ -469,7 +474,7 @@ async function readCurrentExternalActionPrincipal(
             if (!guest || guest.accountId !== binding.custodianAccountId || guest.installationId !== binding.installationId
                 || classifyMachineAvailabilityState(guest) !== 'available') return null;
             const guestAdmission = await resolveMachineAdmissionInTx(reader, { actorAccountId: binding.accountId,
-                machineId: binding.machineId, actionId: binding.actionId });
+                machineId: binding.machineId, actionId: binding.actionId, ...(policyChild ? { requiredRole: 'manage' as const } : {}) });
             if (guestAdmission.kind !== 'admitted' || guestAdmission.custodianAccountId !== binding.custodianAccountId
                 || guestAdmission.installationId !== binding.installationId) return null;
             const controller = await resolveMachineAdmissionInTx(reader, { actorAccountId: binding.accountId,
@@ -484,7 +489,8 @@ async function readCurrentExternalActionPrincipal(
     if ('authentication' in binding) {
         if (!isOriginalAccountExecutionAction(binding.actionId, binding)
             && !(binding.authentication.kind === 'terminal' && isOriginalTerminalExecutionAction(binding.actionId, binding))
-            && !(['session.spawn_new', 'machines.environment.apply'].includes(binding.actionId) && binding.managedContinuation)
+            && !((['session.spawn_new', 'machines.environment.apply'].includes(binding.actionId)
+                || isManagedCreationPolicyChildActionV1(binding.actionId)) && binding.managedContinuation)
             && !(binding.actionId === 'session.spawn_new' && binding.handoffContinuation)
             && !(binding.handoffContinuation && isOriginalAccountHandoffAction(binding.actionId))) return null;
         if (!await hasCurrentOriginalSessionActionTargetInTx(reader, binding)) return null;
@@ -1712,7 +1718,7 @@ export async function verifyExternalActionDomainExecutionRequest(
             && path === managedMachineActionEndpointPathV1(managedRoot.data);
         const continuation = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(proof.body);
         const childPurpose = managedRoot.data === 'machines.managed.acquire' && method === 'POST'
-            && ['session.spawn_new', 'machines.environment.apply'].some(action =>
+            && ['session.spawn_new', 'machines.environment.apply', ...MANAGED_CREATION_POLICY_CHILD_ACTION_IDS_V1].some(action =>
                 path === bindExternalActionExecutionAuthorizationHttpPathV1(action)
                 || path === `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${action}`)
             && continuation.success && continuation.data.managedContinuation !== undefined;
