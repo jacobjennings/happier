@@ -86,7 +86,7 @@ beforeEach(async () => {
 });
 afterEach(async () => { await connection?.dispose(); connection = null; standardCleanup(); clearActiveUnsavedChangesGuard(); });
 
-async function mount(editAccess = true, initializeSync = false, beforeRender?: (scope: ServerAccountScope) => Promise<void>) {
+async function mount(editAccess = true, initializeSync = false, beforeRender?: (scope: ServerAccountScope) => Promise<void>, askBeforeReveal = false) {
     const serverId = await harness.addHome({ name: 'Secrets Home', serverUrl: 'https://secret-editor.test', accountId: 'account-owner', teamsEnabled: true, currentAccount: true });
     await harness.selectHomes([serverId]);
     if (initializeSync) {
@@ -107,6 +107,7 @@ async function mount(editAccess = true, initializeSync = false, beforeRender?: (
     // waiver is persisted at the real policy boundary; it is not a local bypass.
     const settings = { ...storage.getState().settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
         v: 1, approvalWaivedSurfaces: { 'secrets.shared.update': ['ui'], 'secrets.shared.grants.set': ['ui'] },
+        ...(askBeforeReveal ? { actions: { 'secrets.shared.reveal': { approvalRequiredSurfaces: ['ui'] } } } : {}),
     }) };
     storage.setState({ settings });
     harness.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: settings }, version: 1 } });
@@ -216,6 +217,7 @@ describe('Saved Secrets editor continuity through the settings screen', () => {
         } });
         const prefix = `saved-secret:${entries[0]!.ref}`;
         await screen.pressByTestIdAsync(`${prefix}:header`);
+        await vi.waitFor(() => expect(screen.findByTestId(`${prefix}:reveal`)?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync(`${prefix}:reveal`);
         expect(screen.getTextContent()).not.toContain('test-value-secret-a');
         expect(harness.requestsFor(activity)).toHaveLength(0);
@@ -247,12 +249,57 @@ describe('Saved Secrets editor continuity through the settings screen', () => {
         });
         confirm.mockResolvedValueOnce(true);
         await screen.pressByTestIdAsync(`${prefix}:header`);
+        await vi.waitFor(() => expect(screen.findByTestId(`${prefix}:reveal`)?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync(`${prefix}:reveal`);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(
             allowed ? 'test-value-secret-a' : 'secretsSettings.valueRefused',
         ));
         if (!allowed) expect(screen.getTextContent()).not.toContain('test-value-secret-a');
     });
+
+    it.each(['approve', 'reject', 'dismiss', 'collapse'] as const)(
+        'keeps Ask First reveal on its original row (%s)', async (decision) => {
+            const { screen, scope, entries } = await mount(false, true, undefined, true);
+            const secret = entries[0]!;
+            const prefix = `saved-secret:${secret.ref}`;
+            const materialPath = '/v1/account/saved-secrets/resources/materials';
+            const historyPath = '/v1/account/saved-secrets/resources/activity';
+            const historyEntryId = 'approved-reveal-history';
+            harness.answer(scope.serverId, historyPath, { body: { historyEntryId } });
+            const artifactStore = harness.artifacts(scope.serverId);
+            const readsBeforeReveal = harness.requestsFor(materialPath).length;
+
+            confirm.mockResolvedValueOnce(true);
+            await screen.pressByTestIdAsync(`${prefix}:header`);
+            await vi.waitFor(() => expect(screen.findByTestId(`${prefix}:reveal`)?.props.disabled).toBe(false));
+            await screen.pressByTestIdAsync(`${prefix}:reveal`);
+            await vi.waitFor(() => expect(screen.findByTestId(`${prefix}:approval:approve`)).not.toBeNull());
+            expect(screen.getTextContent()).not.toContain('test-value-');
+            expect(harness.requestsFor(materialPath)).toHaveLength(readsBeforeReveal);
+            expect(harness.requestsFor(historyPath)).toHaveLength(0);
+            expect(artifactStore.list()).toHaveLength(1);
+            const artifactId = artifactStore.list()[0]!.id;
+            const readApproval = () => ApprovalRequestV2Schema.parse(JSON.parse(artifactStore.readPlainBody(artifactId)!));
+            expect(readApproval()).toMatchObject({ status: 'open', actionId: 'secrets.shared.reveal',
+                actionArgs: { ref: secret.ref, expectedRevision: secret.revision }, approval: { flow: 'blocking' } });
+
+            await screen.pressByTestIdAsync(decision === 'collapse' ? `${prefix}:header` : `${prefix}:approval:${decision}`);
+            await vi.waitFor(() => expect(readApproval().status).toBe(
+                decision === 'approve' ? 'executed' : decision === 'reject' ? 'rejected' : 'canceled',
+            ));
+            expect(artifactStore.readPlainBody(artifactId)).not.toContain('test-value-');
+            if (decision === 'approve') {
+                expect(readApproval().execution).toMatchObject({ ok: true, result: { status: 'displayed', historyEntryId } });
+                expect(harness.requestsFor(historyPath)).toHaveLength(2);
+                expect(screen.getTextContent()).toContain('test-value-secret-a');
+                expect(screen.getTextContent()).not.toContain('test-value-secret-b');
+            } else {
+                expect(harness.requestsFor(materialPath)).toHaveLength(readsBeforeReveal);
+                expect(harness.requestsFor(historyPath)).toHaveLength(0);
+                expect(screen.getTextContent()).not.toContain('test-value-');
+            }
+        },
+    );
 
     it('ignores unrelated Settings revisions while readiness and an opened sharing baseline stay current', async () => {
         const { screen, commits } = await mount(false);
