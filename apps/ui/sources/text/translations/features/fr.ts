@@ -5952,6 +5952,15 @@ const machineDetailPageTranslations = { fr: translated({
             detailsTitle: 'Détails de la machine',
             tabs: {
                 overview: "Vue d’ensemble",
+                services: 'Services',
+            },
+            serviceLogs: {
+                emptyServices: 'Aucun service avec des journaux sur cette machine',
+                servicesUnavailable: 'Impossible de charger les services',
+                emptyLogs: 'Aucune ligne dans le journal pour le moment',
+                logsUnavailable: 'Impossible de lire le journal du service',
+                followEnded: 'Les mises à jour en direct sont terminées',
+                sourceChanged: 'Le service a changé. Rouvre son journal pour continuer.',
             },
             thisMachineTitle: "Cette machine",
             connectionFollowsAccount: "Suit ton compte",
