@@ -26,6 +26,7 @@ import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { withAuthenticatedTestApp } from '../../../testkit/sqliteFastify';
 import { registerAccountEncryptionRoutes } from '../../account/registerAccountEncryptionRoutes';
 import { registerAccountSettingsRoutes } from '../../account/registerAccountSettingsRoutes';
+import { registerSavedSecretResourceRoutes } from '../../account/registerSavedSecretResourceRoutes';
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from './registerQualifiedConnectedAccountCredentialRoutesV4';
 import { handleActionsCommand } from '../../../../../../../cli/src/cli/commands/actions';
 import { reloadConfiguration } from '../../../../../../../cli/src/configuration';
@@ -45,6 +46,7 @@ import { installConnectedAccountDescriptorProjection, retireConnectedAccountDesc
 const actionId = 'connectedServices.accounts.credentials.save';
 const credentialPath = '/v4/connect/qualified/credential';
 const currentnessPath = '/v1/account/encryption/currentness';
+const secretMaterialsPath = '/v1/account/saved-secrets/resources/materials';
 const service = { pluginId: 'example.credential-save', localId: 'fixture' };
 const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse({
     id: service.localId, title: 'Credential save fixture',
@@ -174,7 +176,7 @@ describe('Account-direct credential save from composed clients', () => {
         }, { authentication: 'real' });
     }, 120_000);
 
-    it('saves E2EE through the paired-terminal CLI Action and opens the exact Home writer revision', async () => {
+    it('creates and rotates E2EE through the paired-terminal CLI Action on the exact Home', async () => {
         const secret = randomBytes(32);
         const material = { type: 'legacy' as const, secret };
         const contentPrivateKey = deriveAccountMachineKeyFromRecoverySecret(secret);
@@ -192,6 +194,7 @@ describe('Account-direct credential save from composed clients', () => {
         const credentials = { token, encryption: material };
         const ref = { service, accountId: 'cli-fixture' };
         const value = randomBytes(24).toString('hex');
+        const replacement = randomBytes(24).toString('hex');
         const homeDir = join(database.baseDir, 'cli-home');
         const authenticatedRequests: string[] = [];
         vi.stubEnv('HAPPIER_HOME_DIR', homeDir);
@@ -206,6 +209,7 @@ describe('Account-direct credential save from composed clients', () => {
                 });
                 registerAccountEncryptionRoutes(app);
                 registerAccountSettingsRoutes(app);
+                registerSavedSecretResourceRoutes(app);
                 registerQualifiedConnectedAccountCredentialRoutesV4(app);
                 app.get('/v1/features', async () => features);
             }, async app => {
@@ -220,53 +224,70 @@ describe('Account-direct credential save from composed clients', () => {
                         }] }) }),
                 });
                 try {
-                    let output = '';
-                    const previousExit = process.exitCode;
-                    process.exitCode = undefined;
-                    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
-                        output += String(chunk);
-                        const callback = args.find(argument => typeof argument === 'function');
-                        callback?.();
-                        return true;
-                    });
-                    try {
-                        await handleActionsCommand(['invoke', actionId, '--server-id', profile.id, '--input-json',
-                            JSON.stringify({ account: ref, modeId: 'manual', fields: { token: value } }), '--json']);
-                        expect(process.exitCode).toBe(0);
-                    } finally {
-                        stdout.mockRestore();
-                        process.exitCode = previousExit;
-                    }
-                    const writeIndex = authenticatedRequests.indexOf(`POST ${credentialPath}`);
-                    expect(writeIndex >= 0 && authenticatedRequests.slice(0, writeIndex).includes(`GET ${currentnessPath}`)).toBe(true);
-                    const stored = await app.inject({ method: 'GET', url: readPath(ref), headers: { authorization: `Bearer ${token}` } });
-                    expect(stored.statusCode).toBe(200);
-                    const row = parseCredential(stored.body);
-                    expect(output.includes(value) || output.includes(token)).toBe(false);
-                    expect(isDeepStrictEqual(parseJson(output), { v: 1, ok: true, kind: 'actions_invoke',
-                        data: { applied: true, account: ref, credentialRevision: row.credentialRevision } })).toBe(true);
-                    expect(row.content.t === 'encrypted').toBe(true);
-                    const plaintext = openQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee',
-                        envelope: row.content, material });
-                    const payload = parseQualifiedConnectedAccountCredentialPlaintextV1({ ref, authenticationModeId: 'manual', plaintext });
-                    expect(Object.keys(payload.values).length).toBe(0);
-                    const resource = await readCredentialSecret(account.id, payload.secretRefs?.apiKey);
-                    if (resource.storedContent.t !== 'encrypted' || !resource.encryptedDataKey) {
-                        throw new Error('Expected sealed Saved Secret material and owner envelope');
-                    }
-                    const dataKey = openEncryptedDataKeyEnvelopeV1({
-                        envelope: new Uint8Array(resource.encryptedDataKey), recipientSecretKeyOrSeed: contentPrivateKey,
-                    });
-                    if (!dataKey) throw new Error('Could not open Saved Secret owner envelope');
-                    try {
-                        const content = openSavedSecretResourceStoredContentV1({
-                            resourceId: resource.resourceId, mode: 'e2ee', storedContent: resource.storedContent,
-                            resourceDataKey: dataKey,
+                    const saveAndRead = async (entered: string, expectedCredentialRevision?: string) => {
+                        let output = '';
+                        const previousExit = process.exitCode;
+                        process.exitCode = undefined;
+                        const stdout = vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
+                            output += String(chunk);
+                            const callback = args.find(argument => typeof argument === 'function');
+                            callback?.();
+                            return true;
                         });
-                        expect(content?.value === value).toBe(true);
-                    } finally {
-                        dataKey.fill(0);
-                    }
+                        const requestStart = authenticatedRequests.length;
+                        try {
+                            await handleActionsCommand(['invoke', actionId, '--server-id', profile.id, '--input-json',
+                                JSON.stringify({ account: ref, modeId: 'manual', fields: { token: entered },
+                                    ...(expectedCredentialRevision === undefined ? {} : { expectedCredentialRevision }),
+                                }), '--json']);
+                            expect(process.exitCode).toBe(0);
+                        } finally {
+                            stdout.mockRestore();
+                            process.exitCode = previousExit;
+                        }
+                        const requests = authenticatedRequests.slice(requestStart);
+                        const writeIndex = requests.indexOf(`POST ${credentialPath}`);
+                        const readsBeforeWrite = requests.slice(0, writeIndex);
+                        expect(writeIndex >= 0 && readsBeforeWrite.includes(`GET ${currentnessPath}`)).toBe(true);
+                        if (expectedCredentialRevision !== undefined) {
+                            expect(readsBeforeWrite.includes(`GET ${secretMaterialsPath}`)).toBe(true);
+                        }
+                        const stored = await app.inject({ method: 'GET', url: readPath(ref), headers: { authorization: `Bearer ${token}` } });
+                        expect(stored.statusCode).toBe(200);
+                        const row = parseCredential(stored.body);
+                        expect([value, replacement, token].some(protectedValue => output.includes(protectedValue))).toBe(false);
+                        expect(isDeepStrictEqual(parseJson(output), { v: 1, ok: true, kind: 'actions_invoke',
+                            data: { applied: true, account: ref, credentialRevision: row.credentialRevision } })).toBe(true);
+                        expect(row.content.t === 'encrypted').toBe(true);
+                        const plaintext = openQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee',
+                            envelope: row.content, material });
+                        const payload = parseQualifiedConnectedAccountCredentialPlaintextV1({ ref, authenticationModeId: 'manual', plaintext });
+                        expect(Object.keys(payload.values).length).toBe(0);
+                        const resource = await readCredentialSecret(account.id, payload.secretRefs?.apiKey);
+                        if (resource.storedContent.t !== 'encrypted' || !resource.encryptedDataKey || resource.entry.revision === null) {
+                            throw new Error('Expected sealed Saved Secret material and owner envelope');
+                        }
+                        const dataKey = openEncryptedDataKeyEnvelopeV1({
+                            envelope: new Uint8Array(resource.encryptedDataKey), recipientSecretKeyOrSeed: contentPrivateKey,
+                        });
+                        if (!dataKey) throw new Error('Could not open Saved Secret owner envelope');
+                        try {
+                            const content = openSavedSecretResourceStoredContentV1({
+                                resourceId: resource.resourceId, mode: 'e2ee', storedContent: resource.storedContent,
+                                resourceDataKey: dataKey,
+                            });
+                            expect(content?.value === entered).toBe(true);
+                        } finally {
+                            dataKey.fill(0);
+                        }
+                        return { credentialRevision: row.credentialRevision, resourceId: resource.resourceId, resourceRevision: resource.entry.revision };
+                    };
+
+                    const created = await saveAndRead(value);
+                    const rotated = await saveAndRead(replacement, created.credentialRevision);
+                    expect(rotated.credentialRevision !== created.credentialRevision).toBe(true);
+                    expect(rotated.resourceId === created.resourceId).toBe(true);
+                    expect(rotated.resourceRevision).toBe(created.resourceRevision + 1);
                 } finally {
                     await lease.release();
                     await pluginReloadController.shutdown();
