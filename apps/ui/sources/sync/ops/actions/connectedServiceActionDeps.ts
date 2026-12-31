@@ -57,7 +57,11 @@ export function createUiConnectedServiceAction(account: LazyActionAccountContext
                     return declaration?.descriptor.authentication.modes.find(mode => mode.id === target.modeId) ?? null;
                 }, signal),
                 credentialSave: {
-                    resolveMode: async target => getAccountConnectedServiceAuthenticationMode(target, account.accountLifetime.scope),
+                    resolveMode: async target => {
+                        // The Account-wide registry merges declarations without their Machine occurrences.
+                        const mode = getAccountConnectedServiceAuthenticationMode(target, account.accountLifetime.scope);
+                        return mode ? { mode } : null;
+                    },
                     seal: async payload => {
                         const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
                         const content = createUiConnectedAccountContent(account);

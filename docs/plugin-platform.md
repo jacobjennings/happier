@@ -5502,9 +5502,15 @@ requires the credential to have no Account-specific configuration. A stale
 revision returns the writer's typed conflict. The receipt confirms storage only.
 This fork's V4 writer takes live field values and cannot atomically verify
 Saved Secret selection revisions, so this Action refuses those selections.
-`accountDirectSave` controls eligibility for this Action. Creating a credential
-here leaves it without the contribution version required for Team direct export.
-Machine-backed submission keeps the existing attempt contract.
+`accountDirectSave` controls eligibility for this Action. Team direct export also
+requires `directExport` and the current occurrence of the exact contribution
+that supplied the mode, as identified by the existing runtime registry. The
+Account-wide UI catalog combines declarations across Machines and supplies
+no exact occurrence. The CLI can supply one from its active runtime registry.
+When provenance is unavailable or retires before write admission, the Action
+can still save the credential and explicitly clears any prior export opt-in on
+replacement. The Team owner compares the recorded version with the exporting
+runtime's source version before accepting direct material.
 
 The Codex and Claude token-exchange owners classify HTTP 429 and unsuccessful
 server responses as `outcomeUnknown`, preserving the host's retryable health
