@@ -2632,7 +2632,12 @@ For transfer preparation, an authenticated Source manager can request
 `GET /v1/deployments/environments?serverId=…&projectSourceId=…&includeDeleted=true`
 for paged live and retained Environment metadata. The matching Environment
 detail accepts `includeRetainedTargetLinkCleanup=true` and includes the IDs
-whose cleanup can be established. The `/deployments` and `/domains` subpaths
+whose cleanup can be established. In the 0.3 development fork, the Home recognizes
+own-server predecessors recorded as transferred and settled teardown receipts
+that match the retained revision and installation subjects. For plugin targets
+without a Machine placement, the receipt's captured controller supplies the
+teardown subject. A retained target that still needs a Machine and has no proved
+placement blocks transfer preparation. The `/deployments` and `/domains` subpaths
 page receipt and domain headers. Domain headers include current and retained
 placement references needed to prepare destination grants.
 `GET /v1/projects/:projectSourceId/deployment-defaults`

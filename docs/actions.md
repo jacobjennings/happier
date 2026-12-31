@@ -4444,6 +4444,15 @@ additional authority. A client plugin Action's nested host Actions do not inheri
 that bypass: they enter ordinary plugin-surface policy with their own caller
 provenance, so defaults, explicit Ask-first settings and waivers apply separately.
 
+In 0.3 development, `projects.sources.moveToTeam` sends CLI, MCP and Agent
+proposals to the answering App before approval. The daemon consumes its ingress
+target and sends the Move operands for the App's signed-in Account. The App
+reads the Source and deployment inventory under that Account and returns the approval
+Artifact reference. When a person answers it, the existing approval executor
+compares the retained child plan with the current plan before admitting any
+child effect. The Move holds while bindings, CI tokens or trigger approvals
+need continuity work.
+
 The server selects eligible handlers in that Account's machine/method room,
 excluding the calling socket. Every client-routed UI Action uses the shared
 exact-client, sole-client and pushed-focus rule described above; ambiguity

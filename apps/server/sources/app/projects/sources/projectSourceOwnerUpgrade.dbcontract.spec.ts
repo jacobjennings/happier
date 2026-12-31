@@ -6,8 +6,9 @@ import { expect, it } from 'vitest';
 
 import { createDbMaintenanceClient, db, initDbMysql, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { runPostgresMigrationDeploy } from '../../../../scripts/migrate.full.deploy';
+import { runMysqlMigrationDeployMain } from '../../../../scripts/migrate.mysql.deploy';
 import { runPrismaCli } from '../../../../scripts/prismaCli';
-import { runCommand } from '../../../../scripts/runCommand';
 
 import { readProjectSourceInTx, updateProjectSourceInTx } from './projectSourceService';
 
@@ -84,7 +85,9 @@ it.skipIf(process.env.HAPPIER_TEST_DB_UPGRADE_CONTRACT !== '1')(
                     sourceId, creatorId, revision, JSON.stringify(repository),
                 );
 
-                await runCommand('pnpm', ['run', mysql ? 'migrate:mysql:deploy' : 'migrate:full:deploy'], env, { cwd: serverRoot });
+                // Use the public commands' deploy implementations with Vitest's workspace source resolver.
+                if (mysql) await runMysqlMigrationDeployMain();
+                else await runPostgresMigrationDeploy(env);
                 await expect(maintenance.$queryRawUnsafe(ownerColumn)).resolves.toEqual([
                     { type: mysql ? 'json' : 'jsonb', nullable: 'YES' },
                 ]);
