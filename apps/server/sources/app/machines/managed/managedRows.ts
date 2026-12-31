@@ -1,3 +1,5 @@
+import { encodeBase64 } from 'privacy-kit';
+import { MachineInstallationPublicIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { ManagedControllerV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { Prisma } from "@prisma/client";
 import * as z from "zod/mini";
@@ -386,6 +388,25 @@ export async function requireCurrentManagedMachineInTx(tx: Tx, input: Readonly<{
     if (!lateInactiveAllocation && row.intentRevision !== input.expectedIntentRevision) throw new ManagedMachineError("intent_changed");
     if (lateInactiveAllocation && input.expectedIntentRevision > row.intentRevision) throw new ManagedMachineError("intent_changed");
     return row;
+}
+
+/** Project only the current installation of the guest on the admitted managed row. */
+export async function requireManagedEnrollmentInstallationInTx(tx: Tx, row: StoredManagedMachine) {
+    if (!row.enrolledMachineId || row.allocation !== 'bound' || !row.resource || row.desired === 'delete') {
+        throw new ManagedMachineError('enrollment_retired');
+    }
+    const guest = await tx.machine.findUnique({ where: { id: row.enrolledMachineId }, select: {
+        id: true, accountId: true, kind: true, installationId: true, installationPublicKey: true,
+        revokedAt: true, replacedByMachineId: true,
+    } });
+    if (!guest?.installationId || !guest.installationPublicKey || guest.kind !== 'persistent'
+        || guest.accountId !== row.custodianAccountId || classifyMachineAvailabilityState(guest) !== 'available') {
+        throw new ManagedMachineError('enrollment_retired');
+    }
+    const identity = MachineInstallationPublicIdentityV1Schema.safeParse({ machineId: guest.id, installationId: guest.installationId,
+        installationPublicKey: encodeBase64(guest.installationPublicKey, 'base64url').replace(/=+$/u, '') });
+    if (!identity.success) throw new ManagedMachineError('enrollment_retired');
+    return identity.data;
 }
 
 export function sameManagedInput(left: unknown, right: unknown): boolean {

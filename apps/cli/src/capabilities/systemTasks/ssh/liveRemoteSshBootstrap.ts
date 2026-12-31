@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { link, mkdtemp, rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
@@ -39,11 +39,10 @@ import {
 } from './sshTransport';
 import {
   buildSshKeyscanInvocation,
-  readKnownHostsTextSyncWithFs,
+  readKnownHostsTextSync,
   runOpenSshRemoteCommand,
   transferOpenSshFile,
   withOpenSshLocalPortForward,
-  writeKnownHostsTextSyncWithFs,
   type OpenSshAuth,
 } from '@happier-dev/cli-common/ssh';
 
@@ -73,14 +72,6 @@ function resolveKnownHostsPath(
     return undefined;
   }
   return String(ssh.knownHostsPath ?? '').trim() || resolveAppKnownHostsPath();
-}
-
-function readKnownHostsText(knownHostsPath: string | undefined): string {
-  return readKnownHostsTextSyncWithFs(knownHostsPath, { readFileSync });
-}
-
-function writeKnownHostsText(knownHostsPath: string | undefined, text: string): void {
-  writeKnownHostsTextSyncWithFs(knownHostsPath, text, { mkdirSync, writeFileSync, chmodSync });
 }
 
 function parseSshTarget(target: string): Readonly<{ host: string; port?: number }> {
@@ -688,7 +679,7 @@ async function resolveLiveRemoteHostTrust(params: Readonly<{
   params.signal?.throwIfAborted();
   if (params.knownHostsMode === 'system' && !params.ssh.hostKeyEvidence) return { status: 'trusted' };
   const knownHostsPath = resolveKnownHostsPath(params.ssh, params.knownHostsMode);
-  const existingKnownHostsText = readKnownHostsText(knownHostsPath);
+  const existingKnownHostsText = readKnownHostsTextSync(knownHostsPath);
   const parsedTarget = resolveSshEndpoint({ ssh: params.ssh });
   const keyscanOutput = runCommandSync({
     ...buildSshKeyscanInvocation({ host: parsedTarget.host, port: parsedTarget.port, timeoutSec: 5, keyType: 'ed25519' }),
@@ -719,7 +710,9 @@ async function resolveLiveRemoteHostTrust(params: Readonly<{
     );
   }
   if (trust.status === 'trusted') {
-    if (trust.nextKnownHostsText !== existingKnownHostsText) writeKnownHostsText(knownHostsPath, trust.nextKnownHostsText);
+    if (trust.nextKnownHostsText !== existingKnownHostsText) {
+      systemTasks.persistSshKnownHostTrust({ knownHostsPath, trust, trustedHostKey: params.ssh.trustedHostKey });
+    }
     return { status: 'trusted' };
   }
   return {
@@ -732,7 +725,7 @@ async function resolveLiveRemoteHostTrust(params: Readonly<{
       fingerprint: trust.scanned.fingerprint,
       ...(trust.promptKind === 'ssh.replaceHostKey' ? { existingFingerprint: trust.existingFingerprint ?? null } : {}),
     },
-    accept: async () => writeKnownHostsText(knownHostsPath, trust.nextKnownHostsText),
+    accept: async () => systemTasks.persistSshKnownHostTrust({ knownHostsPath, trust }),
   };
 }
 

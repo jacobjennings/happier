@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { createSettingsColumnFilterActions } from '@/dev/testkit/harness/settingsColumnFilterActions';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NavigationContext } from '@react-navigation/native';
@@ -1385,6 +1386,30 @@ describe('PluginSettingsHomeScreen', () => {
 
         expect(observedFeatureIds).toContain('plugins.webhooks');
         expect(screen.findRow('settings.plugins.webhooks')).toBeNull();
+    });
+
+    it('filters the mounted Settings column over Installed plugin status', async () => {
+        const capabilityState = createMachineCapabilitiesState([createInstalledPlugin({
+            pluginId: 'installed-plugin', title: 'Installed Plugin', version: '1.0.0', enabled: true,
+        })]);
+        useMachineCapabilitiesCacheMock.mockReturnValue({ state: capabilityState, refresh: vi.fn() });
+        getMachineCapabilitiesCacheStateMock.mockReturnValue(capabilityState);
+        const screen = await renderInAppPanes(<PluginSettingsHomeScreen />);
+        const actions = await createSettingsColumnFilterActions({ serverId: 'srv_identity-a', accountId: 'account-a' }, 'plugins');
+        const row = 'settings.plugins.marketplace.installed.installed-plugin';
+        await vi.waitFor(() => expect(screen.findByTestId(row)).not.toBeNull());
+        await vi.waitFor(async () => expect(await actions.get()).toMatchObject({ filters: {}, matchedCount: 1 }));
+        const filters = { status: { include: ['disabled'], exclude: [] } };
+        try {
+            await actions.set(filters, 'Installed Plugin');
+            expect(await actions.get()).toMatchObject({ filters, searchQuery: 'Installed Plugin', matchedCount: 0 });
+            expect(screen.findByTestId(row)).toBeNull();
+            await actions.clear();
+            expect(await actions.get()).toMatchObject({ filters: {}, searchQuery: 'Installed Plugin', matchedCount: 1 });
+            expect(screen.findByTestId(row)).not.toBeNull();
+        } finally {
+            await actions.set({}, '');
+        }
     });
 
     it('defaults to Installed and keeps every plugin-management view reachable through accessible selectors', async () => {

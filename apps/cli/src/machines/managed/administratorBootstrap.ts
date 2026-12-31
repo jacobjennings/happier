@@ -4,24 +4,9 @@ import {
     MachineEffectInternalRecordSchema, readMachineSetupEffectPlanV1, type MachineAdministratorEstablishFrame,
     type MachineEffectInternalRequest,
 } from '@happier-dev/cli-common/machineSetup';
-import { SystemTaskExecutionError, type InteractiveSystemTaskContext, type InteractiveSystemTaskPromptRequest } from '@happier-dev/cli-common/systemTasks';
-import { ManagedMachineBootstrapEstablishPromptV1Schema, type ActionOperationDomainRefV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { SystemTaskExecutionError, type InteractiveSystemTaskContext } from '@happier-dev/cli-common/systemTasks';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { MachineRecipeStepV1, MachineSetupBootstrapBasisV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
-
-export type ManagedBootstrapTaskPrompt = NonNullable<NonNullable<Extract<ActionOperationDomainRefV1,
-    { kind: 'managedMachine' }>['bootstrapTask']>['prompt']>;
-
-export function projectManagedBootstrapPrompt(request: InteractiveSystemTaskPromptRequest): ManagedBootstrapTaskPrompt {
-    const { kind, message, data } = request;
-    if (kind !== 'administrator.establish') return { kind, message };
-    const identity = data && typeof data === 'object' && !Array.isArray(data) ? data : {};
-    return ManagedMachineBootstrapEstablishPromptV1Schema.parse({
-        kind, message,
-        promptId: 'promptId' in identity ? identity.promptId : undefined,
-        administratorUsername: 'administratorUsername' in identity ? identity.administratorUsername : undefined,
-    });
-}
 
 type RunEffect = (request: Readonly<{ input: string; signal?: AbortSignal }>) =>
     Promise<Readonly<{ status: number; stdout: string }>>;

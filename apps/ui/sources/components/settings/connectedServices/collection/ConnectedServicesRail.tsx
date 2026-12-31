@@ -1,4 +1,9 @@
 import * as React from 'react';
+import { defineSettingsCollectionAdapter } from '@/components/settings/shell/settingsCollectionAdapter';
+import { useSettingsColumnFilter, useSettingsColumnSearch } from '@/components/settings/shell/useSettingsColumnFilter';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
+import type { EntityListFilterResultV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
 import { View } from 'react-native';
 import { useGlobalSearchParams, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -14,6 +19,7 @@ import { useConnectedAccountIdentityPrivacy, type ConnectedAccountIdentityPresen
 import { useQualifiedConnectedAccountQuota } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountQuota';
 import { buildConnectedAccountSettingsRoute, buildNewConnectedAccountPoolRoute } from '@/sync/domains/connectedServices/connectedAccountSettingsRoute';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { parseDisplayableCredentialHealthStatus } from '@/sync/domains/connectedServices/parseDisplayableCredentialHealthStatus';
 import { deriveAccountCapacityPct } from '@/sync/domains/connectedServices/deriveAccountCapacityPct';
 import { resolveQuotaTone } from '@/sync/domains/connectedServices/resolveQuotaTone';
 import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
@@ -55,6 +61,8 @@ export type ConnectedServicesRailAccountMeta =
 
 export type ConnectedServicesRailViewProps = Readonly<{
     model: ConnectedServicesIndexModel;
+    lifetime?: ServerAccountScopeLifetime | null;
+    coverage?: EntityListFilterResultV1['coverage'];
     labelsByKey: Readonly<Record<string, string | undefined>>;
     selection: ConnectedServicesSelection;
     present: ConnectedAccountIdentityPresenter;
@@ -87,6 +95,8 @@ export type ConnectedServicesRailViewProps = Readonly<{
     renderAccountMeta?: (sheet: ConnectedServicesIndexSheet, account: ConnectedServicesIndexAccount) => React.ReactNode;
 }>;
 
+const connectedServicesColumnAdapter = defineSettingsCollectionAdapter(['service', 'status']);
+
 function isSignedOut(account: ConnectedServicesIndexAccount): boolean {
     return normalizeConnectedServiceCredentialHealthStatus(account.status) === 'needs_reauth';
 }
@@ -104,16 +114,34 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
     const pooled = agentSheets.flatMap((sheet) => sheet.pools.map((pool) => ({ sheet, pool })));
     const accountCount = model.sheets.reduce((total, sheet) => total + sheet.accounts.length, 0);
 
-    const [query, setQuery] = React.useState('');
-    const searchable = accountCount > SEARCH_THRESHOLD;
-    const needle = searchable ? query.trim().toLowerCase() : '';
+    const [query, setQuery] = useSettingsColumnSearch(props.lifetime);
+    const searchable = accountCount > SEARCH_THRESHOLD || query.length > 0;
+    const needle = query.trim().toLowerCase();
+    const queried = React.useMemo(() => new Map(model.sheets.map(sheet => [sheet.serviceKey, sheet.accounts
+        .map(account => ({
+            key: JSON.stringify([sheet.serviceKey, account.accountId]),
+            account,
+            presentation: presentConnectedServicesIndexAccount(sheet, account, labelsByKey, present),
+        }))
+        .filter(({ presentation }) => !needle || presentation.title.toLowerCase().includes(needle)
+            || (presentation.identityLabel ?? '').toLowerCase().includes(needle)
+            || sheet.label.toLowerCase().includes(needle))])), [labelsByKey, model.sheets, needle, present]);
+    const facts = React.useMemo(() => [...queried].flatMap(([service, rows]) => rows.map(({ account, key }) => {
+        const status = parseDisplayableCredentialHealthStatus(account.status);
+        return { key, fields: { service: [service], status: status ? [status] : null } };
+    })), [queried]);
+    const columnFilter = useSettingsColumnFilter({
+        column: 'connected-services', adapter: connectedServicesColumnAdapter, facts, lifetime: props.lifetime,
+        coverage: props.coverage, search: { value: query, set: setQuery },
+    });
+    const narrowed = Boolean(needle) || columnFilter.active;
     // Services open by default when they hold several accounts; the open account's service always does.
     const [toggled, setToggled] = React.useState<ReadonlySet<string>>(() => new Set());
     const selectedServiceKey = selection.kind === 'account' || selection.kind === 'pool' || selection.kind === 'service'
         ? selection.serviceKey
         : null;
     const isExpanded = (sheet: ConnectedServicesIndexSheet) => {
-        if (needle) return true;
+        if (narrowed) return true;
         const byDefault = sheet.accounts.length > 1 || sheet.serviceKey === selectedServiceKey;
         return toggled.has(sheet.serviceKey) ? !byDefault : byDefault;
     };
@@ -124,13 +152,9 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
     });
 
     const renderService = (sheet: ConnectedServicesIndexSheet, expandable: boolean) => {
-        const rows = sheet.accounts
-            .map((account) => ({ account, presentation: presentConnectedServicesIndexAccount(sheet, account, labelsByKey, present) }))
-            .filter(({ presentation }) => !needle
-                || presentation.title.toLowerCase().includes(needle)
-                || (presentation.identityLabel ?? '').toLowerCase().includes(needle)
-                || sheet.label.toLowerCase().includes(needle));
-        if (needle && rows.length === 0) return null;
+        const queriedRows = queried.get(sheet.serviceKey) ?? [];
+        const rows = columnFilter.active ? queriedRows.filter(({ key }) => columnFilter.matches(key)) : queriedRows;
+        if (narrowed && rows.length === 0) return null;
         const open = expandable && isExpanded(sheet);
         const trouble = !open && sheet.accounts.some(isSignedOut);
         const serviceSelected = selection.kind === 'service' && selection.serviceKey === sheet.serviceKey;
@@ -151,7 +175,7 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
                     rightElement={(
                         <View style={styles.meta}>
                             {trouble ? <View style={[styles.dot, { backgroundColor: theme.colors.state.warning.foreground }]} /> : null}
-                            <Text style={styles.count}>{String(sheet.accounts.length)}</Text>
+                            <Text style={styles.count}>{String(rows.length)}</Text>
                         </View>
                     )}
                     accessibilityExpanded={expandable ? open : undefined}
@@ -403,7 +427,8 @@ export const ConnectedServicesRail = React.memo(function ConnectedServicesRail()
     const params = useGlobalSearchParams();
     const { theme } = useUnistyles();
     const providersEnabled = useFeatureEnabled('providers');
-    const { indexModel, gateways, gatewaysLoading, addGateway, addingGateway, addGatewayError, gatewayApproval, gatewayUnavailable, retryGateways } = useConnectedServicesIndex({ agents: 'cached', gateways: providersEnabled });
+    const { indexModel, scope, registrySnapshot, gateways, gatewaysLoading, addGateway, addingGateway, addGatewayError, gatewayApproval, gatewayUnavailable, retryGateways } = useConnectedServicesIndex({ agents: 'cached', gateways: providersEnabled });
+    const lifetime = useActiveServerAccountScopeLifetime();
     const gatewaysUnavailable = useConnectedServicesGatewaysUnavailable(gatewayUnavailable, retryGateways);
     const labelsByKey = useConnectedMetadataCatalog(undefined, selectConnectedMetadataLabels);
     const privacy = useConnectedAccountIdentityPrivacy({ mutation: true });
@@ -423,6 +448,9 @@ export const ConnectedServicesRail = React.memo(function ConnectedServicesRail()
         <ConnectedAccountActionApprovalNotice execution={privacy.execution} testID="connected-services-rail-privacy-approval-pending" />
         <ConnectedServicesRailView
             model={indexModel}
+            lifetime={lifetime && areServerAccountScopesEqual(lifetime.scope, scope) ? lifetime : null}
+            coverage={registrySnapshot.status === 'ready' ? 'complete'
+                : indexModel.sheets.some(sheet => sheet.accounts.length > 0) ? 'partial' : 'unavailable'}
             labelsByKey={labelsByKey}
             selection={selection}
             present={privacy.present}

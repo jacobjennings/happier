@@ -39,13 +39,13 @@ describe('declarative registry sources', () => {
     const conflict = unionPluginUiProjections(members).pluginUiProjection;
     expect(conflict?.registrySourcesById[`${pluginId}/apps`]).toMatchObject({ hostCompatibility: 'conflict' });
     const sources = listRegistrySourcesV1({ record: { v: 2, sources: [], disabledSourceIds: [] },
-      pluginSources: projectPluginRegistrySources(conflict) });
+      pluginSources: projectPluginRegistrySources(conflict).sources });
     expect(sources).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: 'builtin:skills-sh' }), expect.objectContaining({ id: 'builtin:mcp-registry' }),
     ]));
     expect(sources.some(source => source.id === `${pluginId}/apps`)).toBe(false);
     const selected = unionPluginUiProjections(members, new Map([[pluginId, origin('second')]])).pluginUiProjection;
-    expect(projectPluginRegistrySources(selected)).toMatchObject([{
+    expect(projectPluginRegistrySources(selected).sources).toMatchObject([{
       id: `${pluginId}/apps`, packageContent: { pluginVersion: '2.0.0' }, origin: { suppliers: ['second'] },
     }]);
   });
@@ -91,7 +91,7 @@ describe('declarative registry sources', () => {
     const union = unionPluginUiProjections([supplierA, { ...member('supplier-b'), phase: 'retainedOffline' as const, interactionEnabled: false }],
       new Map([[pluginId, origin('supplier-a')]]));
     expect(union.pluginUiProjection?.registrySourcesById[`${pluginId}/team`]).toBeDefined();
-    const sources = listRegistrySourcesV1({ record: { v: 2, sources: [], disabledSourceIds: [] }, pluginSources: projectPluginRegistrySources(union.pluginUiProjection) });
+    const sources = listRegistrySourcesV1({ record: { v: 2, sources: [], disabledSourceIds: [] }, pluginSources: projectPluginRegistrySources(union.pluginUiProjection).sources });
     const source = sources.find(source => source.id === `${pluginId}/team`);
     expect(RegistrySourceDescriptorV1Schema.parse(source)).toMatchObject({ removable: false,
       origin: { kind: 'plugin', pluginId, localId: 'team', suppliers: ['supplier-a', 'supplier-b'] } });
@@ -114,6 +114,6 @@ describe('declarative registry sources', () => {
     expect(createResolvedContributionRegistry(disabled).registrySources).toEqual([]);
     const uninstalled = projectLoadedPluginContributes({ loadResult: await loadPluginsFromState({ ...state, plugins: {} }), provenance: 'external' });
     const removed = PluginProjectionV2Schema.parse(buildPluginProjectionV2({ registry: createResolvedContributionRegistry(uninstalled), generation: 2 }));
-    expect(projectPluginRegistrySources(unionPluginUiProjections([{ ...member('supplier-a'), projection: normalizePluginUiProjection(removed) }]).pluginUiProjection)).toEqual([]);
+    expect(projectPluginRegistrySources(unionPluginUiProjections([{ ...member('supplier-a'), projection: normalizePluginUiProjection(removed) }]).pluginUiProjection).sources).toEqual([]);
   });
 });
