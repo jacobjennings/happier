@@ -57,9 +57,9 @@ import {
 } from './production';
 import {
   createWorkflowRunRecoveryReader,
-  isWorkflowDiscussionModelReservationCurrent,
-  type WorkflowDiscussionModelReservationCustody,
-  type WorkflowDiscussionModelReservationReplay,
+  isWorkflowApprovalReplayCurrent,
+  type WorkflowApprovalReplayCustody,
+  type WorkflowApprovalReplay,
 } from './recovery';
 import { createWorkflowInvocationRecoveryObserver, resolveWorkflowAuthorizedSession, resolveWorkflowSessionConversation } from './invocationRecoveryObserver';
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
@@ -85,6 +85,8 @@ export function buildWorkflowActionContext(execution: Readonly<{
       kind: 'workflowRun' as const,
       runId: execution.runId,
       authorization: execution.authorization,
+      ...(!execution.origin?.actionRequestAttributionV1 && execution.origin?.authenticatedStarterV1
+        ? { authenticatedStarterV1: execution.origin.authenticatedStarterV1 } : {}),
     },
     executionRunWorkflowRunId: execution.runId,
     ...(execution.origin?.actionRequestAttributionV1 ? {
@@ -177,17 +179,17 @@ export function createWorkflowAcceptedAuthorizationCurrentness(params: Readonly<
     signal?: AbortSignal,
   ) => Promise<boolean>;
   now?: () => number;
-  discussionModelReservationCustody?: WorkflowDiscussionModelReservationCustody;
+  approvalReplayCustody?: WorkflowApprovalReplayCustody;
 }>) {
   const now = params.now ?? Date.now;
-  return async ({ authorization, reservation, signal }: Readonly<{
+  return async ({ authorization, approval, signal }: Readonly<{
     authorization: WorkflowAcceptedAuthorizationV1;
-    reservation?: WorkflowDiscussionModelReservationReplay;
+    approval?: WorkflowApprovalReplay;
     signal?: AbortSignal;
   }>): Promise<boolean> => {
-    if (reservation && (!params.discussionModelReservationCustody
-      || !await isWorkflowDiscussionModelReservationCurrent({ ...params.discussionModelReservationCustody,
-        accountId: params.accountId, reservation, ...(signal ? { signal } : {}) }))) return false;
+    if (approval && (!params.approvalReplayCustody
+      || !await isWorkflowApprovalReplayCurrent({ ...params.approvalReplayCustody,
+        accountId: params.accountId, approval, ...(signal ? { signal } : {}) }))) return false;
     // A failed authority read is unknown, not revocation. Propagate it to the
     // claim owner's interruption/reclaim path; only verified negatives return false.
     const principal = authorization.principal;
@@ -240,7 +242,7 @@ export function createCredentialedWorkflowAcceptedAuthorizationCurrentness(param
   });
   return createWorkflowAcceptedAuthorizationCurrentness({
     accountId: params.accountId,
-    discussionModelReservationCustody: {
+    approvalReplayCustody: {
       storage: createWorkflowRunStorageClient({ token: params.credentials.token, serverHttpBaseUrl }),
       resolveAccountEncryption: async signal => await runWithServerHttpBaseUrl(serverHttpBaseUrl,
         () => resolveAvailableEncryption(params.credentials, signal)),

@@ -2469,6 +2469,8 @@ separate from the isolated native contract test.
 An active origin Session receives Workflow continuation through its existing
 context-only `workflow_step` queue. Preparing that input authorizes the exact
 Session and workspace but does not resume or reconfigure a live runner.
+The origin Session's turn carries the admitted causal requester or the
+authenticated Workflow starter with that Session's persona.
 Inactive origins still use canonical Session resume before the offer.
 
 ### Roles and managed work (0.3 development source)

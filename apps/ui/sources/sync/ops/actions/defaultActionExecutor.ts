@@ -56,7 +56,8 @@ import { startAgentSignInRpc, checkAgentSignInRpc } from '@/agents/machineAgents
 import { buildSessionPermissionRespondRpcParamsV1, buildSessionUserActionAnswerMap } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { buildMachineAgentsDetectRequest, projectMachineAgentsDetectResponse, projectAcpCatalogForMachineInventory, MachineAgentInventoryUnavailableError } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1, listApprovalArtifactsV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { StoredApprovalRequestSchema, readApprovalRequesterDecisionV1, requiresExactDaemonApprovalReplay, isMountedPluginBlockingApprovalEligibleForLiveClient, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { StoredApprovalRequestSchema, readApprovalRequesterDecisionV1, readLiveCliApprovalOriginScope, requiresExactDaemonApprovalReplay, isMountedPluginBlockingApprovalEligibleForLiveClient, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { liveCliApprovalRpcWithServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedLiveCliApprovalRpc';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { readOriginalAccountActionMachine } from '@/sync/api/externalActionAccountTransport';
@@ -573,6 +574,14 @@ export function resolveApprovalReplayRoute(approval: Readonly<{
   };
 }
 
+async function readApprovalReplayRpc<T>(response: Promise<T>, onDispatched?: (dispatched?: boolean) => void): Promise<T> {
+  const result = await response.catch((error: unknown) => {
+    if (readRpcRequestDisposition(error) === 'notSent') onDispatched?.(false);
+    throw error;
+  });
+  return readMachineActionRpcResult(result);
+}
+
 export async function replayApprovalRequestAtExactDaemon(input: Readonly<{
   artifactId: string;
   decision: 'approve' | 'reject';
@@ -586,11 +595,13 @@ export async function replayApprovalRequestAtExactDaemon(input: Readonly<{
     originServerId?: string;
   }>;
   signal?: AbortSignal;
+  onDispatched?: (dispatched?: boolean) => void;
 }>): Promise<unknown> {
-  return readMachineActionRpcResult(await machineRpcWithServerScope({
+  return readApprovalReplayRpc(machineRpcWithServerScope({
     serverId: input.executionTarget.serverId,
     machineId: input.executionTarget.machineId,
     method: RPC_METHODS.APPROVAL_REQUEST_DECIDE,
+    onDispatched: input.onDispatched,
     // The approved Action owns its execution lifetime after bounded setup.
     operationTimeoutMs: null,
     payload: {
@@ -604,7 +615,7 @@ export async function replayApprovalRequestAtExactDaemon(input: Readonly<{
         : {}),
     },
     ...(input.signal === undefined ? {} : { signal: input.signal }),
-  }));
+  }), input.onDispatched);
 }
 
 /**
@@ -623,15 +634,17 @@ export async function replayApprovedApprovalRequestAtExactDaemon(input: Readonly
     originServerId?: string;
   }>;
   signal?: AbortSignal;
+  onDispatched?: (dispatched?: boolean) => void;
 }>): Promise<ActionExecuteResult> {
-  return readMachineActionRpcResult(await machineRpcWithServerScope<ActionExecuteResult, Readonly<{ artifactId: string }>>({
+  return readApprovalReplayRpc(machineRpcWithServerScope<ActionExecuteResult, Readonly<{ artifactId: string }>>({
     serverId: input.executionTarget.serverId,
     machineId: input.executionTarget.machineId,
     method: RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED,
+    onDispatched: input.onDispatched,
     operationTimeoutMs: null,
     payload: { artifactId: input.artifactId },
     ...(input.signal === undefined ? {} : { signal: input.signal }),
-  }));
+  }), input.onDispatched);
 }
 
 async function settleAccountSecurityAction<T>(operation: () => Promise<T>) {
@@ -807,6 +820,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
    */
   homeDomainAction?: NonNullable<ActionExecutorDeps['homeDomainAction']>;
   teamMembershipHistoryAction?: NonNullable<ActionExecutorDeps['teamMembershipHistoryAction']>;
+  savedSecretRevealAction?: NonNullable<ActionExecutorDeps['savedSecretRevealAction']>;
   /** Subordinate target-bound transport for a confirmed workspace conflict Action. */
   workspaceSyncConflictResolve?: NonNullable<ActionExecutorDeps['workspaceSyncConflictResolve']>;
   workflowAction?: NonNullable<ActionExecutorDeps['workflowAction']>;
@@ -1011,8 +1025,9 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
   }) : null;
 
   const connectedServiceAction = accountContext ? createUiConnectedServiceAction(accountContext) : undefined;
-  const updateApprovalArtifact = async ({ artifactId, request, context }: Readonly<{
-    artifactId: string; request: ApprovalRequest | TargetActionApprovalRequestV1; context?: ActionExecutorContext;
+  const updateApprovalArtifact = async ({ artifactId, request, expectedStatus, context }: Readonly<{
+    artifactId: string; request: ApprovalRequest | TargetActionApprovalRequestV1;
+    expectedStatus?: ApprovalRequest['status']; context?: ActionExecutorContext;
   }>) => {
     // Only the known Home-open ACK and a decided terminal outcome may outlive their
     // invoking presentation/intent; target decisions keep their captured Account lifetime.
@@ -1021,7 +1036,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
     const artifactAccount = settlement ?? accountContext;
     try {
       const written = await writeApprovalRequestArtifact({
-        artifactId, request,
+        artifactId, request, expectedStatus,
         read: async id => await (artifactAccount ? artifactAccount.fetchArtifact(id, { fresh: true }) : sync.fetchArtifactWithBody(id, { fresh: true })),
         write: async (basis, header, body) => {
           context?.assertDecisionAuthorityCurrent?.();
@@ -2781,7 +2796,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       return confirmed;
     } : undefined,
 
-    approvalRequestApprovedReplay: async ({ artifactId, request, decision, context, requestId, signal }) => {
+    approvalRequestApprovedReplay: async ({ artifactId, request, decision, context, requestId, signal, onReplayDispatched }) => {
       const requesterDecision = readApprovalRequesterDecisionV1(request, decision);
       if (requesterDecision) {
         const { subject, decision } = requesterDecision;
@@ -2802,7 +2817,10 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
           // Private authenticated transport metadata, not caller-authored Action input.
           payload: { artifactId, sessionId: subject.personaSessionRef.sessionId, decision,
             ...(context.surface === 'voice' ? { decisionSource: 'voice' as const } : {}) }, timeoutMs: null,
-          ...(context?.assertDecisionAuthorityCurrent ? { onIssued: context.assertDecisionAuthorityCurrent } : {}),
+          onIssued: () => {
+            context.assertDecisionAuthorityCurrent?.();
+            onReplayDispatched?.();
+          },
           ...(signal ? { signal } : {}),
         });
         accountContext.assertResultCurrent(getActionSpec('approval.request.decide').sideEffectClass);
@@ -2810,6 +2828,23 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         if (settled?.success) return { ok: true, result: settled.data };
         const failure = ActionExecuteFailureSchema.safeParse(result);
         return failure.success ? failure.data : { ok: false, errorCode: 'invalid_action_transport_output', error: 'invalid_action_transport_output' };
+      }
+      const liveScope = decision === 'approve' ? readLiveCliApprovalOriginScope(request) : null;
+      if (liveScope && accountContext) {
+        accountContext.assertCurrent();
+        const result = await withAccountLifetime(signal, ownedSignal => liveCliApprovalRpcWithServerAccountScope({
+          accountScope: accountContext.accountLifetime.scope,
+          token: accountContext.credentials.token,
+          originScope: liveScope,
+          artifactId,
+          signal: ownedSignal,
+          onDispatched: dispatched => {
+            if (dispatched !== false) context.assertDecisionAuthorityCurrent?.();
+            onReplayDispatched?.(dispatched);
+          },
+        }));
+        accountContext.assertResultCurrent(getActionSpec('approval.request.decide').sideEffectClass);
+        return result;
       }
       if (request.v !== 2) return null;
       // Currentness above has revalidated the daemon-produced source identity.
@@ -2848,6 +2883,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         return await replayApprovedApprovalRequestAtExactDaemon({
           artifactId,
           executionTarget: { ...replayRoute, machineId },
+          onDispatched: onReplayDispatched,
           ...(signal === undefined ? {} : { signal }),
         });
       }
@@ -2860,8 +2896,8 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
           return { ok: false, errorCode: 'approval_stale', error: 'approval_stale' };
         }
         const execution = await executeOriginalAccountMachineAction({ account: accountContext,
-          actionId: 'approval.request.decide', requestId, machineId,
-        input: { artifactId, decision: decision ?? 'approve',
+          actionId: 'approval.request.decide', requestId, machineId, onTransportIssued: onReplayDispatched,
+          input: { artifactId, decision: decision ?? 'approve',
             serverIdentityId: replayRoute.serverIdentityId, originServerId: replayRoute.originServerId },
           ...(signal ? { signal } : {}) });
         accountContext.assertResultCurrent(getActionSpec('approval.request.decide').sideEffectClass);
@@ -2869,7 +2905,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       }
       if (decision === 'approve') {
         const replay = ActionExecuteResultSchema.safeParse(await replayApprovalRequestAtExactDaemon({
-          artifactId, decision, executionTarget: { ...replayRoute, machineId },
+          artifactId, decision, executionTarget: { ...replayRoute, machineId }, onDispatched: onReplayDispatched,
           ...(signal === undefined ? {} : { signal }),
         }));
         return replay.success ? replay.data
@@ -2878,6 +2914,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       return await replayApprovedApprovalRequestAtExactDaemon({
         artifactId,
         executionTarget: { ...replayRoute, machineId },
+        onDispatched: onReplayDispatched,
         ...(signal === undefined ? {} : { signal }),
       });
     },
@@ -3096,6 +3133,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         (opts?.homeDomainAction ?? capturedFamilyPorts?.homeDomainAction)!) } : {}),
     ...(opts?.teamMembershipHistoryAction ?? capturedFamilyPorts?.teamMembershipHistoryAction
       ? { teamMembershipHistoryAction: opts?.teamMembershipHistoryAction ?? capturedFamilyPorts!.teamMembershipHistoryAction } : {}),
+    ...(opts?.savedSecretRevealAction ? { savedSecretRevealAction: opts.savedSecretRevealAction } : {}),
     homeRuntimeTaskRpc: async ({ machineId, method, request, context }) => {
       if (!accountContext) throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
       accountContext.assertCurrent();

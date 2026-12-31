@@ -797,7 +797,7 @@ export async function captureApprovalSettlementAccount(original: LazyActionAccou
     // terminal outcome still belongs to the live Account, so only that intent's
     // signal is released from the final Artifact CAS.
     const intentEnded = original.accountOnlyLifetime.isCurrent() && original.invocationSignal?.aborted === true
-        && (request.status === 'executed' || request.status === 'failed');
+        && (request.status === 'executed' || request.status === 'failed' || request.status === 'outcome_unknown');
     const homeOpenAck = !original.accountLifetime.isCurrent() && request.actionId === 'account.home_continuation.invoke' && request.status === 'executed'
         && request.execution?.ok === true && typeof request.actionArgs === 'object' && request.actionArgs !== null
         && 'operation' in request.actionArgs && request.actionArgs.operation === 'open'

@@ -81,13 +81,24 @@ and surface inventory; this development contract does not imply release or
 completed surface validation.
 
 Unreleased 0.3 language intelligence also exposes symbol rename, file rename
-with importer edits, and code fixes through `code.rename.preview/apply`,
-`code.file.rename.preview/apply`, and `code.codeActions.list` /
-`code.codeAction.apply`. Preview/list are safe reads. Apply keeps danger's normal
+with importer edits, code fixes, formatting and import organization. Use
+`code.rename.preview/apply`, `code.file.rename.preview/apply`, or
+`code.codeActions.list` / `code.codeAction.apply` for rename and code fixes.
+`code.format.apply` and `code.imports.organize` take either a preview or a reviewed
+edit set. Preview and list are safe reads. Apply keeps danger's normal
 automated approval default and uses direct confirmation for a present user.
 All edits, including server-requested command edits, use the same guarded
 multi-file writer and inverse-restore owner as workspace replacement; no native
 language-server command payload is an agent-facing execution authority.
+
+Administrator inspection uses Machine Use access. Policy updates use Machine
+Manage access and the installed daemon's policy writer. Managed creation
+continuations that change administrator access or Agent isolation are
+unavailable on this fork.
+
+The v0.3 fork returns `action_disabled` at CLI and daemon Action admission for
+Machine reboot, Provider usage refresh, managed installation prompt responses
+and local computer setup. Their execution owners are absent from this fork.
 
 The same unreleased review work extends `scm.diffSummary.reviewed.mark` and
 `scm.diffSummary.reviewed.unmark` with live source/content-key selectors; Keep
@@ -3417,6 +3428,13 @@ details remain `unavailable`. The app-shell host derives Account bindings from
 the existing credential owner and cancels uncommitted navigation on retirement.
 The keyboard reference is generated from the same command registry.
 
+`session.pending.edit` addresses one loaded queued input by Session and local
+id. The answering client uses the captured Account's Pending writer. An edit
+with an issued Session attachment goes through daemon preparation. An empty
+selection clears ordinary attachments. A queued input with existing Composer
+media refuses edits that would change that media's custody. The result carries
+the Home-acknowledged local id, admitted structured input and settlement status.
+
 ### Detached Run responses (development)
 
 `execution.run.permission.respond` answers an exact detached Run request with
@@ -4335,6 +4353,19 @@ typed unavailable results. The family remains a reversible view operation with i
 default approval policy; user Action settings can still require approval. Arrangement is the
 declared `appearance.paneArrangement` setting through `settings.get/set`, not another Action family.
 See [App shell panes](app-shell-panes.md) for visibility and layout ownership.
+
+`discussion.list.view.get/set/reset` reach the focused Discussion list for
+the addressed Home and Account. `settings.column.filter.get/set/clear` reach
+the presented Settings column for that scope. The MCP Servers column supports
+Status, Runs on and search over its loaded rows. Clear resets conditions and
+keeps the search query. Missing or ambiguous mounted owners return
+`client_surface_unavailable`.
+
+`file.view.preference.set` writes through the answering Account's Settings
+owner. Its receipt includes the acknowledged settings version. An optional
+expected version makes a stale write fail with a typed conflict.
+`links.openExternal` uses the answering client's platform opener and reports
+`external_link_unavailable` if that opener refuses.
 
 Client-placed Actions operate on the answering client's current owners, not an
 arbitrary remote window. In 0.3 development, an admitted Agent, MCP or other
@@ -6782,6 +6813,12 @@ Re-run the original Action to supply fresh live inputs. An attached caller inste
 executes once with its retained input and receives its terminal result. Approval
 history never acquires the omitted inputs, and durable-input replay is unchanged.
 
+For an eligible standalone CLI Account Action, a person can approve from another
+client signed in to the same Account on the same Home. Home delivers the approval
+reference to the original CLI over its approval observation socket. The CLI opens
+the approved Artifact and matches it to its live invocation before resuming with
+its retained input.
+
 The development personal Saved Secret `secrets.create` and `secrets.update`
 Actions use this live-only input custody when carrying a value. Their observation
 projection omits the value. Present-user UI writes act directly, while Agent,
@@ -7357,9 +7394,11 @@ including its `discussion.invite`, the exact accepted starter is the approval
 subject. The host carries `authenticatedStarterV1` on its `workflowRun` caller;
 the shared approval owner binds confirmation to that person's Account and Home,
 through ordinary Account approval and exact-daemon replay. An origin Session is
-not required. The invitation's existing replay-currentness owner compares the
-retained starter with the accepted snapshot; a substituted or omitted subject
-cannot acquire consent. No Session or Run persona is fabricated.
+not required. The exact daemon compares an unsettled Workflow Action's retained starter or
+causal requester attribution with the accepted Run snapshot before effect
+execution. Invitation replay also checks the accepted reservation. Missing or
+different Run custody refuses replay. Settled receipts remain readable through
+the existing approval reader.
 A person starting another round or replay starts a new Run with that person's
 authenticated starter; the prior Run's requester and program remain unchanged.
 

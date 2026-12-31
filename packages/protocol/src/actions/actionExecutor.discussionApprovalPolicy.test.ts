@@ -466,7 +466,10 @@ describe('Discussion participant publication policy', () => {
         }
         return { v: 1, ok: true, progress: { v: 1, mode: 'return', discussion: {
           discussionId: 'discussion', messageId: 'question', throughSeq: 1, participantSessionId: 'receiver',
-        }, acceptedTurnId: 'original-turn', disposition: 'released', outcome: { kind: 'declined' } } };
+        }, acceptedTurnId: 'original-turn', disposition: 'released', outcome: { kind: 'failed' },
+          returnPublication: { kind: 'failed', approvalArtifactId: 'private-draft', failure: {
+            code: decision === 'reject' ? 'approval_rejected' : 'approval_canceled', phase: 'action_admission', retryable: false,
+          } } } };
       },
     });
     await h.executor.execute('discussion.reply', input, { ...context, actionCaller: { kind: 'host' },
@@ -479,8 +482,10 @@ describe('Discussion participant publication policy', () => {
     const captured = h.stored();
     expect(settlements).toEqual([{ context: expect.objectContaining({ authority: 'present_user' }),
       sessionId: 'receiver', requestLocalId: 'original-input', serverId: 'srv_home',
-      reviewDecision: { kind: 'discussion_review', discussionId: 'discussion', messageId: 'question',
-        acceptedTurnId: 'original-turn', decision } }]);
+      reviewDecision: { kind: 'discussion_publication', discussionId: 'discussion', messageId: 'question',
+        acceptedTurnId: 'original-turn', approvalArtifactId: 'private-draft', publication: { kind: 'failed', failure: {
+          code: decision === 'reject' ? 'approval_rejected' : 'approval_canceled', phase: 'action_admission', retryable: false,
+        } } } }]);
     expect(h.publications).toEqual([]);
     expect(await h.executor.execute('approval.request.decide', { artifactId: 'private-draft', decision }, person))
       .toMatchObject({ ok: true, result: { status: terminal } });

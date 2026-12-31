@@ -9,6 +9,7 @@ import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/prot
 import { WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1, WorkflowAuthoredInputV1Schema, WorkflowRunSummaryV1Schema, WorkflowRunInvocationIndexV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowAcceptedSnapshotV1, WorkflowRunSummaryV1, WorkflowRunInvocationIndexV1, WorkflowProgressEnvelopeV1, WorkflowRunEncryptionV1, ValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol';
 import type { WorkflowRunStorageOperation } from '@/daemon/workflows/workflowRunStorageClient';
+import { projectWorkflowSessionInputAttribution } from '@/daemon/workflows/workflowSessionInputAttribution';
 import { readSessionFollowWakeInvalidationGeneration, waitForSessionFollowWakeInvalidation } from '../follow/sessionFollowWakeSignal';
 import type { HostContextOnlyInputPort, PreparedWorkerContextItem } from './hostContextOnlyInput';
 
@@ -241,10 +242,12 @@ export function createWorkflowOriginContextInputPort(options: WorkflowOriginInpu
         kind: 'admittedSessionInputV1', admittedPermissionCeiling,
         ...(sourceAuthority ? { sourceAuthority: { kind: 'mediatedExternal', ...sourceAuthority, admittedPermissionCeiling } } : {}),
       });
+      const requester = projectWorkflowSessionInputAttribution(step.accepted.origin, options.originSessionId);
       return { kind: 'workflow_step', localInputId: step.localInputId,
         text: authored.renderedText,
         workflowInvocation: { runId: step.runId, invocationRecordId: step.row.index.id },
         causalPermissionAuthority,
+        ...(requester ? { actionRequestAttributionV1: requester } : {}),
         workDepth: step.accepted.workDepth, acknowledgeAccepted: () => undefined,
       };
     },

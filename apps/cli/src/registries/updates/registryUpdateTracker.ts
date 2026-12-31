@@ -2,6 +2,9 @@ import { checkRegistryUpstreamV1, registryUpstreamEqualV1, RegistryFetchErrorV1,
   type RegistryFetchContextV1, type RegistryKindV1, type RegistryProvenanceV1,
   type RegistrySourceDescriptorV1, type RegistryUpstreamV1, type RegistryUpdateCheckResultV1 } from '@happier-dev/protocol/registries';
 
+import { checkAppRegistryUpdates, type RegistryAppUpdateEnvironmentV1 } from './trackers/appRegistryUpdateTracker';
+import type { RegistryAppUpdateDemandV1 } from '@happier-dev/protocol/registries';
+
 export type RegistryUpdateTrackerV1 = Readonly<{
   kind: 'skill' | 'mcpServer' | 'agent';
   list: () => Promise<readonly Readonly<{
@@ -18,17 +21,21 @@ export type RegistryUpdateTrackerV1 = Readonly<{
   applyAutomaticUpdates?: (observations: Parameters<RegistryUpdateTrackerV1['record']>[0]) => Promise<void>;
 }>;
 
-export type RegistryUpdateCheckFilterV1 = Readonly<{ kind?: RegistryKindV1; keys?: readonly string[] }>;
+export type RegistryUpdateCheckFilterV1 = Readonly<{ kind?: RegistryKindV1; keys?: readonly string[]; environments?: readonly RegistryAppUpdateDemandV1[] }>;
 
 export function createRegistryUpdateCheck(params: Readonly<{
   trackers: readonly RegistryUpdateTrackerV1[];
   ctx: RegistryFetchContextV1;
   readSources: () => Promise<readonly RegistrySourceDescriptorV1[]>;
+  readEnvironment?: (id: string) => Promise<RegistryAppUpdateEnvironmentV1>;
 }>): Readonly<{
   checkNow: (filter?: RegistryUpdateCheckFilterV1) => Promise<RegistryUpdateCheckResultV1>;
   runBackgroundAutoUpdateCheck: () => Promise<void>;
 }> {
   const checkNow = async (filter: RegistryUpdateCheckFilterV1 = {}): Promise<RegistryUpdateCheckResultV1> => {
+    if (filter.kind === 'app') return checkAppRegistryUpdates({
+      ...params, environments: filter.environments ?? [], keys: filter.keys,
+    });
     params.ctx.signal?.throwIfAborted();
     const groups = await Promise.all(params.trackers.filter(tracker => !filter.kind || tracker.kind === filter.kind).map(async tracker => ({
       tracker, items: (await tracker.list()).filter(item => !filter.keys || filter.keys.includes(item.key)),

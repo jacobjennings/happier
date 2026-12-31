@@ -1098,8 +1098,9 @@ family. `definePlugin.registrySources` projects plugin-local declarations;
 the admitted lazy catalog supplies them without activation or a new runtime
 registry. The registry source owner merges these with built-ins and the
 Account `registry-sources` row, retaining supplier identity and read-only
-plugin ownership. Declarations contain credential-free HTTPS locations and
-format/item-kind facts, never tokens or npm profiles. Source enablement does
+plugin ownership. A declaration gives either a credential-free HTTPS location
+or a package-relative `happier-catalog` path for `app` items. The Machine that
+supplies the plugin reads its packaged catalog. Source enablement does
 not grant execution or credential authority.
 
 In 0.3 development source, `skills` is a descriptor-only declaration family
@@ -3003,6 +3004,16 @@ a plugin contribution or an authority. The canonical Action preparation owner
 admits the current plugin caller, input, settings and captured Account before
 the mount can join the existing Resource store. A safe read still obeys an
 explicit plugin-caller policy. One-shot `executeAction` remains available.
+
+In 0.3 development, the Machine Services tab uses the signed
+`machines.services.logs.read` Action for the first page. The first request binds
+the selected native generation. Read and watch continuations also bind the
+source revision returned by that page. The installed daemon routes the admitted
+continuations through its Resource handlers. Watch events carry an invalidation
+digest, and the page read obtains redacted bytes through the same Action.
+A retired generation or source stops follow for that selection. The Machine
+page closes the watch when Services is hidden and checks the selected
+generation again when the tab is shown.
 
 Preparation must establish read admission, not merely prepare remote delivery.
 The current API-token preparation path defers server grant checks until
@@ -5478,9 +5489,16 @@ transformation code. No daemon verification or configuration may be required
 to save these values. The optional Account
 `connectedServices.accounts.credentials.save` Action uses the existing credential
 writer, legacy-compatible plaintext projection and Account-mode crypto without selecting a Machine or creating an
-authentication attempt. Its applied receipt acknowledges storage, not provider
-authentication. Machine-backed submission keeps the existing attempt contract;
-Team `directExport` does not grant this Account-save eligibility.
+authentication attempt. Its receipt returns the qualified account and the
+credential revision acknowledged by the V4 writer. Creation expects an absent
+credential. Replacement supplies the last observed credential revision and
+requires the credential to have no Account-specific configuration. A stale
+revision returns the writer's typed conflict. The receipt confirms storage only.
+This fork's V4 writer takes live field values and cannot atomically verify
+Saved Secret selection revisions, so this Action refuses those selections.
+`accountDirectSave` controls eligibility for this Action. Creating a credential
+here leaves it without the contribution version required for Team direct export.
+Machine-backed submission keeps the existing attempt contract.
 
 The Codex and Claude token-exchange owners classify HTTP 429 and unsuccessful
 server responses as `outcomeUnknown`, preserving the host's retryable health

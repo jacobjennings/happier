@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { afterEach, expect, it, onTestFailed, vi } from 'vitest';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import { ApprovalRequestV2Schema, requiresExactDaemonApprovalReplay } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { DISCUSSION_AGENT_POST_EVENT_V1, DiscussionAgentPostRequestV1Schema, DiscussionAgentCreateRequestV1Schema,
   DiscussionAgentPostPublicationV1Schema, DiscussionAgentApprovedReplayPublicationV1Schema,
@@ -82,6 +83,7 @@ afterEach(() => { resetInMemoryAccountSettingsContextForTests(); vi.restoreAllMo
 it.each([
   { mode: 'plain', scope: 'draft creation' }, { mode: 'e2ee', scope: 'draft creation' },
   { mode: 'plain', scope: 'completed then late Stop' },
+  { mode: 'plain', scope: 'ambiguous approval settlement' },
   { mode: 'plain', scope: 'publication replay' }, { mode: 'e2ee', scope: 'publication replay' },
   { mode: 'plain', scope: 'publication identity' }, { mode: 'e2ee', scope: 'publication identity' },
   { mode: 'plain', scope: 'satisfied return' }, { mode: 'e2ee', scope: 'satisfied return' },
@@ -131,6 +133,7 @@ it.each([
   let explicitReturned = false;
   let corruptNextAck = false;
   let participantPolicy = 'when_addressed';
+  let draftObservation: unknown;
   let publicationAuthority: 'present_user' | 'account_automation' = 'account_automation';
   // Real HTTP is the sole persistence boundary; Artifact encryption, approval
   // transitions, replay, registration and Discussion resource crypto stay real.
@@ -176,7 +179,8 @@ it.each([
       progress: { v: 1, mode: 'return', disposition: 'return_pending',
         acceptedTurnId: path.includes('/pending-original/') ? 'retired-turn' : 'native-draft-turn',
         discussion: { discussionId: summary.id, messageId: 'question-1', participantSessionId: sessionId, throughSeq: 1 },
-        outcome: scope === 'completed then late Stop' ? completedOutcome : { kind: 'failed' } } });
+        outcome: scope === 'completed then late Stop' || scope === 'draft creation' ? completedOutcome : { kind: 'failed' },
+        ...(scope === 'draft creation' && draftObservation ? { returnPublication: draftObservation } : {}) } });
     if (path.startsWith('/v2/sessions/')) return reply({ session: createSessionRecordFixture({ id: sessionId, share: null }) });
     if (path === '/v1/discussions/discussion-1' && request.method === 'GET') return reply({ discussion: summary });
     if (path === '/v1/discussions/created-discussion' && request.method === 'GET') return reply({ discussion: createdDiscussion });
@@ -574,6 +578,36 @@ it.each([
       return created.artifactId;
     };
     await runWithServerHttpBaseUrl(serverUrl, async () => {
+      if (scope === 'ambiguous approval settlement') {
+        const artifactId = await approve();
+        const approved = ApprovalRequestV2Schema.parse(await store.approvalsGet({ artifactId, serverId }));
+        const receipt = ApprovalRequestV2Schema.parse({
+          ...settleApprovalRequestReplayInputs(approved), status: 'outcome_unknown', updatedAtMs: 4,
+          execution: { executedAtMs: 4, ok: false, effectAttempted: true,
+            errorCode: 'approval_execution_outcome_unknown', error: 'approval_execution_outcome_unknown' },
+        });
+        const update = (request: typeof receipt, expectedStatus: typeof receipt.status) =>
+          store.approvalsUpdate({ artifactId, serverId, request, expectedStatus });
+        expect(await update(receipt, 'executing')).toMatchObject({ ok: false, errorCode: 'invalid_transition' });
+        corruptNextAck = true;
+        expect(await fresh().replayApprovedApprovalRequest({ artifactId, callerAuthority: 'present_user' }))
+          .toMatchObject({ ok: true, result: { status: 'outcome_unknown', execution: { ok: false, effectAttempted: true } } });
+        expect(publications).toHaveLength(1);
+        expect(await store.approvalsGet({ artifactId, serverId }))
+          .toMatchObject({ status: 'outcome_unknown', execution: { ok: false, effectAttempted: true } });
+
+        const confirmedId = await approve();
+        const confirmed = ApprovalRequestV2Schema.parse({ ...receipt, status: 'executed',
+          execution: { executedAtMs: 4, ok: true, result: { status: 'published' } } });
+        expect(await store.approvalsUpdate({ artifactId: confirmedId, serverId, request: { ...approved, status: 'executing' } }))
+          .toEqual({ ok: true });
+        expect(await store.approvalsUpdate({ artifactId: confirmedId, serverId, request: confirmed, expectedStatus: 'executing' }))
+          .toEqual({ ok: true });
+        expect(await store.approvalsUpdate({ artifactId: confirmedId, serverId, request: receipt, expectedStatus: 'executing' }))
+          .toMatchObject({ ok: false, errorCode: 'invalid_transition' });
+        expect(await store.approvalsGet({ artifactId: confirmedId, serverId })).toEqual(confirmed);
+        return;
+      }
       if (scope === 'publication identity') {
         const artifactId = await approve();
         const approved = ApprovalRequestV2Schema.parse(await store.approvalsGet({ artifactId, serverId }));
@@ -787,8 +821,17 @@ it.each([
         phase = 'native result private draft creation';
         participantPolicy = 'drafts_for_approval';
         const returnWarnings = vi.spyOn(logger, 'warnLocalFile');
+        const observations: unknown[] = [];
         const publish = createDiscussionReplyReturnPublisher({ credentials, machineId, serverId,
           serverHttpBaseUrl: serverUrl, signal: lifetime.signal, isCurrent: async () => true,
+          recordPublication: async (original, operation) => {
+            expect(original).toMatchObject({ requestSessionId: sessionId, requestLocalId: 'native-draft-input' });
+            observations.push(operation);
+            draftObservation = operation.publication;
+            return { v: 1, ok: true, progress: { v: 1, mode: 'return', disposition: 'return_pending',
+              ...(original.acceptedTurnId ? { acceptedTurnId: original.acceptedTurnId } : {}),
+              discussion: original.discussion, outcome: original.outcome, returnPublication: operation.publication } };
+          },
           // Ordinary Action confirmation is waived; participant policy must
           // still retain the native result in the private approval store.
           // Use the same Account-backed policy owner as daemon recovery.
@@ -805,12 +848,15 @@ it.each([
         expect(artifacts.size).toBe(0);
         expect(publications).toEqual([]);
         advertisedHomeId = 'srv_fixture_home';
-        await publish(original);
+        const captured = await publish(original);
         const reopened = createCliApprovalsArtifactStore({ credentials, serverId, serverHttpBaseUrl: serverUrl });
         const listed = await reopened.approvalsList({ status: 'open', limit: 10, serverId });
         expect(listed.items, JSON.stringify({ storedArtifacts: artifacts.size,
           warnings: returnWarnings.mock.calls, httpCalls })).toHaveLength(1);
         const artifactId = listed.items[0]!.artifactId;
+        expect(captured).toEqual({ kind: 'approval_pending', artifactId });
+        expect(observations).toEqual([{ kind: 'discussion_publication', discussionId: summary.id,
+          messageId: 'question-1', acceptedTurnId: 'native-draft-turn', publication: captured }]);
         const privateDraft = await reopened.approvalsGet({ artifactId, serverId });
         expect(privateDraft).toMatchObject({ v: 2, status: 'open', discussionDraftReview: true,
           actionId: 'discussion.reply', actionArgs: { discussionId: summary.id,
@@ -834,7 +880,8 @@ it.each([
           expect(staleReasons).toEqual(['home_changed']);
           advertisedHomeId = 'srv_fixture_home';
         }
-        await publish({ ...original, message: 'A later retry cannot replace the captured draft' });
+        expect(await publish({ ...original, message: 'A later retry cannot replace the captured draft' })).toEqual(captured);
+        expect(observations).toHaveLength(1);
         expect((await reopened.approvalsList({ status: 'open', limit: 10, serverId })).items)
           .toEqual(listed.items);
         expect(await reopened.approvalsGet({ artifactId, serverId })).toEqual(privateDraft);
@@ -1009,7 +1056,7 @@ it.each([
       const unknownArtifactId = await approve();
       corruptNextAck = true;
       expect(await fresh().replayApprovedApprovalRequest({ artifactId: unknownArtifactId, callerAuthority: 'present_user' }))
-        .toMatchObject({ ok: true, result: { status: 'failed', execution: { ok: false, errorCode: 'outcome_unknown', effectAttempted: true } } });
+        .toMatchObject({ ok: true, result: { status: 'outcome_unknown', execution: { ok: false, errorCode: 'outcome_unknown', effectAttempted: true } } });
       let lastHostApprovalArtifactId: string | undefined;
       const replayHostReturn = async (text: string, requestLocalId = 'terminal-original') => {
         const returnLocalId = deriveSessionMessageReplyReturnLocalIdV1({ sessionId, localId: requestLocalId, acceptedTurnId: 'retired-turn' });

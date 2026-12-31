@@ -113,6 +113,8 @@ export type RpcHandlerContext = Readonly<{
     workspaceSyncSeedRouting?: WorkspaceSyncSeedRoutingV1;
     /** Host-bound final admission check after preparation, never accepted from caller input. */
     verifyMachineAdmissionCurrent?: () => Promise<boolean>;
+    /** Exact private Action context forwarded by original Machine log ingress. */
+    machineServiceLogsActionContext?: ActionExecutorContext;
     /** Same current Machine admission owner, independent of a completed/cancelled transport request. */
     verifyMachineAuthorityCurrent?: () => Promise<boolean>;
     localActionContext?: RpcLocalActionContext;
