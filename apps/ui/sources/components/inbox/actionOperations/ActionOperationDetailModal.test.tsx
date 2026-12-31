@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createSessionFixture, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -47,6 +49,27 @@ afterEach(() => {
 const { ActionOperationDetailModal } = await import('./ActionOperationDetailModal');
 
 describe('ActionOperationDetailModal', () => {
+    it('opens the secure administrator field for a live reboot and removes it when the question retires', async () => {
+        const snapshot = ActionOperationSnapshotV1Schema.parse({
+            version: 1, operationId: 'reboot-operation', revision: 3, actionId: 'machines.reboot', state: 'running',
+            scope: { accountId: 'account-1', machineId: 'machine-1' },
+            title: 'Reboot Machine', createdAt: 1_000, startedAt: 1_100, cancellation: 'supported',
+            domainRef: { kind: 'machineReboot', serverId: 'reviewed-home', machineId: 'machine-1',
+                installationId: 'reviewed-installation',
+                task: { id: 'question', taskKind: 'machine.reboot.v1', prompt: { kind: 'sudo.password', adminUsername: 'ops' } } },
+        });
+        actionOperationStore.mergeSnapshots({ serverId: 'app-profile', snapshots: [snapshot] });
+        const screen = await renderScreen(<ActionOperationDetailModal serverId="app-profile" operationId={snapshot.operationId} onClose={vi.fn()} />);
+        expect(screen.findByTestId('reboot-administrator-password')?.props.secureTextEntry).toBe(true);
+        expect(screen.findByTestId('action-operation-cancel')).toBeTruthy();
+        if (snapshot.domainRef?.kind !== 'machineReboot') throw new Error('Missing reboot review');
+        const { task: _retired, ...domainRef } = snapshot.domainRef;
+        await act(async () => {
+            actionOperationStore.mergeSnapshots({ serverId: 'app-profile', snapshots: [{ ...snapshot, revision: 4, domainRef }] });
+        });
+        expect(screen.findByTestId('reboot-administrator-password')).toBeNull();
+    });
+
     it('cancels an unanswered handoff resume when its modal closes', async () => {
         actionOperationStore.mergeSnapshots({ serverId: 'home-a', snapshots: [{
             version: 1, operationId: 'handoff-operation', revision: 3, actionId: 'session.handoff', state: 'running',
