@@ -2670,28 +2670,19 @@ export class ApiMachineClient {
             registerDaemonMachineRebootRpcHandler(this.rpcHandlerManager, {
                 machineId: this.machine.id,
                 observeExecution: this.actionOperationRuntime.observeExecution,
-                resolveActionExecutor: ({ ingress }) => ({
+                resolveActionExecutor: () => ({
                     execute: async (actionId, input, context) => {
-                        const admission = ingress?.machineAdmission;
-                        const runtime = this.machineRebootAction && ingress && admission
-                            ? await this.resolveInstalledAccountRuntime(ingress.signal, admission.actorAccountId) : null;
-                        if (!runtime) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
-                        const { createCliActionExecutorFromCredentials } = await import('@/session/actions/createCliActionExecutorFromCredentials');
-                        const executor = createCliActionExecutorFromCredentials({
-                            credentials: runtime.credentials,
-                            machineId: this.machine.id,
-                            serverId: runtime.serverId,
-                            serverApiUrl: runtime.serverHttpBaseUrl,
-                            readCredentials: async () => await runtime.isCustodyCurrent() ? runtime.credentials : null,
-                            machineActionDirectTargetTransport: {
-                                machineId: this.machine.id,
-                                invoke: (method, request, options) => this.invokeLocalMachineAction(method, request, {
-                                    ...options, rpcContext: options?.rpcContext ?? ingress,
-                                }),
-                                machineReboot: this.executeMachineRebootAction,
-                            },
+                        const owner = this.externalActionIngressOwner;
+                        const signed = SignedRootActionIdSchema.safeParse(actionId);
+                        if (!owner || !this.machineRebootAction || !signed.success) {
+                            return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+                        }
+                        const serverIdentityId = this.lifecycleDependencies.resolveCurrentServerIdentityId?.();
+                        return owner.executor.execute(signed.data, input, {
+                            ...context, serverId: owner.currentServerId,
+                            ...(serverIdentityId ? { serverIdentityId } : {}),
+                            externalActionTarget: { kind: 'machine', machineId: this.machine.id },
                         });
-                        return await executor.execute(actionId, input, context);
                     },
                 }),
             });

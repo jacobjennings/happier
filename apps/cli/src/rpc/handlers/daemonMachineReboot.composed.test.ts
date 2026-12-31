@@ -65,7 +65,7 @@ it('dispatches one reviewed reboot for the exact installation and settles its Ac
   registerDaemonMachineRebootRpcHandler(registrar, {
     machineId: target.machineId, observeExecution: operations.observeExecution,
     resolveActionExecutor: () => ({ execute: (id, input, context) => daemon.execute(id, input, {
-      ...context, surface: 'ui', presentUserConfirmation: {
+      ...context, surface: 'ui', actionCaller: { kind: 'host' }, presentUserConfirmation: {
         actionId: id, accountId: scope.accountId, serverId: target.serverId,
         requestId: context?.actionRequestId,
         target: { kind: 'machine', machineId: target.machineId },
