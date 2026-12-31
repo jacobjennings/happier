@@ -127,7 +127,9 @@ export type ResolvedRoleContribution = ResolvedTargetUiContribution<PluginRoleDe
 export type ResolvedWorkflowContribution = ResolvedTargetUiContribution<PluginWorkflowContributionV1>;
 export type ResolvedInputTypeContribution = ResolvedTargetUiContribution<PluginInputTypeContributionV1>;
 export type ResolvedAtmospherePictureContribution = ResolvedTargetUiContribution<PluginAtmospherePictureContributionV1>;
-export type ResolvedRegistrySourceContribution = ResolvedTargetUiContribution<import('@happier-dev/protocol').PluginRegistrySourceContributionV1>;
+export type ResolvedRegistrySourceContribution = ResolvedTargetUiContribution<import('@happier-dev/protocol').PluginRegistrySourceContributionV1> & Readonly<{
+    pluginRootPath: string;
+}>;
 export type ResolvedLanguageServerContribution = ResolvedTargetUiContribution<PluginLanguageServerContributionV1>;
 export type ResolvedSkillContribution = ResolvedTargetUiContribution<import('@happier-dev/protocol').PluginSkillContributionV1> & Readonly<{
     pluginRootPath: string;

@@ -5,7 +5,8 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol';
 import { PluginMachineMaterializationExecutionOriginV1Schema } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
-import { createPluginRegistrySourceDescriptorV1, listRegistrySourcesV1, RegistrySourceDescriptorV1Schema } from '@happier-dev/protocol/registries';
+import { createPluginRegistrySourceDescriptorV1, listRegistrySourcesV1, projectPluginRegistrySourceDeclarationV1,
+  RegistrySourceDescriptorV1Schema } from '@happier-dev/protocol/registries';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { loadPluginsFromState } from '@/plugins/discovery/load/installed';
 import { PluginStateFileV1Schema } from '@/plugins/store/state';
@@ -13,15 +14,46 @@ import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots'
 import { projectLoadedPluginContributes } from './fullProjection';
 import { createResolvedContributionRegistry } from './createResolvedContributionRegistry';
 import { buildPluginProjectionV2 } from './projection/v2';
-import { normalizePluginUiProjection } from '../../../../../ui/sources/sync/domains/plugins/ui/projection';
+import { normalizePluginInstalledUiDeclarations, normalizePluginUiProjection } from '../../../../../ui/sources/sync/domains/plugins/ui/projection';
 import { unionPluginUiProjections } from '../../../../../ui/sources/sync/domains/plugins/ui/projectionUnion';
 import { projectPluginRegistrySources } from '../../../../../ui/sources/registries/pluginRegistrySources';
 import { readBundledPluginManifest } from './builtIn/locators';
 
 describe('declarative registry sources', () => {
+  it('keeps remote sources available when packaged catalogs lack a selected installation', () => {
+    const pluginId = 'com.acme.apps';
+    const origin = (machineId: string) => PluginMachineMaterializationExecutionOriginV1Schema.parse({
+      serverIdentityId: 'srv_registry_sources', materializationRef: { machineId, pluginId, materializationId: machineId },
+    });
+    const member = (machineId: string, pluginVersion: string) => ({
+      machineId, serverId: 'srv_registry_sources', phase: 'current' as const, interactionEnabled: true,
+      selectableExecutionOrigins: [origin(machineId)],
+      projection: { ...normalizePluginInstalledUiDeclarations({}, undefined, {
+        id: pluginId, displayName: 'Acme apps', version: pluginVersion, enabled: true, occurrenceId: machineId,
+        source: { kind: 'path', locator: `/plugins/${machineId}` },
+      }, [{ ...projectPluginRegistrySourceDeclarationV1({ pluginId, pluginVersion, definition: {
+        id: 'apps', title: 'App catalog', format: 'happier-catalog', kinds: ['app'], packageContent: { path: 'apps.json' },
+      } }), occurrenceId: machineId, executionOrigin: origin(machineId) }]), generation: 1 },
+    });
+    const members = [member('first', '1.0.0'), member('second', '2.0.0')];
+    const conflict = unionPluginUiProjections(members).pluginUiProjection;
+    expect(conflict?.registrySourcesById[`${pluginId}/apps`]).toMatchObject({ hostCompatibility: 'conflict' });
+    const sources = listRegistrySourcesV1({ record: { v: 2, sources: [], disabledSourceIds: [] },
+      pluginSources: projectPluginRegistrySources(conflict) });
+    expect(sources).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'builtin:skills-sh' }), expect.objectContaining({ id: 'builtin:mcp-registry' }),
+    ]));
+    expect(sources.some(source => source.id === `${pluginId}/apps`)).toBe(false);
+    const selected = unionPluginUiProjections(members, new Map([[pluginId, origin('second')]])).pluginUiProjection;
+    expect(projectPluginRegistrySources(selected)).toMatchObject([{
+      id: `${pluginId}/apps`, packageContent: { pluginVersion: '2.0.0' }, origin: { suppliers: ['second'] },
+    }]);
+  });
+
   it('composes authored sources into strict daemon and Account projections, keeps all suppliers, and retires removed sources', async () => {
     const pluginId = 'com.acme.skills';
     const authored = definePlugin({ id: pluginId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' }, registrySources: {
+      apps: { title: 'Packaged apps', format: 'happier-catalog', kinds: ['app'], packageContent: { path: 'apps.json' } },
       team: { title: 'Team skills', format: 'git', kinds: ['skill'], url: 'https://github.com/acme/skills' },
     } });
     const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-registry-source-declarations-'));
@@ -63,7 +95,12 @@ describe('declarative registry sources', () => {
     const source = sources.find(source => source.id === `${pluginId}/team`);
     expect(RegistrySourceDescriptorV1Schema.parse(source)).toMatchObject({ removable: false,
       origin: { kind: 'plugin', pluginId, localId: 'team', suppliers: ['supplier-a', 'supplier-b'] } });
-    expect(registry.registrySources?.map(entry => createPluginRegistrySourceDescriptorV1({
+    expect(RegistrySourceDescriptorV1Schema.parse(sources.find(candidate => candidate.kinds.some(kind => kind === 'app')
+      && candidate.origin.kind === 'plugin'))).toMatchObject({
+      packageContent: { pluginId, pluginVersion: '1.0.0', path: 'apps.json' },
+      origin: { kind: 'plugin', suppliers: ['supplier-a', 'supplier-b'] },
+    });
+    expect(registry.registrySources?.filter(entry => entry.definition.id === 'team').map(entry => createPluginRegistrySourceDescriptorV1({
       pluginId: entry.pluginId, definition: entry.definition, suppliers: [],
     }))).toEqual([{ ...source, origin: { kind: 'plugin', pluginId, localId: 'team', suppliers: [] } }]);
     expect(PluginProjectionV2Schema.safeParse({ ...projection, familiesById: { ...projection.familiesById,
