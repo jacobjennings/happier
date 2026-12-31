@@ -318,6 +318,7 @@ export async function callExactMachineRpc(params: Readonly<{
   requiredMachineKind?: 'persistent' | 'ephemeral_session_runner';
   /** Null delegates acknowledgement lifetime to the caller signal/server lifecycle. */
   timeoutMs?: number | null;
+  onIssued?: () => void;
   /** Cooperative cancellation retains this call's acknowledgement after emission. */
   waitForResultOnCancel?: boolean;
   /** Only read-only observations may be repeated after transport reconnect. */
@@ -542,7 +543,7 @@ export async function callExactMachineRpc(params: Readonly<{
             content,
             requestId: deploymentChildRequestId ?? params.requestId ?? randomUUID(),
             timeoutMs: remainingTimeoutMs(),
-            onIssued: () => { issued = true; },
+            onIssued: () => { issued = true; params.onIssued?.(); },
             signal: attemptSignal,
             ...(params.waitForResultOnCancel ? { waitForResultOnCancel: true } : {}),
             authorization: params.authorization,

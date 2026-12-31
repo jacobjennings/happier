@@ -25,6 +25,7 @@ const ARTIFACT_VERSION_CONFLICT_MESSAGE = 'modified by another client';
 export async function writeApprovalRequestArtifact(input: Readonly<{
     artifactId: string;
     request: ApprovalRequest | TargetActionApprovalRequestV1;
+    expectedStatus?: ApprovalRequest['status'];
     read: (artifactId: string) => Promise<DecryptedArtifact | null>;
     /** Writes `header`/`body` with `basis`'s versions as the expected versions. */
     write: (basis: DecryptedArtifact, header: ArtifactHeader, body: string) => Promise<void>;
@@ -51,7 +52,7 @@ export async function writeApprovalRequestArtifact(input: Readonly<{
         if (stored?.family !== 'built_in' || !builtIn.success) {
             return { ok: false, errorCode: 'subject_mismatch', error: 'approval_request_subject_mismatch' };
         }
-        const transition = decideApprovalRequestTransition(stored.request, builtIn.data);
+        const transition = decideApprovalRequestTransition(stored.request, builtIn.data, input.expectedStatus);
         if (!transition.ok) return transition;
         if (!transition.changed) return { ok: true };
         // V1's retained Home marker is history indexing, never replay authority.

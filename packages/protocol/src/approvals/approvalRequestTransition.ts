@@ -11,9 +11,9 @@ import { ApprovalRequestV2Schema, type ApprovalRequest } from './approvalRequest
  * the revision it read (Artifact CAS). The immutable subject is everything except
  * the lifecycle fields and validated append-only Storage retry receipts; the lifecycle is
  *
- *   open -> approved -> executing -> executed | failed
+ *   open -> approved -> executing -> executed | failed | outcome_unknown
  *   open -> rejected | canceled
- *   approved -> failed            (definitive pre-execution failure)
+ *   approved -> failed | outcome_unknown (before an execution claim is visible)
  *
  * The signed admitted operands (`actionArgs`) stay immutable during replay.
  * A person's spec-admitted choice lives separately on the decision. Execution
@@ -32,6 +32,7 @@ const SETTLED_STATUSES: ReadonlySet<ApprovalRequestStatus> = new Set([
   'canceled',
   'executed',
   'failed',
+  'outcome_unknown',
 ]);
 
 function isSettled(status: ApprovalRequestStatus): boolean {
@@ -141,7 +142,9 @@ const INVALID_TRANSITION = {
 export function decideApprovalRequestTransition(
   existing: ApprovalRequest,
   next: ApprovalRequest,
+  expectedStatus?: ApprovalRequestStatus,
 ): ApprovalRequestTransitionDecision {
+  if (expectedStatus !== undefined && existing.status !== expectedStatus) return INVALID_TRANSITION;
   const settling = !isSettled(existing.status) && isSettled(next.status);
   const expected = settling ? settleApprovalRequestReplayInputs(existing) : existing;
   if (!durablyEqual(immutableSubject(expected, expected.actionArgs), immutableSubject(next, next.actionArgs))) {
@@ -192,6 +195,10 @@ export function decideApprovalRequestTransition(
     && next.execution?.ok === false
     && next.execution.errorCode === 'approval_stale'
     && next.execution.error === 'approval_stale';
+  const isUnknownSettlement = existing.v === 2 && next.v === 2
+    && (existing.status === 'approved' || existing.status === 'executing')
+    && next.status === 'outcome_unknown'
+    && ApprovalRequestV2Schema.safeParse(next).success;
   const isExecutingTerminal = existing.v === 2
     && existing.status === 'executing'
     && next.v === 2
@@ -207,6 +214,7 @@ export function decideApprovalRequestTransition(
       && !isApprovedPreExecutionFailure
       && !isLegacyApprovedStaleFailure
       && !isExecutingTerminal
+      && !isUnknownSettlement
       && !isStorageRetryReceipt)
     || next.updatedAtMs < existing.updatedAtMs
   ) {
