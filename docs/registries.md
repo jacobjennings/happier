@@ -229,10 +229,14 @@ act directly; deletion and installation follow their declared confirmations.
 Agent, CLI and MCP requests ask by default. The generated Action reference owns
 the exact inputs and outputs.
 
-Read memos are scoped to the captured Account and source revision. They do not
-grant access or replace current source authority. Failed refresh can preserve
-last-known items only for the same Account/query/source identity; removal,
-disablement or supplier retirement withdraws old results and install authority.
+In 0.3 development, mounted reads and UI memos track the sources each read
+selects by kind and, when given, source ID. Reads of packaged items also track
+the supplying installations and runtime occurrences. Replacing a package at
+the same version refreshes reads that include its catalog. Other reads keep
+their warm results. Memo entries belong to the captured Account. A failed
+refresh can preserve last-known items for the same Account, query, and source
+revision. Removal, disablement, or supplier retirement withdraws affected
+results and install authority.
 Acknowledged content/native exports survive a later failure as explicit partial
 receipts: callers must repair the unfinished step rather than repeat the write.
 
