@@ -232,7 +232,11 @@ export function createAccountSettingsConnectedAccountSecrets(input: Readonly<{
     if (resolved.status !== 'ready') return null;
     options?.signal?.throwIfAborted();
     return readSnapshot() === snapshot
-      ? Object.freeze({ value: resolved.value, fingerprint: resolved.fingerprint })
+      ? Object.freeze({
+        value: resolved.value,
+        fingerprint: resolved.fingerprint,
+        catalogFingerprint: resolved.catalogFingerprint,
+      })
       : null;
   };
   return Object.freeze({

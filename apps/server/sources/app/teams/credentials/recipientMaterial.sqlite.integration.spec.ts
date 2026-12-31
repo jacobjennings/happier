@@ -34,6 +34,9 @@ function directCredentialMetadata(credentialRevision: string) {
 }
 
 import { db } from "@/storage/db";
+import { createSavedSecretResourceInTx, updateSavedSecretResourceInTx } from "@/app/account/savedSecrets/savedSecretResourceService";
+import { formatSharedSavedSecretRefV1 } from "@happier-dev/protocol/account/settings/savedSecretReferenceV1";
+import { formatSavedSecretCatalogFingerprintV1 } from "@happier-dev/protocol/account/settings/savedSecretCatalogV1";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import {
@@ -82,6 +85,7 @@ describe("Team credential recipient material", () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "team-credential-recipient-material-",
             env: {
+                HAPPIER_FEATURE_TEAMS__ENABLED: "1",
                 HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: "1",
             },
         });
@@ -124,7 +128,7 @@ describe("Team credential recipient material", () => {
         await expect(inTx(tx => withdrawTeamCredentialRecipientMaterialInTx(tx, input))).resolves.toMatchObject({ ok: true, changed: false });
     });
 
-    it.each(["account", "service"] as const)("writes %s configuration through the custodian and fails closed after the final direct grant is removed", async (scope) => {
+    it.each(["account", "service", "held account", "held pool"] as const)("refreshes %s source material and enforces current direct grants", async (scope) => {
         const custodian = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
         const recipient = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
         const team = await db.team.create({ data: { name: "Direct material team" } });
@@ -132,24 +136,72 @@ describe("Team credential recipient material", () => {
         const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient.id, role: "member" } });
         const service = { pluginId: "example.accounts", localId: "service" };
         const sourceAccount = { service, accountId: "source" };
+        const isHeld = scope === "held account" || scope === "held pool";
+        const heldId = crypto.randomUUID();
+        const storedContent = (value: string) => ({
+            t: "plain" as const, v: { v: 1 as const, name: "Held token", kind: "token" as const, value },
+        });
+        const initialValue = "synthetic-held-original";
+        const nextValue = "synthetic-held-replacement";
+        const holder = isHeld
+            ? await db.account.create({ data: { encryptionMode: "plain", publicKey: null } })
+            : custodian;
+        const secretTeam = isHeld ? await db.team.create({ data: { name: "Saved Secret grant team" } }) : null;
+        if (secretTeam) {
+            await db.teamMembership.create({ data: { teamId: secretTeam.id, accountId: holder.id, role: "owner" } });
+            await db.teamMembership.create({ data: { teamId: secretTeam.id, accountId: custodian.id, role: "member" } });
+            const created = await inTx(tx => createSavedSecretResourceInTx(tx, {
+                accountId: holder.id, resourceId: heldId, displayName: "Held token", kind: "token",
+                encryptionMode: "plain", storedContent: storedContent(initialValue), teamGrants: [secretTeam.id],
+            }));
+            expect(created.ok).toBe(true);
+        }
+        const heldFingerprints = (revision: number) => isHeld ? [
+            formatSavedSecretCatalogFingerprintV1({
+                ref: formatSharedSavedSecretRefV1(heldId), source: "shared_resource", revision,
+            })!,
+        ] : [];
+
         const sourceCredential = await db.serviceAccountToken.create({ data: {
             accountId: custodian.id,
             ...createServiceAccountTokenIdentityFields({ ref: sourceAccount, authenticationModeId: "api-key" }),
             token: Buffer.from("source-secret"),
-            metadata: directCredentialMetadata("csr_cccccccccccccccccccccc"),
+            metadata: {
+                ...directCredentialMetadata("csr_cccccccccccccccccccccc"),
+                ...(isHeld ? { savedSecretResourceIds: [heldId] } : {}),
+            },
         } });
+        const pool = scope === "held pool" ? await db.connectedServiceAuthGroup.create({ data: {
+            accountId: custodian.id,
+            servicePluginId: service.pluginId, serviceLocalId: service.localId, groupId: "held-pool",
+            qualifiedServiceDigest: createQualifiedConnectedAccountServiceDigest(service),
+            qualifiedGroupDigest: createQualifiedConnectedAccountGroupDigest({ service, groupId: "held-pool" }),
+            displayName: "Held Pool", policyJson: "{}",
+        } }) : null;
+        if (pool) {
+            await db.connectedServiceAuthGroupMember.create({ data: {
+                groupDbId: pool.id, accountId: custodian.id, credentialId: sourceCredential.id,
+                qualifiedServiceDigest: createQualifiedConnectedAccountServiceDigest(service),
+                qualifiedGroupDigest: createQualifiedConnectedAccountGroupDigest({ service, groupId: pool.groupId }),
+                qualifiedIdentityDigest: createQualifiedConnectedAccountIdentityDigest(sourceAccount),
+                priority: 0, enabled: true,
+            } });
+        }
+        const wrapPool = (connectedAccountSourceVersion: string) => pool
+            ? computeTeamCredentialPoolMemberSourceVersionV1({ connectedAccountSourceVersion, poolIncarnation: pool.id, memberEnabled: true })
+            : connectedAccountSourceVersion;
         const resource = await db.teamCredentialResource.create({ data: {
             teamId: team.id,
             custodianAccountId: custodian.id,
             displayName: "Static credential",
             disclosureCeiling: "direct_allowed",
             sessionUsePolicy: "team_visibility_required",
-            sourceBindingJson: JSON.stringify({ v: 1, kind: "connected_account", target: {
-                kind: "account", account: sourceAccount,
-            }, credentialIncarnation: sourceCredential.id }),
+            sourceBindingJson: JSON.stringify(pool
+                ? { v: 1, kind: "connected_pool", target: { kind: "group", service, groupId: pool.groupId }, poolIncarnation: pool.id }
+                : { v: 1, kind: "connected_account", target: { kind: "account", account: sourceAccount }, credentialIncarnation: sourceCredential.id }),
             memberGrants: { create: { teamMembershipId: membership.id, deliveryMode: "direct" } },
         } });
-        const sourceVersion = computeTeamCredentialConnectedAccountSourceVersionV1({
+        const sourceVersion = wrapPool(computeTeamCredentialConnectedAccountSourceVersionV1({
             sourceAccountId: sourceAccount.accountId,
             credentialIncarnation: sourceCredential.id,
             sourceMember: {
@@ -162,7 +214,8 @@ describe("Team credential recipient material", () => {
             authenticationModeId: "api-key",
             contributionContractVersion: TEST_DIRECT_CONTRIBUTION_CONTRACT_VERSION,
             ...(scope === "service" ? { privateConfigurationFingerprint: "service-configuration-1" } : {}),
-        });
+            heldSavedSecretFingerprints: heldFingerprints(1),
+        }));
         const payload = {
             v: 1 as const,
             domain: "happier.team-credential-direct-material" as const,
@@ -179,7 +232,7 @@ describe("Team credential recipient material", () => {
             sourceVersion,
             material: {
                 kind: "qualified_connected_account" as const,
-                credential: { v: 1 as const, values: { token: "secret-value" } },
+                credential: { v: 1 as const, values: { token: isHeld ? initialValue : "secret-value" } },
                 configuration: null,
                 authenticationModeId: "api-key",
             },
@@ -252,7 +305,7 @@ describe("Team credential recipient material", () => {
         }))).resolves.toMatchObject({
             ok: true,
             resourceRevision: resource.revision,
-            source: { kind: "connected_account" },
+            source: { kind: pool ? "connected_pool" : "connected_account" },
             recipients: [{
                 recipientAccountId: recipient.id,
                 recipientMode: "plain",
@@ -272,13 +325,12 @@ describe("Team credential recipient material", () => {
             recipients: [{ recipientAccountId: recipient.id, readiness: "ready" }],
         });
         const concurrentFirstOpens = await Promise.all([readCurrent(), readCurrent(), readCurrent()]);
-        expect(concurrentFirstOpens).toEqual(Array.from({ length: 3 }, () => expect.objectContaining({
-            ok: true,
-            admittedResource: { displayName: resource.displayName, teamId: team.id },
-            sourceVersion,
-            recipientMode: "plain",
-            recipientContentPublicKeyFingerprint: null,
-        })));
+        expect(concurrentFirstOpens.every(result => result.ok
+            && result.admittedResource.displayName === resource.displayName
+            && result.admittedResource.teamId === team.id
+            && result.sourceVersion === sourceVersion
+            && result.recipientMode === "plain"
+            && result.recipientContentPublicKeyFingerprint === null)).toBe(true);
         await expect(db.teamCredentialActivityEvent.findMany({
             where: { resourceId: resource.id, kind: "direct_delivered" },
             select: {
@@ -327,11 +379,12 @@ describe("Team credential recipient material", () => {
             expectedStoredSourceVersion: null,
             expectedPublishedSourceVersion: null,
         }))).resolves.toEqual({ ok: false, reason: "source_changed" });
-        await expect(inTx(tx => readTeamCredentialRecipientMaterialInTx(tx, {
+        const firstMaterial = await inTx(tx => readTeamCredentialRecipientMaterialInTx(tx, {
             resourceId: resource.id, recipientAccountId: recipient.id, sourceMemberKey,
             expectedSourceVersion: sourceVersion, recipientMode: "plain",
             expectedRecipientContentPublicKeyFingerprint: null,
-        }))).resolves.toMatchObject({ ok: true, stored });
+        }));
+        expect(firstMaterial.ok && JSON.stringify(firstMaterial.stored) === JSON.stringify(stored)).toBe(true);
         await expect(inTx(tx => upsertTeamCredentialRecipientMaterialInTx(tx, {
             actorAccountId: recipient.id, resourceId: resource.id, recipientAccountId: recipient.id,
             sourceMemberKey: `${sourceMemberKey}-2`, sourceVersion, recipientMode: "plain",
@@ -340,6 +393,23 @@ describe("Team credential recipient material", () => {
             expectedStoredSourceVersion: null,
             expectedPublishedSourceVersion: null,
         }))).resolves.toEqual({ ok: false, reason: "source_owner_required" });
+        if (isHeld) {
+            const changed = await inTx(tx => updateSavedSecretResourceInTx(tx, {
+                accountId: holder.id, resourceId: heldId, expectedRevision: 1,
+                displayName: "Held token", kind: "token", storedContent: storedContent(nextValue),
+            }));
+            expect(changed.ok).toBe(true);
+            const stale = await readCurrent();
+            expect(!stale.ok && stale.reason === "source_changed").toBe(true);
+            await expect(inTx(tx => upsertTeamCredentialRecipientMaterialInTx(tx, {
+                actorAccountId: custodian.id, resourceId: resource.id, recipientAccountId: recipient.id,
+                sourceMemberKey, sourceVersion, recipientMode: "plain",
+                recipientContentPublicKeyFingerprint: null, stored,
+                expectedResourceRevision: resource.revision,
+                expectedStoredSourceVersion: sourceVersion,
+                expectedPublishedSourceVersion: sourceVersion,
+            }))).resolves.toEqual({ ok: false, reason: "source_changed" });
+        }
         if (scope === 'account') {
             await db.serviceAccountToken.update({
                 where: { id: sourceCredential.id },
@@ -349,19 +419,27 @@ describe("Team credential recipient material", () => {
                 ok: false, outcome: "unavailable", reason: "source_changed",
             });
         }
-        const rotatedSourceVersion = computeTeamCredentialConnectedAccountSourceVersionV1({
+        const rotatedSourceVersion = wrapPool(computeTeamCredentialConnectedAccountSourceVersionV1({
             sourceAccountId: sourceAccount.accountId,
             credentialIncarnation: sourceCredential.id,
             sourceMember: payload.sourceMember,
-            credentialRevision: scope === 'service' ? "csr_cccccccccccccccccccccc" : "csr_dddddddddddddddddddddd",
+            credentialRevision: scope === 'account' ? "csr_dddddddddddddddddddddd" : "csr_cccccccccccccccccccccc",
             configurationRevision: null,
             authenticationModeId: "api-key",
             contributionContractVersion: TEST_DIRECT_CONTRIBUTION_CONTRACT_VERSION,
             ...(scope === "service" ? { privateConfigurationFingerprint: "service-configuration-2" } : {}),
-        });
+            heldSavedSecretFingerprints: heldFingerprints(2),
+        }));
         const rotatedStored = createTeamCredentialDirectMaterialStoredV1({
             recipientMode: "plain",
-            payload: { ...payload, sourceVersion: rotatedSourceVersion },
+            payload: {
+                ...payload,
+                sourceVersion: rotatedSourceVersion,
+                material: {
+                    ...payload.material,
+                    credential: { v: 1, values: { token: isHeld ? nextValue : "secret-value" } },
+                },
+            },
         });
         await expect(inTx(tx => upsertTeamCredentialRecipientMaterialInTx(tx, {
             actorAccountId: custodian.id,
@@ -389,7 +467,19 @@ describe("Team credential recipient material", () => {
             expectedStoredSourceVersion: sourceVersion,
             expectedPublishedSourceVersion: sourceVersion,
         }))).resolves.toEqual({ ok: false, reason: "source_changed" });
-        await expect(readCurrent()).resolves.toMatchObject({ ok: true, sourceVersion: rotatedSourceVersion });
+        const refreshed = await readCurrent();
+        expect(refreshed.ok && refreshed.sourceVersion === rotatedSourceVersion).toBe(true);
+        if (secretTeam) {
+            expect(refreshed.ok && refreshed.stored.t === "plain"
+                && refreshed.stored.v.material.kind === "qualified_connected_account"
+                && refreshed.stored.v.material.credential.values.token === nextValue).toBe(true);
+            // Losing the grant through membership can leave the Saved Secret's
+            // own revision intact. The publisher must still have a live arm.
+            await db.team.update({ where: { id: secretTeam.id }, data: { archivedAt: new Date() } });
+            const withdrawn = await readCurrent();
+            expect(!withdrawn.ok && withdrawn.reason === "source_changed").toBe(true);
+            return;
+        }
         const readCatalog = () => inTx(tx => readTeamCredentialCatalogInTx(tx, {
             teamId: team.id, actorAccountId: recipient.id,
             authentication: { authenticationAuthority: 'present_user' },

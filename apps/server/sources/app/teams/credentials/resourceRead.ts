@@ -28,10 +28,8 @@ import { isEffectiveTeamMembership, type TeamMembershipLifetimeContext } from ".
 import { isEffectiveTeamGroupMembership, type TeamGroupMembershipLifetimeContext } from "../groups/effectiveGroupMembership";
 import { sessionHistoryAccessOf } from "../memberships/sessionHistory";
 import {
-    listTeamCredentialDirectSourceMembersInTx,
     parsePublishedTeamCredentialSourceVersions,
-    projectTeamCredentialDirectSourceCurrentnesses,
-    resolveTeamCredentialSourceMemberCurrentnessInTx,
+    readTeamCredentialDirectSourceCurrentnessesInTx,
     resolveTeamCredentialResourceSourceInTx,
     resolveTeamCredentialResourceSourcesInTx,
     type TeamCredentialResourceSourceResolution,
@@ -565,7 +563,7 @@ async function readCurrentDirectMaterialReferencesInTx(
     actorAccountId: string,
     source: ReturnType<typeof TeamCredentialSourceBindingV1Schema.parse> | null,
 ) {
-    const [materials, recipient, sourceMembers] = await Promise.all([
+    const [materials, recipient] = await Promise.all([
         tx.teamCredentialRecipientMaterial.findMany({
             where: { resourceId: row.id, recipientAccountId: actorAccountId },
             select: {
@@ -579,79 +577,32 @@ async function readCurrentDirectMaterialReferencesInTx(
             where: { id: actorAccountId },
             select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
         }),
-        source === null ? Promise.resolve(null) : listTeamCredentialDirectSourceMembersInTx(tx, {
-            custodianAccountId: row.custodianAccountId,
-            source,
-        }),
     ]);
-    const recipientBinding = recipient === null ? null : deriveAccountEncryptionCurrentnessFromRow(recipient);
-    const published = parsePublishedTeamCredentialSourceVersions(row.directSourceVersionsJson);
-    const currentMembersByKey = new Map((sourceMembers ?? []).map((member) => [
-        computeTeamCredentialSourceMemberKeyV1(member),
-        member,
-    ]));
-    const currentSourceVersions = new Map<string, string | null>();
-    if (source !== null) {
-        for (const memberKey of currentMembersByKey.keys()) {
-            const currentness = await resolveTeamCredentialSourceMemberCurrentnessInTx(tx, {
-                deliveryMode: 'direct',
-                custodianAccountId: row.custodianAccountId,
-                source,
-                sourceMemberKey: memberKey,
-            });
-            if (currentness.status === "current") {
-                currentSourceVersions.set(memberKey, currentness.sourceVersion);
-            }
-        }
-    }
-    // The custodian publishes a source version per member the moment direct
-    // delivery is configured, so a published set with no envelope for this
-    // recipient yet is "preparing", not "never delivered".
-    const publishedForDirect = published !== null && Object.keys(published).length > 0;
-    if (recipientBinding?.status !== 'ready' || published === null) {
-        return { current: [], materialCount: materials.length, publishedForDirect };
-    }
-    const recipientCurrentness = recipientBinding.currentness;
-    const current = materials.filter((material) => (
-        currentMembersByKey.has(material.sourceMemberKey)
-        && published[material.sourceMemberKey] === material.sourceVersion
-        && currentSourceVersions.has(material.sourceMemberKey)
-        && (currentSourceVersions.get(material.sourceMemberKey) === null
-            || matchesTeamCredentialSourceVersionBasisV1(material.sourceVersion,
-                currentSourceVersions.get(material.sourceMemberKey)!))
-        && matchesTeamCredentialRecipientBinding(material, recipientCurrentness)
-    )).flatMap(({ sourceMemberKey, sourceVersion }) => {
-        const member = currentMembersByKey.get(sourceMemberKey);
-        return member?.kind === "connected_account"
-            ? [{
-                sourceMemberKey,
-                sourceVersion,
-                disclosedMember: {
-                    service: member.service,
-                    accountId: member.connectedAccountId,
-                },
-            }]
-            : member
-                ? [{ sourceMemberKey, sourceVersion }]
-                : [];
+    const [currentSources = []] = materials.length && source !== null
+        ? await readTeamCredentialDirectSourceCurrentnessesInTx(tx, [{
+            custodianAccountId: row.custodianAccountId, source,
+            resolution: await resolveTeamCredentialResourceSourceInTx(tx, { custodianAccountId: row.custodianAccountId, source }),
+        }])
+        : [];
+    return projectCurrentDirectMaterialReferences({
+        row, materials, currentSources,
+        recipientBinding: recipient === null ? null : deriveAccountEncryptionCurrentnessFromRow(recipient),
     });
-    return { current, materialCount: materials.length, publishedForDirect };
 }
 
 function projectCurrentDirectMaterialReferences(input: Readonly<{
     row: ResourceRow;
-    source: ReturnType<typeof TeamCredentialSourceBindingV1Schema.parse> | null;
-    sourceResolution: TeamCredentialResourceSourceResolution | null;
+    currentSources: Awaited<ReturnType<typeof readTeamCredentialDirectSourceCurrentnessesInTx>>[number];
     materials: readonly Readonly<{ sourceMemberKey: string; sourceVersion: string; recipientMode: string; recipientContentPublicKeyFingerprint: string | null }>[];
     recipientBinding: ReturnType<typeof deriveAccountEncryptionCurrentnessFromRow> | null;
 }>) {
     const published = parsePublishedTeamCredentialSourceVersions(input.row.directSourceVersionsJson);
     const publishedForDirect = published !== null && Object.keys(published).length > 0;
     const recipientBinding = input.recipientBinding;
-    if (recipientBinding?.status !== 'ready' || published === null || input.source === null) {
+    if (recipientBinding?.status !== 'ready' || published === null) {
         return { current: [], materialCount: input.materials.length, publishedForDirect };
     }
-    const currentByKey = new Map(projectTeamCredentialDirectSourceCurrentnesses(input.source, input.sourceResolution).map(current => [
+    const currentByKey = new Map(input.currentSources.map(current => [
         computeTeamCredentialSourceMemberKeyV1(current.sourceMember), current,
     ]));
     return {
@@ -1054,6 +1005,10 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
             )),
             actorAccountId: input.actorAccountId,
         });
+        const currentSources = await readTeamCredentialDirectSourceCurrentnessesInTx(tx, candidates.map((row, index) => ({
+            custodianAccountId: row.custodianAccountId, source: candidateSources[index],
+            resolution: materialsByResource.has(row.id) ? sourceResolutions[index] ?? null : null,
+        })));
         const page = await Promise.all(candidateProjectionInputs.map(async ({ row, index, audience, entitlement, audienceMatch }) => ({
             row,
             resource: await projectCatalogEntryInTx(
@@ -1069,8 +1024,7 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
                 usageEvaluations.get(row.id) ?? null,
                 projectCurrentDirectMaterialReferences({
                     row,
-                    source: candidateSources[index] ?? null,
-                    sourceResolution: sourceResolutions[index] ?? null,
+                    currentSources: currentSources[index] ?? [],
                     materials: materialsByResource.get(row.id) ?? [],
                     recipientBinding,
                 }),

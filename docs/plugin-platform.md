@@ -5521,7 +5521,11 @@ no exact occurrence. The CLI can supply one from its active runtime registry.
 When provenance is unavailable or retires before write admission, the Action
 can still save the credential and explicitly clears any prior export opt-in on
 replacement. The Team owner compares the recorded version with the exporting
-runtime's source version before accepting direct material.
+runtime's source version before accepting direct material. For credentials
+that hold Saved Secrets, the source version includes the revisions of the exact
+resources opened by the exporter. The Home verifies those revisions and the
+custodian's current resource grants before delivering a Team copy. A rotation
+or lost grant makes the old copy unavailable on the next acquisition.
 Machine-backed submission keeps the existing attempt contract.
 
 The Codex and Claude token-exchange owners classify HTTP 429 and unsuccessful
