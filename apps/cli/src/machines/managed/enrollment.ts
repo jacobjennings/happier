@@ -40,7 +40,7 @@ export async function runManagedMachineEnrollment(input: Readonly<{
   signal?: AbortSignal;
   channel?: 'stable' | 'preview' | 'dev';
   onEvent?: (event: InteractiveSystemTaskEventInput) => void;
-  onTask?: (task: Readonly<{ taskId: string; kind: 'remote.ssh.bootstrapMachine.v1' }>) => void;
+  onTask?: (task: Readonly<{ taskId: string; kind: 'remote.ssh.bootstrapMachine.v1' }>) => void | Promise<void>;
   /** The task's current unanswered question, then `null` once it is answered, so the waiting surface can ask it. */
   onPrompt?: (prompt: ManagedBootstrapOperationPromptV1 | null) => void;
 }>, deps: ManagedMachineEnrollmentDependencies): Promise<Readonly<{ machineId: string }>> {
@@ -79,6 +79,7 @@ export async function runManagedMachineEnrollment(input: Readonly<{
     const owner = getLiveSystemTasksRunnerAdapter();
     let controllerFailure: ManagedMachineControllerError | undefined;
     const taskKind = 'remote.ssh.bootstrapMachine.v1';
+    let taskObserved: Promise<void> | undefined;
     const task = await owner.startAdmitted({ run: async (ctx) => {
       try {
         return await kind.run({ ...ctx, emit: (event) => {
@@ -93,7 +94,10 @@ export async function runManagedMachineEnrollment(input: Readonly<{
         throw error;
       }
     } }, taskKind, {
-      started: task => input.onTask?.({ ...task, kind: taskKind }),
+      started: task => {
+        // Publish the handle before any prompt while preserving asynchronous observers' completion and errors.
+        if (input.onTask) taskObserved = (async () => { await input.onTask?.({ ...task, kind: taskKind }); })();
+      },
       prompt: (_task, request) => {
         if (!request) { input.onPrompt?.(null); return; }
         const { kind, message, data } = request;
@@ -111,6 +115,7 @@ export async function runManagedMachineEnrollment(input: Readonly<{
     input.signal?.addEventListener('abort', cancel, { once: true });
     if (input.signal?.aborted) cancel();
     try {
+      await taskObserved;
       const result = await owner.wait(task);
       if (!result.ok) {
         // The task keeps its existing public error contract; its invoking

@@ -267,6 +267,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
           const key = 'AAAAC3NzaC1lZDI1NTE5AAAAIBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
           const oldKey = 'AAAAC3NzaC1lZDI1NTE5AAAAICCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC';
           const hostKey = `${host} ${keyType} ${key}`;
+          const otherHostKey = `other-guest.test ${keyType} ${oldKey}`;
           const fingerprint = computeSshHostKeyFingerprint(key);
           const previousFingerprint = computeSshHostKeyFingerprint(oldKey);
           await mkdir(join(root, 'ssh'));
@@ -314,13 +315,16 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
               await expect(sshInstaller.poll({ taskId, cursor: 0 })).resolves.toMatchObject({
                 pendingPrompt: { kind, data: { promptId: taskId, fingerprint } },
               });
+              // Another enrollment can save trust while this question is open.
+              const savedBeforeReview = existingFingerprint ? `${host} ${keyType} ${oldKey}\n` : '';
+              await writeFile(knownHosts, `${savedBeforeReview}${otherHostKey}\n`);
               // The real trust write completes, then the admission check stops the fixture before any remote install.
               retireAfterReview = true;
               await expect(executor.execute('machines.managed.bootstrap.respond', response, context))
                 .resolves.toEqual({ ok: true, result: { taskId } });
               expect(sshResponses).toBe(delivered + 1);
               await expect(enrollment).rejects.toMatchObject({ code: 'enrollment_retired' });
-              expect(await readFile(knownHosts, 'utf8')).toBe(`${hostKey}\n`);
+              expect(await readFile(knownHosts, 'utf8')).toBe(`${otherHostKey}\n${hostKey}\n`);
               await expect(sshInstaller.poll({ taskId, cursor: 0 })).resolves.toMatchObject({ pendingPrompt: null });
             } finally {
               abort.abort();
