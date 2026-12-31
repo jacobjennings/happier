@@ -96,9 +96,18 @@ Manage access and the installed daemon's policy writer. Managed creation
 continuations that change administrator access or Agent isolation are
 unavailable on this fork.
 
+In 0.3 development, `machines reboot` uses the existing reviewed Machine
+Action. The daemon binds it to the current custodian and the requested Home,
+Machine and installation. Active work or incomplete maintenance observations
+can block the action. The installed Linux systemd effect uses the Machine's
+administrator policy and retains its dispatch in the existing Action operation
+store. An accepted receipt records acknowledgement from the native reboot
+scheduler. Recovery after the host restarts is outside that receipt. If the
+dispatch acknowledgement is lost, the operation records an uncertain outcome.
+
 The v0.3 fork returns `action_disabled` at CLI and daemon Action admission for
-Machine reboot, Provider usage refresh, managed installation prompt responses
-and local computer setup. Their execution owners are absent from this fork.
+Provider usage refresh, managed installation prompt responses and local computer
+setup. Their execution owners are absent from this fork.
 
 The same unreleased review work extends `scm.diffSummary.reviewed.mark` and
 `scm.diffSummary.reviewed.unmark` with live source/content-key selectors; Keep

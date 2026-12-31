@@ -244,6 +244,21 @@ export const ActionOperationDomainRefV1Schema = lazyZodSchema(() => z.discrimina
     targetMachineId: z.optional(ActionOperationIdentifierV1Schema),
   }),
   ProjectCommandAttachmentV1Schema,
+  z.strictObject({
+    kind: z.literal('machineReboot'),
+    serverId: ActionOperationIdentifierV1Schema,
+    machineId: ActionOperationIdentifierV1Schema,
+    installationId: ActionOperationIdentifierV1Schema,
+    task: z.strictObject({
+      id: ActionOperationIdentifierV1Schema,
+      taskKind: z.literal('machine.reboot.v1'),
+      prompt: z.optional(MachineSudoPasswordPromptV1Schema),
+    }),
+    basis: z.optional(z.strictObject({
+      bootedAt: z.number().check(z.nonnegative()),
+      dispatchStarted: z.literal(true),
+    })),
+  }),
 z.strictObject({
     kind: z.literal('machineSetup'),
     serverId: ActionOperationIdentifierV1Schema,

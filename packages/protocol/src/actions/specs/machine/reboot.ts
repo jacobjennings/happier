@@ -5,6 +5,7 @@ import { ActionOperationIdentifierV1Schema } from '../../operations/identifierV1
 import { MachineElevatedResultV1Schema } from '../../../machines/adminAccessV1.js';
 import { MachineVitalsHostFactsV1Schema } from '../../../machines/vitals/machineVitalsSampleV1.js';
 import { RPC_METHODS } from '../../../rpc/methods.js';
+import { actionInputServerId } from '../definition.js';
 import type { PreNormalizedActionSpec } from '../../actionSpecs.js';
 export { MACHINE_REBOOT_ACTION_IDS } from '../../../machines/rebootActionIdsV1.js';
 
@@ -34,6 +35,7 @@ export const MACHINE_REBOOT_ACTION_SPECS = [{
   surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: true, voice: false },
   bindings: { rpcMethod: RPC_METHODS.MACHINES_REBOOT, mcpToolName: 'machines_reboot' },
   inputSchema: MachineRebootInputV1Schema, outputSchema: MachineRebootResultV1Schema,
+  invocationServerIdForInput: actionInputServerId(MachineRebootInputV1Schema, input => input.serverId),
   cli: { acceptsServerId: true, commands: [{ path: ['machines', 'reboot'], visibility: 'canonical' }] },
   inputHints: { fields: [
     { path: 'serverId', title: 'Home ID', widget: 'text', required: true },

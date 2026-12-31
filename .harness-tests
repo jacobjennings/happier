@@ -52,7 +52,7 @@
       "name": "restored-machine-actions",
       "host": "wb1",
       "setup": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" node scripts/ci/run-with-pinned-node.mjs --label restored-machine-actions:setup -- sh -ec 'npm_config_prefix=\"$PWD/.harness-toolchain\" node scripts/ci/setup-pnpm.mjs; CI=1 HAPPIER_INSTALL_SCOPE=cli,ui SHARP_IGNORE_GLOBAL_LIBVIPS=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip REDISMS_DISABLE_POSTINSTALL=1 pnpm install --frozen-lockfile --prefer-offline; node packages/protocol/scripts/generate-embedded-feature-policies.mjs; node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir=\"$PWD\"'",
-      "command": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" CI=1 HAPPIER_FEATURE_POLICY_ENV= node scripts/ci/run-with-pinned-node.mjs --label restored-machine-actions:suite -- ./apps/stack/bin/hstack-exec --cwd=apps/cli --local --script=vitest:local -- run --config=vitest.config.ts src/lsp/languageServerHost.composed.test.ts src/rpc/handlers/daemonMachineAdminAccess.composed.test.ts src/session/actions/createCliActionExecutor.runtimePolicy.test.ts"
+      "command": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" CI=1 HAPPIER_FEATURE_POLICY_ENV= node scripts/ci/run-with-pinned-node.mjs --label restored-machine-actions:suite -- ./apps/stack/bin/hstack-exec --cwd=apps/cli --local --script=vitest:local -- run --config=vitest.config.ts src/lsp/languageServerHost.composed.test.ts src/rpc/handlers/daemonMachineAdminAccess.composed.test.ts src/rpc/handlers/daemonMachineReboot.composed.test.ts src/session/actions/createCliActionExecutor.runtimePolicy.test.ts"
     },
     {
       "name": "workflow-run-custody",

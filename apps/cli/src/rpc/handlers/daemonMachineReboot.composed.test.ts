@@ -1,0 +1,130 @@
+import { PassThrough } from 'node:stream';
+import { expect, it } from 'vitest';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { MachineRebootResultV1Schema } from '@happier-dev/protocol/actions/specs/machine/reboot';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
+import type { RpcHandlerContext, RpcHandlerMap } from '@/api/rpc/types';
+import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
+import { createManagedActivityInventory } from '@/daemon/lifecycle/managedActivity';
+import { createMachineRebootAction } from '@/daemon/lifecycle/machineReboot';
+import { createMachineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
+import { runMachineSetupEffectInternal } from '@/machines/setup/effectInternal';
+import type { MachineElevationSpawn } from '@/machines/adminAccess/runElevatedEffect';
+import { createCliMachineResourceActionDeps } from '@/session/actions/cliActionDeps/machineResources';
+import { registerDaemonMachineRebootRpcHandler } from './daemonMachineReboot';
+
+it('dispatches one reviewed reboot for the exact installation and settles its Action operation', async () => {
+  const target = { serverId: 'home', machineId: 'machine', installationId: 'installation', custodianAccountId: 'owner' };
+  const request = { serverId: target.serverId, machineId: target.machineId, expectedInstallationId: target.installationId };
+  const scope = { accountId: 'owner', machineId: target.machineId };
+  const operations = createHostActionOperationRuntime({ machineId: target.machineId, resolveAccountId: async () => scope.accountId });
+  let busy = false;
+  const inventory = createManagedActivityInventory({ producers: [operations.activity, {
+    read: () => ({ coverage: 'complete', items: busy
+      ? [{ category: 'setup', ownerRef: 'different-operation', attribution: { kind: 'unknown' }, state: 'active' }] : [] }),
+    subscribe: () => () => {},
+  }] });
+  const drain = createDaemonAdmissionDrain();
+  const commands: string[][] = [];
+  const spawn: MachineElevationSpawn = launch => {
+    // No child process exists. The ordinary elevation framing and privileged
+    // interpreter run in memory with a closed native-command boundary.
+    const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
+    const args = launch.args.slice(launch.args.indexOf('effect-internal') + 1);
+    const settled = runMachineSetupEffectInternal(args, {
+      stdin, stdout, platform: 'linux', readUid: () => 0,
+      readNativeInit: async () => 'systemd\n',
+      runNative: async command => { commands.push([command.executable, ...command.args]); return { code: 0, stdout: '', stderr: '' }; },
+    }).then(code => ({ code, signal: null })).finally(() => { stdout.end(); stderr.end(); });
+    return { stdin, stdout, stderr, settled, terminate: async () => { stdin.end(); } };
+  };
+  const effect = createMachineRebootAction({ target: () => target, inventory, admissionDrain: drain,
+    nativeAdmission: createMachineNativeEffectAdmission(), readBootedAt: () => 1000, operations,
+    captureElevation: () => ({
+      installationId: target.installationId, installedCli: '/fixture/happier', spawn,
+      readPolicy: async () => ({ version: 1, mode: 'preauthorized' }),
+      observe: async () => ({ version: 1, observedAt: 1000, daemonUid: 1001, daemonUsername: 'fixture-daemon',
+        daemonIdentity: 'nonRoot', rootEquivalentGroups: [], passwordlessSudoToRoot: 'allowed',
+        managedDropIn: 'valid', tailscaledOperator: { authorization: 'unknown' } }),
+    }),
+  });
+  const daemon = createActionExecutor({ machineReboot: effect });
+  const ingress: RpcHandlerContext = {
+    signal: new AbortController().signal, callerAuthority: 'present_user',
+    machineAdmission: { machineId: target.machineId, installationId: target.installationId,
+      custodianAccountId: 'owner', actorAccountId: 'owner', role: 'manage', encryptionMode: 'plain' },
+    verifyMachineAdmissionCurrent: async () => true,
+  };
+  const handlers: RpcHandlerMap = new Map();
+  const registrar = { registerHandler(method: string, handler: NonNullable<ReturnType<RpcHandlerMap['get']>>) {
+    handlers.set(method, handler);
+  } };
+  registerDaemonMachineRebootRpcHandler(registrar, {
+    machineId: target.machineId, observeExecution: operations.observeExecution,
+    resolveActionExecutor: () => ({ execute: (id, input, context) => daemon.execute(id, input, {
+      ...context, surface: 'ui', presentUserConfirmation: {
+        actionId: id, accountId: scope.accountId, serverId: target.serverId,
+        requestId: context?.actionRequestId,
+        target: { kind: 'machine', machineId: target.machineId },
+        inputDigest: computeActionInputApprovalDigestV1(id, input),
+      },
+    }) }),
+  });
+  const method = RPC_METHODS.MACHINES_REBOOT;
+  expect(resolveMachineRpcRoutePolicy(method)).toMatchObject({
+    actionSpecId: 'machines.reboot', routeClass: 'server_required', sharedMachineAccess: 'custodian_only',
+  });
+  let receivingIngress = ingress;
+  const cli = createCliMachineResourceActionDeps({ token: 'fixture' }, {
+    projectHomeId: target.serverId,
+    projectHomeAdmission: async () => null,
+    projectAccountAdmission: async () => null,
+    assertProjectRequesterCurrent: async () => {},
+    withProjectHome: operation => operation(),
+    deploymentStorage: async () => { throw new Error('Unexpected deployment read'); },
+    executionRunActionFailure: code => ({ ok: false, errorCode: code, error: code }),
+    callMachineAction: async call => {
+      expect(call).toMatchObject({ method, exactMachine: true, requireCurrentMachine: true, machineId: target.machineId });
+      return await handlers.get(method)!(call.request, {
+        ...receivingIngress, transportRequestId: call.requestId ?? 'reboot-request',
+      });
+    },
+  });
+  const invoke = (input = request, actionRequestId = 'reboot-request') => cli.machineReboot!({
+    input, context: { surface: 'cli', authority: 'present_user', actionRequestId },
+  });
+  try {
+    await expect(invoke({ ...request, expectedInstallationId: 'replaced' }, 'stale-installation'))
+      .resolves.toMatchObject({ ok: false, errorCode: 'plan_changed' });
+    receivingIngress = { ...ingress, machineAdmission: { ...ingress.machineAdmission!, actorAccountId: 'other' } };
+    await expect(invoke(request, 'foreign-account')).resolves.toMatchObject({ ok: false, errorCode: 'machine_admission_required' });
+    receivingIngress = ingress;
+    busy = true;
+    await expect(invoke(request, 'busy-machine')).resolves.toMatchObject({
+      ok: false, errorCode: 'machine_restart_blocked', details: { kind: 'blocked', reasons: ['setup'] },
+    });
+    busy = false;
+    expect(commands).toEqual([]);
+    expect(drain.isQuiescing()).toBe(false);
+
+    const receipt = await invoke();
+    expect(receipt).toMatchObject({ kind: 'accepted', operation: { operationId: expect.any(String) }, bootedAt: 1000 });
+    const result = MachineRebootResultV1Schema.parse(receipt);
+    if (result.kind !== 'accepted') throw new Error('Missing accepted reboot receipt');
+    const { operationId } = result.operation;
+    const observation = await operations.handlers.get({ operationId }, ingress, 2);
+    expect(observation).toMatchObject({ kind: 'found', operation: { state: 'succeeded', cancellation: 'unsupported',
+      domainRef: { kind: 'machineReboot', machineId: target.machineId, installationId: target.installationId,
+        basis: { bootedAt: 1000, dispatchStarted: true } },
+      result: receipt,
+    } });
+    expect(drain.isQuiescing()).toBe(true);
+    await expect(invoke()).resolves.toEqual(receipt);
+    expect(commands).toEqual([['systemctl', '--no-block', 'reboot']]);
+  } finally {
+    inventory.dispose();
+  }
+});
