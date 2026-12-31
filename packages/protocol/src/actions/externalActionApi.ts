@@ -914,6 +914,7 @@ export const ExternalActionRequestEnvelopeV2Schema = lazyZodSchema(() => z.stric
   idempotencyKey: z.optional(AutomationManualIdempotencyKeyV1Schema),
   target: z.optional(ExternalActionTargetV1Schema),
   pluginInvocation: z.optional(DaemonPluginMountedInvocationV1Schema),
+  managedCreationCodec: z.optional(SessionRequesterInstallationSealedBootstrapV1Schema),
   payload: z.strictObject({ t: z.literal('encrypted'), c: z.string().check(z.minLength(1), maxCodeUnits(EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES_V2)) }),
   managedAdmission: z.optional(ExternalActionManagedAdmissionV1Schema),
   sessionSpawnAdmission: z.optional(ApiTokenSessionSpawnAdmissionV1Schema),

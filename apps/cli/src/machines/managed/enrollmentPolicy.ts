@@ -1,3 +1,4 @@
+import { isForeignEncryptedManagedAcquisitionV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import {
     MachineAdminAccessFieldV1, MachineAdminAccessMutationResultV1Schema,
     MachineAgentIsolationPreviewResultV1Schema, MachineAgentIsolationSetResultV1Schema,
@@ -28,9 +29,10 @@ export async function applyManagedEnrollmentPolicy(machine: ManagedMachineV1, in
     }
     const target = { serverId: machine.homeId, machineId: machine.enrolledMachineId };
     const requester = readRequesterAccountActionContext(authorization);
-    const encryption = root.accountEncryptionMode === 'e2ee'
+    const needsRequesterEncryption = root.accountEncryptionMode === 'e2ee' && !isForeignEncryptedManagedAcquisitionV1(root);
+    const encryption = needsRequesterEncryption
         ? await (requester?.resolveEncryption ?? input.resolveEnrollmentPolicyEncryption)?.(signal, authorization) : undefined;
-    if (root.accountEncryptionMode === 'e2ee' && encryption?.serverIdentityId !== machine.homeId)
+    if (needsRequesterEncryption && encryption?.serverIdentityId !== machine.homeId)
         throw new ManagedMachineControllerError('admission_unavailable');
 
     const observeApproval = input.observeEnrollmentPolicyApproval;

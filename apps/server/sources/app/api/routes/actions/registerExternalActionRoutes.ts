@@ -1,3 +1,4 @@
+import { isForeignEncryptedManagedAcquisitionV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readExternalActionManagedControlAdmission } from '@/app/auth/externalActionManagedAdmission';
 import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
@@ -39,7 +40,7 @@ import { verifyCurrentExternalActionPrincipal, verifyCurrentExternalActionPrinci
     isExternalActionAuthorizationBoundToEnvelope, projectExternalActionBoundPrincipal,
     readExternalActionSessionProposalSurface, hasCurrentExternalActionWorkflowOriginInTx } from '@/app/auth/externalActionExecutionAuthorization';
 import { isManagedCreationPolicyChildActionV1, matchesManagedCreationPolicyChildV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { ManagedMachineError, readManagedAdmissionState, readManagedEnrollmentPolicy, projectManagedMachine, requireCurrentManagedMachineInTx, sameManagedInput } from '@/app/machines/managed/managedRows';
+import { ManagedMachineError, readManagedAdmissionState, readManagedEnrollmentPolicy, requireManagedEnrollmentInstallationInTx, projectManagedMachine, requireCurrentManagedMachineInTx, sameManagedInput } from '@/app/machines/managed/managedRows';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { logUnexpectedRequestError } from '@/app/api/utils/logUnexpectedRequestError';
 import { readDatabaseErrorCode } from '@/app/api/utils/enableErrorHandlers';
@@ -431,6 +432,8 @@ async function readManagedGuestContinuation(
         || body.envelope.target?.kind !== 'machine' || body.envelope.target.machineId !== body.machineId
         || actionId === 'session.spawn_new' && (!spawnAdmission || spawnAdmission.executionTarget?.machineId !== body.machineId
             || spawnAdmission.executionTarget?.serverId !== root.serverIdentityId)) return null;
+    const codec = body.envelope.v === 2 ? body.envelope.managedCreationCodec : undefined;
+    if (Boolean(codec) !== (policyChild && isForeignEncryptedManagedAcquisitionV1(root))) return null;
     const principal = await verifyCurrentExternalActionPrincipal(root);
     if (!principal) return null;
     // An accepted Session caller's request identity is part of its installed
@@ -454,6 +457,9 @@ async function readManagedGuestContinuation(
             || actionId === 'session.spawn_new' && setup && !['succeeded', 'skipped'].includes(setup.state)
             || actionId === 'machines.environment.apply' && (!setup || ['succeeded', 'skipped'].includes(setup.state))) {
             throw new ManagedMachineError('request_conflict');
+        }
+        if (codec && (await requireManagedEnrollmentInstallationInTx(tx, row)).installationId !== codec.installationId) {
+            throw new ManagedMachineError('enrollment_retired');
         }
         // The sealed input is opened only on the guest, then checked again by
         // environment/resolve. Plain inputs can establish this exact snapshot now.

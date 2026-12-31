@@ -1,3 +1,4 @@
+import { sealManagedCreationActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import Fastify, { type InjectOptions } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import type { Server } from 'socket.io';
@@ -1294,15 +1295,25 @@ describe('ordinary Account managed Action origination', () => {
         } finally { await instance.close(); }
     });
 
-    it.each(['plain', 'e2ee'] as const)('delegates setup to the exact enrolled guest under the admitted %s creation authority', async mode => {
-        const selected = await fixture(true, mode);
+    it.each(['plain', 'e2ee', 'foreign e2ee'] as const)('delegates setup to the exact enrolled guest under the admitted %s creation authority', async scenario => {
+        const foreign = scenario === 'foreign e2ee';
+        const mode = scenario === 'plain' ? 'plain' : 'e2ee';
+        const selected = await fixture(true, foreign ? 'plain' : mode);
+        const requester = foreign ? await fixture(true, 'e2ee') : selected;
+        const guestMode = foreign ? 'plain' : mode;
         const guestKeys = tweetnacl.sign.keyPair();
         const guest = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: selected.account.id,
-            active: true, metadata: mode === 'e2ee' ? 'guest-ciphertext' : encodePlainMachineStoredContent({ host: 'guest', platform: 'linux',
+            active: true, metadata: guestMode === 'e2ee' ? 'guest-ciphertext' : encodePlainMachineStoredContent({ host: 'guest', platform: 'linux',
                 happyCliVersion: 'test', homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier' }),
-            dataEncryptionKey: mode === 'e2ee' ? null : decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+            dataEncryptionKey: guestMode === 'e2ee' ? null : decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
             installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(guestKeys.publicKey),
             operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: capabilities } });
+        if (foreign) {
+            for (const machineId of [selected.controller.machineId, guest.id]) {
+                await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: selected.account.id, machineId,
+                    principal: { kind: 'account', accountId: requester.account.id }, level: 'admin' }));
+            }
+        }
         const delivered: Array<ReturnType<typeof ExternalActionDaemonDispatchRequestSchema.parse>> = [];
         const instance = await app(async ({ callParams }) => {
             delivered.push(ExternalActionDaemonDispatchRequestSchema.parse(callParams));
@@ -1320,13 +1331,13 @@ describe('ordinary Account managed Action origination', () => {
             } });
             const rootEnvelope = mode === 'plain' ? { v: 1 as const, requestId: selected.requestId,
                 target: { kind: 'machine' as const, machineId: selected.controller.machineId }, input: rootInput }
-                : sealExternalActionRequestV2({ binding: { serverIdentityId: homeId, accountId: selected.account.id,
-                    authentication: { kind: 'account', tokenEpoch: selected.account.tokenEpoch }, actionId: 'machines.managed.acquire',
+                : sealExternalActionRequestV2({ binding: { serverIdentityId: homeId, accountId: requester.account.id,
+                    authentication: { kind: 'account', tokenEpoch: requester.account.tokenEpoch }, actionId: 'machines.managed.acquire',
                     requestId: selected.requestId, target: { kind: 'machine', machineId: selected.controller.machineId } },
                     input: rootInput, material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) },
                     randomBytes: length => new Uint8Array(length).fill(2) });
             const rootResponse = await instance.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('machines.managed.acquire'),
-                headers: { authorization: `Bearer ${selected.token}` }, payload: { v: 1, machineId: selected.controller.machineId, envelope: rootEnvelope } });
+                headers: { authorization: `Bearer ${requester.token}` }, payload: { v: 1, machineId: selected.controller.machineId, envelope: rootEnvelope } });
             expect(rootResponse.statusCode, rootResponse.body).toBe(200);
             const root = ExternalActionExecutionAuthorizationV1Schema.parse(rootResponse.json());
             const environment = { setupScript: 'echo snapshot' };
@@ -1348,6 +1359,29 @@ describe('ordinary Account managed Action origination', () => {
                 computeInput, continuation: { requestEnvelopeDigest: root.binding.requestEnvelopeDigest },
                 environmentSetup: { requestEnvelopeDigest: root.binding.requestEnvelopeDigest },
             } } });
+            const continuation = { managedId: row.id, creationRequestId: selected.requestId, expectedIntentRevision: 0 };
+            const sign = (path: string, body: unknown) => ({
+                [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
+                [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: root.binding.actionId,
+                [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(root.binding.target),
+                [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
+                    effectActionId: root.binding.actionId, target: root.binding.target, installationId: root.binding.installationId,
+                    requestId: root.binding.requestId, method: 'POST', path, body, privateKey: selected.keys.secretKey }),
+            });
+            const recipient = { machineId: guest.id, installationId: guest.installationId!,
+                installationPublicKey: Buffer.from(guestKeys.publicKey).toString('base64url') };
+            const readRecipient = () => {
+                const path = '/v1/machines/managed/controller/context';
+                const body = { homeId, managedId: row.id, controller: selected.controller, expectedIntentRevision: 0,
+                    includeEnrollmentInstallation: true };
+                return instance.inject({ method: 'POST', url: path, payload: body, headers: sign(path, body) });
+            };
+            if (foreign) {
+                const context = await readRecipient();
+                expect(context.statusCode, context.body).toBe(200);
+                expect(context.json()).toMatchObject({ requestId: selected.requestId, enrollmentInstallation: recipient });
+            }
+            let refuseRetiredGuest: (() => PromiseLike<unknown>) | undefined;
             const policyBindings: Array<ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>['binding']> = [];
             const policyRequest = { serverId: homeId, machineId: guest.id, expectedMetadataVersion: 0, comparison: 'field',
                 expectedAdminAccess: { version: 1, mode: 'none' },
@@ -1362,25 +1396,20 @@ describe('ordinary Account managed Action origination', () => {
             ] as const) {
                 const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
                 const dispatchPath = `/v1/actions/${actionId}`;
-                const sendPolicy = (path: string, operand: unknown, machineId = guest.id) => {
+                const sendPolicy = (path: string, operand: unknown, machineId = guest.id, recipientInstallationId = recipient.installationId) => {
                     const target = { kind: 'machine' as const, machineId };
-                    const binding = { serverIdentityId: homeId, accountId: selected.account.id,
-                        authentication: { kind: 'account' as const, tokenEpoch: selected.account.tokenEpoch },
+                    const binding = { serverIdentityId: homeId, accountId: requester.account.id,
+                        authentication: { kind: 'account' as const, tokenEpoch: requester.account.tokenEpoch },
                         actionId, requestId: selected.requestId, target };
-                    const envelope = mode === 'plain' ? { v: 1 as const, requestId: selected.requestId, target, input: operand }
-                        : sealExternalActionRequestV2({ binding, input: operand,
-                            material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) },
-                            randomBytes: length => new Uint8Array(length).fill(4) });
-                    const body = { v: 1, machineId, envelope, managedContinuation: { managedId: row.id,
-                        creationRequestId: selected.requestId, expectedIntentRevision: 0 } };
-                    return instance.inject({ method: 'POST', url: path, payload: body, headers: {
-                        [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
-                        [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: root.binding.actionId,
-                        [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(root.binding.target),
-                        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
-                            effectActionId: root.binding.actionId, target: root.binding.target, installationId: root.binding.installationId,
-                            requestId: root.binding.requestId, method: 'POST', path, body, privateKey: selected.keys.secretKey }),
-                    } });
+                    const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
+                    const randomBytes = (length: number) => new Uint8Array(length).fill(4);
+                    const base = mode === 'plain' ? { v: 1 as const, requestId: selected.requestId, target, input: operand }
+                        : sealExternalActionRequestV2({ binding, input: operand, material, randomBytes });
+                    const envelope = foreign && base.v === 2 ? sealManagedCreationActionCodecV1({ authorization: root,
+                        actionId, continuation, envelope: base,
+                        recipient: { ...recipient, machineId, installationId: recipientInstallationId }, material, randomBytes }) : base;
+                    const body = { v: 1, machineId, envelope, managedContinuation: continuation };
+                    return instance.inject({ method: 'POST', url: path, payload: body, headers: sign(path, body) });
                 };
                 const minted = await sendPolicy(mintPath, input);
                 expect(minted.statusCode, minted.body).toBe(200);
@@ -1392,6 +1421,14 @@ describe('ordinary Account managed Action origination', () => {
                 const before = delivered.length;
                 expect((await sendPolicy(mintPath, input, selected.controller.machineId)).statusCode).not.toBe(200);
                 await sendPolicy(dispatchPath, input, selected.controller.machineId);
+                if (foreign) {
+                    expect((await sendPolicy(mintPath, input, guest.id, 'other-installation')).statusCode).not.toBe(200);
+                    await sendPolicy(dispatchPath, input, guest.id, 'other-installation');
+                    refuseRetiredGuest = async () => {
+                        expect((await sendPolicy(mintPath, input)).statusCode).not.toBe(200);
+                        await sendPolicy(dispatchPath, input);
+                    };
+                }
                 if (mode === 'plain') {
                     expect((await sendPolicy(mintPath, changed)).statusCode).not.toBe(200);
                     await sendPolicy(dispatchPath, changed);
@@ -1402,6 +1439,14 @@ describe('ordinary Account managed Action origination', () => {
                 expect(delivered.slice(before)).toMatchObject([{ actionId, executionAuthorization: {
                     binding: { machineId: guest.id, installationId: guest.installationId, managedContinuation: { enrollmentIdentity } },
                 } }]);
+            }
+            if (foreign) {
+                const before = delivered.length;
+                await db.machine.update({ where: { id: guest.id }, data: { revokedAt: new Date() } });
+                expect((await readRecipient()).statusCode).not.toBe(200);
+                await refuseRetiredGuest?.();
+                expect(delivered).toHaveLength(before);
+                return;
             }
             const spawnInput = { executionTarget: { serverId: homeId, machineId: guest.id },
                 directory: { kind: 'path' as const, path: '/repo' }, creationKey: 'setup-waiting-session',
