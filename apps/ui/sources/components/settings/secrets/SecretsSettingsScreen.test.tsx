@@ -66,7 +66,7 @@ function materialFor(entry: SavedSecretCatalogEntryV1): SavedSecretResourceMater
     const ref = parseSavedSecretCatalogReferenceV1(entry.ref);
     if (ref?.kind !== 'shared_resource') throw new Error('The fixture must name a shared resource');
     return { resourceId: ref.id, encryptionMode: 'plain', entry,
-        storedContent: { t: 'plain', v: { v: 1, name: entry.name ?? ref.id, kind: 'apiKey', value: 'test-secret' } },
+        storedContent: { t: 'plain', v: { v: 1, name: entry.name ?? ref.id, kind: 'apiKey', value: `test-value-${ref.id}` } },
         recipientEnvelope: null };
 }
 
@@ -190,6 +190,22 @@ async function initializeRemovalSettings(scope: ServerAccountScope, waiveApprova
 }
 
 describe('Saved Secrets editor continuity through the settings screen', () => {
+    it('displays only the confirmed shared value and clears it on collapse', async () => {
+        const { screen, entries } = await mount(false);
+        const prefix = `saved-secret:${entries[0]!.ref}`;
+        await screen.pressByTestIdAsync(`${prefix}:header`);
+        await screen.pressByTestIdAsync(`${prefix}:reveal`);
+        expect(screen.getTextContent()).not.toContain('test-value-secret-a');
+
+        confirm.mockResolvedValueOnce(true);
+        await screen.pressByTestIdAsync(`${prefix}:reveal`);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('test-value-secret-a'));
+        expect(screen.getTextContent()).not.toContain('test-value-secret-b');
+
+        await screen.pressByTestIdAsync(`${prefix}:header`);
+        expect(screen.getTextContent()).not.toContain('test-value-secret-a');
+    });
+
     it('ignores unrelated Settings revisions while readiness and an opened sharing baseline stay current', async () => {
         const { screen, commits } = await mount(false);
         const { storage } = await import('@/sync/domains/state/storage');

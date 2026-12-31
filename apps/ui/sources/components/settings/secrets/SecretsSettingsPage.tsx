@@ -12,6 +12,7 @@ import {
     subscribeAccountEncryptionModeCacheInvalidation,
 } from '@/sync/api/account/apiAccountEncryptionMode';
 import { sharedSecretProvenanceSegments, sharedSecretRowStatus, sharedSecretStatusLabel } from '@/components/secrets/savedSecretRowCopy';
+import { SavedSecretValueRow, SharedSavedSecretValueRow } from '@/components/secrets/SavedSecretValueRow';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
@@ -24,6 +25,7 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
 import type { SavedSecretReferenceResolution } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import type { ScopedSnapshotStatus } from '@/sync/domains/scope/scopedSnapshotFacts';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
@@ -46,6 +48,7 @@ export type SecretsSettingsPageProps = Readonly<{
     /** The shared catalog is showing last-known rows because a refresh failed. */
     sharedCatalogStale: boolean;
     sharedCatalogStatus: ScopedSnapshotStatus;
+    sharedDisclosureScope?: ServerAccountScope;
     onRetrySharedCatalog?: () => void;
 
     onRenamePersonal: (secret: SavedSecret, name: string) => Promise<boolean>;
@@ -150,9 +153,9 @@ function SecretStorageRow(props: Readonly<{
 
 /**
  * Settings → Secrets: the Account's Saved Secrets as a shallow collection. Each secret expands in
- * place to show its value (never displayed), where it is kept and who can use it, with the actions
+ * place to show whether its value is saved, where it is kept and who can use it, with the actions
  * its capabilities allow. Adding opens a draft row at the top with the one create editor; choosing
- * recipients opens the access editor inside the secret's own row. Values are never shown.
+ * recipients opens the access editor inside the secret's own row.
  */
 export const SecretsSettingsPage = React.memo(function SecretsSettingsPage(props: SecretsSettingsPageProps) {
     const personalStorageMode = usePersonalSecretStorageMode(props.personalSecrets.length > 0);
@@ -258,6 +261,7 @@ export const SecretsSettingsPage = React.memo(function SecretsSettingsPage(props
                     <OwnedSharedSecretRow
                         key={entry.ref}
                         entry={entry}
+                        disclosureScope={props.sharedDisclosureScope}
                         status={sharedRowStatus(props.resolveSharedReference(entry.ref), entry)}
                         expanded={isExpanded(entry.ref)}
                         onExpandedChange={(next) => toggle(entry.ref, next)}
@@ -317,28 +321,6 @@ function AddSecretAction(props: Readonly<{ disabled: boolean; onPress: () => voi
             title={t('secretsSettings.add')}
             disabled={props.disabled}
             onPress={props.onPress}
-        />
-    );
-}
-
-/** The value row every secret shares: saved, never shown, replaceable when the capability allows. */
-function SecretValueRow(props: Readonly<{ replaceTestID: string; onReplace?: () => void; disabled?: boolean }>) {
-    return (
-        <Item
-            title={t('secretsSettings.valueTitle')}
-            subtitle={t('secretsSettings.valueSaved')}
-            showChevron={false}
-            showDivider={false}
-            rightElement={props.onReplace ? (
-                <RoundButton
-                    testID={props.replaceTestID}
-                    size="small"
-                    display="secondary"
-                    title={t('secrets.actions.replace')}
-                    disabled={props.disabled}
-                    onPress={props.onReplace}
-                />
-            ) : undefined}
         />
     );
 }
@@ -479,7 +461,7 @@ const PersonalSecretRow = React.memo(function PersonalSecretRow(props: Readonly<
                 />
             )}
         >
-            <SecretValueRow replaceTestID={`saved-secret:${secret.id}:replace`} onReplace={() => beginEdit('rotate')} />
+            <SavedSecretValueRow replaceTestID={`saved-secret:${secret.id}:replace`} onReplace={() => beginEdit('rotate')} />
             {editing ? <SecretFieldEditor key={editing} testID={`saved-secret:${secret.id}`} mode={editing} name={secret.name}
                 onSave={(value) => editing === 'rename' ? props.onRename(secret, value) : props.onRotate(secret, value)}
                 onCancel={() => setEditing(null)} /> : null}
@@ -505,6 +487,7 @@ const PersonalSecretRow = React.memo(function PersonalSecretRow(props: Readonly<
 
 const OwnedSharedSecretRow = React.memo(function OwnedSharedSecretRow(props: Readonly<{
     entry: SavedSecretCatalogEntryV1;
+    disclosureScope?: ServerAccountScope;
     status: SavedSecretCatalogEntryV1['materialStatus'];
     expanded: boolean;
     onExpandedChange: (next: boolean) => void;
@@ -538,6 +521,14 @@ const OwnedSharedSecretRow = React.memo(function OwnedSharedSecretRow(props: Rea
     const canConvert = entry.capabilities.rotate && Boolean(convert);
     const canRename = entry.capabilities.rename && Boolean(props.onRename);
     const canDelete = entry.capabilities.delete && Boolean(props.onDelete);
+    const disclosureScope = props.expanded && !props.disabled && !props.accessEditor && !editing
+        && status === 'ready' && entry.source === 'shared_resource' && entry.capabilities.use && entry.capabilities.manageAccess
+        ? props.disclosureScope : undefined;
+    const valueRowProps = {
+        replaceTestID: `saved-secret:${entry.ref}:rotate`,
+        onReplace: entry.capabilities.rotate && props.onRotate ? () => beginEdit('rotate') : undefined,
+        disabled: props.disabled,
+    };
     return (
         <ExpandableItem
             testID={`saved-secret:${entry.ref}`}
@@ -555,11 +546,9 @@ const OwnedSharedSecretRow = React.memo(function OwnedSharedSecretRow(props: Rea
                 />
             )}
         >
-            <SecretValueRow
-                replaceTestID={`saved-secret:${entry.ref}:rotate`}
-                onReplace={entry.capabilities.rotate && props.onRotate ? () => beginEdit('rotate') : undefined}
-                disabled={props.disabled}
-            />
+            {disclosureScope
+                ? <SharedSavedSecretValueRow {...valueRowProps} scope={disclosureScope} entry={entry} />
+                : <SavedSecretValueRow {...valueRowProps} />}
             {editing ? <SecretFieldEditor key={editing} testID={`saved-secret:${entry.ref}`} mode={editing} name={name}
                 disabled={props.disabled}
                 onSave={(value) => editing === 'rename' ? props.onRename?.(entry, value) : props.onRotate?.(entry, value)}

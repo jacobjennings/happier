@@ -5,6 +5,7 @@ import { DaemonWorkspaceFileSearchResponseSchema } from '@happier-dev/protocol/m
 import { DaemonWorkspaceFileReplacePreviewResponseSchema } from '@happier-dev/protocol/machines/workspaceFiles';
 import { WorkspaceFilesReplaceActionOutputSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { resolveFilesystemTransferCustodyFailure } from '../filesystemTransferCustody';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -91,15 +92,17 @@ export function createCliFilesystemActionDeps(
     },
     languageIntelligenceApply: async ({ machineId, request, actionId }, context) => {
       if (!params.credentials && params.machineActionDirectTargetTransport?.machineId !== machineId) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
-      const method = actionId === 'code.rename.apply' ? RPC_METHODS.DAEMON_LSP_RENAME_APPLY
-        : actionId === 'code.file.rename.apply' ? RPC_METHODS.DAEMON_LSP_FILE_RENAME_APPLY
-          : actionId === 'code.format.apply' ? RPC_METHODS.DAEMON_LSP_FORMAT_APPLY
-            : actionId === 'code.imports.organize' ? RPC_METHODS.DAEMON_LSP_IMPORTS_ORGANIZE_APPLY : RPC_METHODS.DAEMON_LSP_CODE_ACTION_APPLY;
-      const invoke = async () => DaemonLspApplyResponseSchema.parse(await callMachineAction({
-        machineId, serverId: context.serverId ?? undefined, method, request, timeoutMs: null,
-        context, authority: context.authority, effectActionId: actionId, exactMachine: true, waitForResultOnCancel: true,
-        ...(context.signal ? { signal: context.signal } : {}),
-      }));
+      const method = getActionSpec(actionId).bindings!.rpcMethod!;
+      const invoke = async () => {
+        const result = await callMachineAction({
+          machineId, serverId: context.serverId ?? undefined, method, request, timeoutMs: null,
+          context, authority: context.authority, effectActionId: actionId, exactMachine: true, waitForResultOnCancel: true,
+          ...(context.signal ? { signal: context.signal } : {}),
+        });
+        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result);
+        return approval.success && approval.data.actionId === actionId
+          ? approval.data : DaemonLspApplyResponseSchema.parse(result);
+      };
       return await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, invoke) : invoke());
     },
     languageIntelligenceRestart: async ({ machineId, request }, context) => {

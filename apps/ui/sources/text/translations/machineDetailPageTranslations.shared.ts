@@ -37,6 +37,15 @@ export const english = {
         detailsTitle: 'Machine details',
         tabs: {
             overview: "Overview",
+            services: 'Services',
+        },
+        serviceLogs: {
+            emptyServices: 'No services with logs on this machine',
+            servicesUnavailable: 'Couldn’t load services',
+            emptyLogs: 'No log lines yet',
+            logsUnavailable: 'Couldn’t read service logs',
+            followEnded: 'Live updates ended',
+            sourceChanged: 'The service changed. Reopen its logs to continue.',
         },
         thisMachineTitle: "This machine",
         connectionFollowsAccount: "Follows your account",

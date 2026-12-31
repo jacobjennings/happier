@@ -23,7 +23,6 @@ export async function checkRegistryUpstreamV1(ctx: RegistryFetchContextV1, input
     const source = input.sources.find(source => source.id === resolveLegacyRegistrySourceRefV1(item.provenance.sourceId));
     const matchesSource = source?.enabled && source.format === item.provenance.format && ('packageContent' in source
       ? item.provenance.ref.kind === 'packageContent' && item.provenance.ref.pluginId === source.packageContent.pluginId
-        && item.provenance.ref.path === source.packageContent.path
       : 'sourceUrl' in item.provenance && source.url === item.provenance.sourceUrl);
     if (!matchesSource) {
       result.set(item.key, { state: 'unchecked', reason: { state: 'invalid_source' } });

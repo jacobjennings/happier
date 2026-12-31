@@ -270,8 +270,13 @@ describe('origin workflow current-state pull', () => {
     const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
       binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope) });
     if (opened.kind !== 'available') throw new Error('expected accepted snapshot');
+    const starter = { requestRef: 'signed-start', requester: { serverId: 'srv_home', accountId } };
+    const causalRequester = sourceAuthority ? { requestRef: 'earlier-input', requester: null,
+      persona: { serverId: 'srv_home', sessionId: 'earlier-session' }, origin: null } : undefined;
     const inputEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
       binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: { ...opened.content,
+        origin: { kind: 'direct', originSessionId: 'origin', authenticatedStarterV1: starter,
+          ...(causalRequester ? { actionRequestAttributionV1: causalRequester } : {}) },
         authorization: { ...opened.content.authorization, admittedPermissionCeiling: ceiling, ...(sourceAuthority ? { sourceAuthority } : {}) } } }));
     const restored: string[] = [];
     const port = createWorkflowOriginContextInputPort({ accountId, originSessionId: 'origin', machineId: 'machine',
@@ -295,6 +300,7 @@ describe('origin workflow current-state pull', () => {
     } else {
       const input = await port.take(signal);
       expect(input).toMatchObject({ kind: 'workflow_step', localInputId,
+        actionRequestAttributionV1: causalRequester ?? { ...starter, persona: { serverId: 'srv_home', sessionId: 'origin' }, origin: null },
         text: 'Frozen role instructions\n\nCommitted input\n\nFrozen result contract' });
       expect(input?.kind === 'workflow_step'
         ? SessionInputCausalPermissionAuthorityV1Schema.parse(input.causalPermissionAuthority) : null)

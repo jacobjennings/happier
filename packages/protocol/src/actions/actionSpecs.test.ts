@@ -578,7 +578,7 @@ const RESULT_REQUIRED_DEFERRED_ACTION_IDS = [
   'session.rollback',
   'session.checkpoint_code_rollback',
   'workspace.sync.relationship.create',
-  ...SHARED_SAVED_SECRET_ACTION_IDS_V1.filter((id) => id !== 'secrets.shared.list'),
+  ...SHARED_SAVED_SECRET_ACTION_IDS_V1.filter((id) => id !== 'secrets.shared.list' && id !== 'secrets.shared.reveal'),
 ];
 
 const RESULT_NONE_DEFERRED_ACTION_IDS = [

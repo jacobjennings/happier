@@ -262,7 +262,8 @@ nothing. A registry Agent update remains an explicitly approved
 update policy.
 An explicit packaged app check selects Environment ids and expected revisions.
 The Environment reader supplies the saved template pin. The check reports
-changes to the selected entry's content across package versions. It reports
+changes to the selected entry's content across package versions, including when
+the same declaration moves its catalog file. It reports
 removal only after reading a catalog that omits the entry. The observations
 leave the Environment pin intact. App checks have no background inventory.
 

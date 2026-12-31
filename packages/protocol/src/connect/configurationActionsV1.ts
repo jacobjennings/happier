@@ -115,7 +115,10 @@ export const CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1 = {
 } as const;
 export const CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 = {
   ...CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_OUTPUT_SCHEMAS,
-  'connectedServices.accounts.credentials.save': z.strictObject({ applied: z.literal(true), account: asProtocolZod(QualifiedConnectedAccountRefSchema) }),
+  'connectedServices.accounts.credentials.save': z.strictObject({
+    applied: z.literal(true), account: asProtocolZod(QualifiedConnectedAccountRefSchema),
+    credentialRevision: ConnectedServiceCredentialRevisionV1Schema,
+  }),
   'connectedServices.accounts.list': lazyZodSchema(() => z.strictObject({
     accounts: z.array(z.strictObject({ account: QualifiedConnectedAccountProfileV4Schema, health: z.enum(['healthy', 'attention', 'error']) })),
     pools: z.array(z.strictObject({ pool: QualifiedConnectedAccountGroupV4Schema, health: z.nullable(z.enum(['healthy', 'attention', 'error'])) })),

@@ -8,8 +8,12 @@ export function projectPluginRegistrySources(projection: Pick<PluginUiProjection
     return Object.values(projection?.registrySourcesById ?? {}).flatMap(entry => {
         const origin = readPluginUiContributionOrigin(entry);
         const supplies = readPluginUiContributionSupplies(entry);
-        if (Reflect.get(entry, 'hostCompatibility') === 'conflict' && !origin) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
         const packaged = 'packageContent' in entry.definition;
+        if (Reflect.get(entry, 'hostCompatibility') === 'conflict' && !origin) {
+            // An app without a selected installation cannot supply catalog bytes.
+            if (packaged) return [];
+            throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+        }
         const installation = origin?.executionOrigin ? getPluginMachineExecutionOriginRef(origin.executionOrigin) : null;
         const occurrenceId = entry.occurrenceId
             ?? (installation && 'materializationId' in installation ? installation.materializationId : entry.pluginVersion);

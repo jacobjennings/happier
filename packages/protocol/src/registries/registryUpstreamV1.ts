@@ -47,7 +47,7 @@ export function compareRegistryContentRefV1(current: RegistryContentRefV1, lates
   const equal = current.kind === 'gitTree' && latest.kind === 'gitTree'
     ? current.repo === latest.repo && current.path === latest.path && current.treeSha === latest.treeSha
     : current.kind === 'packageContent' && latest.kind === 'packageContent'
-      ? current.pluginId === latest.pluginId && current.path === latest.path && current.digest === latest.digest
+      ? current.pluginId === latest.pluginId && current.digest === latest.digest
       : registryContentRefEqualV1(current, latest);
   return equal ? 'current' : 'update_available';
 }

@@ -1127,6 +1127,7 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
      * mounted plugin UI surface. Caller-scoped exactly like `readUiResource`,
      * and absent when this generation admits no resources at all.
      */
+    hostResourceWatches?: Pick<import('./invocation/services/uiResourceWatch').PluginUiResourceWatchOwner, 'openHost' | 'next' | 'close'>;
     openUiResourceWatch?(params: Readonly<{
         expectedCallerOccurrenceId: string;
         callerPluginId: string;
@@ -3119,12 +3120,12 @@ agentIsolation?: import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').Ho
     };
     /**
      * EU-4b: the daemon half of the live-resource transport for mounted plugin
-     * UI surfaces. It exists only when this generation has an admitted resource
-     * owner, so a generation with no resources advertises no watch at all.
+     * UI surfaces and Machine host logs. Declared Resources still require the
+     * admitted producer; host logs bind the native producer at Action admission.
      */
-    const uiResourceWatches = resourcesOwner
+    const uiResourceWatches = committed
         ? createStablePluginUiResourceWatchOwner({
-            resources: resourcesOwner,
+            ...(resourcesOwner ? { resources: resourcesOwner } : {}),
             isPluginConsumerCurrent,
             readPluginOccurrenceId: (pluginId) => readCurrentPluginOccurrenceId(pluginId),
             ...(params?.recordRuntimeLimitMeasurement
@@ -7077,7 +7078,7 @@ agentIsolation?: import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').Ho
         if (!isCurrentPluginOccurrence(pluginId, expectedOccurrenceId)) {
             throw new PluginError({ code: 'plugin_generation_stale', message: 'Plugin generation is stale' });
         }
-        if (!uiResourceWatches) {
+        if (!resourcesOwner || !uiResourceWatches) {
             throw new PluginError({
                 code: 'plugin_resource_service_unavailable',
                 message: 'Committed plugin resources are unavailable',
@@ -8810,6 +8811,7 @@ agentIsolation?: import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').Ho
             if (verification.status !== 'verified') throw new PluginError({ code: 'plugin_session_media_unavailable', message: 'Session image is outside the declared read scope or unavailable' });
             return { bytesBase64: verification.bytes.toString('base64'), mimeType: 'image/png', width: imageParams.media.width, height: imageParams.media.height };
         },
+        ...(uiResourceWatches ? { hostResourceWatches: uiResourceWatches } : {}),
         async openUiResourceWatch(watchParams) {
             await prepareUiResourceDemand(watchParams);
             const watches = requireCurrentUiResourceWatches(
@@ -8840,7 +8842,7 @@ agentIsolation?: import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').Ho
             return uiResourceWatches.close({
                 callerPluginId: watchParams.callerPluginId,
                 subscriptionId: watchParams.subscriptionId,
-            });
+            }) === true;
         },
         async resolveStructuredMessage(messageParams) {
             if (!consumerAssembly.isOccurrenceCurrent()) {

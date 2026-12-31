@@ -30,8 +30,8 @@ export const REGISTRY_ACTION_INPUT_SCHEMAS_V1={
   'registries.updates.check':lazyZodSchema(()=>z.strictObject({
     kind:z.optional(RegistryKindV1Schema),keys:z.optional(z.array(id())),
     environments:z.optional(z.array(RegistryAppUpdateDemandV1Schema)),
-  }).check(z.refine(input => input.environments === undefined || input.kind === 'app',
-    'Environment demand is only available for app updates.'))),
+  }).check(z.refine(input => (input.kind === 'app') === (input.environments !== undefined),
+    'Explicit app updates require Environment demand.'))),
 };
 export const RegistryDetectedSourceV1Schema=lazyZodSchema(()=>z.union([
   z.strictObject({format:RegistryFormatV1Schema,kinds:z.array(RegistryKindV1Schema).check(z.minLength(1)),title:id(),itemCount:z.optional(z.number().check(z.int(), z.nonnegative()))}),

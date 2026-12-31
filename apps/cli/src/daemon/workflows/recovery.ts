@@ -458,6 +458,8 @@ export async function isWorkflowDiscussionModelReservationCurrent(params: Workfl
     parentAttempt: 0, encryption: resolved.encryption, storage: params.storage, requireActiveCustody: true, ...options });
   const accepted = await reader.readAcceptedSnapshot();
   if (!accepted || accepted.machineId !== run.data.machineId || !sameStrictJsonValue(accepted.authorization, caller.authorization)
+    || !sameStrictJsonValue(accepted.origin?.actionRequestAttributionV1 ? null : accepted.origin?.authenticatedStarterV1 ?? null,
+      caller.authenticatedStarterV1 ?? null)
     || accepted.origin?.discussion?.discussion.discussionId !== marker.discussionId
     || accepted.origin.actionPolicy?.surface !== marker.policySurface) return false;
   const invocation = await reader.readInvocation(invocationId);

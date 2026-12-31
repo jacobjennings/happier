@@ -140,9 +140,10 @@ describe('compiled Action commands in the one command registry', () => {
       lane10ActionIds.has(command.actionId)
     ));
 
+    const sharedHomeActionIds = SHARED_SAVED_SECRET_ACTION_IDS_V1.filter(id => id !== 'secrets.shared.reveal');
     expect(new Set(commands.map((command) => command.actionId))).toEqual(new Set([
       ...TEAM_CREDENTIAL_ACTION_IDS_V1,
-      ...SHARED_SAVED_SECRET_ACTION_IDS_V1,
+      ...sharedHomeActionIds,
     ]));
     expect(commands.every((command) => command.acceptsServerId && command.requiresServerId)).toBe(true);
     // Home credential operations use the friendly credentials root. Host
