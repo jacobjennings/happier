@@ -54,6 +54,7 @@ describe('SavedSecret catalog captured request boundary', () => {
         const ref = 'happier:shared-secret:v1:ssh-password';
         let current = true;
         let wrongMode = false;
+        let canManage = true;
         const context = { serverId: 'home-a', accountId: 'account-a',
             credentials: { token: createAccountTokenForTests('account-a') },
             resolveAccountMode: async () => 'plain' as const,
@@ -65,13 +66,21 @@ describe('SavedSecret catalog captured request boundary', () => {
                 return Response.json({ resources: [{ resourceId: 'ssh-password', encryptionMode: wrongMode ? 'e2ee' : 'plain',
                     recipientEnvelope: null, storedContent: { t: 'plain', v: { v: 1, name: 'SSH', kind: 'password', value: 'private-password' } },
                     entry: { ref, source: 'shared_resource', relationship: 'owner', name: 'SSH', kind: 'password', revision: 1,
-                        materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] });
+                        materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: canManage, delete: true } } }] });
             }) satisfies ServerFetch,
         };
         const read = 'readSavedSecretReferenceInContext' in catalog ? catalog.readSavedSecretReferenceInContext : undefined;
         expect(typeof read).toBe('function');
         if (typeof read !== 'function') throw new Error('missing_admitted_saved_secret_reference_reader');
         await expect(read(context, ref)).resolves.toEqual({ ok: true, value: 'private-password', revision: 1 });
+        await expect(read(context, ref, undefined, { expectedRevision: 1 }))
+            .resolves.toEqual({ ok: true, value: 'private-password', revision: 1 });
+        await expect(read(context, ref, undefined, { expectedRevision: 2 }))
+            .resolves.toEqual({ ok: false, reason: 'unavailable' });
+        canManage = false;
+        await expect(read(context, ref, undefined, { expectedRevision: 1 }))
+            .resolves.toEqual({ ok: false, reason: 'unavailable' });
+        canManage = true;
         wrongMode = true;
         await expect(read(context, ref)).resolves.toEqual({ ok: false, reason: 'unavailable' });
         current = false;

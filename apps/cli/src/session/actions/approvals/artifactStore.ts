@@ -447,7 +447,7 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
       return parsed && parsed.family !== 'execution_run_host_action' ? parsed.request : null;
     },
 
-    approvalsUpdate: async ({ artifactId, request, serverId }) => {
+    approvalsUpdate: async ({ artifactId, request, serverId, expectedStatus }) => {
       const current = await accountArtifactStore.readForUpdate(artifactId);
       if (!current) return { ok: false, errorCode: 'not_found', error: 'artifact_not_found' };
       const { artifact } = current;
@@ -472,7 +472,7 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
       // immutable subject (settlements may only apply the Action's declared
       // input projection), the lifecycle edges, and the refusal of a repeated
       // `executing` claim. This store only commits against the revision it read.
-      const transition = decideApprovalRequestTransition(existing, request);
+      const transition = decideApprovalRequestTransition(existing, request, expectedStatus);
       if (!transition.ok) return transition;
       if (!transition.changed) return { ok: true };
 

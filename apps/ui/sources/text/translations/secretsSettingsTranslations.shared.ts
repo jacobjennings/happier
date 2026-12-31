@@ -37,7 +37,7 @@ export const en = {
     revealValue: "Reveal value",
     hideValue: "Hide value",
     revealConfirmTitle: ({ name }: { name: string }) => `Reveal “${name}”?`,
-    revealConfirmBody: "The value shows on this device until you hide it or leave. Reveals and copies are recorded in its history.",
+    revealConfirmBody: "The value shows on this device until you hide it or leave.",
     revealConfirm: "Reveal",
     valueUnavailable: "Saved. It can't be revealed on this device right now.",
     valueRefused: "Couldn't reveal the value, so nothing was shown.",
