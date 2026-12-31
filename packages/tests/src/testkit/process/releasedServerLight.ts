@@ -19,6 +19,12 @@ export const RELEASED_SERVER_V0_2_1_DARWIN_ARM64_SHA256 =
 export const RELEASED_SERVER_V0_2_1_LINUX_X64_SHA256 =
   'fe43480d40ab10e53a2743d5f87649b13421ef080a4c304f0dae9b26d4fd666f';
 
+type ReleasedServerIdentity = Readonly<{ version: string; commit: string }>;
+const RELEASED_SERVER_V0_2_1_IDENTITY: ReleasedServerIdentity = {
+  version: RELEASED_SERVER_V0_2_1_VERSION,
+  commit: RELEASED_SERVER_V0_2_1_COMMIT,
+};
+
 type ReleasedServerV021ArtifactTarget = Readonly<{
   releaseOs: 'darwin' | 'linux';
   arch: 'arm64' | 'x64';
@@ -264,11 +270,13 @@ export function verifyReleasedServerArtifactProvenance(params: Readonly<{
   callerExpectedArchiveSha256: string;
   expectedPlatform: NodeJS.Platform | string;
   expectedArch: string;
+  release?: ReleasedServerIdentity;
 }>): ReleasedServerArtifactManifestRecord {
+  const { version, commit } = params.release ?? RELEASED_SERVER_V0_2_1_IDENTITY;
   const expectedOs = releaseOsForPlatform(params.expectedPlatform);
   const expectedArch = params.expectedArch.trim();
   const archiveName = basename(params.archiveName);
-  const expectedArchiveName = `happier-server-v${RELEASED_SERVER_V0_2_1_VERSION}-${expectedOs}-${expectedArch}.tar.gz`;
+  const expectedArchiveName = `happier-server-v${version}-${expectedOs}-${expectedArch}.tar.gz`;
   const archiveSha256 = normalizeSha256(params.archiveSha256);
   const callerChecksum = normalizeSha256(params.callerExpectedArchiveSha256);
 
@@ -284,15 +292,15 @@ export function verifyReleasedServerArtifactProvenance(params: Readonly<{
   if (params.manifest.schemaVersion !== 'v1' || params.manifest.product !== 'happier-server') {
     provenanceMismatch('manifest must be schema v1 for happier-server');
   }
-  if (params.manifest.version !== RELEASED_SERVER_V0_2_1_VERSION) {
-    provenanceMismatch(`manifest version must be ${RELEASED_SERVER_V0_2_1_VERSION}`);
+  if (params.manifest.version !== version) {
+    provenanceMismatch(`manifest version must be ${version}`);
   }
 
   const records = Array.isArray(params.manifest.records) ? params.manifest.records : [params.manifest];
   const matches = records.filter((record) => (
     record.schemaVersion === 'v1'
     && record.product === 'happier-server'
-    && record.version === RELEASED_SERVER_V0_2_1_VERSION
+    && record.version === version
     && record.os === expectedOs
     && record.arch === expectedArch
     && archiveFilenameFromUrl(record.url) === archiveName
@@ -305,8 +313,8 @@ export function verifyReleasedServerArtifactProvenance(params: Readonly<{
   if (typeof params.manifest.channel !== 'string' || record.channel !== params.manifest.channel) {
     provenanceMismatch('record channel must match the manifest channel');
   }
-  if (record.build?.commitSha !== RELEASED_SERVER_V0_2_1_COMMIT) {
-    provenanceMismatch(`record commit must be ${RELEASED_SERVER_V0_2_1_COMMIT}`);
+  if (record.build?.commitSha !== commit) {
+    provenanceMismatch(`record commit must be ${commit}`);
   }
   if (normalizeSha256(record.sha256) !== callerChecksum) {
     provenanceMismatch('manifest checksum does not match caller checksum');
@@ -364,10 +372,10 @@ async function assertReleasedPayloadLayout(params: Readonly<{
     readdir(migrationsDir, { withFileTypes: true }).catch(() => []),
   ]);
   if (!binaryStat?.isFile()) {
-    throw new Error(`Released server v0.2.1 archive is missing its binary: ${binaryPath}`);
+    throw new Error(`Released server archive is missing its binary: ${binaryPath}`);
   }
   if (!engineStat?.isFile()) {
-    throw new Error(`Released server v0.2.1 archive is missing its bundled Prisma engine: ${prismaEnginePath}`);
+    throw new Error(`Released server archive is missing its bundled Prisma engine: ${prismaEnginePath}`);
   }
   const migrationDirs = migrationEntries.filter((entry) => entry.isDirectory());
   const hasMigrationSql = (await Promise.all(
@@ -376,7 +384,7 @@ async function assertReleasedPayloadLayout(params: Readonly<{
     )?.isFile() === true),
   )).some(Boolean);
   if (!hasMigrationSql) {
-    throw new Error(`Released server v0.2.1 archive is missing bundled SQLite migrations: ${migrationsDir}`);
+    throw new Error(`Released server archive is missing bundled SQLite migrations: ${migrationsDir}`);
   }
   if (params.platform !== 'win32') {
     await chmod(binaryPath, 0o755);
@@ -393,7 +401,7 @@ async function waitForHealthOrEarlyExit(params: Readonly<{
   const exitedEarly = new Promise<never>((_, reject) => {
     onExit = (code: number | null, signal: NodeJS.Signals | null) => {
       const detail = signal ? `signal=${signal}` : `code=${code ?? 'null'}`;
-      reject(new Error(`released server v0.2.1 exited before /health was ready (${detail})`));
+      reject(new Error(`released server exited before /health was ready (${detail})`));
     };
     params.proc.child.once('exit', onExit);
     if (params.proc.child.exitCode !== null || params.proc.child.signalCode !== null) {
@@ -427,6 +435,7 @@ export async function startReleasedServerLight(params: Readonly<{
   manifestPath: string;
   expectedArchiveSha256: string;
   extraEnv?: NodeJS.ProcessEnv;
+  release?: ReleasedServerIdentity;
   platform?: NodeJS.Platform;
   arch?: string;
   /** Test-only system-boundary overrides. */
@@ -434,14 +443,16 @@ export async function startReleasedServerLight(params: Readonly<{
 }>): Promise<StartedReleasedServerLight> {
   const deps: ReleasedServerLightDeps = { ...defaultDeps, ...(params.__deps ?? {}) };
   const testDir = resolve(params.testDir);
+  const release = params.release ?? RELEASED_SERVER_V0_2_1_IDENTITY;
+  const label = `released-server-v${release.version}`;
   const platform = params.platform ?? process.platform;
   const arch = (params.arch ?? process.arch).trim();
   const archivePath = resolve(params.archivePath);
   const manifestPath = resolve(params.manifestPath);
   const archiveName = basename(archivePath);
-  const runtimeExtractDir = requireOwnedPath(testDir, resolve(testDir, 'released-server-v0.2.1-runtime'), 'extraction root');
-  const dataDir = requireOwnedPath(testDir, resolve(testDir, 'released-server-v0.2.1-data'), 'data root');
-  const authDir = requireOwnedPath(testDir, resolve(testDir, 'released-server-v0.2.1-auth'), 'auth root');
+  const runtimeExtractDir = requireOwnedPath(testDir, resolve(testDir, `${label}-runtime`), 'extraction root');
+  const dataDir = requireOwnedPath(testDir, resolve(testDir, `${label}-data`), 'data root');
+  const authDir = requireOwnedPath(testDir, resolve(testDir, `${label}-auth`), 'auth root');
 
   const [manifestRaw, archiveSha256] = await Promise.all([
     readFile(manifestPath, 'utf8'),
@@ -460,6 +471,7 @@ export async function startReleasedServerLight(params: Readonly<{
     callerExpectedArchiveSha256: params.expectedArchiveSha256,
     expectedPlatform: platform,
     expectedArch: arch,
+    release,
   });
 
   await Promise.all([
@@ -527,8 +539,8 @@ export async function startReleasedServerLight(params: Readonly<{
       args: [],
       cwd: runtimeRoot,
       env,
-      stdoutPath: resolve(testDir, 'released-server-v0.2.1.stdout.log'),
-      stderrPath: resolve(testDir, 'released-server-v0.2.1.stderr.log'),
+      stdoutPath: resolve(testDir, `${label}.stdout.log`),
+      stderrPath: resolve(testDir, `${label}.stderr.log`),
     });
     await waitForHealthOrEarlyExit({ proc, baseUrl, waitForOkHealth: deps.waitForOkHealth });
 
