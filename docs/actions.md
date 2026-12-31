@@ -101,10 +101,17 @@ Action. The daemon binds it to the current custodian and the requested Home,
 Machine and installation. Active work or incomplete maintenance observations
 can block the action. The installed Linux systemd effect uses the Machine's
 administrator policy and retains its dispatch in the existing Action operation
-store. Machines configured to ask for an administrator password return
-`needs_attendance` and reopen admission. An accepted receipt records
-acknowledgement from the native reboot scheduler. If the
-dispatch acknowledgement is lost, the operation records an uncertain outcome.
+store. For a Machine configured to ask, opt in with `attendInApp: true` on
+the reviewed `machines.reboot` Action. Open the reboot in the App's Activity
+to enter the named administrator's password or choose **Stop**. This requires
+an end-to-end encrypted Machine connection and a signed-in custodian. The
+password goes to the live question on the reviewed installation over the
+Machine RPC, outside the stored operation and approval. With no attendance
+opt-in or no encrypted connection, the daemon returns `needs_attendance`
+and reopens admission. Cancellation or an administrator refusal also
+reopens admission. An accepted receipt records acknowledgement from the
+native reboot scheduler. If that acknowledgement is lost, the operation
+records an uncertain outcome.
 
 The v0.3 fork returns `action_disabled` at CLI and daemon Action admission for
 Provider usage refresh, managed installation prompt responses and local computer

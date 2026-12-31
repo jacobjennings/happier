@@ -10,6 +10,11 @@ import {
 } from '@happier-dev/protocol';
 import { PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { parseQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
+import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { listSavedSecretResourceMaterialsForAccountInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { inTx } from '@/storage/inTx';
 import { openQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
@@ -71,6 +76,18 @@ function parseCredential(body: string) {
     const parsed = QualifiedConnectedAccountCredentialSnapshotV4Schema.safeParse(parseJson(body));
     if (!parsed.success) throw new Error('Invalid qualified credential readback');
     return parsed.data;
+}
+
+async function readCredentialSecret(accountId: string, ref: string | undefined) {
+    if (!ref) throw new Error('Expected a Saved Secret credential reference');
+    const parsed = parseSavedSecretRefV1(ref);
+    if (parsed.kind !== 'shared_resource') throw new Error('Expected a Saved Secret resource');
+    const rows = await inTx(tx => listSavedSecretResourceMaterialsForAccountInTx(tx, accountId));
+    const resource = rows.find(row => 'resourceId' in row && row.resourceId === parsed.resourceId);
+    if (!resource || !('resourceId' in resource) || !resource.storedContent) {
+        throw new Error('Expected Saved Secret material');
+    }
+    return { ...resource, storedContent: resource.storedContent };
 }
 
 describe('Account-direct credential save from composed clients', () => {
@@ -139,7 +156,9 @@ describe('Account-direct credential save from composed clients', () => {
                 const payload = parseQualifiedConnectedAccountCredentialPlaintextV1({
                     ref, authenticationModeId: 'manual', plaintext: row.content.v,
                 });
-                expect(payload.values.apiKey === value && !Object.hasOwn(payload.values, 'token')).toBe(true);
+                expect(Object.keys(payload.values).length).toBe(0);
+                const resource = await readCredentialSecret(account.id, payload.secretRefs?.apiKey);
+                expect(resource.storedContent.t === 'plain' && resource.storedContent.v.value === value).toBe(true);
 
                 retireActiveServerAccountScopeLifetime();
                 const afterRetirement = homes.httpRequests.length;
@@ -158,9 +177,10 @@ describe('Account-direct credential save from composed clients', () => {
     it('saves E2EE through the paired-terminal CLI Action and opens the exact Home writer revision', async () => {
         const secret = randomBytes(32);
         const material = { type: 'legacy' as const, secret };
-        const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey;
+        const contentPrivateKey = deriveAccountMachineKeyFromRecoverySecret(secret);
+        const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(contentPrivateKey).publicKey;
         const account = await db.account.create({ data: {
-            ...createSignedAccountContentBinding(contentPublicKey), encryptionMode: 'e2ee', settingsVersion: 1,
+            ...createSignedAccountContentBinding(contentPublicKey), encryptionMode: 'e2ee', settingsVersion: 1, terminalPresentUserPolicy: 'allowed',
             settings: sealAccountScopedBlobCiphertext({
                 kind: 'account_settings', material, randomBytes,
                 payload: { actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { [actionId]: ['cli'] } } },
@@ -175,6 +195,7 @@ describe('Account-direct credential save from composed clients', () => {
         const homeDir = join(database.baseDir, 'cli-home');
         const authenticatedRequests: string[] = [];
         vi.stubEnv('HAPPIER_HOME_DIR', homeDir);
+        vi.stubEnv('HAPPIER_CLI_PRESENT_USER', 'allowed');
         reloadConfiguration();
         try {
             await withAuthenticatedTestApp(app => {
@@ -228,13 +249,31 @@ describe('Account-direct credential save from composed clients', () => {
                     const plaintext = openQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee',
                         envelope: row.content, material });
                     const payload = parseQualifiedConnectedAccountCredentialPlaintextV1({ ref, authenticationModeId: 'manual', plaintext });
-                    expect(payload.values.apiKey === value && !Object.hasOwn(payload.values, 'token')).toBe(true);
+                    expect(Object.keys(payload.values).length).toBe(0);
+                    const resource = await readCredentialSecret(account.id, payload.secretRefs?.apiKey);
+                    if (resource.storedContent.t !== 'encrypted' || !resource.encryptedDataKey) {
+                        throw new Error('Expected sealed Saved Secret material and owner envelope');
+                    }
+                    const dataKey = openEncryptedDataKeyEnvelopeV1({
+                        envelope: new Uint8Array(resource.encryptedDataKey), recipientSecretKeyOrSeed: contentPrivateKey,
+                    });
+                    if (!dataKey) throw new Error('Could not open Saved Secret owner envelope');
+                    try {
+                        const content = openSavedSecretResourceStoredContentV1({
+                            resourceId: resource.resourceId, mode: 'e2ee', storedContent: resource.storedContent,
+                            resourceDataKey: dataKey,
+                        });
+                        expect(content?.value === value).toBe(true);
+                    } finally {
+                        dataKey.fill(0);
+                    }
                 } finally {
                     await lease.release();
                     await pluginReloadController.shutdown();
                 }
             }, { authentication: 'real' });
         } finally {
+            contentPrivateKey.fill(0);
             vi.unstubAllEnvs();
             reloadConfiguration();
         }

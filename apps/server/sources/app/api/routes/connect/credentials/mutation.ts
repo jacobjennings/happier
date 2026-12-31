@@ -224,7 +224,9 @@ async function mutateConnectedServiceCredentialForModeInTx(
     if (result.status === "revision_required") return result;
     if (result.status === "provider_identity_mismatch") return result;
     if (result.status === "storage_mode_mismatch"
-        || result.status === "authentication_mode_mismatch") {
+        || result.status === "authentication_mode_mismatch"
+        || result.status === "saved_secret_changed"
+        || result.status === "saved_secret_unavailable") {
         return { status: "storage_mode_mismatch" };
     }
     return {

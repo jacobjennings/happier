@@ -5970,6 +5970,11 @@
       "types": "./dist/push/pushNotificationActions.d.ts",
       "default": "./dist/push/pushNotificationActions.js"
     },
+    "./push/pushNotificationTest": {
+      "happier-source": "./src/push/pushNotificationTest.ts",
+      "types": "./dist/push/pushNotificationTest.d.ts",
+      "default": "./dist/push/pushNotificationTest.js"
+    },
     "./prompts/roles/roleActionIdsV1": {
       "happier-source": "./src/prompts/roles/roleActionIdsV1.ts",
       "types": "./dist/prompts/roles/roleActionIdsV1.d.ts",

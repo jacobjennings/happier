@@ -4,6 +4,8 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { openSavedSecretResourceStoredContentV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { SharedSavedSecretMutationOutputV1Schema, SharedSavedSecretDeleteOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { listAccountSettingsSavedSecretReferences } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import type { SharedSavedSecretUpdateInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import type { SavedSecretCatalogResourceInputV1 } from './savedSecretCatalog';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { StoredCredentials } from '@/persistence';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -20,6 +22,47 @@ import { type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecr
 function refusal(code: string, details?: unknown): never {
     throw Object.assign(new Error(code), { code, ...(details === undefined ? {} : { details }) });
 }
+function prepareOwnedSavedSecretContentUpdate(
+    resource: SavedSecretCatalogResourceInputV1, draft: Readonly<{ name?: string; value?: string }>,
+): SharedSavedSecretUpdateInputV1 | undefined {
+    if (!resource.storedContent) return undefined;
+    const current = resource.encryptionMode === 'plain'
+        ? openSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId, mode: 'plain', storedContent: resource.storedContent })
+        : resource.resourceDataKey ? openSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId, mode: 'e2ee',
+            storedContent: resource.storedContent, resourceDataKey: resource.resourceDataKey }) : null;
+    if (!current) return undefined;
+    const content = { ...current, ...(draft.name === undefined ? {} : { name: draft.name }),
+        ...(draft.value === undefined ? {} : { value: draft.value }) };
+    const storedContent = resource.encryptionMode === 'plain'
+        ? sealSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId, mode: 'plain', content })
+        : sealSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId, mode: 'e2ee', content,
+            resourceDataKey: resource.resourceDataKey!, randomBytes: getRandomBytes });
+    return { resourceId: resource.resourceId, expectedRevision: resource.revision, displayName: content.name, kind: content.kind, storedContent };
+}
+
+/** Prepare held resource updates for the credential writer's transaction. */
+export async function prepareSavedSecretCredentialRotationsForOperation(input: Readonly<{
+    credentials: StoredCredentials; operationContext?: SavedSecretOperationContextV1; signal?: AbortSignal;
+    secrets: readonly Readonly<{ resourceId: string; value: string }>[];
+}>): Promise<SharedSavedSecretUpdateInputV1[] | undefined> {
+    const accountId = readAccountIdFromToken(input.credentials.token);
+    if (!accountId) return undefined;
+    const snapshot = await readSavedSecretCatalogForOperation({
+        expectedScopeKey: resolveAccountSettingsScopeKeyForToken(input.credentials.token),
+        references: input.secrets.map(secret => ({ ref: formatSharedSavedSecretRefV1(secret.resourceId) })),
+        operationContext: input.operationContext, signal: input.signal,
+    });
+    const updates: SharedSavedSecretUpdateInputV1[] = [];
+    for (const secret of input.secrets) {
+        const resource = snapshot.savedSecretResources?.find(resource => resource.resourceId === secret.resourceId
+            && resource.ownerAccountId === accountId && resource.relationship !== 'recipient');
+        const prepared = resource && prepareOwnedSavedSecretContentUpdate(resource, secret);
+        if (!prepared) return undefined;
+        updates.push(prepared);
+    }
+    return updates;
+}
+
 /** Plaintext lives only in the caller process; resources use the incumbent mode/sealing/census owners. */
 export function createCliPersonalSavedSecretActionExecute(params: Readonly<{
     credentials: StoredCredentials; operationContext?: SavedSecretOperationContextV1; serverHttpBaseUrl?: string;
@@ -78,20 +121,10 @@ export function createCliPersonalSavedSecretActionExecute(params: Readonly<{
             update: async args => {
                 const resource = await findOwned(args.secretId, args.expectedUpdatedAt);
                 const storage = await resolveCliAccountStorageContext({ credentials: params.credentials, signal: context.signal });
-                if (storage.mode !== resource.encryptionMode || !resource.storedContent) refusal('secret_unavailable');
-                const current = resource.encryptionMode === 'plain'
-                    ? openSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId, mode: 'plain', storedContent: resource.storedContent })
-                    : resource.resourceDataKey ? openSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId, mode: 'e2ee',
-                        storedContent: resource.storedContent, resourceDataKey: resource.resourceDataKey }) : null;
-                if (!current) refusal('secret_unavailable');
-                const content = { ...current, ...(args.name === undefined ? {} : { name: args.name }), ...(args.value === undefined ? {} : { value: args.value }) };
-                const storedContent = resource.encryptionMode === 'plain'
-                    ? sealSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId, mode: 'plain', content })
-                    : sealSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId, mode: 'e2ee', content,
-                        resourceDataKey: resource.resourceDataKey!, randomBytes: getRandomBytes });
-                const receipt = SharedSavedSecretMutationOutputV1Schema.parse(await mutate('secrets.shared.update', {
-                    resourceId: args.secretId, expectedRevision: args.expectedUpdatedAt, displayName: content.name, kind: content.kind, storedContent,
-                }));
+                if (storage.mode !== resource.encryptionMode) refusal('secret_unavailable');
+                const prepared = prepareOwnedSavedSecretContentUpdate(resource, args);
+                if (!prepared) refusal('secret_unavailable');
+                const receipt = SharedSavedSecretMutationOutputV1Schema.parse(await mutate('secrets.shared.update', prepared));
                 return { revision: receipt.revision };
             },
             delete: async args => {
