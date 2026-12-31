@@ -245,9 +245,10 @@ export function createSystemTasksRunner(params: Readonly<{
       if (respondParams.expectedPromptKind !== undefined && state.pendingPrompt?.kind !== respondParams.expectedPromptKind) {
         throw new SystemTaskExecutionError('no_prompt', 'The system task question has changed.');
       }
-      if (respondParams.expectedPromptId !== undefined || state.pendingPrompt?.kind === 'administrator.establish') {
-        const promptData = state.pendingPrompt?.data;
-        const promptId = promptData && typeof promptData === 'object' && !Array.isArray(promptData) && 'promptId' in promptData ? promptData.promptId : undefined;
+      const promptData = state.pendingPrompt?.data;
+      const promptId = promptData && typeof promptData === 'object' && !Array.isArray(promptData) && 'promptId' in promptData ? promptData.promptId : undefined;
+      if (respondParams.expectedPromptId !== undefined || state.pendingPrompt?.kind === 'administrator.establish'
+        || (state.pendingPrompt?.kind === 'sudo.password' && promptId !== undefined)) {
         if (typeof promptId !== 'string' || promptId !== respondParams.expectedPromptId) {
           throw new SystemTaskExecutionError('no_prompt', 'The system task question has changed.');
         }

@@ -3,6 +3,8 @@ import { expect, it } from 'vitest';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { createActionExecutor, MachineRebootResultV1Schema } from '@happier-dev/protocol/actions';
 import type { MachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
+import { executeActionOperationActionV1 } from '@happier-dev/protocol/actions/executor/actionOperationActions';
+import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import type { RpcHandlerContext, RpcHandlerMap } from '@/api/rpc/types';
@@ -14,9 +16,10 @@ import { createMachineNativeEffectAdmission } from '@/daemon/local/services/laun
 import { runMachineSetupEffectInternal } from '@/machines/setup/effectInternal';
 import type { MachineElevationSpawn } from '@/machines/adminAccess/runElevatedEffect';
 import { createCliMachineResourceActionDeps } from '@/session/actions/cliActionDeps/machineResources';
+import { registerCapabilitiesHandlers } from './capabilities';
 import { registerDaemonMachineRebootRpcHandler } from './daemonMachineReboot';
 
-it.each(['acknowledged', 'acknowledgement lost'] as const)('dispatches one reviewed reboot when %s', async acknowledgement => {
+it.each(['acknowledged', 'acknowledgement lost', 'administrator password'] as const)('dispatches one reviewed reboot when %s', async acknowledgement => {
   const target = { serverId: 'home', machineId: 'machine', installationId: 'installation', custodianAccountId: 'owner' };
   const request = { serverId: target.serverId, machineId: target.machineId, expectedInstallationId: target.installationId };
   const scope = { accountId: 'owner', machineId: target.machineId };
@@ -31,6 +34,7 @@ it.each(['acknowledged', 'acknowledgement lost'] as const)('dispatches one revie
   }] });
   const drain = createDaemonAdmissionDrain();
   const commands: string[][] = [];
+  let acceptPassword = true;
   let droppedAcknowledgements = 0;
   const spawn: MachineElevationSpawn = launch => {
     // No child process exists. The ordinary elevation framing and privileged
@@ -50,11 +54,24 @@ it.each(['acknowledged', 'acknowledgement lost'] as const)('dispatches one revie
         }
       },
     });
-    const settled = runMachineSetupEffectInternal(args, {
-      stdin, stdout: effectOutput, platform: 'linux', readUid: () => 0,
-      readNativeInit: async () => 'systemd\n',
-      runNative: async command => { commands.push([command.executable, ...command.args]); return { code: 0, stdout: '', stderr: '' }; },
-    }).then(code => ({ code, signal: null })).finally(() => { stdout.end(); stderr.end(); });
+    const privileged = async () => {
+      if (launch.args.includes('-S')) {
+        stderr.write('[happier-sudo-password:fixture-admin]\n');
+        // The OS boundary consumes only the first frame. The real interpreter
+        // receives the same stdin stream once the fake sudo authenticates.
+        const password = await new Promise<string>(resolve => stdin.once('data', chunk => {
+          stdin.pause();
+          resolve(String(chunk));
+        }));
+        if (password !== 'fixture-password\n' || !acceptPassword) return 1;
+      }
+      return runMachineSetupEffectInternal(args, {
+        stdin, stdout: effectOutput, platform: 'linux', readUid: () => 0,
+        readNativeInit: async () => 'systemd\n',
+        runNative: async command => { commands.push([command.executable, ...command.args]); return { code: 0, stdout: '', stderr: '' }; },
+      });
+    };
+    const settled = privileged().then(code => ({ code, signal: null })).finally(() => { stdout.end(); stderr.end(); });
     return { stdin, stdout, stderr, settled, terminate: async () => { stdin.end(); } };
   };
   const effect = createMachineRebootAction({ target: () => targetAvailable ? target : null, inventory, admissionDrain: drain,
@@ -71,7 +88,7 @@ it.each(['acknowledged', 'acknowledgement lost'] as const)('dispatches one revie
   const ingress: RpcHandlerContext = {
     signal: new AbortController().signal, callerAuthority: 'present_user',
     machineAdmission: { machineId: target.machineId, installationId: target.installationId,
-      custodianAccountId: 'owner', actorAccountId: 'owner', role: 'manage', encryptionMode: 'plain' },
+      custodianAccountId: 'owner', actorAccountId: 'owner', role: 'manage', encryptionMode: 'e2ee' },
     verifyMachineAdmissionCurrent: async () => true,
   };
   const handlers: RpcHandlerMap = new Map();
@@ -89,6 +106,7 @@ it.each(['acknowledged', 'acknowledgement lost'] as const)('dispatches one revie
       },
     }) }),
   });
+  registerCapabilitiesHandlers(registrar);
   const method = RPC_METHODS.MACHINES_REBOOT;
   expect(resolveMachineRpcRoutePolicy(method)).toMatchObject({
     actionSpecId: 'machines.reboot', routeClass: 'server_required', sharedMachineAccess: 'custodian_only',
@@ -134,11 +152,92 @@ it.each(['acknowledged', 'acknowledgement lost'] as const)('dispatches one revie
     await expect(invoke(request, 'needs-attendance')).resolves.toMatchObject({
       ok: false, errorCode: 'needs_attendance', details: { kind: 'unavailable', reason: 'needs_attendance' },
     });
-    adminPolicy = { version: 1, mode: 'preauthorized' };
+    const attended = { ...request, attendInApp: true };
+    const completeAttendedReboot = async () => {
+      const waitForQuestion = async (requestId: string) => {
+        const observe = () => {
+          const operation = operations.store.findByRequestIdentity(scope, 'machines.reboot', requestId);
+          const target = operation?.domainRef;
+          if (operation && target?.kind === 'machineReboot' && target.task?.prompt) return { operation, target, task: target.task };
+          if (operation?.state === 'failed' || operation?.state === 'cancelled') throw new Error('Reboot settled before publishing its question');
+        };
+        return new Promise<NonNullable<ReturnType<typeof observe>>>((resolve, reject) => {
+          const inspect = () => {
+            try {
+              const question = observe();
+              if (question) { release(); resolve(question); }
+            } catch (error) { release(); reject(error); }
+          };
+          const release = operations.store.subscribe(inspect);
+          inspect();
+        });
+      };
+      const answer = async (question: Awaited<ReturnType<typeof waitForQuestion>>, responseContext = ingress,
+        changes: Partial<{ taskId: string; installationId: string }> = {}) =>
+        executeActionOperationActionV1({
+          actionId: 'action.operations.task.respond',
+          input: { serverId: target.serverId, machineId: target.machineId, operationId: question.operation.operationId,
+            taskId: question.task.id, prompt: question.task.prompt, installationId: question.target.installationId, answer: { password: 'fixture-password' }, ...changes },
+          transport: async call => {
+            if (call.method === ACTION_OPERATION_RPC_METHODS_V2.get) return operations.handlers.get(call.payload, ingress, 2);
+            expect(call).toMatchObject({ machineId: target.machineId, serverId: target.serverId,
+              method: RPC_METHODS.CAPABILITIES_INVOKE, requireEncryptedPayload: true, expectedInstallationId: target.installationId });
+            return handlers.get(call.method)!(call.payload, responseContext);
+          },
+        });
+
+      receivingIngress = { ...ingress, machineAdmission: { ...ingress.machineAdmission!, encryptionMode: 'plain' } };
+      await expect(invoke(attended, 'unencrypted-attendance')).resolves.toMatchObject({ ok: false, errorCode: 'needs_attendance' });
+      receivingIngress = ingress;
+      const cancelled = invoke(attended, 'cancelled-reboot');
+      const pending = await waitForQuestion('cancelled-reboot');
+      expect(pending.target).toMatchObject({ serverId: target.serverId, machineId: target.machineId, installationId: target.installationId,
+        task: { prompt: { kind: 'sudo.password', adminUsername: 'fixture-admin' } } });
+      expect(drain.isQuiescing()).toBe(true);
+      await expect(answer(pending, ingress, { installationId: 'different-installation' })).resolves.toMatchObject({ ok: false });
+      await expect(answer(pending, ingress, { taskId: 'different-task' })).resolves.toMatchObject({ ok: false });
+      await expect(answer(pending, { ...ingress, machineAdmission: { ...ingress.machineAdmission!, installationId: 'different-installation' } }))
+        .resolves.toMatchObject({ ok: false });
+      const responseRpc = handlers.get(RPC_METHODS.CAPABILITIES_INVOKE)!;
+      await expect(responseRpc({ id: 'tool.systemTasks', method: 'respond', params: {
+        taskId: pending.task.id, expectedPromptKind: 'sudo.password', expectedPromptId: 'different-operation',
+        answer: { password: 'fixture-password' },
+      } }, ingress)).resolves.toMatchObject({ ok: false });
+      await expect(answer(pending, { ...ingress, callerAuthority: 'account_automation' })).resolves.toMatchObject({ ok: false });
+      expect(commands).toEqual([]);
+      const verifying = Promise.withResolvers<void>();
+      const continueVerification = Promise.withResolvers<void>();
+      const racingAnswer = answer(pending, { ...ingress, verifyMachineAdmissionCurrent: async () => {
+        verifying.resolve();
+        await continueVerification.promise;
+        return true;
+      } });
+      await verifying.promise;
+      try {
+        await expect(operations.handlers.cancel({ operationId: pending.operation.operationId }, ingress)).resolves.toMatchObject({ kind: 'requested' });
+      } finally { continueVerification.resolve(); }
+      await expect(racingAnswer).resolves.toMatchObject({ ok: false });
+      await expect(cancelled).resolves.toMatchObject({ ok: false, errorCode: 'cancelled' });
+      await expect(answer(pending)).resolves.toMatchObject({ ok: false });
+      expect(drain.isQuiescing()).toBe(false);
+
+      acceptPassword = false;
+      const refused = invoke(attended, 'refused-password');
+      await expect(answer(await waitForQuestion('refused-password'))).resolves.toEqual({ kind: 'answered' });
+      await expect(refused).resolves.toMatchObject({ ok: false, errorCode: 'denied' });
+      acceptPassword = true;
+      expect(commands).toEqual([]);
+      expect(drain.isQuiescing()).toBe(false);
+
+      const accepted = invoke(attended);
+      await expect(answer(await waitForQuestion('reboot-request'))).resolves.toEqual({ kind: 'answered' });
+      return await accepted;
+    };
+    const attendance = acknowledgement === 'administrator password';
+    if (!attendance) adminPolicy = { version: 1, mode: 'preauthorized' };
     expect(commands).toEqual([]);
     expect(drain.isQuiescing()).toBe(false);
-
-    const receipt = await invoke();
+    const receipt = await (attendance ? completeAttendedReboot() : invoke());
     if (acknowledgement === 'acknowledgement lost') {
       expect(droppedAcknowledgements).toBe(1);
       expect(receipt).toMatchObject({ ok: false, errorCode: 'action_outcome_unknown' });
@@ -171,7 +270,7 @@ it.each(['acknowledged', 'acknowledgement lost'] as const)('dispatches one revie
     expect(legacy).toMatchObject({ kind: 'found', operation: { state: 'succeeded', result: receipt } });
     expect(legacy).not.toHaveProperty('operation.domainRef');
     expect(drain.isQuiescing()).toBe(true);
-    await expect(invoke()).resolves.toEqual(receipt);
+    await expect(invoke(attendance ? attended : request)).resolves.toEqual(receipt);
     expect(commands).toEqual([['systemctl', '--no-block', 'reboot']]);
   } finally {
     inventory.dispose();

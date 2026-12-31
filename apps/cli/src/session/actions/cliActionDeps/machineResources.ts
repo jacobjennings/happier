@@ -21,6 +21,8 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { CliProjectAdmission, CliProjectAdmissionFailure } from './projectAdmission';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { createMachineServiceControlAction } from './machineServiceControl';
+import { observeMachineServiceLogEnvironmentAccess } from '@/daemon/local/services/launch/machineServiceLogEnvironmentAccess';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 
 export function createCliMachineResourceActionDeps(
   params: Pick<CliActionDepsParams, 'credentials' | 'isCredentialCurrent' | 'token' | 'machineActionDirectTargetTransport' | 'machineGuardAction' | 'savedSecretOperationContext' | 'serverHttpBaseUrl'>,
@@ -263,31 +265,49 @@ export function createCliMachineResourceActionDeps(
           await assertProjectRequesterCurrent(context);
         } }, async handle => {
         if (!approvalScope) return { ok: false as const, errorCode: 'approval_stale', error: 'approval_stale' };
-        if (handle.kind !== 'adopted') {
-          const allowed = await canReadServiceEnvironment(input.serverId, handle.environmentId, context);
-          if (allowed !== true) return allowed;
-        }
-        const result = await (handle.readLogs?.({ ...(input.cursor ? { cursor: input.cursor } : {}), ...(signal ? { signal } : {}) })
-          ?? { kind: 'unavailable' as const, reason: 'unsupported' as const });
-        if (resource?.sourceRevision !== undefined && result.kind === 'page' && result.page.sourceRevision !== resource.sourceRevision)
-          return { kind: 'source-changed' as const, sourceRevision: result.page.sourceRevision };
         const observation = resource?.observation;
-        if (observation && result.kind === 'page') {
-          if (!handle.watchLogs) return { kind: 'unavailable' as const, reason: 'unsupported' as const };
-          const retired = () => observation.retire();
-          handle.retirementSignal.addEventListener('abort', retired, { once: true });
-          let subscription: Awaited<ReturnType<NonNullable<typeof handle.watchLogs>>>;
-          try {
-            subscription = await handle.watchLogs({ signal: observation.signal,
-              ...(input.cursor ? { cursor: input.cursor } : {}), emit: observation.emit });
-          } catch (error) { handle.retirementSignal.removeEventListener('abort', retired); throw error; }
-          observation.accept({ async dispose() {
-            handle.retirementSignal.removeEventListener('abort', retired);
-            await subscription.dispose();
-          } });
-          if (handle.retirementSignal.aborted || !handle.isCurrent()) observation.retire();
+        const readSignal = observation?.signal ?? signal;
+        let releaseEnvironmentAccess: (() => Promise<void>) | undefined;
+        try {
+          if (handle.kind !== 'adopted') {
+            if (observation) {
+              const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
+              if (!requester) return { ok: false as const, errorCode: 'service_admission_unavailable', error: 'service_admission_unavailable' };
+              releaseEnvironmentAccess = await observeMachineServiceLogEnvironmentAccess(requester, handle.environmentId, observation.signal,
+                () => observation.emit({ kind: 'unavailable', reason: 'denied' }));
+            }
+            const allowed = await canReadServiceEnvironment(input.serverId, handle.environmentId,
+              readSignal ? { ...context, signal: readSignal } : context);
+            if (allowed !== true) return allowed;
+          }
+          readSignal?.throwIfAborted();
+          const result = await (handle.readLogs?.({ ...(input.cursor ? { cursor: input.cursor } : {}), ...(readSignal ? { signal: readSignal } : {}) })
+            ?? { kind: 'unavailable' as const, reason: 'unsupported' as const });
+          if (resource?.sourceRevision !== undefined && result.kind === 'page' && result.page.sourceRevision !== resource.sourceRevision)
+            return { kind: 'source-changed' as const, sourceRevision: result.page.sourceRevision };
+          if (observation && result.kind === 'page') {
+            if (!handle.watchLogs) return { kind: 'unavailable' as const, reason: 'unsupported' as const };
+            const retired = () => observation.retire();
+            handle.retirementSignal.addEventListener('abort', retired, { once: true });
+            let subscription: Awaited<ReturnType<NonNullable<typeof handle.watchLogs>>>;
+            try {
+              observation.signal.throwIfAborted();
+              subscription = await handle.watchLogs({ signal: observation.signal,
+                ...(input.cursor ? { cursor: input.cursor } : {}), emit: observation.emit });
+            } catch (error) { handle.retirementSignal.removeEventListener('abort', retired); throw error; }
+            const releaseAccess = releaseEnvironmentAccess;
+            observation.accept({ async dispose() {
+              handle.retirementSignal.removeEventListener('abort', retired);
+              try { await subscription.dispose(); }
+              finally { await releaseAccess?.(); }
+            } });
+            releaseEnvironmentAccess = undefined;
+            if (handle.retirementSignal.aborted || !handle.isCurrent()) observation.retire();
+          }
+          return result;
+        } finally {
+          await releaseEnvironmentAccess?.();
         }
-        return result;
       });
     },
     machineReboot: async ({ input, context, signal }) => {
@@ -308,6 +328,7 @@ export function createCliMachineResourceActionDeps(
         return callMachineAction({ machineId: input.machineId, serverId: input.serverId,
           method: RPC_METHODS.MACHINES_REBOOT, request: input, authority: context.authority,
           context, effectActionId: 'machines.reboot', exactMachine: true, requireCurrentMachine: true,
+          ...(input.attendInApp ? { timeoutMs: null } : {}),
           ...(context.actionRequestId ? { requestId: context.actionRequestId } : {}),
           ...(signal ? { signal } : {}), ...options });
       } }));

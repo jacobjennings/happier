@@ -55,6 +55,7 @@ const localAdmissionFailure = (error: unknown): ActionExecuteFailure | null => e
 /** Account-bound storage carrier. The target owner alone executes and settles native effects. */
 export function createCliDeploymentActionDeps(params: Readonly<{
   serverHttpBaseUrl: string;
+  resolveEnvironmentReadHomeId?: () => Promise<string>;
   /** Private own-Account lifetime selected by the local composition, never a received requester fallback. */
   localAccount?: Readonly<{ accountId: string; token: string }>;
   admitAccount(serverId: string, context: ActionExecutorContext): ActionExecuteFailure | null | Promise<ActionExecuteFailure | null>;
@@ -177,7 +178,8 @@ export function createCliDeploymentActionDeps(params: Readonly<{
       }
       const spec = getActionSpec(actionId);
       if (!spec.serverTransport) throw new TypeError(`Missing deployment storage transport: ${actionId}`);
-      const homeId = context.externalActionExecutionAuthorization?.binding.serverIdentityId;
+      const homeId = context.externalActionExecutionAuthorization?.binding.serverIdentityId
+        ?? (actionId === 'deployments.environments.get' ? await params.resolveEnvironmentReadHomeId?.() : undefined);
       const targetedInput = homeId ? { ...input, serverId: homeId } : input;
       const transportInput = actionId === 'deployments.environments.create' ? (() => {
         const { copyFrom, copyPlan: _privatePlan, ...prepared } = DeploymentEnvironmentCreateInputV1Schema.parse(targetedInput);

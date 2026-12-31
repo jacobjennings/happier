@@ -134,7 +134,7 @@ export function createSystemTasksCapability(
         },
       ],
     }),
-    invoke: async ({ method, params }) => {
+    invoke: async ({ method, params, machineSystemTaskResponse }) => {
       if (method === 'start') {
         const parsed = SystemTaskSpecSchema.safeParse((params ?? {}).spec);
         if (!parsed.success) {
@@ -166,7 +166,10 @@ export function createSystemTasksCapability(
       }
 
       if (method === 'respond') {
-        await runner.respond(params ?? {});
+        const { responseAuthorization: _untrustedAuthorization, ...response } = params ?? {};
+        await runner.respond({ ...response,
+          ...(machineSystemTaskResponse ? { responseAuthorization: machineSystemTaskResponse } : {}),
+        });
         return {
           ok: true,
           result: { ok: true },

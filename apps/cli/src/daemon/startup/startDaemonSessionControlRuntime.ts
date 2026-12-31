@@ -9252,6 +9252,7 @@ daemonWorkSignal: AbortSignal;
         readInstallationIdentityIfExistsSync()?.installationId ?? null,
       cleanupRequesterMachineSessions: cleanupSessions,
       cleanupRequesterMachineServices: cleanupServices,
+      resourceWatches: pluginRuntimeController,
     };
     if (params.onMachineAccessLossReceiverReady) {
       params.onMachineAccessLossReceiverReady(machineAccessLossReceiver);

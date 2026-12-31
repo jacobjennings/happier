@@ -28,6 +28,7 @@ export type DaemonMachineRpcRouteRegistrar = Pick<
   | 'registerMachineProcessesRoutes'
   | 'registerMachineResourcesPolicyRoutes'
   | 'registerMachineAdminAccessRoutes'
+  | 'registerMachineAgentIsolationRoutes'
   | 'registerMachineReachabilityRoutes'
   | 'registerMachineGuardRoutes'
   | 'registerStorageRoutes'
@@ -47,6 +48,7 @@ type DaemonMachineConnectedAccountPurposeBindingRuntime = Parameters<
 >[0];
 
 type MachineAccessLossReceiverOptions = Parameters<ApiMachineClient['registerMachineAccessLossReceiver']>[0];
+type MachineAgentIsolationOptions = Parameters<ApiMachineClient['registerMachineAgentIsolationRoutes']>[0];
 
 export type DaemonMachineRpcRouteAttachmentCache = Readonly<{
   attachMachineAccessLossReceiver(options: MachineAccessLossReceiverOptions): void;
@@ -56,6 +58,7 @@ export type DaemonMachineRpcRouteAttachmentCache = Readonly<{
   attachMachineProcessesRoutes(routes: DaemonProcessesRoutes): void;
   attachMachineResourcesPolicyRoutes(routes: DaemonMachineResourcesPolicyRoutes): void;
   attachMachineAdminAccessRoutes(routes: DaemonMachineAdminAccessRoutes): void;
+  attachMachineAgentIsolationRoutes(options: MachineAgentIsolationOptions): void;
   attachMachineReachabilityRoutes(routes: DaemonMachineReachabilityRoutes): void;
   attachMachineGuardRoutes(routes: DaemonMachineGuardRoutes): void;
   attachStorageRoutes(routes: DaemonStorageRoutes): void;
@@ -86,6 +89,7 @@ export function createDaemonMachineRpcRouteAttachmentCache(input: Readonly<{
   let machineProcessesRoutes: DaemonProcessesRoutes | null = null;
   let machineResourcesPolicyRoutes: DaemonMachineResourcesPolicyRoutes | null = null;
   let machineAdminAccessRoutes: DaemonMachineAdminAccessRoutes | null = null;
+  let machineAgentIsolationOptions: MachineAgentIsolationOptions | null = null;
   let machineReachabilityRoutes: DaemonMachineReachabilityRoutes | null = null;
 
   let machineGuardRoutes: DaemonMachineGuardRoutes | null = null;
@@ -182,6 +186,10 @@ export function createDaemonMachineRpcRouteAttachmentCache(input: Readonly<{
     attachMachineAdminAccessRoutes(routes) {
       machineAdminAccessRoutes = routes;
       input.getApiMachineForSessions()?.registerMachineAdminAccessRoutes(routes);
+    },
+    attachMachineAgentIsolationRoutes(options) {
+      machineAgentIsolationOptions = options;
+      input.getApiMachineForSessions()?.registerMachineAgentIsolationRoutes(options);
     },
 
     attachMachineGuardRoutes(routes) {
@@ -294,6 +302,9 @@ export function createDaemonMachineRpcRouteAttachmentCache(input: Readonly<{
       }
       if (machineAdminAccessRoutes) {
         apiMachineForSessions.registerMachineAdminAccessRoutes(machineAdminAccessRoutes);
+      }
+      if (machineAgentIsolationOptions) {
+        apiMachineForSessions.registerMachineAgentIsolationRoutes(machineAgentIsolationOptions);
       }
 
       if (machineGuardRoutes) {
