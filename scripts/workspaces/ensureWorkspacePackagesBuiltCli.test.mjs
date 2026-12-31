@@ -35,7 +35,9 @@ test('root workspace preparation uses configured capture scratch and reuses curr
   // The fixture compiler is a genuine child process. Admission, fingerprints,
   // package copying and the root preparation adapter execute their real paths.
   writeFileSync(join(packageDir, 'compile.mjs'), `import {mkdirSync, writeFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
 import {join, resolve} from 'node:path';
+createRequire(import.meta.url).resolve('@happier-dev/example/package.json');
 const output = process.env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR;
 mkdirSync(output, {recursive: true});
 writeFileSync(join(output, 'index.js'), 'export const value = ' + JSON.stringify(process.env.FIXTURE_PREPARATION_VALUE ?? 'missing') + ';\\n');
@@ -52,7 +54,7 @@ writeFileSync(join(output, 'capture-directory.json'), JSON.stringify(resolve(pro
     FIXTURE_PREPARATION_VALUE: 'from-root-preparation',
     HAPPIER_WORKSPACE_BUILD_MODE: 'strict',
     HAPPIER_WORKSPACE_CAPTURE_INPUTS: '1',
-    HAPPIER_WORKSPACE_CAPTURE_ROOT: captureRoot,
+    HAPPIER_WORKSPACE_CAPTURE_ROOT: relative(process.cwd(), captureRoot) || '.',
   };
   const options = { repoRoot, env, componentDirs: ['apps/cli', 'apps/server', 'apps/cli'] };
   const first = await runWorkspacePackageBuild(options);
