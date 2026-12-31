@@ -27,7 +27,7 @@ export function createRegistryUpdateCheck(params: Readonly<{
   trackers: readonly RegistryUpdateTrackerV1[];
   ctx: RegistryFetchContextV1;
   readSources: () => Promise<readonly RegistrySourceDescriptorV1[]>;
-  readEnvironment?: (id: string) => Promise<RegistryAppUpdateEnvironmentV1>;
+  readEnvironment?: (demand: RegistryAppUpdateDemandV1) => Promise<RegistryAppUpdateEnvironmentV1>;
 }>): Readonly<{
   checkNow: (filter?: RegistryUpdateCheckFilterV1) => Promise<RegistryUpdateCheckResultV1>;
   runBackgroundAutoUpdateCheck: () => Promise<void>;

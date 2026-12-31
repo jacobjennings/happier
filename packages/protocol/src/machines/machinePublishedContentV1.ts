@@ -1,6 +1,6 @@
 import { MachineReachabilityObservationV1Schema } from './reachability/machineReachabilityPostureV1.js';
 import { MachineSetupDesiredV1Schema } from './setup/machineSetupSourcesV1.js';
-import { MachineAgentIsolationPolicyV1Schema } from './agentIsolationV1.js';
+import { MachineAgentIsolationPolicyV1Schema, MachineAgentIsolationStatusV1Schema } from './agentIsolationV1.js';
 import { MachineAdminAccessV1Schema } from './adminAccessV1.js';
 import { MachineServiceWatchesV1Schema } from './machineServiceWatchesV1.js';
 import { MachineReachabilityPostureV1Schema } from './reachability/machineReachabilityPostureV1.js';
@@ -80,6 +80,7 @@ const PeerFlowSchema = lazyZodSchema(() => z.strictObject({ active: z.boolean() 
 
 export const MachinePublishedDaemonStateV1Schema = lazyZodSchema(() => z.strictObject({
   setup: z.optional(MachineSetupObservationV1Schema),
+  agentIsolation: z.optional(MachineAgentIsolationStatusV1Schema),
   status: z.string(),
   pid: z.optional(z.number()),
   httpPort: z.optional(z.number()),

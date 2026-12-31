@@ -1204,6 +1204,7 @@
     "src/daemon/voiceInference/voiceInferenceWorker.ts",
     "src/daemon/voiceInference/voiceModelPackInstaller.ts",
     "src/daemon/workflows/actionApproval.ts",
+    "src/daemon/workflows/buildWorkflowActionContext.ts",
     "src/daemon/workflows/coordinator.ts",
     "src/daemon/workflows/daemonRuntime.ts",
     "src/daemon/workflows/executionRunStepExecutor.ts",

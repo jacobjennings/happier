@@ -34,6 +34,8 @@ export type ServerScopedMachineRpcParams<A, R = unknown> = Readonly<{
     preferScoped?: boolean;
     /** Account key material requires Machine encryption or the private installed-key sealed carrier. */
     requireEncryptedPayload?: true;
+    /** Bind private data to the installation the caller reviewed. */
+    expectedInstallationId?: string;
     authorization?: SocketRpcAuthorizationContext;
     signal?: AbortSignal;
     /** Cancel remote work cooperatively while retaining its own acknowledgement. */

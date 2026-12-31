@@ -179,6 +179,17 @@ it('reads Provider usage with Home-admitted requester custody and spends only th
       HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE: 'symlink',
     };
     daemon = await startTestDaemon({ testDir, happyHomeDir: cliHome, env });
+    // Capture the installation Home published before asking the CLI to target it.
+    let installationId = '';
+    await waitFor(async () => {
+      const inventory = await fetchJson<Array<{ id: string; installationId: string | null }>>(`${baseUrl}/v1/machines`, {
+        headers: { Authorization: `Bearer ${owner.token}` },
+      });
+      if (inventory.status !== 200 || !Array.isArray(inventory.data)) return false;
+      installationId = inventory.data.find(row => row.id === machineId)?.installationId ?? '';
+      return installationId.length > 0;
+    }, { timeoutMs: 60_000, intervalMs: 250, context: 'Provider Machine installation published to Home' });
+
     const pluginTarget = { daemonPort: daemon.state.httpPort, controlToken: daemon.state.controlToken, pluginRoot, pluginId };
     await applyTrustedLocalPluginFixture({ ...pluginTarget, interactionId: 'provider-usage-install' });
     await reloadTrustedLocalPluginFixture({ ...pluginTarget, changedPaths: ['daemon.mjs'] });
@@ -198,14 +209,6 @@ it('reads Provider usage with Home-admitted requester custody and spends only th
       ok: true, kind: 'providers_enable', data: { machineId, scope: 'machine' },
     });
 
-    // Presence in Home confirms the loaded daemon has registered and published its installation.
-    await waitFor(async () => {
-      const inventory = await fetchJson<Array<{ id: string; installationId?: string }>>(`${baseUrl}/v1/machines`, {
-        headers: { Authorization: `Bearer ${owner.token}` },
-      });
-      return inventory.status === 200 && Array.isArray(inventory.data)
-        && inventory.data.some(row => row.id === machineId && Boolean(row.installationId));
-    }, { timeoutMs: 60_000, intervalMs: 250, context: 'Provider Machine installation published to Home' });
     const features = await fetchJson<{ capabilities?: { serverIdentity?: { serverIdentityId?: string } } }>(`${baseUrl}/v1/features`);
     const serverIdentityId = features.data?.capabilities?.serverIdentity?.serverIdentityId;
     if (!serverIdentityId) throw new Error('Missing Home server identity');
@@ -220,7 +223,9 @@ it('reads Provider usage with Home-admitted requester custody and spends only th
       expect(minted.status).toBe(200);
       const executionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.data);
       expect(executionAuthorization.binding).toMatchObject({
-        accountId: binding.accountId, custodianAccountId: binding.accountId, actionId, machineId, requestId: binding.requestId,
+        serverIdentityId, installationId, accountEncryptionMode: 'e2ee',
+        accountId: binding.accountId, custodianAccountId: binding.accountId,
+        authentication: binding.authentication, actionId, machineId, requestId: binding.requestId, target: binding.target,
       });
       const dispatched = await postAction(baseUrl, owner.token, dispatchPath, { v: 1, machineId, envelope, executionAuthorization });
       expect(dispatched.status).toBe(200);
