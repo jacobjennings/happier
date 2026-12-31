@@ -1679,6 +1679,8 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
       ...(appOwnedReplay && origin?.success ? {
         authority: 'present_user' as const, surface: args.ctx.surface === 'cli' ? 'cli' as const : 'ui' as const,
         serverId: replayServerId,
+        // Retained child admission uses the deciding host's Account policy.
+        ...(args.ctx.actionsSettings ? { actionsSettings: args.ctx.actionsSettings } : {}),
         ...(origin.data.serverIdentityId ? { serverIdentityId: origin.data.serverIdentityId } : {}),
         ...(args.ctx.runtimeAccountId ? { runtimeAccountId: args.ctx.runtimeAccountId } : {}),
         actionRequestId: origin.data.requestId,
