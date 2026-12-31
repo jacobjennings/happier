@@ -550,6 +550,14 @@ with `unavailable` / `noClient`; a rejected draft revision reports
 `outcome_uncertain`: inspect the exact draft before requesting another deletion.
 Homes without draft synchronization retain local-only deletion.
 
+In 0.3 development, another authenticated client can approve an Account Action
+whose private input is held by a standalone CLI. The original invocation keeps
+its decision route through settlement. Overlapping approvals can acknowledge the
+same delivery, and the Artifact's execution claim permits one effect. If the
+origin cannot read the Artifact, the person can retry approval. When the origin
+has retired and the Artifact is still unclaimed, approval settles with
+`live_invocation_unavailable`.
+
 Ordinary public sign-in link Copy, Share, QR and Open, route-only navigation,
 and local draft/result disclosure are client presentation. The public member
 sign-in URL is already readable through `teams.identity.connections.list`;
