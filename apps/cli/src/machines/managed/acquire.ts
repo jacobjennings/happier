@@ -23,6 +23,10 @@ import { AcquireResultV1Schema, type AcquireResultV1 } from '@happier-dev/protoc
 import { reconcileManagedMachine, resolveManagedRoleCredentialAuthorizations } from './reconcile';
 import { reconcileManagedIntent, prepareManagedRetentionPolicy, type ManagedGuestActivityTransport } from './managedIntentReconciler';
 import { logger } from '@/ui/logger';
+import { applyManagedEnrollmentPolicy } from './enrollmentPolicy';
+import type { ResolveExternalActionEncryption } from '@/daemon/externalActions/executeExternalAction';
+import type { ManagedCreationPolicyChild } from '@/api/externalActionExecutionAuthorization';
+import type { ActionExecuteResult } from '@happier-dev/protocol';
 
 import { ManagedMachineControllerError, ManagedMachineNativeRefusal } from './controllerErrors';
 export { ManagedMachineControllerError, ManagedMachineNativeRefusal, ManagedMachineNativeEffectGuardRefusal } from './controllerErrors';
@@ -37,6 +41,11 @@ export type ManagedMachineAcquisitionDriverInput = Readonly<{
     managedProviderOperationAuthority: ManagedProviderOperationAuthority;
     homeTarget: ResolvedHomeTarget;
     externalActionMachineRequestPrivateKey?: ExternalActionMachineRequestSigningKey;
+    resolveEnrollmentPolicyEncryption?: ResolveExternalActionEncryption;
+    observeEnrollmentPolicyApproval?: (args: Readonly<{
+        actionId: ManagedCreationPolicyChild['actionId']; artifactId: string; context: ActionExecutorContext;
+        machine: ManagedMachineV1; isCurrent(): Promise<boolean>;
+    }>) => Promise<ActionExecuteResult>;
     managedGuestActivity?: ManagedGuestActivityTransport;
     readPolicyCurrent?: (managedId: string, signal?: AbortSignal) => Promise<ManagedMachineV1 | null>;
 }>;
@@ -608,9 +617,10 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                 options.context?.operationAcceptance?.accept(accepted);
                 // The live Action owns settlement; no detached purchase/installer.
                 await reconcileOnce({ input, options, client, machine: admission.machine, action });
-                let enrolled = admission.machine.environmentSetup || agentStart
+                let enrolled = admission.machine.environmentSetup || agentStart || acquisition.enrollmentIdentity.kind === 'dedicatedDaemonUser'
                     ? await client.row('current', client.correlation(admission.machine)) : admission.machine;
                 client.assertConnection(enrolled);
+                await applyManagedEnrollmentPolicy(enrolled, input, options, () => client.isCurrent(enrolled));
                 if (enrolled.environmentSetup && !['succeeded', 'skipped'].includes(enrolled.environmentSetup.state)) {
                     if (!enrolled.enrolledMachineId || !options.runEnvironmentSetup) throw new ManagedMachineControllerError('admission_unavailable');
                     if (!await client.isCurrent(enrolled)) throw new ManagedMachineControllerError('intent_changed');
