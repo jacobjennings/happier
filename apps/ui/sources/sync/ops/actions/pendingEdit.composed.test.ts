@@ -76,10 +76,37 @@ describe('Pending content edit Action composition', () => {
                 origin: { source: 'user-upload' },
             }] } },
         };
-        storage.getState().upsertPendingMessage(session.id, { ...edited, rawRecord: { ...edited.rawRecord, meta: metadata } });
+        storage.getState().upsertPendingMessage(session.id, {
+            ...edited, rawRecord: undefined, pendingDecryptFailure: { kind: 'decrypt_failed' },
+        });
         expect(await executor.execute('session.pending.edit', input, context))
             .toMatchObject({ ok: false, errorCode: 'composer_attachment_admission_failed' });
         expect(writes).toHaveLength(1);
-        expect(storage.getState().sessionPending[session.id]?.messages?.[0]?.rawRecord?.meta).toEqual(metadata);
+
+        const { content: _content, ...retainedAttachment } = admitted.composerAttachments[0]!;
+        storage.getState().upsertPendingMessage(session.id, { ...edited, rawRecord: { ...edited.rawRecord, meta: metadata } });
+        expect(await executor.execute('session.pending.edit', {
+            ...input, text: 'Keep the image', structuredInput: { v: 1, composerAttachments: [retainedAttachment] },
+        }, context)).toMatchObject({
+            ok: true, result: { status: 'accepted', localId: input.localId, structuredInput: admitted, settlement: 'complete' },
+        });
+        expect(writes).toHaveLength(2);
+        expect(writes[1]).toMatchObject({ content: { t: 'plain', v: {
+            content: { type: 'text', text: 'Keep the image' }, meta: metadata,
+        } } });
+
+        const replacementLocalId = 'queued-input-without-media';
+        homes.answer(serverId, `PATCH /v2/sessions/${session.id}/pending/queued-input`, { select: body => {
+            writes.push(body);
+            return { body: { ok: true, localId: replacementLocalId } };
+        } });
+        expect(await executor.execute('session.pending.edit', { ...input, replacementLocalId }, context)).toMatchObject({
+            ok: true, result: { status: 'accepted', localId: replacementLocalId, structuredInput: { v: 1 }, settlement: 'complete' },
+        });
+        expect(writes).toHaveLength(3);
+        expect(writes[2]).toEqual(expect.objectContaining({
+            replacementLocalId,
+            content: { t: 'plain', v: expect.objectContaining({ content: { type: 'text', text: 'After' }, meta: {} }) },
+        }));
     });
 });

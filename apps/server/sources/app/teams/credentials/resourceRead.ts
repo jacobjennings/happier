@@ -562,6 +562,7 @@ async function readCurrentDirectMaterialReferencesInTx(
     row: ResourceRow,
     actorAccountId: string,
     source: ReturnType<typeof TeamCredentialSourceBindingV1Schema.parse> | null,
+    resolution: TeamCredentialResourceSourceResolution | null,
 ) {
     const [materials, recipient] = await Promise.all([
         tx.teamCredentialRecipientMaterial.findMany({
@@ -580,8 +581,7 @@ async function readCurrentDirectMaterialReferencesInTx(
     ]);
     const [currentSources = []] = materials.length && source !== null
         ? await readTeamCredentialDirectSourceCurrentnessesInTx(tx, [{
-            custodianAccountId: row.custodianAccountId, source,
-            resolution: await resolveTeamCredentialResourceSourceInTx(tx, { custodianAccountId: row.custodianAccountId, source }),
+            custodianAccountId: row.custodianAccountId, source, resolution,
         }])
         : [];
     return projectCurrentDirectMaterialReferences({
@@ -749,7 +749,7 @@ async function projectCatalogEntryInTx(
         const [material, wasDirectlyDelivered] = prefetchedDirectMaterial ? [
             prefetchedDirectMaterial, prefetchedWasDirectlyDelivered ?? false,
         ] : await Promise.all([
-            readCurrentDirectMaterialReferencesInTx(tx, row, actorAccountId, source),
+            readCurrentDirectMaterialReferencesInTx(tx, row, actorAccountId, source, sourceResolution),
             hasTeamCredentialDirectDeliveryActivityInTx(tx, {
                 resourceId: row.id,
                 recipientAccountId: actorAccountId,
