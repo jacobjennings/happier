@@ -5,11 +5,12 @@ import type { SessionPendingEditResultV1 } from '@happier-dev/protocol/actions/a
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, type SessionPendingMessageComposerAdmissionPrepareResponseV1 } from '@happier-dev/protocol/sessions/userMessageRpc';
 import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { hasRawComposerAttachmentSelectionV1, hasRawSessionAttachmentSelectionV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { storage } from '@/sync/domains/state/storage';
 import { isPendingOutboxProjectionForIdentity } from '@/sync/engine/pending/pendingOutboxProjectionIdentity';
 import { findCanonicalPendingProjection } from '@/sync/engine/pending/pendingQueueV2';
 import { sync } from '@/sync/sync';
-import { acceptPendingMessageComposerAdmission, abandonPendingMessageComposerAdmission, preparePendingMessageComposerAdmission, requiresPendingMessageComposerAdmission } from '@/sync/ops/pendingMessageComposerAdmission';
+import { acceptPendingMessageComposerAdmission, abandonPendingMessageComposerAdmission, preparePendingMessageComposerAdmission } from '@/sync/ops/pendingMessageComposerAdmission';
 import { HappyError } from '@/utils/errors/errors';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 
@@ -53,7 +54,8 @@ export function createUiPendingEditAction(account: LazyActionAccountContext): No
       }, options);
     };
     try {
-      if (requiresPendingMessageComposerAdmission({ [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: input.structuredInput })) {
+      const metadata = { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: input.structuredInput };
+      if (hasRawComposerAttachmentSelectionV1(metadata) || hasRawSessionAttachmentSelectionV1(metadata)) {
         const preparation = await preparePendingMessageComposerAdmission(input.sessionId, {
           localId, text: input.text, structuredInput: input.structuredInput, sourceComposerRef,
         }, { ...options, signal });
