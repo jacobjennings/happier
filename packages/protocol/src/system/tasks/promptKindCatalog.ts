@@ -18,6 +18,7 @@ export const SYSTEM_TASK_PROMPT_KINDS_V1 = [
   'ssh.privateKeyPassphrase',
   'ssh.keyboardInteractive',
   'auth.approveRemoteProvisioning',
+  'administrator.establish',
   'releaseChannel.switchDefaultForSetup',
   'daemon.takeOverManualRelayRuntimeForSetup',
   'daemon.replaceLocalBackgroundServices',

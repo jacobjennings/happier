@@ -20,6 +20,8 @@ import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/fea
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows';
 import { buildWorkflowActionContext } from '@/daemon/workflows/buildWorkflowActionContext';
+import { DiscussionPostResultV1Schema } from '@happier-dev/protocol/discussions/actions';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 /** Account composition supplies policy and resource crypto, never a second writer. */
 export function createDiscussionReplyReturnPublisher(params: Readonly<{
@@ -92,10 +94,28 @@ export function createDiscussionReplyReturnPublisher(params: Readonly<{
         actionRequestId: localId, signal,
       });
       if (receipt.failure) throw receipt.failure;
-      if (!receipt.value) logger.warnLocalFile('[Discussion reply return] Action has no publication receipt', {
+      if (receipt.value) return receipt.value;
+      if (signal.aborted) return unavailable();
+      if (result.ok) {
+        // The Action receipt is an opened reply, while the live Machine ACK
+        // carries stored content. Preserve the receipt in its original form.
+        const confirmed = DiscussionPostResultV1Schema.safeParse(result.result);
+        const message = confirmed.success ? confirmed.data.message : undefined;
+        if (confirmed.success && message && message.localId === localId
+          && isCapturedHome(confirmed.data.serverId, origin.serverIdentityId)
+          && message.discussionId === original.discussion.discussion.discussionId
+          && message.replyTarget?.kind === 'message' && message.replyTarget.messageId === original.discussion.messageId
+          && sameStrictJsonValue(message.producerV1, original.producer)
+          && sameStrictJsonValue(message.content, original.content)) {
+          return { kind: 'workflow_publication_confirmed', receipt: confirmed.data };
+        }
+      } else if (result.errorCode === 'approval_rejected' || result.errorCode === 'approval_canceled') {
+        return denied();
+      }
+      logger.warnLocalFile('[Discussion reply return] Action has no publication receipt', {
         errorCode: result.ok ? 'publication_pending' : result.errorCode, phase: 'workflow_publication',
       });
-      return receipt.value ?? withoutReceipt(result);
+      return withoutReceipt(result);
     }
     if (!original.workflow && original.serverId !== params.serverId
       || original.discussion.participantSessionId !== original.requestSessionId || !await current()) return denied();

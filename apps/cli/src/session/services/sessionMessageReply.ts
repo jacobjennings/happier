@@ -49,6 +49,7 @@ export type DiscussionWorkflowReplyReturnPublication = Readonly<{
 export type DiscussionReplyReturnPublication = DiscussionSessionReplyReturnPublication | DiscussionWorkflowReplyReturnPublication;
 export type DiscussionReplyReturnPublisher = (input: DiscussionReplyReturnPublication,
   options?: Readonly<{ signal?: AbortSignal }>) => Promise<DiscussionAgentPostResponseV1
+    | Readonly<{ kind: 'workflow_publication_confirmed'; receipt: import('@happier-dev/protocol/discussions/actions').DiscussionPostResultV1 }>
     | Extract<SessionMessageReplyPublicationV1, { kind: 'approval_pending' }>>;
 type ReplyAddress = Readonly<{ credentials: Pick<StoredCredentials, 'token'>; sessionId: string; localId: string; signal?: AbortSignal;
   resolveAuthorizationHeaders?: (request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;

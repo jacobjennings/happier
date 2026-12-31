@@ -1,6 +1,6 @@
 import { createRegistryHostV1, RegistryFetchErrorV1,
     RegistryFetchRequestV1Schema, RegistryFetchResponseV1Schema, REGISTRY_ACTION_INPUT_SCHEMAS_V1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1,
-    type RegistrySourceDescriptorV1, type RegistryFetchRequestV1, type RegistryActionIdV1,
+    type RegistrySourceDescriptorV1, type RegistryFetchRequestV1, type RegistryActionIdV1, type RegistryContentRefV1,
 } from '@happier-dev/protocol/registries';
 import { readPromptLibraryCatalogRecordV1, updatePromptLibraryRegistrySourcesV1,
     type PromptLibraryStackActionPortV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
@@ -8,10 +8,27 @@ import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/pro
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createUiRegistryHttpV1 } from './registryHttpV1';
-import { projectRegistrySourceSnapshot, registryReadSourceRevision } from './pluginRegistrySources';
+import { projectPluginRegistrySources, projectRegistrySourceSnapshot, registryReadSourceRevision } from './pluginRegistrySources';
 import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { invalidatePromptLibraryCatalogAfterAcknowledgedMutation } from '@/sync/engine/settings/promptLibraryCatalogEngine';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveUiAccountActionFallbackMachineId } from '@/sync/ops/actions/accountActionDeps';
+
+/** Prefer the pin's materialization while it is still advertised. After replacement,
+ * only Machines supplying the same packaged source can check its upstream catalog. */
+export function resolveUiPackagedAppSupplier(scope: ServerAccountScope,
+    input: Readonly<{ sourceId: string; ref: Extract<RegistryContentRefV1, { kind: 'packageContent' }> }>) {
+    const { sources, packageSupplies } = projectPluginRegistrySources(
+        readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true }));
+    const source = sources.find(candidate => candidate.id === input.sourceId && 'packageContent' in candidate);
+    if (!source || !('packageContent' in source) || source.packageContent.pluginId !== input.ref.pluginId) return null;
+    const pinned = packageSupplies[source.id]?.filter(([, materializationId, occurrenceId]) =>
+        (materializationId ?? occurrenceId) === input.ref.occurrenceId);
+    return resolveUiAccountActionFallbackMachineId(scope, {
+        candidateMachineIds: pinned?.length ? pinned.map(([machineId]) => machineId) : source.origin.suppliers,
+        allowUnreachableFallback: true,
+    });
+}
 
 type RegistryReadMemo = {
     sourceRevision: string;

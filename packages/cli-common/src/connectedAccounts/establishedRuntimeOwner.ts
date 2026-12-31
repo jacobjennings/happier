@@ -62,6 +62,7 @@ export type QualifiedConnectedAccountMaterialSnapshot = Readonly<{
   serviceConfigurationFingerprint?: string;
   /** Present when credential keys are Saved Secret held; changes when one of those records rotates. */
   credentialSecretFingerprint?: string;
+  heldSavedSecretFingerprints?: readonly string[];
   contributionContractVersion: string;
   isCurrent(): Promise<boolean>;
 }>;
@@ -582,6 +583,7 @@ export function createConnectedAccountEstablishedRuntimeOwner<
         credentialSecretFingerprint: computeCanonicalDomainSeparatedDigest(
           'happier.connected-account-credential-secret-records.v1', [...resolvedCredential.fingerprints]),
       } : {}),
+      heldSavedSecretFingerprints: resolvedCredential.catalogFingerprints,
       contributionContractVersion,
       async isCurrent(): Promise<boolean> {
         if (input.signal?.aborted) return false;

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { createSettingsColumnFilterActions } from '@/dev/testkit/harness/settingsColumnFilterActions';
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -19,6 +20,22 @@ const { resetPromptLibraryCatalogEngineForTests } = await import('@/sync/engine/
 const { resetPromptLibraryCatalogSnapshotsForTests } = await import('@/sync/store/settings/promptLibraryCatalogSnapshot');
 
 afterEach(() => { standardCleanup(); resetPromptLibraryCatalogEngineForTests(); resetPromptLibraryCatalogSnapshotsForTests(); navigation.params = {}; vi.clearAllMocks(); });
+
+it('filters the mounted Settings column over held Skills and preserves search on clear', async () => {
+    const home = await createSkillsSurfaceHarness('https://skills-action-column.test');
+    try {
+        const screen = await renderScreen(<SkillsList variant="rail" library={library([skill('draft-guide')], { scope: home.scope })} />);
+        const actions = await createSettingsColumnFilterActions(home.scope, 'skills');
+        const filters = { source: { include: ['happier'], exclude: [] } };
+        expect(await actions.get()).toMatchObject({ coverage: 'complete', matchedCount: 1 });
+        await actions.set(filters, 'draft-guide');
+        expect(await actions.get()).toMatchObject({ filters, matchedCount: 0, searchQuery: 'draft-guide' });
+        expect(screen.findByTestId('skills.rail.row.draft-guide')).toBeNull();
+        await actions.clear();
+        expect(await actions.get()).toMatchObject({ filters: {}, matchedCount: 1, searchQuery: 'draft-guide' });
+        expect(screen.findByTestId('skills.rail.row.draft-guide')).not.toBeNull();
+    } finally { await standardCleanup(); await home.dispose(); }
+});
 
 it('retains row render locality when one of 139 listed skills changes', async () => {
     const home = await createSkillsSurfaceHarness('https://skills-rail-row-cost.test');

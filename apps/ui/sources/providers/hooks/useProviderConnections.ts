@@ -5,7 +5,7 @@ import { describeAccountProviderConnectionsV1 } from '@happier-dev/protocol/prov
 
 import { providerErrorFromRpcFailure } from '@/providers/actions/client';
 import { useProviderActionClient, type ProviderPendingApproval } from '@/providers/actions/useProviderActionClient';
-import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, serverAccountScopeKeySuffix, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { providerDeclarationContext, readAccountProviderDeclarations, type ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import {
@@ -49,6 +49,8 @@ type ProviderConnectionsState = Readonly<{
 }>;
 
 export type ProviderConnectionsQuery = Readonly<{
+    lifetime: ServerAccountScopeLifetime | null;
+    collectionCoverage: 'complete' | 'partial' | 'unavailable';
     data: Success | null;
     catalog: ProviderCatalogSnapshot['data'];
     error: ProviderConnectionsState['error'];
@@ -314,5 +316,8 @@ export function useProviderConnections(input: Readonly<{
         return await ownRead;
     }, [accountLifetime, binding, input.enabled, input.machineId, input.serverId, read, retryReadiness]);
 
-    return { data, catalog, error, machineError, loading, refresh, pendingApproval, declarationProjection, declarationContext };
+    const collectionCoverage = data === null ? 'unavailable'
+        : !stateMatchesScope || state.loading || error || machineError || data.discoveryCandidatesTruncated ? 'partial' : 'complete';
+    return { data, catalog, error, machineError, loading, refresh, pendingApproval, declarationProjection, declarationContext,
+        lifetime: binding ?? null, collectionCoverage };
 }
