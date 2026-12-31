@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto';
-import { expect, it } from 'vitest';
+import { join } from 'node:path';
+import { expect, it, vi } from 'vitest';
 import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
+import { AccountSettingsSchema } from '@happier-dev/protocol';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { parseQualifiedConnectedAccountCredentialPlaintextV1, projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
@@ -10,23 +12,39 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { withAuthenticatedTestApp } from '../../../testkit/sqliteFastify';
+import { registerSavedSecretResourceRoutes } from '../../account/registerSavedSecretResourceRoutes';
 import { resolveQualifiedConnectedAccountStoredMetadata } from './credentialStoredMetadataAdapter';
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from './registerQualifiedConnectedAccountCredentialRoutesV4';
 import { mutateQualifiedConnectedAccountCredentialV4, QualifiedConnectedAccountCredentialConflictError, readQualifiedConnectedAccountCredentialV4 } from '../../../../../../../cli/src/api/client/qualifiedConnectedAccountApi';
 import { runWithServerHttpBaseUrl } from '../../../../../../../cli/src/api/client/serverHttpBaseUrl';
+import { configuration, reloadConfiguration } from '../../../../../../../cli/src/configuration';
+import { createActiveAccountSettingsConnectedAccountSecrets } from '../../../../../../../cli/src/daemon/connectedServices/qualifiedConnectedAccountDaemonPersistence';
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '../../../../../../../cli/src/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { refreshQualifiedConnectedAccount } from '../../../../../../../cli/src/daemon/connectedServices/refresh/refreshQualifiedConnectedAccount';
+import { writeStoredCredentialsForServerId } from '../../../../../../../cli/src/persistence';
 import { createConnectedAccountContributionRegistry } from '../../../../../../../cli/src/plugins/runtime/connectedAccounts/contributionRegistry';
 import { createConnectedAccountHostRuntimeInvoker } from '../../../../../../../cli/src/plugins/runtime/connectedAccounts/runtimeInvoker';
 import { createLoggerAndEventsAvailablePluginInvocationServiceBinding } from '../../../../../../../cli/src/plugins/runtime/invocation/services/factory';
 import type { PluginReloadController } from '../../../../../../../cli/src/plugins/runtime/reload/controller';
 import { createPluginRuntimeOccurrenceId } from '../../../../../../../cli/src/plugins/runtime/runtimeSlots';
+import { resolveAccountSettingsScopeKey } from '../../../../../../../cli/src/settings/accountSettings/accountSettingsScopeKey';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '../../../../../../../cli/src/settings/accountSettings/activeAccountSettingsSnapshot';
 
 it('refreshes an Account-direct credential under its lease while retaining Saved Secret custody', async () => {
     const database = await createLightSqliteHarness({ tempDirPrefix: 'happier-credential-refresh-', initAuth: true, initEncrypt: true });
     try {
+        vi.stubEnv('HAPPIER_HOME_DIR', join(database.baseDir, 'cli-home'));
+        reloadConfiguration();
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const seedToken = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const credentials = { token, encryption: null };
+        await writeStoredCredentialsForServerId(configuration.activeServerId, credentials);
+        const scopeKey = resolveAccountSettingsScopeKey(credentials);
+        setActiveAccountSettingsSnapshot({
+            source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {},
+            settingsVersion: 0, loadedAtMs: Date.now(), settingsSecretsReadKeys: [], scopeKey,
+        });
         const service = { pluginId: 'example.credential-refresh', localId: 'fixture' };
         const ref = { service, accountId: 'refresh-fixture' };
         const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse({
@@ -92,31 +110,23 @@ it('refreshes an Account-direct credential under its lease while retaining Saved
             return { revision: row.revision, value: row.storedContent.v.value };
         };
         const owner = createQualifiedConnectedAccountEstablishedRuntimeOwner({
-            credentials: { token, encryption: null },
-            // Only plugin loading and the catalog transport are supplied by the fixture.
+            credentials,
+            // Supply the loaded synthetic plugin and exercise the real catalog transport below.
             reloadController: { acquireRuntimeRegistry: async () => ({ registry, source: 'active', release: async () => {} }),
                 isRuntimeRegistryCurrent: () => true } as unknown as Pick<PluginReloadController, 'acquireRuntimeRegistry' | 'isRuntimeRegistryCurrent'>,
             getAccountEncryptionMode: async () => 'plain',
-            configuration: { read: async () => null, secrets: {
-                admit: async () => {},
-                has: async () => true,
-                read: async () => (await readResource()).value,
-                async admitCredentialReplacement(references) {
-                    if (references.length !== 1 || references[0] !== reference) throw new Error('Unexpected catalog references');
-                    const held = await readResource();
-                    return {
-                        resourcesByRef: new Map([[reference, { resourceId, revision: held.revision }]]),
-                        read: async (requested) => requested === reference ? held.value : null,
-                    };
-                },
-            } },
+            configuration: { read: async () => null, secrets: createActiveAccountSettingsConnectedAccountSecrets({ expectedScopeKey: scopeKey }) },
         });
         try {
-            await withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async app => {
+            await withAuthenticatedTestApp(app => {
+                registerSavedSecretResourceRoutes(app);
+                registerQualifiedConnectedAccountCredentialRoutesV4(app);
+                app.get('/v1/features', async () => ({ features: {}, capabilities: {} }));
+            }, async app => {
                 const endpoint = await app.listen({ host: '127.0.0.1', port: 0 });
                 await runWithServerHttpBaseUrl(endpoint, async () => {
                     const metadata = { scopes: [] };
-                    await mutateQualifiedConnectedAccountCredentialV4({ token, mutation: {
+                    await mutateQualifiedConnectedAccountCredentialV4({ token: seedToken, mutation: {
                         ref, authenticationModeId: 'manual', metadata, expectedCredentialRevision: null,
                         content: { t: 'plain', v: projectQualifiedConnectedAccountCredentialPlaintextV1({
                             ref, authenticationModeId: 'manual', metadata, now: Date.now(),
@@ -176,6 +186,12 @@ it('refreshes an Account-direct credential under its lease while retaining Saved
             contributions.dispose();
         }
     } finally {
-        await database.close();
+        try {
+            await database.close();
+        } finally {
+            resetActiveAccountSettingsSnapshotForTests();
+            vi.unstubAllEnvs();
+            reloadConfiguration();
+        }
     }
 }, 120_000);
