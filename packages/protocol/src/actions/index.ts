@@ -2,6 +2,7 @@ export * from './invocationAuthority.js';
 export { FILESYSTEM_WRITE_GUARD_ERROR_CODES, isFilesystemWriteGuardErrorCode, type FilesystemWriteGuardErrorCode } from './filesystemActionFamily.js';
 export * from './actionRequestAttributionV1.js';
 export * from './specs/machineResources.js';
+export { MachineRebootResultV1Schema, type MachineRebootResultV1 } from '../machines/rebootResultV1.js';
 export * from './specs/storage.js';
 export * from './clientDispatchV1.js';
 export type { AccountHomeContinuationInputV1, AccountHomeContinuationOperationV1 } from './accountHomeContinuationV1.js';

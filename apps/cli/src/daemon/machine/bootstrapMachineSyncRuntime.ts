@@ -92,6 +92,7 @@ import type { ProviderRuntimeModelProjectionReader } from '@/providers/spawn/run
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createRuntimeProviderConnectionServices } from '@/providers/connections/runtimeServices';
+import { prepareProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
 import { createMachineSharedProviderGatewayResolver } from '@/providers/lifecycle/sharedGatewayIdentity';
 export { createMachineSharedProviderGatewayResolver } from '@/providers/lifecycle/sharedGatewayIdentity';
 import { readCurrentManagedChildMachineMetadata, refreshMachineMetadataForCurrentDaemon } from './metadata';
@@ -1330,6 +1331,27 @@ export async function bootstrapMachineSyncRuntime(
         providerRpc: {
           machineId: params.machineId,
           services: providerOperationsProducer.machineServices,
+          usage: {
+            refresh: providerRuntimeServices.refreshUsage,
+            resolveInstalledScope: async context => {
+              const runtime = await connectedApiMachine.resolveInstalledMachineAccountRuntime(context);
+              if (!runtime) return null;
+              return runWithServerHttpBaseUrl(runtime.serverHttpBaseUrl, async () => {
+                const scopeKey = resolveAccountSettingsScopeKey(runtime.credentials);
+                const lifetime = getActiveAccountSettingsSnapshotLifetimeToken();
+                const readSnapshot = () => {
+                  const snapshot = getActiveAccountSettingsSnapshot();
+                  return snapshot?.scopeKey === scopeKey
+                    && getActiveAccountSettingsSnapshotLifetimeToken() === lifetime ? snapshot : null;
+                };
+                const catalog = await prepareProviderConnectionsCatalogForCli({
+                  expectedScopeKey: scopeKey, credentials: runtime.credentials, signal: context.signal,
+                });
+                if (catalog.status !== 'ready' || !readSnapshot()) return null;
+                return { getAccountSettingsSnapshot: readSnapshot, isAccountCurrent: runtime.isCurrent };
+              });
+            },
+          },
           featureGate: providerFeatureGate,
         },
         ...(agentCatalogObservation ? { agentCatalogObservation } : {}),

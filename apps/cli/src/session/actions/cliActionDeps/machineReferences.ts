@@ -21,6 +21,29 @@ async function readDeploymentReferencePage(serverUrl: string, input: MachineDepl
   return MachineDeploymentReferencesPageV1Schema.parse(response.data);
 }
 
+export function createCliMachineRebootReferenceReader(params: Pick<CliActionDepsParams, 'credentials'>,
+  owner: Readonly<{ machineReferenceServerUrl: string; projectHomeId: string;
+    projectAccountAdmission: CliProjectAdmission['projectAccountAdmission'] }>): NonNullable<ActionExecutorDeps['machineRebootReferences']> {
+  return async ({ input, context, cursor, signal }) => {
+    const credentials = params.credentials;
+    if (!credentials) throw new Error('requester_authority_unavailable');
+    const assertRequester = async () => {
+      const denied = await owner.projectAccountAdmission(input.serverId, context);
+      if (denied) throw Object.assign(new Error(denied.error), { code: denied.errorCode });
+    };
+    await assertRequester();
+    return await runWithServerHttpBaseUrl(owner.machineReferenceServerUrl, async () => {
+      const { buildCurrentAccountStoredContentCompatibilityHttpHeaders } = await import('@/api/clientCompatibility/cliClientCompatibility');
+      const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${credentials.token}` };
+      const page = await readDeploymentReferencePage(owner.machineReferenceServerUrl, {
+        homeId: context.serverIdentityId ?? owner.projectHomeId, machineId: input.machineId, ...(cursor ? { cursor } : {}),
+      }, headers, signal);
+      await assertRequester();
+      return page;
+    });
+  };
+}
+
 export function createCliManagedMachineReferences(
   params: Pick<CliActionDepsParams, 'credentials' | 'savedSecretOperationContext'>,
   { machineReferenceServerUrl, projectAccountAdmission, projectHomeId, readRawRoleSettings, roleArtifactStore }: Readonly<{

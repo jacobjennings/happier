@@ -96,9 +96,19 @@ Manage access and the installed daemon's policy writer. Managed creation
 continuations that change administrator access or Agent isolation are
 unavailable on this fork.
 
+In 0.3 development, `machines reboot` uses the existing reviewed Machine
+Action. The daemon binds it to the current custodian and the requested Home,
+Machine and installation. Active work or incomplete maintenance observations
+can block the action. The installed Linux systemd effect uses the Machine's
+administrator policy and retains its dispatch in the existing Action operation
+store. Machines configured to ask for an administrator password return
+`needs_attendance` and reopen admission. An accepted receipt records
+acknowledgement from the native reboot scheduler. If the
+dispatch acknowledgement is lost, the operation records an uncertain outcome.
+
 The v0.3 fork returns `action_disabled` at CLI and daemon Action admission for
-Machine reboot, Provider usage refresh, managed installation prompt responses
-and local computer setup. Their execution owners are absent from this fork.
+Provider usage refresh, managed installation prompt responses and local computer
+setup. Their execution owners are absent from this fork.
 
 The same unreleased review work extends `scm.diffSummary.reviewed.mark` and
 `scm.diffSummary.reviewed.unmark` with live source/content-key selectors; Keep
@@ -2144,6 +2154,14 @@ the captured pending native start, receiving `{ pendingCanceled: true }`; the
 existing retained start-promise owner cancels a native id that arrives later.
 These client-placed Actions are available on UI and through an answering App for
 Agent/MCP; they do not promise headless CLI, RPC or Voice execution.
+
+In 0.3 development, Home can authorize administrator access and Agent
+isolation children from a retained managed creation. The signed child binds the
+reviewed enrollment identity to the original request, current intent revision,
+controller, and enrolled guest installation. Home checks plain policy operands
+at admission. The guest checks opened operands against the same review before
+Action execution. The existing policy owners still apply field comparison and
+check the current Agent isolation plan before applying effects.
 
 Managed installation questions use the development client-placed
 `machines.managed.bootstrap.respond` Action through that same answering-App

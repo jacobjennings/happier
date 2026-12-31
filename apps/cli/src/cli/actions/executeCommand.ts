@@ -30,6 +30,7 @@ import { isInteractiveTerminal } from '@/terminal/prompts/promptInput';
 import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
 
 import type { CompiledActionCliCommand } from './compiledCommands';
+import { readActionCliMachineId, readActionCliMachineTarget } from './actionMachineTarget';
 import { renderActionCliCommandHelp } from './commandHelp';
 import {
   actionCliEnvelopeKind,
@@ -40,7 +41,6 @@ import {
 import {
   ACTION_CLI_HELP_FLAGS,
   ACTION_CLI_JSON_OUTPUT_FLAG,
-  ACTION_CLI_MACHINE_ID_FLAG,
   ACTION_CLI_WHOLE_INPUT_FLAG,
   actionCliCommandInputArgv,
   composeActionCliInput,
@@ -120,34 +120,7 @@ function hasFlagBeforeTerminator(argv: readonly string[], flags: ReadonlySet<str
 
 /** The exact Machine transport value, read without disturbing Action input. */
 export function readTransportMachineId(command: CompiledActionCliCommand, argv: readonly string[]): string | null {
-  if (!command.routesByTransportMachineId) return null;
-  let selected: string | null = null;
-  for (let index = 0; index < argv.length; index += 1) {
-    const token = argv[index] ?? '';
-    if (token === '--') break;
-    let value: string | null = null;
-    const name = token.includes('=') ? token.slice(0, token.indexOf('=')) : token;
-    if (!command.transportMachineIdFlags.includes(name)) continue;
-    if (token === name) {
-      const next = argv[index + 1];
-      if (typeof next !== 'string' || next.startsWith('--')) {
-        throw Object.assign(new Error(`Option ${name} requires a value.`), { code: 'invalid_arguments' });
-      }
-      value = next;
-      index += 1;
-    } else {
-      value = token.slice(name.length + 1);
-      if (!value) {
-        throw Object.assign(new Error(`Option ${name} requires a value.`), { code: 'invalid_arguments' });
-      }
-    }
-    if (value === null) continue;
-    if (selected !== null) {
-      throw Object.assign(new Error(`Provide ${ACTION_CLI_MACHINE_ID_FLAG} once.`), { code: 'invalid_arguments' });
-    }
-    selected = value;
-  }
-  return selected;
+  return readActionCliMachineId(argv, command.transportMachineIdFlags);
 }
 
 function requestSignalForCommand(
@@ -169,7 +142,7 @@ export function stripTransportTokens(
   tokens: readonly string[],
 ): readonly string[] {
   const transportValueFlags: readonly string[] = command.routesByTransportMachineId
-    ? [...command.transportMachineIdFlags, ...(command.acceptsServerId ? [SERVER_TRANSPORT_VALUE_FLAG] : [])]
+    ? [...command.transportMachineIdFlags, ...command.transportProjectFlags, ...(command.acceptsServerId ? [SERVER_TRANSPORT_VALUE_FLAG] : [])]
     : command.acceptsServerId ? [SERVER_TRANSPORT_VALUE_FLAG] : [];
   const kept: string[] = [];
   let positionalOnly = false;
@@ -322,9 +295,9 @@ export async function runCompiledActionCliCommand(params: Readonly<{
   let credentials: StoredCredentials | null;
   let fixedServer: ActionCliFixedServerTarget | null = null;
   let serverIdentityId: string | undefined;
-  let machineId: string | null;
+  let machineTarget: ReturnType<typeof readActionCliMachineTarget>;
   try {
-    machineId = readTransportMachineId(command, params.argv);
+    machineTarget = readActionCliMachineTarget(params.argv, readTransportMachineId(command, params.argv), command.transportProjectFlags.length > 0);
     const requestedServerId = readActionCliServerId(params.argv, command.acceptsServerId);
     if (command.requiresServerId && requestedServerId === null) {
       throw Object.assign(
@@ -393,7 +366,7 @@ export async function runCompiledActionCliCommand(params: Readonly<{
         ? () => deps.readCredentialsForServerIdFn(fixedServer.serverId)
         : deps.readCredentialsFn,
       resolveServerFeaturesSnapshot,
-      ...(machineId !== null ? { machineId } : {}),
+      ...(machineTarget ? { machineId: machineTarget.machineId } : {}),
       // Discovery reads the daemon's contributed registry, and client-placed
       // commands reach the answering mounted owner through that same ingress.
       // The CLI compiler owns argv/help/completion, not client-side state.
@@ -460,8 +433,9 @@ export async function runCompiledActionCliCommand(params: Readonly<{
       ...(serverIdentityId ? { serverIdentityId } : {}),
       // An Account Action's explicit execution Machine is exact routing, not
       // the credentialed factory's automatic administration preference.
-      ...(machineId !== null && resolveActionExecutionPlacementForInput(command.spec, input) === 'account'
-        ? { externalActionTarget: { kind: 'machine' as const, machineId } } : {}),
+      ...(machineTarget && (command.transportProjectFlags.length > 0
+        || resolveActionExecutionPlacementForInput(command.spec, input) === 'account')
+        ? { externalActionTarget: machineTarget } : {}),
       ...(command.binding.observation === 'changes' ? {
         onWaitSnapshot: async (snapshot: unknown) => writeJsonStdout({
           kind, target: input.target, condition: input.condition, snapshot,
@@ -592,6 +566,7 @@ export function describeCompiledActionCliCommandArgvPolicy(command: CompiledActi
     booleanFlags: Object.freeze([ACTION_CLI_JSON_OUTPUT_FLAG, ...ACTION_CLI_HELP_FLAGS, ...flags.booleanFlags]),
     valueFlags: Object.freeze([
       ...command.transportMachineIdFlags,
+      ...command.transportProjectFlags,
       ...(command.acceptsServerId ? [SERVER_TRANSPORT_VALUE_FLAG] : []),
       ACTION_CLI_WHOLE_INPUT_FLAG,
       ...flags.valueFlags,
