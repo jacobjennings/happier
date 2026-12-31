@@ -435,7 +435,6 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
         const undispatched = await tx.sessionPendingMessage.updateMany({
             where: {
                 sessionId: binding.sessionId,
-                targetExecutionRunId: null,
                 status: "queued",
                 deliveryState: "blocked",
                 deliveryBlockedReason: "host_retired_before_dispatch",
