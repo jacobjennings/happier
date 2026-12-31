@@ -17,7 +17,7 @@ export async function recordSavedSecretRevealInContext(
     account: LazyActionAccountContext, input: SavedSecretRevealActivityInputV1, signal: AbortSignal,
 ) {
     const result = await requestHomeDomain({
-        scope: account, path: SAVED_SECRET_REVEAL_ACTIVITY_PATH, effect: 'write',
+        scope: account, path: SAVED_SECRET_REVEAL_ACTIVITY_PATH, effect: 'history-write',
         input, schema: SavedSecretRevealActivityReceiptV1Schema, errorSchema: missingCode,
         requestAuthority: account, signal,
     });
