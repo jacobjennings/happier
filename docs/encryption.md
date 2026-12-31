@@ -1135,15 +1135,17 @@ remain separate evidence.
 The shared Source catalog is a disclosed, server-readable metadata exception for
 both plain and E2EE Accounts. `ProjectSource` stores the name, credential-free SCM
 repository selection, optional default revision and contained folder, current
-audience references, creator, revision, and purpose-tagged Artifact references.
+owner, audience references, nullable creator attribution, revision, and
+purpose-tagged Artifact references.
 It does not store repository bytes, setup commands, Git credentials, Artifact
 keys, or Machine encryption material. Source metadata is not converted into a
 private Account-row envelope when the Account changes encryption mode.
 
 The Source owner in `app/projects/sources/projectSourceService.ts` admits reads
-from current Account, Team and group membership. Management belongs to the
-creator or current Team administration; an audience grant supplies view/use,
-not edits or Machine authority. Strict writes select supported credential-free
+from current Account, Team and group membership. Management follows the current
+Account owner and admitted Team administration. Audience members receive
+view/use, while Team administrators retain the management rights of their role.
+Machine access has its own admission. Strict writes select supported credential-free
 locator fields, and stored readers drop nested unknown fields. Metadata edits
 and exact attachment intents use the Source revision CAS.
 Creation reuses the existing actor-scoped request identity and RepeatKey retention;

@@ -14,6 +14,7 @@ import { readProjectSourceInTx, updateProjectSourceInTx } from './projectSourceS
 
 const serverRoot = join(import.meta.dirname, '../../../..');
 const ownerMigration = '20261231170000_add_project_source_owner';
+const attributionMigration = '20261231180000_separate_project_source_ownership_and_attribution';
 const creatorId = 'source-upgrade-creator';
 const sourceId = 'source-before-owner-column';
 const revision = 7;
@@ -23,15 +24,15 @@ const repository = {
     protocol: 'https',
 };
 
-async function stagePrismaBeforeOwner(root: string, prismaRoot: string) {
+async function stagePrismaBeforeMigration(root: string, prismaRoot: string, firstExcludedMigration: string) {
     const migrations = join(prismaRoot, 'migrations');
     const stagedMigrations = join(root, 'migrations');
     const entries = await readdir(migrations, { withFileTypes: true });
-    expect(entries.some(entry => entry.isDirectory() && entry.name === ownerMigration)).toBe(true);
-    await mkdir(stagedMigrations);
+    expect(entries.some(entry => entry.isDirectory() && entry.name === firstExcludedMigration)).toBe(true);
+    await mkdir(stagedMigrations, { recursive: true });
     await copyFile(join(migrations, 'migration_lock.toml'), join(stagedMigrations, 'migration_lock.toml'));
     for (const entry of entries) {
-        if (entry.isDirectory() && entry.name < ownerMigration) {
+        if (entry.isDirectory() && entry.name < firstExcludedMigration) {
             await cp(join(migrations, entry.name), join(stagedMigrations, entry.name), { recursive: true });
         }
     }
@@ -63,9 +64,11 @@ it.skipIf(process.env.HAPPIER_TEST_DB_UPGRADE_CONTRACT !== '1')(
                     `SELECT COUNT(*) AS count FROM information_schema.tables WHERE table_schema = ${currentSchema}`,
                 );
                 expect(Number(tables[0]?.count), 'The pre-owner migration needs an empty database').toBe(0);
-                await runPrismaCli({
-                    serverRoot, args: ['migrate', 'deploy', '--schema', await stagePrismaBeforeOwner(root, prismaRoot)], env,
-                });
+                const deployBefore = async (migration: string) => {
+                    const schema = await stagePrismaBeforeMigration(join(root, migration), prismaRoot, migration);
+                    await runPrismaCli({ serverRoot, args: ['migrate', 'deploy', '--schema', schema], env });
+                };
+                await deployBefore(ownerMigration);
                 const ownerColumn = `SELECT data_type AS type, is_nullable AS nullable FROM information_schema.columns
                     WHERE table_schema = ${currentSchema} AND table_name = 'ProjectSource' AND column_name = 'owner'`;
                 await expect(maintenance.$queryRawUnsafe(ownerColumn)).resolves.toEqual([]);
@@ -85,15 +88,26 @@ it.skipIf(process.env.HAPPIER_TEST_DB_UPGRADE_CONTRACT !== '1')(
                     sourceId, creatorId, revision, JSON.stringify(repository),
                 );
 
-                // Use the public commands' deploy implementations with Vitest's workspace source resolver.
-                if (mysql) await runMysqlMigrationDeployMain();
-                else await runPostgresMigrationDeploy(env);
+                // Observe the backfill before the attribution migration replaces the JSON column.
+                await deployBefore(attributionMigration);
                 await expect(maintenance.$queryRawUnsafe(ownerColumn)).resolves.toEqual([
                     { type: mysql ? 'json' : 'jsonb', nullable: 'YES' },
                 ]);
-                // A service read alone can return a creator fallback when the SQL backfill is missing.
+                const ownerText = mysql ? 'CAST(`owner` AS CHAR)' : '"owner"::text';
+                const rows = await maintenance.$queryRawUnsafe<Array<{ owner_json: string | null; creator: string; revision: number }>>(
+                    `SELECT ${ownerText} AS owner_json, ${quote('createdByAccountId')} AS creator, revision
+                     FROM ${quote('ProjectSource')} WHERE ${quote('id')} = ${placeholder(1)}`,
+                    sourceId,
+                );
+                expect(rows).toEqual([{ owner_json: expect.any(String), creator: creatorId, revision }]);
+                expect(JSON.parse(rows[0]?.owner_json ?? 'null')).toEqual({ kind: 'account', accountId: creatorId });
+
+                // Use the public commands' deploy implementations with Vitest's workspace source resolver.
+                if (mysql) await runMysqlMigrationDeployMain();
+                else await runPostgresMigrationDeploy(env);
+                await expect(maintenance.$queryRawUnsafe(ownerColumn)).resolves.toEqual([]);
                 await expect(maintenance.projectSource.findUniqueOrThrow({ where: { id: sourceId } })).resolves.toMatchObject({
-                    owner: { kind: 'account', accountId: creatorId }, createdByAccountId: creatorId, revision,
+                    ownerAccountId: creatorId, ownerTeamId: null, createdByAccountId: creatorId, revision,
                 });
             } finally {
                 await maintenance.$disconnect();
