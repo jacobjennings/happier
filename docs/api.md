@@ -2606,7 +2606,7 @@ not a claim of Account or Home authority.
 | --- | --- | --- |
 | GET | `/v1/projects/sources` | `serverId`, optional `query`, JSON-encoded `audience` PrincipalRef, `cursor`, and positive `limit` query parameters |
 | GET | `/v1/projects/sources/:id` | `serverId` query parameter |
-| POST | `/v1/projects/sources` | `{serverId,requestKey,name,repository,defaultRef?,subdir?,audience?}` |
+| POST | `/v1/projects/sources` | `{serverId,requestKey,name,repository,owner?,defaultRef?,subdir?,audience?}` |
 | PATCH | `/v1/projects/sources/:id` | `{serverId,sourceId,expectedRevision,patch}` |
 | DELETE | `/v1/projects/sources/:id` | `{serverId,sourceId,expectedRevision}` |
 
@@ -2614,6 +2614,25 @@ PATCH and DELETE require body `sourceId` to equal the path id. Source metadata
 uses PATCH for its revision-checked update; unknown fields are rejected.
 Repository selection is credential-free SCM metadata, not executable clone
 input. `defaultRef:null` or `subdir:null` in a patch clears that field.
+
+The current owner and explicit audience govern Source access. The owner migration
+records the creator as the initial Account owner. The reviewed
+`projects.sources.moveToTeam` Action prepares Team grants before updating ownership.
+The Home accepts the owner update at the expected Source revision from the
+current Account owner and requires management access to the destination Team.
+It checks current deployment references, Machine grants, and Artifact recipient
+access before committing the Source update. Missing continuity returns
+`source_backend_unavailable`.
+
+For transfer preparation, an authenticated Source manager can request
+`GET /v1/deployments/environments?serverId=…&projectSourceId=…&includeDeleted=true`
+for paged live and retained Environment metadata. The matching Environment
+detail accepts `includeRetainedTargetLinkCleanup=true` and includes the IDs
+whose cleanup can be established. The `/deployments` and `/domains` subpaths
+page receipt and domain headers. `GET /v1/projects/:projectSourceId/deployment-defaults`
+takes the Home identity as `serverId` and returns the Source revision and current
+defaults Artifact reference, or a null reference when defaults have no content.
+Artifact bodies remain available through their own reader.
 
 The safe, Machine-placed `scm.hostingRepository.resolveAddress` Action accepts
 `{address}` with the existing Machine target selector in the Action context.

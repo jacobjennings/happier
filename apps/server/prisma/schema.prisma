@@ -3500,6 +3500,7 @@ model ProjectSource {
     repository Json
     defaultRef String? @db.Text
     subdir String? @db.Text
+    owner Json?
     audience Json
     attachments Json
     createdAt DateTime @default(now())

@@ -1,0 +1,72 @@
+import type { Deployment, DeploymentTargetLink, DeploymentTargetLinkMachine } from '@prisma/client';
+import { DeploymentAcceptedExecutionV1Schema, DeploymentTeardownProofV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
+
+type Receipt = Pick<Deployment, 'acceptedControllerMachineId' | 'acceptedControllerInstallationId'
+    | 'acceptedBuildMachineId' | 'acceptedBuildInstallationId'>;
+
+export function readDeploymentAcceptedExecution(receipt: Receipt) {
+    if ((receipt.acceptedBuildMachineId === null) !== (receipt.acceptedBuildInstallationId === null)) return null;
+    const parsed = DeploymentAcceptedExecutionV1Schema.safeParse({
+        v: 1,
+        controller: { machineId: receipt.acceptedControllerMachineId, installationId: receipt.acceptedControllerInstallationId },
+        ...(receipt.acceptedBuildMachineId === null ? {} : {
+            builder: { machineId: receipt.acceptedBuildMachineId, installationId: receipt.acceptedBuildInstallationId },
+        }),
+    });
+    return parsed.success ? parsed.data : null;
+}
+
+type Link = DeploymentTargetLink & { machines: DeploymentTargetLinkMachine[] };
+
+export function isRetainedDeploymentLink(link: Link, environmentDeletedAt: Date | null) {
+    return environmentDeletedAt !== null || link.deletedAt !== null || link.detachedAt !== null || link.state === 'detached';
+}
+
+/** The latest signed teardown must still describe the disposed link and its installations. */
+export async function readCompletedRetainedDeploymentLinkIdsInTx(
+    tx: Tx, environment: { deletedAt: Date | null; runtimeTargetLinkId: string | null },
+    links: readonly Link[], receipts: readonly Deployment[],
+): Promise<string[]> {
+    const latest = new Map<string, Deployment>();
+    for (const receipt of receipts) {
+        const existing = latest.get(receipt.targetLinkId);
+        if (!existing || receipt.requestedAt > existing.requestedAt
+            || (receipt.requestedAt.getTime() === existing.requestedAt.getTime() && receipt.id > existing.id)) {
+            latest.set(receipt.targetLinkId, receipt);
+        }
+    }
+    const completed: string[] = [];
+    const candidates = links.flatMap(link => {
+        if (!isRetainedDeploymentLink(link, environment.deletedAt) || link.activeDeploymentId
+            || link.id === environment.runtimeTargetLinkId) return [];
+        const receipt = latest.get(link.id);
+        if (!receipt) {
+            if (link.state === 'configured') completed.push(link.id);
+            return [];
+        }
+        if (receipt.operation !== 'teardown' || receipt.state !== 'succeeded' || !receipt.settledAt
+            || !readDeploymentAcceptedExecution(receipt)) return [];
+        const proof = DeploymentTeardownProofV1Schema.safeParse(receipt.teardownProof);
+        const members = link.machines.length ? link.machines
+            : link.machineId && link.installationId ? [{ machineId: link.machineId, installationId: link.installationId }] : [];
+        const disposition = link.deletedAt === null ? 0 : 1;
+        if (!proof.success || proof.data.targetLinkRevision + 1 + disposition !== link.revision
+            || link.state !== (proof.data.retainedProviderResource ? 'provisioned' : 'configured')
+            || members.length !== proof.data.machines.length
+            || members.some(member => !proof.data.machines.some(item => item.machineId === member.machineId
+                && item.installationId === member.installationId))) return [];
+        return [{ id: link.id, members }];
+    });
+    const current = new Map<string, string | null>();
+    for (const ids of portableQueryChunks({ values: [...new Set(candidates.flatMap(item => item.members.map(member => member.machineId)))], bindingsPerValue: 1 })) {
+        const rows = await tx.machine.findMany({ where: { id: { in: [...ids] }, revokedAt: null, replacedByMachineId: null },
+            select: { id: true, installationId: true } });
+        for (const row of rows) current.set(row.id, row.installationId);
+    }
+    for (const item of candidates) if (item.members.every(member => current.get(member.machineId) === member.installationId)) {
+        completed.push(item.id);
+    }
+    return completed;
+}
