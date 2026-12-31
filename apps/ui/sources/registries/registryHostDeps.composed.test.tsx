@@ -623,16 +623,22 @@ it('invalidates app list and read when the serving supplier replaces its package
         ['supplier-b', supplierBProjection('package-b', 'runtime-b')],
     ]);
     const otherModel = normalizePluginInstalledUiDeclarations({}, undefined, { ...installed, id: otherPluginId }, [otherApp]);
-    const accountProjection = () => publication.publish([...packages].map(([machineId, { materializationId }]) => ({
-        machineId, serverId: account.serverId, serverIdentityId, phase: 'current' as const,
-        interactionEnabled: false, projection: models.get(machineId)!,
-        materializationsByPluginId: { [pluginId]: { serverIdentityId, machineId,
-            pluginId, materializationId, version: pluginVersion, sourceClass: 'localPath' as const, portableRelease: false,
-            enabled: true, trustState: 'trusted' as const, observedAt: 1, uiArtifacts: [] } },
-    })).concat([{
-        machineId: 'other-machine', serverId: account.serverId, serverIdentityId, phase: 'current',
-        interactionEnabled: false, projection: otherModel, materializationsByPluginId: {},
-    }]), new Map()).pluginUiProjection;
+    const materialization = (machineId: string, pluginId: string, materializationId: string) => ({
+        serverIdentityId, machineId, pluginId, materializationId, version: pluginVersion, sourceClass: 'localPath' as const,
+        portableRelease: false, enabled: true, trustState: 'trusted' as const, observedAt: 1, uiArtifacts: [],
+    });
+    const accountProjection = () => publication.publish([
+        ...Array.from(packages, ([machineId, { materializationId }]) => ({
+            machineId, serverId: account.serverId, serverIdentityId, phase: 'current' as const,
+            interactionEnabled: false, projection: models.get(machineId)!,
+            materializationsByPluginId: { [pluginId]: materialization(machineId, pluginId, materializationId) },
+        })),
+        {
+            machineId: 'other-machine', serverId: account.serverId, serverIdentityId, phase: 'current',
+            interactionEnabled: false, projection: otherModel,
+            materializationsByPluginId: { [otherPluginId]: materialization('other-machine', otherPluginId, 'other-package') },
+        },
+    ], new Map()).pluginUiProjection;
 
     let projected = accountProjection();
     const { useRegistryItems } = await import('./useRegistryItems');
