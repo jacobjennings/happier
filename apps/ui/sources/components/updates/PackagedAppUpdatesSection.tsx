@@ -26,8 +26,10 @@ function openFailure(code: string) {
     return t('updates.packagedApps.openFailed');
 }
 
-function ScopedPackagedAppUpdatesSection({ scope }: Readonly<{ scope: ServerAccountScope }>) {
-    const mounted = useMountedActionExecution(scope);
+function ScopedPackagedAppUpdatesSection({ scope, mounted }: Readonly<{
+    scope: ServerAccountScope;
+    mounted: ReturnType<typeof useMountedActionExecution>;
+}>) {
     const [environmentId, setEnvironmentId] = React.useState('');
     const [selection, setSelection] = React.useState<PackagedAppEnvironment | null>(null);
     const [opening, setOpening] = React.useState(false);
@@ -111,7 +113,13 @@ function ScopedPackagedAppUpdatesSection({ scope }: Readonly<{ scope: ServerAcco
 
 export function PackagedAppUpdatesSection() {
     const scope = useAccountSettingsScope();
-    return scope ? <ScopedPackagedAppUpdatesSection key={serverAccountScopeKeySuffix(scope)} scope={scope} /> : null;
+    const mounted = useMountedActionExecution(scope);
+    if (!scope) return null;
+    return <ScopedPackagedAppUpdatesSection
+        key={`${serverAccountScopeKeySuffix(scope)}:${mounted.binding?.revision ?? 'unbound'}`}
+        scope={scope}
+        mounted={mounted}
+    />;
 }
 
 const styles = StyleSheet.create(theme => ({
