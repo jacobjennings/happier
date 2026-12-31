@@ -235,6 +235,7 @@ export class TemporaryThrottleRecoveryScheduler {
     };
     const publish = async (key: string, previous: TemporaryThrottleRecoveryIntent | null) => {
       const intent = normalizeIntent(source.read(key));
+      if (previous === null && intent === null) return;
       await this.deps.onStateChange?.(key, intent, previous);
     };
     return {

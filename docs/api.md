@@ -84,8 +84,9 @@ Auth flows:
     reconcile a lost receipt.
   - Run `happier session conditional-archive-stopped <id> --expected-seq <n> --expected-pending-version <n> --expected-publisher-generation <n> --json`.
     The CLI checks the advertised protocol before posting and returns
-    `conditional_archive_idle_unsupported` on older relays. The startup-silence
-    command `conditional-archive --expected-seq` continues to use the sequence fence.
+    `conditional_archive_idle_unsupported` on older relays. Harness startup-silence
+    recovery uses the separate sequence-only `conditional-archive --expected-seq`
+    command. Its integration into this fork is tracked in `hap-fmq`.
 - `DELETE /v1/sessions/:sessionId`
 - `GET /v1/sessions/:sessionId/conditional-delete/snapshot` (0.2 fork development)
   - Requires a bearer token for the session owner; missing or unowned sessions
