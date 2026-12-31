@@ -133,6 +133,7 @@ it.each([
   let explicitReturned = false;
   let corruptNextAck = false;
   let participantPolicy = 'when_addressed';
+  let draftObservation: unknown;
   let publicationAuthority: 'present_user' | 'account_automation' = 'account_automation';
   // Real HTTP is the sole persistence boundary; Artifact encryption, approval
   // transitions, replay, registration and Discussion resource crypto stay real.
@@ -178,7 +179,8 @@ it.each([
       progress: { v: 1, mode: 'return', disposition: 'return_pending',
         acceptedTurnId: path.includes('/pending-original/') ? 'retired-turn' : 'native-draft-turn',
         discussion: { discussionId: summary.id, messageId: 'question-1', participantSessionId: sessionId, throughSeq: 1 },
-        outcome: scope === 'completed then late Stop' ? completedOutcome : { kind: 'failed' } } });
+        outcome: scope === 'completed then late Stop' || scope === 'draft creation' ? completedOutcome : { kind: 'failed' },
+        ...(scope === 'draft creation' && draftObservation ? { returnPublication: draftObservation } : {}) } });
     if (path.startsWith('/v2/sessions/')) return reply({ session: createSessionRecordFixture({ id: sessionId, share: null }) });
     if (path === '/v1/discussions/discussion-1' && request.method === 'GET') return reply({ discussion: summary });
     if (path === '/v1/discussions/created-discussion' && request.method === 'GET') return reply({ discussion: createdDiscussion });
@@ -819,8 +821,17 @@ it.each([
         phase = 'native result private draft creation';
         participantPolicy = 'drafts_for_approval';
         const returnWarnings = vi.spyOn(logger, 'warnLocalFile');
+        const observations: unknown[] = [];
         const publish = createDiscussionReplyReturnPublisher({ credentials, machineId, serverId,
           serverHttpBaseUrl: serverUrl, signal: lifetime.signal, isCurrent: async () => true,
+          recordPublication: async (original, operation) => {
+            expect(original).toMatchObject({ requestSessionId: sessionId, requestLocalId: 'native-draft-input' });
+            observations.push(operation);
+            draftObservation = operation.publication;
+            return { v: 1, ok: true, progress: { v: 1, mode: 'return', disposition: 'return_pending',
+              ...(original.acceptedTurnId ? { acceptedTurnId: original.acceptedTurnId } : {}),
+              discussion: original.discussion, outcome: original.outcome, returnPublication: operation.publication } };
+          },
           // Ordinary Action confirmation is waived; participant policy must
           // still retain the native result in the private approval store.
           // Use the same Account-backed policy owner as daemon recovery.
@@ -837,12 +848,15 @@ it.each([
         expect(artifacts.size).toBe(0);
         expect(publications).toEqual([]);
         advertisedHomeId = 'srv_fixture_home';
-        await publish(original);
+        const captured = await publish(original);
         const reopened = createCliApprovalsArtifactStore({ credentials, serverId, serverHttpBaseUrl: serverUrl });
         const listed = await reopened.approvalsList({ status: 'open', limit: 10, serverId });
         expect(listed.items, JSON.stringify({ storedArtifacts: artifacts.size,
           warnings: returnWarnings.mock.calls, httpCalls })).toHaveLength(1);
         const artifactId = listed.items[0]!.artifactId;
+        expect(captured).toEqual({ kind: 'approval_pending', artifactId });
+        expect(observations).toEqual([{ kind: 'discussion_publication', discussionId: summary.id,
+          messageId: 'question-1', acceptedTurnId: 'native-draft-turn', publication: captured }]);
         const privateDraft = await reopened.approvalsGet({ artifactId, serverId });
         expect(privateDraft).toMatchObject({ v: 2, status: 'open', discussionDraftReview: true,
           actionId: 'discussion.reply', actionArgs: { discussionId: summary.id,
@@ -866,7 +880,8 @@ it.each([
           expect(staleReasons).toEqual(['home_changed']);
           advertisedHomeId = 'srv_fixture_home';
         }
-        await publish({ ...original, message: 'A later retry cannot replace the captured draft' });
+        expect(await publish({ ...original, message: 'A later retry cannot replace the captured draft' })).toEqual(captured);
+        expect(observations).toHaveLength(1);
         expect((await reopened.approvalsList({ status: 'open', limit: 10, serverId })).items)
           .toEqual(listed.items);
         expect(await reopened.approvalsGet({ artifactId, serverId })).toEqual(privateDraft);

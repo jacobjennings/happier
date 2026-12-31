@@ -27,6 +27,7 @@ export function createWorkflowDiscussionResultPublisher(params: Readonly<{
 }>) {
   const publish = async (publication: DiscussionReplyReturnPublication) => {
     const published = await params.publish(publication, params.signal ? { signal: params.signal } : undefined);
+    if ('kind' in published) throw new WorkflowDiscussionPublicationUnavailable();
     if (!published.ok) throw new WorkflowDiscussionPublicationUnavailable(published.error);
   };
   return async ({ runId, invocation, expectedParentRevision }: Readonly<{ runId: string; invocation: WorkflowCoordinatorInvocation;

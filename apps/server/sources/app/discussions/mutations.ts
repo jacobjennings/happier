@@ -418,7 +418,8 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
         || candidateProducer.kind !== 'agent' || runtime && runtime.sessionId !== candidateProducer.sessionId)) return discussionFailure('discussion_post_denied');
     const returnProgress = returned?.success && candidateProducer?.kind === 'agent' && parsed.data.replyTarget?.kind === 'message'
         ? await readSessionInputDiscussionReplyReturnInTx(tx, { accountId: input.actorAccountId, sessionId: candidateProducer.sessionId,
-            ...returned.data, discussionId: input.discussionId, parentMessageId: parsed.data.replyTarget.messageId, localId: parsed.data.localId }) : null;
+            ...returned.data, discussionId: input.discussionId, parentMessageId: parsed.data.replyTarget.messageId, localId: parsed.data.localId,
+            approvalArtifactId: input.draftReview?.artifactId }) : null;
     if (returned && !returnProgress) return discussionFailure('discussion_post_denied');
     if (candidateProducer?.kind === 'workflow') {
         const custody = input.workflowReturn;
@@ -531,7 +532,7 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
     if (addressed.value.addressedSessionIds.length) await invalidateSessionRelationProjectionsInTx(tx, addressed.value.addressedSessionIds);
     if (returned?.success && producer?.kind === 'agent' && !await settleSessionInputDiscussionReplyReturnInTx(tx, {
         accountId: input.actorAccountId, sessionId: producer.sessionId, requestLocalId: returned.data.requestLocalId,
-        acceptedTurnId: returned.data.acceptedTurnId, localId: intent.localId,
+        acceptedTurnId: returned.data.acceptedTurnId, localId: intent.localId, approvalArtifactId: input.draftReview?.artifactId,
         workflow: returned.data.workflow,
         publicationRef: { kind: 'discussion', discussion: { serverId: returned.data.serverId, discussionId: discussion.id }, messageId: message.id },
         outcome: terminalOutcome ?? { kind: 'answer', publicationRef: { kind: 'discussion',
