@@ -157,6 +157,15 @@ describe("qualified Connected Account V4 credential routes", () => {
                 credentialSave: {
                     createResourceId: () => resourceId,
                     open: async envelope => envelope.t === "plain" ? envelope.v : null,
+                    readSelectedSecrets: async ([selection]) => {
+                        const rows = await inTx(tx => listSavedSecretResourceMaterialsForAccountInTx(tx, accountId));
+                        const row = rows.find(candidate => "resourceId" in candidate && candidate.entry.ref === selection?.ref);
+                        if (!selection || !row || !("resourceId" in row) || row.storedContent?.t !== "plain") {
+                            return { status: "unavailable" };
+                        }
+                        if (row.entry.revision !== selection.resourceRevision) return { status: "changed" };
+                        return { status: "ready", valuesByRef: new Map([[selection.ref, row.storedContent.v.value]]) };
+                    },
                     prepareSecretCreates: async secrets => secrets.map(secret => ({
                         resourceId, displayName: "Token", kind: "apiKey", encryptionMode: "plain",
                         storedContent: storedContent(secret.value),

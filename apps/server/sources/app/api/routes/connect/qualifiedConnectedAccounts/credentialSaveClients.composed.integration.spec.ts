@@ -25,6 +25,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { withAuthenticatedTestApp } from '../../../testkit/sqliteFastify';
 import { registerAccountEncryptionRoutes } from '../../account/registerAccountEncryptionRoutes';
+import { registerSavedSecretResourceRoutes } from '../../account/registerSavedSecretResourceRoutes';
 import { registerAccountSettingsRoutes } from '../../account/registerAccountSettingsRoutes';
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from './registerQualifiedConnectedAccountCredentialRoutesV4';
 import { handleActionsCommand } from '../../../../../../../cli/src/cli/commands/actions';
@@ -44,6 +45,7 @@ import { installConnectedAccountDescriptorProjection, retireConnectedAccountDesc
 
 const actionId = 'connectedServices.accounts.credentials.save';
 const credentialPath = '/v4/connect/qualified/credential';
+const materialsPath = '/v1/account/saved-secrets/resources/materials';
 const currentnessPath = '/v1/account/encryption/currentness';
 const service = { pluginId: 'example.credential-save', localId: 'fixture' };
 const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse({
@@ -51,7 +53,11 @@ const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse({
     authentication: { defaultModeId: 'manual', modes: [{
         id: 'manual', kind: 'manual', outcomeReconciliation: 'none',
         accountDirectSave: { fieldKeys: { token: 'apiKey' } },
-        fields: [{ id: 'token', title: 'Token', secret: true, schema: { type: 'string', minLength: 1 } }],
+        fields: [{ id: 'token', title: 'Token', secret: true, schema: { type: 'string', minLength: 24 } }],
+    }, {
+        id: 'short-token', kind: 'manual', outcomeReconciliation: 'none',
+        accountDirectSave: { fieldKeys: { token: 'apiKey' } },
+        fields: [{ id: 'token', title: 'Token', secret: true, schema: { type: 'string', maxLength: 8 } }],
     }] },
 });
 
@@ -104,13 +110,16 @@ describe('Account-direct credential save from composed clients', () => {
         const ref = { service, accountId: 'ui-fixture' };
         const refusedRef = { service, accountId: 'retired-ui-fixture' };
         const value = randomBytes(24).toString('hex');
-        await withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async app => {
+        await withAuthenticatedTestApp(app => {
+            registerQualifiedConnectedAccountCredentialRoutesV4(app);
+            registerSavedSecretResourceRoutes(app);
+        }, async app => {
             const homes = await serveAccountHomes({
                 homes: [{ key: 'intended', serverUrl: 'https://credential-save-ui.test', accountId: account.id,
                     serverIdentityId: homeId, credentials: { token } }],
                 route: async request => {
                     if (request.path === '/v1/features') return Response.json(features);
-                    if (request.path !== credentialPath) return;
+                    if (request.path !== credentialPath && request.path !== materialsPath) return;
                     const response = await app.inject({
                         method: request.method, url: request.url.pathname + request.url.search,
                         headers: Object.fromEntries(request.headers),
@@ -160,6 +169,38 @@ describe('Account-direct credential save from composed clients', () => {
                 const resource = await readCredentialSecret(account.id, payload.secretRefs?.apiKey);
                 expect(resource.storedContent.t === 'plain' && resource.storedContent.v.value === value).toBe(true);
 
+                const selectedRef = { service, accountId: 'ui-selected-fixture' };
+                const mismatchRef = { service, accountId: 'ui-schema-mismatch-fixture' };
+                const saveSelection = (target: typeof ref, modeId: string) => executor.executeConfirmed(actionId, {
+                    account: target, modeId, fields: {},
+                    selectedSecrets: { token: { ref: resource.entry.ref, resourceRevision: resource.entry.revision } },
+                }, { surface: 'ui', serverId: home.id });
+
+                const selectionStart = homes.httpRequests.length;
+                const selected = await saveSelection(selectedRef, 'manual');
+                expect(selected.ok ? null : selected.errorCode).toBe(null);
+                const selectionTraffic = homes.httpRequests.slice(selectionStart);
+                const readIndex = selectionTraffic.findIndex(request => request.method === 'GET' && request.path === materialsPath);
+                const selectionWriteIndex = selectionTraffic.findIndex(request => request.method === 'POST' && request.path === credentialPath);
+                expect(selectionTraffic.filter(request => request.method === 'GET' && request.path === materialsPath).length).toBe(1);
+                expect(readIndex >= 0 && selectionWriteIndex > readIndex).toBe(true);
+                const selectedRow = await app.inject({ method: 'GET', url: readPath(selectedRef), headers: { authorization: `Bearer ${token}` } });
+                expect(selectedRow.statusCode).toBe(200);
+                const selectedContent = parseCredential(selectedRow.body).content;
+                if (selectedContent.t !== 'plain') throw new Error('Expected plaintext Account envelope');
+                const selectionPayload = parseQualifiedConnectedAccountCredentialPlaintextV1({
+                    ref: selectedRef, authenticationModeId: 'manual', plaintext: selectedContent.v,
+                });
+                expect(selectionPayload.secretRefs?.apiKey === resource.entry.ref && Object.keys(selectionPayload.values).length === 0).toBe(true);
+
+                const mismatchStart = homes.httpRequests.length;
+                const mismatch = await saveSelection(mismatchRef, 'short-token');
+                expect(mismatch.ok ? null : mismatch.errorCode).toBe('connected_account_manual_fields_invalid');
+                expect(homes.httpRequests.slice(mismatchStart).some(request => request.method === 'POST' && request.path === credentialPath)).toBe(false);
+                const missingMismatch = await app.inject({ method: 'GET', url: readPath(mismatchRef), headers: { authorization: `Bearer ${token}` } });
+                expect(missingMismatch.statusCode).toBe(404);
+                expect((await readCredentialSecret(account.id, resource.entry.ref)).entry.revision).toBe(resource.entry.revision);
+
                 retireActiveServerAccountScopeLifetime();
                 const afterRetirement = homes.httpRequests.length;
                 const refused = await save(refusedRef);
@@ -206,6 +247,7 @@ describe('Account-direct credential save from composed clients', () => {
                 });
                 registerAccountEncryptionRoutes(app);
                 registerAccountSettingsRoutes(app);
+                registerSavedSecretResourceRoutes(app);
                 registerQualifiedConnectedAccountCredentialRoutesV4(app);
                 app.get('/v1/features', async () => features);
             }, async app => {
@@ -220,23 +262,27 @@ describe('Account-direct credential save from composed clients', () => {
                         }] }) }),
                 });
                 try {
-                    let output = '';
-                    const previousExit = process.exitCode;
-                    process.exitCode = undefined;
-                    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
-                        output += String(chunk);
-                        const callback = args.find(argument => typeof argument === 'function');
-                        callback?.();
-                        return true;
-                    });
-                    try {
-                        await handleActionsCommand(['invoke', actionId, '--server-id', profile.id, '--input-json',
-                            JSON.stringify({ account: ref, modeId: 'manual', fields: { token: value } }), '--json']);
-                        expect(process.exitCode).toBe(0);
-                    } finally {
-                        stdout.mockRestore();
-                        process.exitCode = previousExit;
-                    }
+                    const save = async (input: unknown) => {
+                        let output = '';
+                        const previousExit = process.exitCode;
+                        process.exitCode = undefined;
+                        const stdout = vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
+                            output += String(chunk);
+                            const callback = args.find(argument => typeof argument === 'function');
+                            callback?.();
+                            return true;
+                        });
+                        try {
+                            await handleActionsCommand(['invoke', actionId, '--server-id', profile.id, '--input-json',
+                                JSON.stringify(input), '--json']);
+                            return { output, exitCode: process.exitCode };
+                        } finally {
+                            stdout.mockRestore();
+                            process.exitCode = previousExit;
+                        }
+                    };
+                    const { output, exitCode } = await save({ account: ref, modeId: 'manual', fields: { token: value } });
+                    expect(exitCode).toBe(0);
                     const writeIndex = authenticatedRequests.indexOf(`POST ${credentialPath}`);
                     expect(writeIndex >= 0 && authenticatedRequests.slice(0, writeIndex).includes(`GET ${currentnessPath}`)).toBe(true);
                     const stored = await app.inject({ method: 'GET', url: readPath(ref), headers: { authorization: `Bearer ${token}` } });
@@ -267,6 +313,36 @@ describe('Account-direct credential save from composed clients', () => {
                     } finally {
                         dataKey.fill(0);
                     }
+                    const selectedRef = { service, accountId: 'cli-selected-fixture' };
+                    const mismatchRef = { service, accountId: 'cli-schema-mismatch-fixture' };
+                    const saveSelection = (target: typeof ref, modeId: string) => save({
+                        account: target, modeId, fields: {},
+                        selectedSecrets: { token: { ref: resource.entry.ref, resourceRevision: resource.entry.revision } },
+                    });
+                    const selectionStart = authenticatedRequests.length;
+                    const selection = await saveSelection(selectedRef, 'manual');
+                    expect(selection.exitCode).toBe(0);
+                    const selectionTraffic = authenticatedRequests.slice(selectionStart);
+                    const readIndex = selectionTraffic.indexOf(`GET ${materialsPath}`);
+                    const selectionWriteIndex = selectionTraffic.indexOf(`POST ${credentialPath}`);
+                    expect(selectionTraffic.filter(request => request === `GET ${materialsPath}`).length).toBe(1);
+                    expect(readIndex >= 0 && selectionWriteIndex > readIndex).toBe(true);
+                    const selectedRow = await app.inject({ method: 'GET', url: readPath(selectedRef), headers: { authorization: `Bearer ${token}` } });
+                    expect(selectedRow.statusCode).toBe(200);
+                    const selectedSnapshot = parseCredential(selectedRow.body);
+                    expect(selection.output.includes(value) || selection.output.includes(token)).toBe(false);
+                    expect(isDeepStrictEqual(parseJson(selection.output), { v: 1, ok: true, kind: 'actions_invoke',
+                        data: { applied: true, account: selectedRef, credentialRevision: selectedSnapshot.credentialRevision } })).toBe(true);
+
+                    const mismatchStart = authenticatedRequests.length;
+                    const mismatch = await saveSelection(mismatchRef, 'short-token');
+                    expect(mismatch.exitCode).toBe(1);
+                    expect(mismatch.output.includes(value) || mismatch.output.includes(token)).toBe(false);
+                    expect(mismatch.output.includes('connected_account_manual_fields_invalid')).toBe(true);
+                    expect(authenticatedRequests.slice(mismatchStart).includes(`POST ${credentialPath}`)).toBe(false);
+                    const missingMismatch = await app.inject({ method: 'GET', url: readPath(mismatchRef), headers: { authorization: `Bearer ${token}` } });
+                    expect(missingMismatch.statusCode).toBe(404);
+                    expect((await readCredentialSecret(account.id, resource.entry.ref)).entry.revision).toBe(resource.entry.revision);
                 } finally {
                     await lease.release();
                     await pluginReloadController.shutdown();

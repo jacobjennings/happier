@@ -71,6 +71,20 @@ export function createUiConnectedServiceAction(account: LazyActionAccountContext
                         assertCurrent();
                         return content.open('credential', mode, envelope);
                     },
+                    readSelectedSecrets: async selections => {
+                        const { readSavedSecretReferencesInContext } = await import('@/sync/api/account/apiSavedSecretCatalog');
+                        const result = await readSavedSecretReferencesInContext(account, selections.map(({ ref }) => ref), signal);
+                        assertCurrent();
+                        if (!result.ok) return { status: 'unavailable' };
+                        const valuesByRef = new Map<string, string>();
+                        for (const selection of selections) {
+                            const material = result.values.get(selection.ref);
+                            if (!material) return { status: 'unavailable' };
+                            if (material.revision !== selection.resourceRevision) return { status: 'changed' };
+                            valuesByRef.set(selection.ref, material.value);
+                        }
+                        return { status: 'ready', valuesByRef };
+                    },
                     prepareSecretCreates: async secrets => {
                         const { prepareSavedSecretResourceCreateInContext } = await import('@/sync/ops/settings/savedSecretResourceOperations');
                         const mode = await account.resolveAccountMode();
