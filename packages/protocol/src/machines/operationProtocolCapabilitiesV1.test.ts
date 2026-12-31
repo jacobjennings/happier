@@ -83,7 +83,7 @@ describe('MachineOperationProtocolCapabilitiesV1', () => {
       sessionInputAdmission: { protocolVersions: [1] },
     }, 2)).toBe(false);
     expect(protocol.MachineOperationProtocolCapabilitiesV1Schema.safeParse({ sessionInputAdmission: { protocolVersions: [2] } }).success).toBe(false);
-    expect(protocol.MachineOperationProtocolCapabilitiesV1Schema.safeParse({ sessionInputAdmission: { protocolVersions: [1, 2, 3] } }).success).toBe(false);
+    expect(protocol.MachineOperationProtocolCapabilitiesV1Schema.safeParse({ sessionInputAdmission: { protocolVersions: [1, 2, 3, 4] } }).success).toBe(false);
   });
 
   it('admits Follow context only through its strict host-runtime capability leaf', () => {

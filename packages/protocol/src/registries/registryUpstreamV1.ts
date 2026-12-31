@@ -46,7 +46,9 @@ export function compareRegistryContentRefV1(current: RegistryContentRefV1, lates
   if (latest === 'removed') return 'removed_from_source';
   const equal = current.kind === 'gitTree' && latest.kind === 'gitTree'
     ? current.repo === latest.repo && current.path === latest.path && current.treeSha === latest.treeSha
-    : registryContentRefEqualV1(current, latest);
+    : current.kind === 'packageContent' && latest.kind === 'packageContent'
+      ? current.pluginId === latest.pluginId && current.digest === latest.digest
+      : registryContentRefEqualV1(current, latest);
   return equal ? 'current' : 'update_available';
 }
 

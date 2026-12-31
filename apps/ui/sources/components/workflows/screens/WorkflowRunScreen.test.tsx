@@ -784,6 +784,7 @@ describe('WorkflowRunScreen', () => {
                 return { runId: run.id, attentionSeenFailureAt: failedAt };
             });
             if (surface === 'Work peek') Object.assign(platformViewport, { width: 1440, height: 900 });
+            const failureLookup = createDeferred<void>();
             const screen = await renderRunScreen({
                 run,
                 canEdit: surface !== 'Team reader',
@@ -792,6 +793,14 @@ describe('WorkflowRunScreen', () => {
                 ...(surface === 'Work peek' ? { wrap: () => <AppPaneProvider><ModalProvider><LeadRunPeekHost
                     home={servedHomeId} runId={run.id} visible /></ModalProvider></AppPaneProvider> } : {}),
                 ...(surface === 'collection row' ? { wrap: () => <></> } : {}),
+                ...(surface === 'owner' ? { wrap: (element: React.ReactElement) => {
+                    const list = requireDefined(detailActions.listInvocations.getMockImplementation(), 'Expected invocation page replies');
+                    detailActions.listInvocations.mockImplementation(async (input: { lifecycles?: readonly string[] }, signal?: AbortSignal) => {
+                        if (input.lifecycles?.length === 1 && input.lifecycles[0] === 'failed') await failureLookup.promise;
+                        return list(input, signal);
+                    });
+                    return element;
+                } } : {}),
             });
             try {
                 if (surface === 'collection row') {
@@ -805,10 +814,15 @@ describe('WorkflowRunScreen', () => {
                     await vi.waitFor(() => expect(readContentProps()?.run).toMatchObject({ revision: run.revision,
                         finishedAt: failedAt, attentionSeenFailureAt: failedAt, failureUnseen: false,
                         invocationAttentionRequired, attentionRequired: invocationAttentionRequired }));
-                    expect(detailActions.markFailureSeen).toHaveBeenCalledExactlyOnceWith(
+                    expect(detailActions.markFailureSeen).toHaveBeenCalledTimes(1);
+                    expect(detailActions.markFailureSeen).toHaveBeenCalledWith(
                         { runId: run.id, revision: run.revision, failedAt }, expect.anything());
-                    if (noSnapshot) expect(readContentProps()?.definition).toBeNull();
+                    if (noSnapshot) {
+                        expect(readContentProps()?.definition).toBeNull();
+                        expect(detailActions.listRuns).toHaveBeenCalledWith(expect.objectContaining({ runIds: [run.id] }), expect.anything());
+                    }
                     if (invocationAttentionRequired) {
+                        expect(readContentProps()?.firstFailedInvocationResolution).toBe('loading');
                         // An older list response may arrive after the exact acknowledgement read.
                         await act(async () => {
                             storeState.state.upsertWorkflowRuns([workflowRunRowFromSummary(run, null)],
@@ -824,7 +838,10 @@ describe('WorkflowRunScreen', () => {
                 } else {
                     expect(detailActions.markFailureSeen).not.toHaveBeenCalled();
                 }
-            } finally { await screen.unmount(); }
+            } finally {
+                try { await screen.unmount(); }
+                finally { failureLookup.resolve(); }
+            }
         },
     );
     it('settles an addressed Run read silently when navigation retires its Home binding', async () => {

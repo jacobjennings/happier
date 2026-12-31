@@ -29,7 +29,13 @@ export const MachineIrohEndpointCapabilityV1Schema = lazyZodSchema(() => z.reado
   }))));
 
 export const MachineOperationProtocolCapabilitiesV1Schema = lazyZodSchema(() => z.readonly(z.strictObject({
-    sessionInputAdmission: z.optional(MachineOperationProtocolCapabilityThroughV2Schema),
+    sessionInputAdmission: z.optional(z.readonly(z.strictObject({
+        protocolVersions: z.union([
+            MachineOperationProtocolVersionsV1Schema,
+            z.readonly(z.tuple([z.literal(1), z.literal(2)])),
+            z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(3)])),
+        ]),
+    }))),
     sessionMessageReply: z.optional(MachineOperationProtocolCapabilityV1Schema),
     // Published only once the admitted host can open B witnesses and release held Pending input.
     sessionPendingResetStart: z.optional(MachineOperationProtocolCapabilityV1Schema),
@@ -174,14 +180,10 @@ export function supportsMachineSessionSpawnProtocolVersionV1(
 /** Target input uses V2; a main-only admission leaf must never authorize it. */
 export function supportsMachineSessionInputAdmissionProtocolVersion(
   capabilities: unknown,
-  version: 1 | 2,
+  version: 1 | 2 | 3,
 ): boolean {
   const parsed = MachineOperationProtocolCapabilitiesV1StoredReadSchema.safeParse(capabilities);
-  if (!parsed.success) return false;
-  const protocolVersions = parsed.data.sessionInputAdmission?.protocolVersions;
-  return version === 1
-    ? protocolVersions?.[0] === 1
-    : protocolVersions?.[1] === 2;
+  return parsed.success && parsed.data.sessionInputAdmission?.protocolVersions[version - 1] === version;
 }
 
 /** Follow is supported only by a valid complete stored Machine projection. */

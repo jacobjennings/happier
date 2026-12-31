@@ -402,7 +402,9 @@ export const CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1:
         // Session/reconnect -> process Follow wake consumer. AccountChange adds
         // completeness invalidation when its optional feed is enabled.
         sessionFollow: { contextV1: true, wakeOnHumanChangeV1: true },
-        sessionInputAdmission: { protocolVersions: [1, 2] as const },
+        // This daemon's Session execution runtime installs exact bounded recovery.
+        // Publication below intersects this with the Home's claim contract.
+        sessionInputAdmission: { protocolVersions: [1, 2, 3] as const },
         sessionSpawn: { protocolVersions: [1, 2] as const },
         pluginWebhookClaim: { protocolVersions: [1] },
         externalActionExecutionAuthorization: { protocolVersions: [1] },
@@ -4217,7 +4219,9 @@ export class ApiMachineClient {
         // Capability publication consumes only the daemon-wide cache supplied by
         // composition. Absence is unknown and must not trigger a per-publication
         // feature request or advertise a target route an older server cannot own.
-        const sessionInputAdmission = resolveMachineSessionInputAdmissionCapability(snapshot);
+        const sessionInputAdmission = resolveMachineSessionInputAdmissionCapability(
+            snapshot, CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1.sessionInputAdmission?.protocolVersions[2] === 3,
+        );
         const sessionPendingResetStart = resolveMachinePendingResetStartCapability(snapshot, this.sessionPendingResetStartInstalled);
         const requirements = snapshot?.status === 'ready'
             ? snapshot.features.capabilities.accountStoredContentCompatibility

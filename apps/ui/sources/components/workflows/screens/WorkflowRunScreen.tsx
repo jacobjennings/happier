@@ -462,6 +462,7 @@ function WorkflowRunBody(props: Readonly<{ onCloseInvocation: () => void; embedd
     const pendingAttentionPageRef = React.useRef<object | null>(null);
     const [pagingFailure, setPagingFailure] = React.useState<WorkflowRunPagingFailure | null>(null);
     const [controlError, setControlError] = React.useState<WorkflowProblemPresentation | null>(null);
+    const [failureAcknowledgementProblem, setFailureAcknowledgementProblem] = React.useState<WorkflowProblemPresentation | null>(null);
     /**
      * A cancellation this screen submitted and the canonical owner accepted.
      *
@@ -544,6 +545,7 @@ function WorkflowRunBody(props: Readonly<{ onCloseInvocation: () => void; embedd
         pendingOperationRef.current = null;
         setPendingOperation(null);
         setControlError(null);
+        setFailureAcknowledgementProblem(null);
         setCancelRequestReceipt(false);
         setPendingPermissionDecisions(EMPTY_PERMISSION_DECISIONS);
         pendingPermissionDecisionsRef.current = EMPTY_PERMISSION_DECISIONS;
@@ -854,14 +856,17 @@ function WorkflowRunBody(props: Readonly<{ onCloseInvocation: () => void; embedd
     const summary: WorkflowRunSummaryV1 | null = contentBelongsToActiveScope || showingPublicFailure
         ? cachedRow?.summary ?? null
         : null;
-    const failurePresented = props.acknowledgeFailure && activelyViewed
-        && (loadState === 'ready' || showingPublicFailure)
+    // The Run is presented as soon as its first invocation windows land.
+    // Looking up the first failed step can settle independently.
+    const showingRunContent = summary !== null && (loadState !== 'loading' || invocationWindow?.loaded === true);
+    const failurePresented = props.acknowledgeFailure && activelyViewed && showingRunContent
         && summary?.state === 'failed' && summary.failureUnseen === true
         && summary.ownerAccountId === activeAccountScope?.accountId;
     const failedAt = failurePresented ? summary.finishedAt ?? null : null;
     const failureRevision = failurePresented ? summary.revision : null;
     React.useEffect(() => {
         if (runId === null || failedAt === null || failureRevision === null || !accountLifetime?.isCurrent()) return;
+        setFailureAcknowledgementProblem(null);
         const controller = new AbortController();
         const retirement = accountLifetime.onRetire(() => controller.abort());
         void (async () => {
@@ -871,7 +876,7 @@ function WorkflowRunBody(props: Readonly<{ onCloseInvocation: () => void; embedd
                 await refreshWorkflowRunById(runId, { signal: controller.signal, fence: accountLifetime, accountLifetime });
             } catch (error) {
                 if (controller.signal.aborted || !accountLifetime.isCurrent() || !isContentIdentityCurrent(contentIdentity)) return;
-                setControlError(resolveWorkflowProblemPresentation(error, 'run'));
+                setFailureAcknowledgementProblem(resolveWorkflowProblemPresentation(error, 'run'));
             }
         })();
         return () => { controller.abort(); retirement.dispose(); };
@@ -1834,6 +1839,7 @@ function WorkflowRunBody(props: Readonly<{ onCloseInvocation: () => void; embedd
      * presentation rather than flattening it to a sentence.
      */
     const visibleProblem: WorkflowProblemPresentation | null = controlError
+        ?? (failurePresented ? failureAcknowledgementProblem : null)
         ?? (loadState === 'failed' ? loadProblem : null)
         ?? (loadState === 'failed'
             ? {
@@ -1974,7 +1980,7 @@ function WorkflowRunBody(props: Readonly<{ onCloseInvocation: () => void; embedd
 
     // A Run arrives whole (DESIGN-15 R12): until its first read has settled, a cached row alone would paint a
     // map with no step states ("Not started" on held work) and then move everything as the states land.
-    if (summary === null || (loadState === 'loading' && invocationWindow?.loaded !== true)) {
+    if (!showingRunContent) {
         return (
             <RunStateFrame embedded={props.embedded === true} testID="workflow-run-screen">
                 {loadState === 'failed' ? (
