@@ -303,6 +303,7 @@ function createObservation(scope: Scope): SharedObservation {
                 const sessionIds = inventoryListeners.size ? new Set<string>() : null;
                 const environmentIds = new Set<string>();
                 let resetEnvironmentAccess = false;
+                let recheckEnvironmentAccess = false;
                 let environmentAccessRetired = false;
                 let resetInventory = false;
                 let inventoryUnavailable = false;
@@ -324,7 +325,7 @@ function createObservation(scope: Scope): SharedObservation {
                                     && (change.entityId === PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1
                                         || change.entityId === TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1
                                         || change.entityId === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1)) {
-                                    resetEnvironmentAccess = true;
+                                    recheckEnvironmentAccess = true;
                                 }
                             }
                             const receiver = readSessionFollowReceiverChangeV1(change);
@@ -388,6 +389,7 @@ function createObservation(scope: Scope): SharedObservation {
                 if (current() && environmentAccessListeners.size) {
                     if (environmentAccessRetired) publishEnvironmentAccess({ kind: 'retired' });
                     else if (resetEnvironmentAccess) publishEnvironmentAccess({ kind: 'reset' });
+                    else if (recheckEnvironmentAccess) publishEnvironmentAccess({ kind: 'recheck' });
                     else if (environmentIds.size) publishEnvironmentAccess({ kind: 'changes', environmentIds: [...environmentIds] });
                 }
                 if (current() && inventoryListeners.size) publishInventory(inventoryUnavailable ? { kind: 'unavailable' }
@@ -651,5 +653,6 @@ export function waitForObservation<T>(operation: Promise<T>, signal: AbortSignal
 
 export type RequesterEnvironmentAccessObservation =
     | Readonly<{ kind: 'changes'; environmentIds: readonly string[] }>
+    | Readonly<{ kind: 'recheck' }>
     | Readonly<{ kind: 'reset' }>
     | Readonly<{ kind: 'retired' }>;
