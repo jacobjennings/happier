@@ -307,6 +307,12 @@
       "host": "wb1",
       "setup": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" node scripts/ci/run-with-pinned-node.mjs --label ui-settings-column-filters:setup -- sh -ec 'npm_config_prefix=\"$PWD/.harness-toolchain\" node scripts/ci/setup-pnpm.mjs; CI=1 HAPPIER_INSTALL_SCOPE=ui SHARP_IGNORE_GLOBAL_LIBVIPS=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip REDISMS_DISABLE_POSTINSTALL=1 pnpm install --frozen-lockfile --prefer-offline; node packages/protocol/scripts/generate-embedded-feature-policies.mjs; node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir=\"$PWD\"'",
       "command": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" HAPPIER_FEATURE_POLICY_ENV= node scripts/ci/run-with-pinned-node.mjs --label ui-settings-column-filters:suite -- ./apps/stack/bin/hstack-exec --cwd=apps/ui --local --script=vitest:local -- run sources/components/settings/shell/settingsColumnFilter.composed.test.tsx sources/components/settings/connectedServices/collection/ConnectedServicesRail.test.tsx sources/components/settings/skills/SkillsRail.test.tsx 'sources/__tests__/routes/(app)/settings/agents/agentSettingsIndexScreen.test.tsx' sources/components/settings/providers/ProviderConnectionsSettingsScreen.test.tsx sources/components/settings/plugins/PluginMarketplaceSettingsScreen.test.tsx sources/components/settings/plugins/PluginRegistryDiscovery.composed.test.tsx -t \"mounted Settings column\""
+    },
+    {
+      "name": "packaged-app-updates-browser",
+      "host": "wb1",
+      "setup": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" node scripts/ci/run-with-pinned-node.mjs --label packaged-app-updates-browser:setup -- sh -ec 'npm_config_prefix=\"$PWD/.harness-toolchain\" node scripts/ci/setup-pnpm.mjs; CI=1 HAPPIER_INSTALL_SCOPE=server,cli,ui SHARP_IGNORE_GLOBAL_LIBVIPS=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip REDISMS_DISABLE_POSTINSTALL=1 pnpm install --frozen-lockfile --prefer-offline; node packages/protocol/scripts/generate-embedded-feature-policies.mjs; node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir=\"$PWD\"; pnpm --dir packages/tests exec playwright install chromium'",
+      "command": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" CI=1 HAPPIER_FEATURE_POLICY_ENV= node scripts/ci/run-with-pinned-node.mjs --label packaged-app-updates-browser:suite -- sh -ec './apps/stack/bin/hstack-exec --local --allow-local-compilation -- pnpm --dir packages/tests run test:ui:e2e suites/ui-e2e/updates.packagedApp.spec.ts'"
     }
   ]
 }
