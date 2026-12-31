@@ -1,3 +1,5 @@
+import type { DaemonProviderUsageRefreshRequestV1, DaemonProviderUsageRefreshResponseV1 } from '@happier-dev/protocol/rpc/providers';
+import { refreshProviderConnectionUsage, type ProviderUsageParserBinding } from '@/daemon/connectedServices/accountUsage/providerConnectionUsage';
 import { randomUUID } from 'node:crypto';
 import { projectProviderModelGenerationSettings } from '@happier-dev/protocol/models/descriptor';
 import { lookup } from 'node:dns/promises';
@@ -191,7 +193,13 @@ export function projectProviderCatalogContextRuntimeState(
   return { ...context, runtimeState, catalogRuntimeRecord: record, catalogRuntimeKey: record?.key ?? null };
 }
 
+export type RuntimeProviderUsageScope = Pick<RuntimeProviderOperationScope, 'isAccountCurrent' | 'savedSecretOperationContext'> & Readonly<{
+  getAccountSettingsSnapshot: NonNullable<RuntimeProviderOperationScope['getAccountSettingsSnapshot']>;
+}>;
+
 export type RuntimeProviderServices = Readonly<{
+  refreshUsage(request: DaemonProviderUsageRefreshRequestV1, signal: AbortSignal,
+    accountScope: RuntimeProviderUsageScope): Promise<DaemonProviderUsageRefreshResponseV1>;
   probe(
     rawInput: unknown,
     trigger?: 'manual_refresh' | 'enable',
@@ -353,6 +361,7 @@ export function createRuntimeProviderServices(input: Readonly<{
   >;
   resolveManagedPurposeBindingIntent?: ResolveManagedProviderPurposeBindingIntent;
   resolveContributedCatalogParsers?: ResolveContributedProviderCatalogParsers;
+  resolveContributedUsageParsers?: (identity: Readonly<{ pluginId: string; localId: string }>) => Promise<ProviderUsageParserBinding | null>;
   openTeamDirect?: Parameters<typeof createRuntimeProviderProbeAuthorizationPort>[0]['openTeamDirect'];
 }>): RuntimeProviderServices {
   const happyHomeDir = input.happyHomeDir ?? configuration.happyHomeDir;
@@ -1301,6 +1310,51 @@ export function createRuntimeProviderServices(input: Readonly<{
     }, signal));
   };
 
+  const refreshUsage: RuntimeProviderServices['refreshUsage'] = async (identity, signal, accountScope) => {
+    const lifetime = withOperationLifetime(undefined, signal).lifetime;
+    const resolveParsers = input.resolveContributedUsageParsers;
+    // Pin declaration and executable parser to the same registry generation.
+    const lease = resolveParsers ? undefined : await acquireAuthoritativePluginRuntimeRegistryLease({ happyHomeDir });
+    try {
+      const source = lease?.registry;
+      const generation = source?.generation;
+      if (source && typeof generation !== 'number') {
+        throw new TypeError('Authoritative Provider registry is missing its generation');
+      }
+      const scope: RuntimeProviderOperationScope = {
+        ...accountScope, lifetime,
+        ...(source && generation !== undefined ? { registry: resolveProviderContributionRegistryView(
+          source.contributes, generation, source.readPluginOccurrenceId,
+        ) } : {}),
+      };
+      const context = await resolveConnectionContext(identity, scope);
+      if (!context.ok) return { status: 'error', error: context.error };
+      const { connection, providerSettings, registry, accountSettingsBasis, dnsEvidenceByEndpointUrl, readSnapshot } = context.value;
+      if (!connection.authorization.authorized) return { status: 'error',
+        error: createProviderErrorV1(connection.authorization.errorCode, identity) };
+      if (connection.deployment.kind !== 'external' || connection.source.kind !== 'contribution'
+        || !connection.source.definition.usageSources?.length) return { status: 'not_supported' };
+      const contribution = { pluginId: connection.source.pluginId, localId: connection.source.definition.id };
+      const acquisition = resolveParsers ? resolveParsers(contribution) : source?.acquireProviderUsageParsers?.(contribution);
+      const parsers = acquisition ? await awaitWithinProviderOperation(acquisition, lifetime) : null;
+      if (!parsers) return { status: 'error',
+        error: createProviderErrorV1('provider_contribution_unavailable', identity) };
+      return await refreshProviderConnectionUsage({
+        connection, providerSettings, parsers, client, authorization,
+        operationScope: { ...scope, registry, accountSettingsBasis,
+          dnsEvidenceByConnectionId: new Map([[identity.connectionId, dnsEvidenceByEndpointUrl]]) },
+        admitSource: async usageSourceId => {
+          const snapshot = readSnapshot();
+          if (!snapshot) return { ok: false, error: createProviderErrorV1('provider_authorization_changed', identity) };
+          return await admitRuntimeProviderSavedSecret({ connection, providerSettings, snapshot,
+            getAccountSettingsSnapshot: readSnapshot, lifetime, usageSourceId,
+            operationContext: scope.savedSecretOperationContext,
+          });
+        },
+      });
+    } finally { await lease?.release(); }
+  };
+
   async function probeSaved(
     identity: RuntimeProviderIdentity,
     trigger: 'manual_refresh' | 'enable',
@@ -1720,7 +1774,7 @@ export function createRuntimeProviderServices(input: Readonly<{
   };
 
   return Object.freeze({
-    probe, probeDraft, models, summary, modelLoadCatalog, modelLoadAuthorization,
+    probe, probeDraft, refreshUsage, models, summary, modelLoadCatalog, modelLoadAuthorization,
     resolveCatalogContext, resolvePresentationCatalogContext, readPlacedModelProjection, scheduleDemandRefresh, runtimeStore,
     probeInfrastructure: Object.freeze({ client, scheduler }),
   });

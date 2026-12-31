@@ -105,6 +105,7 @@ export function createCliMachineActionTransport(
     // Issuer-side approval has no receiving Machine stamp. Open's ordinary
     // Account replay must pass authenticated ingress, like resource effects.
     RPC_METHODS.PROJECTS_OPEN,
+    RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH,
     // Configured-Agent jobs require receiving Machine admission, which local
     // approval replay does not carry. Direct-only hosts can still install
     // bundled tools; configured definitions remain refused without admission.
@@ -189,7 +190,8 @@ export function createCliMachineActionTransport(
     const requiresScmSessionIngress = input.authorization && !admittedLocalRequester
       && input.method.startsWith('scm.') && resolveSocketRpcSessionAuthorization(input.method) !== null;
     if (!requiresScmSessionIngress && direct?.machineId === input.machineId && (!externalRequest || admittedLocalRequester || admittedLocalManaged)
-      && (!authenticatedMachineIngressMethods.has(input.method) || admittedProcessRead)) {
+      && (!authenticatedMachineIngressMethods.has(input.method) || admittedProcessRead
+        || admittedLocalRequester && input.method === RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH)) {
       const localActionContext: RpcLocalActionContext = {
         ...(admittedProcessRead ? { processEnvironmentRead: input.processEnvironmentRead } : {}),
         ...(admittedLocalRequester && input.effectActionId === 'session.open'

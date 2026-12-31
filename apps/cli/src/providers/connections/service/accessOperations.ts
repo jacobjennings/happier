@@ -1,3 +1,4 @@
+import { isProviderConnectionCredentialSlotDeclaredV1 } from '@happier-dev/protocol/providers/connections/sourceFactsV1';
 import { ProviderSettingsLimitError } from '@happier-dev/protocol/providers/settings/v1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { z as zodMiniCore0 } from 'zod/mini';
@@ -147,20 +148,15 @@ export function createProviderAccessOperations(context: ProviderConnectionServic
         const contribution = connection.source.kind === 'contribution'
           ? getProviderContribution(snapshot.registry, connection.source.contributionKey)
           : null;
-        const credential = connection.source.kind === 'custom'
-          ? connection.source.template.credential
-          : contribution?.definition.credential;
+        const definition = connection.source.kind === 'custom'
+          ? connection.source.template
+          : contribution?.definition;
         if (input.savedSecretId !== null && connection.source.kind === 'contribution' && !contribution) {
           throw createProviderErrorV1('provider_contribution_unavailable', {
             connectionId: input.connectionId, machineId: input.machineId,
           });
         }
-        if (input.savedSecretId !== null && credential === undefined) {
-          throw createProviderErrorV1('provider_credential_transport_unavailable', {
-            connectionId: input.connectionId, machineId: input.machineId,
-          });
-        }
-        if (credential !== undefined && input.credentialSlotId !== credential.slotId) {
+        if (input.savedSecretId !== null && (!definition || !isProviderConnectionCredentialSlotDeclaredV1(definition, input.credentialSlotId))) {
           throw createProviderErrorV1('provider_credential_transport_unavailable', {
             connectionId: input.connectionId, machineId: input.machineId,
           });
