@@ -256,6 +256,11 @@ export function isAccountDirectConnectedAccountModeV1(mode: PluginConnectedAccou
   return mode?.kind === 'manual' && mode.accountDirectSave !== undefined && mode.configuration === undefined;
 }
 
+export function readConnectedAccountDirectExportContractV1(mode: PluginConnectedAccountAuthenticationModeV2):
+  typeof CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 | null {
+  return mode.kind === 'manual' ? mode.directExport?.contractVersion ?? null : null;
+}
+
 /**
  * Credential keys of an Account-direct mode whose declared field is `secret`.
  * The declaration, not a service id or value match, decides custody: these

@@ -25,11 +25,13 @@ import { PROVIDER_CATALOG_LIMITS_V1 } from './catalog/limits.js';
 import type {
   ProviderManagedRuntimeDeclarationV1,
   ProviderModelLoadDescriptorV1,
+  ProviderUsageSourceV1,
   ResolvedProviderManagedRuntimeDeclarationV1,
 } from './contributions/v1.js';
 import {
   ProviderManagedRuntimeDeclarationV1Schema,
   ProviderModelLoadDescriptorV1Schema,
+  ProviderUsageSourceV1Schema,
   resolveProviderManagedRuntimeDeclarationV1,
 } from './contributions/v1.js';
 import type { ProviderCatalogCommandFallbackV1 } from './detection/v1.js';
@@ -211,6 +213,13 @@ function normalizeEndpoint(endpoint: ProviderSecurityEndpointV1) {
   };
 }
 
+function projectUsageSourceSecurityFacts(source: ProviderUsageSourceV1) {
+  const parsed = ProviderUsageSourceV1Schema.parse(source);
+  return { id: parsed.id, endpointTemplateId: parsed.endpointTemplateId, path: parsed.path, parser: parsed.parser,
+    ...(parsed.billingCredential ? { billingCredential: { slotId: parsed.billingCredential.slotId,
+      destination: parsed.billingCredential.destination } } : {}) };
+}
+
 export function createProviderConnectionSecurityFingerprintV1(input: Readonly<{
   securityContractVersion: number;
   endpoints: readonly ProviderSecurityEndpointV1[];
@@ -219,6 +228,7 @@ export function createProviderConnectionSecurityFingerprintV1(input: Readonly<{
   catalogFallback?: ProviderCatalogCommandFallbackV1;
   credentialTransports: readonly ProviderCredentialTransportV1[];
   modelLoad?: ProviderModelLoadDescriptorV1;
+  usageSources?: readonly ProviderUsageSourceV1[];
   managedDeployment?: Readonly<{
     gatewayPlacement?: ProviderGatewayPlacementV1;
     implementationIdentity: Readonly<{ pluginId: string; localId: string }>;
@@ -259,6 +269,8 @@ export function createProviderConnectionSecurityFingerprintV1(input: Readonly<{
       catalogFallback: normalizedSharedFacts.catalogFallback,
       credentialTransports: normalizedSharedFacts.credentialTransports,
       modelLoad: normalizedSharedFacts.modelLoad,
+      ...(input.usageSources?.length ? { usageSources: input.usageSources.map(projectUsageSourceSecurityFacts)
+        .sort((a, b) => compareProviderCanonicalStringsV1(a.id, b.id)) } : {}),
     });
   }
   if (input.endpoints.length !== 0) {
@@ -573,6 +585,21 @@ export function createProviderProbeRequestFingerprintV1(input: Readonly<{
     parser,
     publicHeaders: normalizeProviderPublicHeaders(input.publicHeaders),
     contract: PROVIDER_PROBE_REQUEST_CONTRACT_V1,
+  }));
+}
+
+/** Usage is a declared GET operation with its own parser and credential authority. */
+export function createProviderUsageRequestFingerprintV1(input: Readonly<{
+  endpointUrl: string;
+  source: ProviderUsageSourceV1;
+  publicHeaders: Readonly<Record<string, string>>;
+}>): ProviderProbeRequestFingerprintV1 {
+  const source = projectUsageSourceSecurityFacts(input.source);
+  const endpointUrl = ProviderEndpointUrlSyntaxSchema.parse(input.endpointUrl);
+  return ProviderProbeRequestFingerprintV1Schema.parse(createProviderFingerprintV1('probe-request', {
+    purpose: 'usage', method: 'GET', exactRequestUrl: new URL(source.path, endpointUrl).toString(),
+    source,
+    publicHeaders: normalizeProviderPublicHeaders(input.publicHeaders),
   }));
 }
 

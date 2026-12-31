@@ -1111,6 +1111,11 @@ result or typed outcome, and checks the resource-decoded payload against that pr
 an original-return tuple alone cannot authorize caller-authored text. None of these paths
 introduces another credential or uses human HTTP posting to invent Agent provenance. The
 Discussion's own key remains the content key, independent of an optional source Session.
+The installed Machine records a pending approval or definite publication failure
+on the original input. Recovery leaves a recorded approval with its private reviewer.
+The approved append must match the bound Artifact and preserves the native
+outcome, including a successful result's transcript reference. Declining the
+Artifact closes the return with the same native outcome.
 
 In current development source, the canonical `discussion.reply` Action declares direct
 Agent tool exposure as `discussion_reply`, through the same shared Action/MCP projection.

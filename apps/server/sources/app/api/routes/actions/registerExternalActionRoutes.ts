@@ -37,7 +37,8 @@ import { verifyCurrentExternalActionPrincipal, verifyCurrentExternalActionPrinci
     readCurrentExternalActionHandoffBindingInTx, hasCurrentExternalActionSessionSource,
     isExternalActionAuthorizationBoundToEnvelope, projectExternalActionBoundPrincipal,
     readExternalActionSessionProposalSurface, hasCurrentExternalActionWorkflowOriginInTx } from '@/app/auth/externalActionExecutionAuthorization';
-import { ManagedMachineError, readManagedAdmissionState, projectManagedMachine, requireCurrentManagedMachineInTx, sameManagedInput } from '@/app/machines/managed/managedRows';
+import { isManagedCreationPolicyChildActionV1, matchesManagedCreationPolicyChildV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedMachineError, readManagedAdmissionState, readManagedEnrollmentPolicy, projectManagedMachine, requireCurrentManagedMachineInTx, sameManagedInput } from '@/app/machines/managed/managedRows';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { logUnexpectedRequestError } from '@/app/api/utils/logUnexpectedRequestError';
 import { readDatabaseErrorCode } from '@/app/api/utils/enableErrorHandlers';
@@ -408,7 +409,8 @@ async function readManagedGuestContinuation(
     managedContinuation: NonNullable<ExternalActionExecutionAuthorizationBindingV1['managedContinuation']>;
     sessionActionSource?: ExternalActionExecutionAuthorizationBindingV1['sessionActionSource'];
 }> | null> {
-    if (!body.managedContinuation || !['session.spawn_new', 'machines.environment.apply'].includes(actionId)
+    const policyChild = isManagedCreationPolicyChildActionV1(actionId);
+    if (!body.managedContinuation || !(policyChild || actionId === 'session.spawn_new' || actionId === 'machines.environment.apply')
         || request.externalActionExecutionAuthorized !== true) return null;
     const token = request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER];
     if (typeof token !== 'string') return null;
@@ -432,16 +434,18 @@ async function readManagedGuestContinuation(
     if (!principal) return null;
     // An accepted Session caller's request identity is part of its installed
     // provenance. Its guest start continues that identity, not a rewritten turn.
-    if (root.sessionActionOrigin && body.envelope.requestId !== root.requestId) return null;
+    if ((policyChild || root.sessionActionOrigin) && body.envelope.requestId !== root.requestId) return null;
     const controller = { machineId: root.machineId, installationId: root.installationId };
-    await inTx(async tx => {
+    const enrollmentIdentity = await inTx(async tx => {
         const row = await requireCurrentManagedMachineInTx(tx, { homeId: root.serverIdentityId,
             managedId: body.managedContinuation!.managedId,
             expectedIntentRevision: body.managedContinuation!.expectedIntentRevision,
             requestId: root.requestId, controller }, { requestAuthority: 'creation' });
         const acquisition = readManagedAdmissionState(row.admittedInput);
         const setup = projectManagedMachine(row).environmentSetup;
-        const digest = actionId === 'machines.environment.apply' ? acquisition.environmentSetup?.requestEnvelopeDigest
+        const policy = policyChild ? readManagedEnrollmentPolicy(acquisition) : null;
+        const digest = policyChild ? policy?.digest
+            : actionId === 'machines.environment.apply' ? acquisition.environmentSetup?.requestEnvelopeDigest
             : acquisition.continuation?.requestEnvelopeDigest;
         if (row.custodianAccountId !== root.custodianAccountId || row.enrolledMachineId !== body.machineId
             || row.allocation !== 'bound' || !row.resource || row.desired === 'delete'
@@ -459,6 +463,11 @@ async function readManagedGuestContinuation(
                 throw new ManagedMachineError('request_conflict');
             }
         }
+        if (policyChild && policy && body.envelope.v === 1 && !matchesManagedCreationPolicyChildV1(actionId,
+            body.envelope.input, { homeId: row.homeId, machineId: body.machineId, enrollmentIdentity: policy.enrollmentIdentity })) {
+            throw new ManagedMachineError('request_conflict');
+        }
+        return policy?.enrollmentIdentity;
     });
     // The shared projector retains the accepted root grant and can only lower
     // the current principal by this signed invocation's captured ceiling.
@@ -467,6 +476,7 @@ async function readManagedGuestContinuation(
     return { principal: continuationPrincipal,
         ...(root.sessionActionOrigin ? { sessionActionSource: root.sessionActionSource } : {}),
         managedContinuation: { ...body.managedContinuation, controller,
+            ...(enrollmentIdentity ? { enrollmentIdentity } : {}),
             acquireRequestEnvelopeDigest: root.requestEnvelopeDigest } };
 }
 

@@ -263,6 +263,12 @@ Discussion, question, participant Session, and accepted turn. A pending approval
 reference, when present, binds the settlement to that Artifact. A non-retryable
 publication failure releases the return even while the native turn is still running.
 The turn owner can record the native outcome afterward without reopening the return.
+The installed Machine can report a private approval receipt or a definitive
+publisher refusal through the existing reply socket event for an original
+admitted to that Machine. Confirmed publication still comes from the Discussion
+append transaction. Once the original records an approval, append and settlement
+must name that Artifact. A failed settlement retains the Artifact ID for
+idempotent decision retries. Older originals can omit it.
 The same development-only storage route accepts an optional closed `runId` selector
 on `recovery.list`. Exact return/approval recovery requires the matching reader;
 older requests without it retain broad lifecycle recovery. It changes no stored shape

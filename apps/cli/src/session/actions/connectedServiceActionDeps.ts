@@ -82,7 +82,7 @@ export function createCliConnectedServiceAction(params: Readonly<{
         await assertReadCurrent();
         return storage;
       };
-      const resolveMode: NonNullable<ConnectedServiceConfigurationActionHostV1['credentialSave']>['resolveMode'] = async target => {
+      const resolveMode: NonNullable<ConnectedServiceConfigurationActionHostV1['configurationCatalog']>['resolveMode'] = async target => {
         const { readCurrentContributionRegistry } = await import('@/agent/catalog/snapshot');
         const descriptor = [...readCurrentContributionRegistry().connectedAccountDescriptorsById.values()].find(candidate =>
           candidate.pluginId === target.service.pluginId && candidate.definition.id === target.service.localId);
@@ -92,7 +92,20 @@ export function createCliConnectedServiceAction(params: Readonly<{
       credentialSave: {
         resolveMode: async target => {
           await assertReadCurrent();
-          return resolveMode(target);
+          const { pluginReloadController } = await import('@/plugins/runtime/reload/singleton');
+          const registry = pluginReloadController.getState().activeRegistry;
+          if (registry && pluginReloadController.isRuntimeRegistryCurrent(registry)) {
+            const contribution = registry.connectedAccountContributions?.describe(target.service);
+            const mode = contribution?.descriptor.authentication.modes.find(candidate => candidate.id === target.modeId);
+            if (mode && contribution?.isCurrent()) {
+              return { mode, contribution: {
+                version: contribution.occurrenceId,
+                isCurrent: () => contribution.isCurrent() && pluginReloadController.isRuntimeRegistryCurrent(registry),
+              } };
+            }
+          }
+          const mode = await resolveMode({ kind: 'service', ...target });
+          return mode ? { mode } : null;
         },
         createResourceId: randomUUID,
         open: async envelope => {

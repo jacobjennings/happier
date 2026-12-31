@@ -52,7 +52,7 @@ function materialCategory(snapshot: ActionOperationSnapshotV1): LiveWorkCategory
   if (snapshot.actionId === 'projects.script.run' || snapshot.actionId === 'projects.compute.exec') return 'finite';
   if (snapshot.actionId === 'machines.managed.power.set' || snapshot.actionId === 'machines.managed.delete') return 'finite';
   if (snapshot.actionId === 'projects.prepare' || snapshot.actionId === 'session.spawn_new' || snapshot.actionId === 'session.fork'
-    || snapshot.actionId === 'machines.managed.acquire' || snapshot.domainRef?.kind === 'systemTask') return 'setup';
+    || snapshot.actionId === 'machines.managed.acquire' || snapshot.actionId === 'machines.reboot' || snapshot.domainRef?.kind === 'systemTask') return 'setup';
   if (snapshot.actionId === 'projects.service.relocate' || snapshot.actionId === 'localServices.launcher.start') return 'service';
   return null;
 }
@@ -162,6 +162,7 @@ export function createActionOperationStore(options?: Readonly<{
         return {
           category: category ?? 'setup',
           ownerRef: snapshot.operationId,
+          actionOperationId: snapshot.operationId,
           attribution: invocationMetadata.get(snapshot.operationId)?.requesterWorkAttributionV1 ?? { kind: 'unknown' },
           state: isTerminal(snapshot) ? 'settled' : snapshot.observation || category === null ? 'unknown' : 'active',
           ...(snapshot.domainRef?.kind === 'projectCommand' && snapshot.domainRef.terminalId

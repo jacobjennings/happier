@@ -7,7 +7,7 @@ import {
 } from './configurationActionsV1.js';
 import type { ConnectedServiceConfigurationActionHostV1 } from './executeConfigurationActionV1.js';
 import { parseQualifiedConnectedAccountCredentialPlaintextV1, projectQualifiedConnectedAccountCredentialPlaintextV1 } from './legacyConnectedServiceCompatibility.js';
-import { isAccountDirectConnectedAccountModeV1, listAccountDirectSecretCredentialKeysV1, type PluginConnectedAccountAuthenticationModeV2 } from './pluginConnectedAccountAuthenticationV2.js';
+import { isAccountDirectConnectedAccountModeV1, listAccountDirectSecretCredentialKeysV1, readConnectedAccountDirectExportContractV1, type PluginConnectedAccountAuthenticationModeV2 } from './pluginConnectedAccountAuthenticationV2.js';
 import { QualifiedConnectedAccountCredentialPayloadV1Schema } from './qualifiedConnectedAccountContentEnvelope.js';
 import { sameQualifiedConnectedAccountRef, QualifiedConnectedAccountRefSchema, type QualifiedConnectedAccountRef } from './qualifiedConnectedAccountPersistence.js';
 import {
@@ -22,7 +22,11 @@ type SecretDraft = Readonly<{ resourceId: string; displayName: string; value: st
 type SecretRotation = Readonly<{ resourceId: string; value: string }>;
 
 export type AccountDirectCredentialSaveHost = Readonly<{
-  resolveMode(target: Readonly<{ service: QualifiedConnectedAccountRef['service']; modeId: string }>): Promise<PluginConnectedAccountAuthenticationModeV2 | null>;
+  resolveMode(target: Readonly<{ service: QualifiedConnectedAccountRef['service']; modeId: string }>): Promise<Readonly<{
+    mode: PluginConnectedAccountAuthenticationModeV2;
+    /** The exact contribution occurrence that supplied the mode, when the host can admit it. */
+    contribution?: Readonly<{ version: string; isCurrent(): boolean }>;
+  }> | null>;
   seal(payload: ReturnType<typeof projectQualifiedConnectedAccountCredentialPlaintextV1>): Promise<StoredJsonContentEnvelope>;
   open?(content: StoredJsonContentEnvelope): Promise<unknown>;
   createResourceId?(): string;
@@ -55,7 +59,8 @@ export async function saveAccountDirectCredential(
   const args = inputs[actionId].parse(input);
   const owner = host.credentialSave;
   if (!owner) return failure('unsupported_action');
-  const mode = await owner.resolveMode({ service: args.account.service, modeId: args.modeId });
+  const resolved = await owner.resolveMode({ service: args.account.service, modeId: args.modeId });
+  const mode = resolved?.mode;
   host.assertCurrent();
   if (!isAccountDirectConnectedAccountModeV1(mode) || mode.id !== args.modeId) {
     return failure('connected_account_configuration_target_unavailable');
@@ -85,7 +90,16 @@ export async function saveAccountDirectCredential(
   if (args.expectedCredentialRevision !== undefined && enteredSecrets.length > 0) {
     if (!owner.open) return failure(secretUnavailable);
     const query = encodeURIComponent(encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountRefSchema, args.account));
-    const held = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse(await host.request({ method: 'GET', path: `/v4/connect/qualified/credential?ref=${query}` }));
+    let snapshot: unknown;
+    try {
+      snapshot = await host.request({ method: 'GET', path: `/v4/connect/qualified/credential?ref=${query}` });
+    } catch (error) {
+      if (error && typeof error === 'object' && 'code' in error && error.code === 'connect_credential_not_found') {
+        return failure('connect_credential_mutation_superseded');
+      }
+      throw error;
+    }
+    const held = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse(snapshot);
     host.assertCurrent();
     if (!sameQualifiedConnectedAccountRef(held.ref, args.account) || held.authenticationModeId !== mode.id
       || held.credentialRevision !== args.expectedCredentialRevision || held.configurationRevision !== null) {
@@ -135,8 +149,14 @@ export async function saveAccountDirectCredential(
     ref: args.account, authenticationModeId: mode.id, payload: payload.data, now: Date.now(),
   }));
   host.assertCurrent();
+  const declaredExport = readConnectedAccountDirectExportContractV1(mode);
+  const contribution = resolved?.contribution;
+  const exportProvenance = declaredExport && contribution?.isCurrent()
+    ? { directExportContract: declaredExport, contributionContractVersion: contribution.version }
+    : { directExportContract: null };
   const mutation = QualifiedConnectedAccountCredentialMutationV4Schema.parse({
     ref: args.account, authenticationModeId: mode.id, content,
+    ...exportProvenance,
     metadata: { scopes: [], ...(args.displayName ? { displayName: args.displayName } : {}) },
     expectedCredentialRevision: args.expectedCredentialRevision ?? null,
     ...(args.expectedCredentialRevision === undefined ? {} : { expectedConfigurationRevision: null }),

@@ -214,14 +214,15 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
     }, async (request, reply) => {
         const { savedSecretCustody, ...write } = request.body;
         const creates = [];
-        if (savedSecretCustody) {
+        const requestedCreates = savedSecretCustody?.creates ?? [];
+        if (requestedCreates.length || savedSecretCustody?.rotations?.length) {
             const refusal = await requirePresentUser(request, reply);
             if (refusal !== undefined) return reply;
-            for (const { keyEnvelopes, ...resource } of savedSecretCustody.creates ?? []) {
-                const decoded = decodeSavedSecretResourceEnvelopes(keyEnvelopes);
-                if (!decoded) return reply.code(400).send({ error: "invalid-params" });
-                creates.push({ ...resource, keyEnvelopes: decoded });
-            }
+        }
+        for (const { keyEnvelopes, ...resource } of requestedCreates) {
+            const decoded = decodeSavedSecretResourceEnvelopes(keyEnvelopes);
+            if (!decoded) return reply.code(400).send({ error: "invalid-params" });
+            creates.push({ ...resource, keyEnvelopes: decoded });
         }
         const result = await mutateQualifiedConnectedServiceCredential({
             accountId: request.userId,

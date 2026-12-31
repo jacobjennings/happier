@@ -808,10 +808,11 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
     preparedCreate: QualifiedConnectedAccountPreparedCreate | null,
     accountEncryptionTransitionMode?: "plain" | "e2ee",
 ): Promise<QualifiedConnectedServiceCredentialMutationResult> {
-    const additionalAccountIds = params.savedSecretCustody?.rotations?.length
-        ? await readCredentialRotationAudienceInTx(tx, params) : undefined;
+    const readAdditionalAccountIds = params.savedSecretCustody?.rotations?.length
+        ? () => readCredentialRotationAudienceInTx(tx, params) : undefined;
+    // The Account fence orders resource mutations before the current revision reads.
     const recheckAdmission = await acquireAccountCredentialSourceTeamAdmissionInTx(tx, {
-        accountId: params.accountId, intent: 'exclusive', ...(additionalAccountIds ? { additionalAccountIds } : {}),
+        accountId: params.accountId, intent: 'exclusive', readAdditionalAccountIds,
     });
     if (params.expectedCredentialRevision === null) {
         if (params.expectedConfigurationRevision !== undefined) {
@@ -1133,7 +1134,7 @@ function canonicalizeQualifiedCredentialMutation(
         ...(params.reconnect ? { reconnect: params.reconnect } : {}),
         ...(params.savedSecretResourceIds ? { savedSecretResourceIds: params.savedSecretResourceIds } : {}),
         ...(params.savedSecretCustody ? { savedSecretCustody: params.savedSecretCustody } : {}),
-        ...(params.directExportContract
+        ...(params.directExportContract !== undefined
             ? { directExportContract: params.directExportContract }
             : {}),
         ...(params.contributionContractVersion
@@ -1299,7 +1300,7 @@ export async function settlePreparedQualifiedConnectedServiceCredentialCreate(
                 });
             }
             return result;
-        }, prepared.params.savedSecretCustody ? { isolationLevel: "Serializable" } : undefined);
+        });
     } catch (error) {
         if (error instanceof CredentialSavedSecretRefusal) return { status: error.status };
         if (!isUniqueConstraintError(error)) throw error;
@@ -1370,7 +1371,7 @@ export async function mutateQualifiedConnectedServiceCredential(
                 });
             }
             return result;
-        }, canonicalParams.savedSecretCustody ? { isolationLevel: "Serializable" } : undefined);
+        });
     } catch (error) {
         if (error instanceof CredentialSavedSecretRefusal) return { status: error.status };
         throw error;

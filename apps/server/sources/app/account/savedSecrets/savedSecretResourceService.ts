@@ -1,3 +1,4 @@
+import { hasQualifiedConnectedCredentialSavedSecretInTx } from "@/app/api/routes/connect/qualifiedConnectedAccounts/credentialStoredMetadataAdapter";
 import { type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { formatSharedSavedSecretRefV1, SHARED_SAVED_SECRET_REF_V1_PREFIX } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { isSessionEncryptionModeAllowedByStoragePolicy } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
@@ -1898,7 +1899,10 @@ export async function deleteSavedSecretResourceInTx(
     const census = await readSavedSecretReferenceCensusInTx(tx, input);
     if (!census.ok) return census;
     const referenceCandidate = `${SHARED_SAVED_SECRET_REF_V1_PREFIX}${input.resourceId}`;
-    if (census.value.notificationChannelResourceRefs.includes(referenceCandidate)) return { ok: false, error: 'resource_in_use' };
+    if (await hasQualifiedConnectedCredentialSavedSecretInTx(tx, input.accountId, input.resourceId)
+        || census.value.notificationChannelResourceRefs.includes(referenceCandidate)) {
+        return { ok: false, error: 'resource_in_use' };
+    }
     const presets = await tx.managedMachinePreset.findMany({ select: { environment: true } });
     if (presets.some(preset => listSavedSecretReferenceCarrierPathsV1(preset.environment, { secretId: referenceCandidate }).length > 0)
         || census.value.remoteHostResourceRefs.includes(referenceCandidate)) return { ok: false, error: 'resource_in_use' };
