@@ -8,12 +8,15 @@ import { resolveServerHttpBaseUrl } from './client/serverHttpBaseUrl';
  * catching up missed writes without a second cursor or domain event stream.
  */
 export function observeAccountChanges(
-  opts: Readonly<{ token: string; serverUrl?: string; entityId?: string }>,
-  handlers: Readonly<{ onChange: () => void; onError: (error: unknown) => void }>,
+  opts: Readonly<{ token: string; serverUrl?: string; entityId?: string; clientPurpose?: string }>,
+  handlers: Readonly<{ onChange: () => void; onError: (error: unknown) => void;
+    installSocketHandlers?: Parameters<typeof observeSessionSocketEvents>[1]['installSocketHandlers'] }>,
 ): Readonly<{ dispose(): Promise<void> }> {
-  return observeSessionSocketEvents({ token: opts.token, serverUrl: opts.serverUrl ?? resolveServerHttpBaseUrl(), scope: 'user' }, {
+  return observeSessionSocketEvents({ token: opts.token, serverUrl: opts.serverUrl ?? resolveServerHttpBaseUrl(), scope: 'user',
+    ...(opts.clientPurpose ? { clientPurpose: opts.clientPurpose } : {}) }, {
     onConnected: handlers.onChange,
     onError: handlers.onError,
+    ...(handlers.installSocketHandlers ? { installSocketHandlers: handlers.installSocketHandlers } : {}),
     onUpdate: (value) => {
       const parsed = UpdateContainerSchema.safeParse(value);
       if (!parsed.success) return;

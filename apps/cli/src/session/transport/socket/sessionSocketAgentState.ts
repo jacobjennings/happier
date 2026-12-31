@@ -27,8 +27,9 @@ import { resolveSessionControlWaitIdleConfirmMs } from '@/session/transport/shar
 
 /** The shared session event transport; consumers re-read their own canonical facts. */
 export function observeSessionSocketEvents(
-  opts: { token: string; sessionId?: string; serverUrl?: string; scope?: 'user' },
-  handlers: { onUpdate?: (value: unknown) => void; onEphemeral?: (value: unknown) => void; onConnected?: () => void; onError: (error: unknown) => void },
+  opts: { token: string; sessionId?: string; serverUrl?: string; scope?: 'user'; clientPurpose?: string },
+  handlers: { onUpdate?: (value: unknown) => void; onEphemeral?: (value: unknown) => void; onConnected?: () => void;
+    onError?: (error: unknown) => void; installSocketHandlers?: (socket: ReturnType<typeof createUserScopedSocketConnection>['socket']) => void },
 ): Readonly<{ dispose: () => Promise<void> }> {
   const supervisor = createManagedConnectionSupervisor({
     ...DEFAULT_MANAGED_CONNECTION_POLICY,
@@ -38,6 +39,7 @@ export function observeSessionSocketEvents(
         if (!opts.sessionId) throw new Error('session_observation_id_required');
         return createSessionScopedSocketConnection({ ...opts, sessionId: opts.sessionId });
       })();
+      handlers.installSocketHandlers?.(connection.socket);
       const update = (value: unknown) => handlers.onUpdate?.(value);
       const ephemeral = (value: unknown) => handlers.onEphemeral?.(value);
       connection.socket.on('update', update);

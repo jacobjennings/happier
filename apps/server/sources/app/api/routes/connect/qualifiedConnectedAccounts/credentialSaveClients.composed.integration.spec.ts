@@ -24,6 +24,7 @@ import { registerAccountSettingsRoutes } from '../../account/registerAccountSett
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from './registerQualifiedConnectedAccountCredentialRoutesV4';
 import { handleActionsCommand } from '../../../../../../../cli/src/cli/commands/actions';
 import { reloadConfiguration } from '../../../../../../../cli/src/configuration';
+import { writeStoredCredentialsForServerId } from '../../../../../../../cli/src/persistence';
 import { seedTestServerProfile } from '../../../../../../../cli/src/testkit/serverProfiles';
 import { createResolvedContributionRegistry } from '../../../../../../../cli/src/plugins/projection/registry/createResolvedContributionRegistry';
 import { pluginReloadController } from '../../../../../../../cli/src/plugins/runtime/reload/singleton';
@@ -89,9 +90,9 @@ describe('Account-direct credential save from composed clients', () => {
         await withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async app => {
             const homes = await serveAccountHomes({
                 homes: [{ key: 'intended', serverUrl: 'https://credential-save-ui.test', accountId: account.id,
-                    credentials: { token } }],
+                    serverIdentityId: homeId, credentials: { token } }],
                 route: async request => {
-                    if (request.path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+                    if (request.path === '/v1/features') return Response.json(features);
                     if (request.path !== credentialPath) return;
                     const response = await app.inject({
                         method: request.method, url: request.url.pathname + request.url.search,
@@ -122,8 +123,9 @@ describe('Account-direct credential save from composed clients', () => {
                 const from = homes.httpRequests.length;
                 const result = await save(ref);
                 const traffic = homes.httpRequests.slice(from);
-                const writeIndex = traffic.findIndex(request => request.method === 'POST' && request.path === credentialPath);
-                expect(writeIndex >= 0 && traffic.slice(0, writeIndex).some(request =>
+                const writeIndex = traffic.findIndex(request => request.method === 'POST' && request.path === credentialPath
+                    && request.home === 'intended' && request.accountId === account.id);
+                expect(writeIndex >= 0 && traffic.slice(0, writeIndex).some(request => request.method === 'GET' &&
                     request.path === currentnessPath && request.home === 'intended' && request.accountId === account.id)).toBe(true);
                 const stored = await app.inject({ method: 'GET', url: readPath(ref), headers: { authorization: `Bearer ${token}` } });
                 expect(stored.statusCode).toBe(200);
@@ -189,6 +191,7 @@ describe('Account-direct credential save from composed clients', () => {
                 const endpoint = await app.listen({ host: '127.0.0.1', port: 0 });
                 const profile = await seedTestServerProfile({ id: 'fixture-cli', homeId,
                     serverUrl: 'https://credential-save-cli.test', localServerUrl: endpoint });
+                await writeStoredCredentialsForServerId(profile.id, credentials);
                 const lease = await pluginReloadController.acquireRuntimeRegistry({
                     resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({ happyHomeDir: homeDir,
                         pluginIds: [], contributes: createResolvedContributionRegistry({ connectedAccountDescriptors: [{
@@ -198,6 +201,7 @@ describe('Account-direct credential save from composed clients', () => {
                 try {
                     let output = '';
                     const previousExit = process.exitCode;
+                    process.exitCode = undefined;
                     const stdout = vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
                         output += String(chunk);
                         const callback = args.find(argument => typeof argument === 'function');
@@ -206,11 +210,8 @@ describe('Account-direct credential save from composed clients', () => {
                     });
                     try {
                         await handleActionsCommand(['invoke', actionId, '--server-id', profile.id, '--input-json',
-                            JSON.stringify({ account: ref, modeId: 'manual', fields: { token: value } }), '--json'], {
-                            readCredentialsFn: async () => null,
-                            readCredentialsForServerIdFn: async id => id === profile.id ? credentials : null,
-                        });
-                        expect(process.exitCode ?? 0).toBe(0);
+                            JSON.stringify({ account: ref, modeId: 'manual', fields: { token: value } }), '--json']);
+                        expect(process.exitCode).toBe(0);
                     } finally {
                         stdout.mockRestore();
                         process.exitCode = previousExit;
@@ -220,7 +221,7 @@ describe('Account-direct credential save from composed clients', () => {
                     const stored = await app.inject({ method: 'GET', url: readPath(ref), headers: { authorization: `Bearer ${token}` } });
                     expect(stored.statusCode).toBe(200);
                     const row = parseCredential(stored.body);
-                    expect(output.includes(value)).toBe(false);
+                    expect(output.includes(value) || output.includes(token)).toBe(false);
                     expect(isDeepStrictEqual(parseJson(output), { v: 1, ok: true, kind: 'actions_invoke',
                         data: { applied: true, account: ref, credentialRevision: row.credentialRevision } })).toBe(true);
                     expect(row.content.t === 'encrypted').toBe(true);

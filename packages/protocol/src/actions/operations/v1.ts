@@ -15,6 +15,7 @@ import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { ManagedControllerV1Schema } from '../../machines/managed/managedMachineV1.js';
 import { ManagedResourceV1Schema, MachineProvisionerNativeCauseV1Schema } from '../../machines/managed/providerFactsV1.js';
 import { ActionApprovalRequestCreatedResultSchema, ActionOperationCredentialUseV1Schema } from '../actionExecutionResult.js';
+import { MachineRebootRefusalV1Schema } from '../../machines/rebootResultV1.js';
 import { WorkspaceExecutionConfigAddressV1Schema } from '../../workspaces/projectWorkerPreferencesV1.js';
 
 /** Existing operations that may hold their original Project setup invocation. */
@@ -156,7 +157,8 @@ export const ActionOperationFailureV1Schema = lazyZodSchema(() => z.strictObject
   errorCode: ActionOperationErrorCodeV1Schema,
   error: z.string().check(z.trim(), z.minLength(1), z.maxLength(ACTION_OPERATION_ERROR_MAX_LENGTH_V1)),
   details: z.optional(z.union([ProjectSetupConsentFailureDetailsV1Schema, ProjectScriptEffectChangedFailureDetailsV1Schema,
-    ProjectWorkerNoAcceptanceFailureDetailsV1Schema, ApprovalStaleFailureDetailsSchema, ManagedControllerRequestFailureDetailsV1Schema, ManagedNativeFailureDetailsV1Schema])),
+    ProjectWorkerNoAcceptanceFailureDetailsV1Schema, ApprovalStaleFailureDetailsSchema, ManagedControllerRequestFailureDetailsV1Schema,
+    ManagedNativeFailureDetailsV1Schema, MachineRebootRefusalV1Schema])),
 }).check(z.refine(failure => !failure.details || (!('kind' in failure.details)
   ? failure.errorCode === 'approval_stale'
   : failure.details.kind === 'managedNative'
@@ -165,6 +167,12 @@ export const ActionOperationFailureV1Schema = lazyZodSchema(() => z.strictObject
   ? !failure.details.code || failure.details.code === failure.errorCode
   : failure.details.kind === 'pendingApproval'
   ? failure.details.code === failure.errorCode
+  : failure.details.kind === 'blocked'
+  ? failure.errorCode === 'machine_restart_blocked'
+  : failure.details.kind === 'failed'
+  ? failure.details.reasonCode === failure.errorCode
+  : failure.details.kind === 'unavailable'
+  ? failure.details.reason === failure.errorCode
   : readProjectWorkerNoAcceptanceFailureV1({ ok: false, ...failure }) !== null), {
   path: ['details'], message: 'Public refusal facts must match their terminal failure code.',
 })));
@@ -244,6 +252,16 @@ export const ActionOperationDomainRefV1Schema = lazyZodSchema(() => z.discrimina
     targetMachineId: z.optional(ActionOperationIdentifierV1Schema),
   }),
   ProjectCommandAttachmentV1Schema,
+  z.strictObject({
+    kind: z.literal('machineReboot'),
+    serverId: ActionOperationIdentifierV1Schema,
+    machineId: ActionOperationIdentifierV1Schema,
+    installationId: ActionOperationIdentifierV1Schema,
+    basis: z.optional(z.strictObject({
+      bootedAt: z.number().check(z.nonnegative()),
+      dispatchStarted: z.literal(true),
+    })),
+  }),
 z.strictObject({
     kind: z.literal('machineSetup'),
     serverId: ActionOperationIdentifierV1Schema,

@@ -35,6 +35,7 @@ export default defineConfig({
             'sources/app/session/sessionSharedActionConfirmation.sqlite.composed.integration.spec.ts',
             'sources/app/automations/automationCrudService.composed.integration.spec.ts',
             'sources/app/workflows/workflowRunAttention.composed.integration.spec.ts',
+            'sources/app/workflows/workflowRunStarter.signed.composed.integration.spec.ts',
             'sources/app/discussions/discussionExternalComposer.sqlite.composed.integration.spec.ts',
         ],
         exclude: [],

@@ -89,11 +89,19 @@ bodies, prompts, credentials and generated text are not logged by this path.
 - public, non-secret headers;
 - credential requirements and permitted transports;
 - static and/or probed model catalog declarations;
+- optional usage sources with declared endpoints, parsers, and billing slots;
 - compatibility capabilities and explicit overrides;
 - safe local-process detection descriptors for local providers;
 - optional legacy-profile migration descriptors.
 
 The canonical schema is `packages/protocol/src/providers/contributions/v1.ts`. First-party contributions live in `packages/plugins/<providerId>/src/provider/contribution.ts` and are projected through the same plugin contribution registry used by third-party plugins. Built-in providers must not bypass this path.
+
+In 0.3 development, `providers.usage.refresh` reads usage from an external
+Provider connection on the selected Machine. The daemon admits the exact
+requester Account before it loads the connection or opens a Saved Secret.
+The contributing plugin supplies each declared source's parser. The response
+contains a typed outcome for each source. An unbound billing slot reports
+`not_configured` and makes no upstream request.
 
 ### Provider connections
 

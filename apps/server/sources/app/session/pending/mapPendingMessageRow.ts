@@ -54,9 +54,12 @@ export type PendingMessageRowRaw = {
     authorAccountId: string | null;
 };
 
-/** Shared with Send as new admission: reply custody stays with its exact original. */
-export function projectPendingDeliveryRecovery(row: Pick<PendingMessageRowRaw, 'replyProgress'>): PendingDeliveryRecoveryV1 {
-    return { canSendAsNew: row.replyProgress === null };
+/** Reply custody and guarded Run recovery stay with their exact original. */
+export function projectPendingDeliveryRecovery(
+    replyProgress: unknown,
+    requestedAction: PendingRequestedActionV1 | undefined,
+): PendingDeliveryRecoveryV1 {
+    return { canSendAsNew: replyProgress === null && requestedAction?.kind !== 'recover_execution_run' };
 }
 
 export function mapPendingMessageRow(row: PendingMessageRowRaw, accountActor: SessionMessageAccountActorV1 | null = null): PendingMessageRow {
@@ -82,7 +85,7 @@ export function mapPendingMessageRow(row: PendingMessageRowRaw, accountActor: Se
         status: row.status,
         deliveryState,
         deliveryBlockedReason,
-        recovery: projectPendingDeliveryRecovery(row),
+        recovery: projectPendingDeliveryRecovery(row.replyProgress, parsedRequestedAction.data),
         deliveryStatus: requestedActionMalformed && row.status !== "discarded"
             ? { status: "blocked", reason: "unsupported_action" }
             : normalizePendingDeliveryStatusV1({
