@@ -981,6 +981,13 @@ Ordinary admitted replies use the existing default approval policy; explicit
 Require settings still apply. A known publication refusal becomes actionable
 Run attention. Retrying its structural root reuses the completed leaf and input
 instead of executing the Agent again; an unknown transport result stays uncertain.
+
+In 0.3 development, an accepted detached result can also wait in Run attention
+when `discussion.reply` requires approval. The originating Machine publishes
+the sealed result after approval. On resume or recovery, the Run rejoins the
+same approval Artifact and uses its confirmed reply receipt to finish delivery
+without another append. Open approvals and uncertain appends keep publication
+pending. Definitive refusals follow the Run's existing publication failure path.
 Current Discussion reply delivery requires Session-executed steps. A
 `detached_run` leaf has no consumed C2 Discussion-result producer and is refused
 before start effects; ordinary non-Discussion detached runs are unchanged.

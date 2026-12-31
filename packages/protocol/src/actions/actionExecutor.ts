@@ -3432,6 +3432,16 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
           }
           return await runApproved();
         }
+        if (res.request && actionId === 'discussion.reply' && ctx.discussionReplyReturn && 'kind' in ctx.discussionReplyReturn) {
+          // The Artifact store matched the original Workflow publication.
+          // Observing a settled result here never claims or replays its effect.
+          const recorded = buildActionExecuteResultFromRecordedApprovalExecution(request);
+          if (recorded) return recorded;
+          if (request.status === 'rejected' || request.status === 'canceled') {
+            const errorCode = request.status === 'rejected' ? 'approval_rejected' : 'approval_canceled';
+            return { ok: false, errorCode, error: errorCode };
+          }
+        }
         return {
           ok: true,
           result: {
