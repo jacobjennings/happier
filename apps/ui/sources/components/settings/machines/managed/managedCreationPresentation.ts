@@ -147,9 +147,11 @@ export function canRetryManagedInstallation(machine: ManagedMachineV1, operation
     // and must not erase its same-resource Retry install affordance.
     if (snapshot.actionId !== 'machines.managed.acquire'
         && snapshot.actionId !== 'machines.managed.bootstrap.retry') return !machine.enrolledMachineId;
-    return operation?.observation === 'available' && !operation.isUnavailableProjection
-        && snapshot?.state === 'failed' && snapshot.scope.machineId === machine.controller.machineId
-        && (snapshot.actionId === 'machines.managed.acquire' || snapshot.actionId === 'machines.managed.bootstrap.retry')
+    // Retry checks the retained guest before first enrollment can continue after an unconfirmed effect.
+    const interruptedEnrollment = !machine.enrolledMachineId && snapshot.state === 'running'
+        && snapshot.observation?.kind === 'outcome_uncertain' && snapshot.observation.code === 'action_outcome_unknown';
+    return operation.observation === 'available' && !operation.isUnavailableProjection
+        && (snapshot.state === 'failed' || interruptedEnrollment) && snapshot.scope.machineId === machine.controller.machineId
         && snapshot.domainRef?.kind === 'managedMachine' && snapshot.domainRef.id === machine.id;
 }
 

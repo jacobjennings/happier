@@ -721,6 +721,37 @@ async function main() {
       `Expected \`${invocation}\` to exit without running diagnostics`);
   }
 
+  const repairEnv = {
+    ...baseEnv,
+    HOME: homeDir,
+    USERPROFILE: homeDir,
+    HAPPIER_DAEMON_SERVICE_USER_HOME_DIR: homeDir,
+    HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: homeDir,
+    HAPPIER_DAEMON_SERVICE_INSTANCE_ID: 'cloud',
+    HAPPIER_DAEMON_SERVICE_MODE: 'user',
+    HAPPIER_SESSION_AUTOSTART_DAEMON: '0',
+    HAPPIER_CLI_UPDATE_CHECK: '0',
+  };
+  // Repair refuses to apply to a non-active server, even if a regression reads --yes.
+  const missingServer = 'smoke-repair-missing-server';
+  const repairScope = ['--json', '--server', missingServer];
+  for (const args of [
+    ['doctor', 'repair', '--report-only', ...repairScope, '--', 'literal', '--help', '--mode=invalid'],
+    ['daemon', 'service', 'repair', ...repairScope, '--', 'literal', '--yes'],
+    ['status', ...repairScope, '--', 'literal', '-h', '--yes'],
+  ]) {
+    const output = run(opts, binPath, args, { cwd: repoRoot, env: repairEnv, stdio: ['ignore', 'pipe', 'inherit'], timeoutMs: 30_000 });
+    if (opts.dryRun) continue;
+
+    const invocation = `happier ${args.join(' ')}`;
+    const payload = JSON.parse(output);
+    assertSmoke(payload.ok === true && payload.executed === false,
+      `Expected \`${invocation}\` to print a repair plan without applying it`);
+    assertSmoke(payload.report?.findings?.some((/** @type {{ kind: string, serverId?: string }} */ finding) =>
+      finding.kind === 'server_profile_missing' && finding.serverId === missingServer),
+      `Expected \`${invocation}\` to report the server selected before the option terminator`);
+  }
+
   const daemonHelp = run(opts, binPath, ['daemon', '--help'], { cwd: repoRoot, env: baseEnv, stdio: ['ignore', 'pipe', 'inherit'], timeoutMs: 10_000 });
   if (!opts.dryRun) {
     process.stdout.write(daemonHelp);

@@ -7,6 +7,7 @@ import {
 import { SystemTaskExecutionError, type InteractiveSystemTaskContext } from '@happier-dev/cli-common/systemTasks';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { MachineRecipeStepV1, MachineSetupBootstrapBasisV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
+import { MANAGED_ADMINISTRATOR_LOCKED_FAILURE } from './controllerErrors';
 
 type RunEffect = (request: Readonly<{ input: string; signal?: AbortSignal }>) =>
     Promise<Readonly<{ status: number; stdout: string }>>;
@@ -53,6 +54,10 @@ export async function runManagedAdministratorBootstrap(params: Readonly<{
         || findMachineSetupBlockingObservationV1(plan)) throw unavailable();
     const account = plan.nativeFacts[0]!;
     if (account.status === 'satisfied' && account.facts.present === true && Number(account.facts.uid) > 0) return;
+    if (account.facts.present === true && account.facts.locked === true && Number(account.facts.uid) > 0) {
+        // CHECK cannot distinguish our interrupted creation from a pre-existing account.
+        throw new SystemTaskExecutionError(MANAGED_ADMINISTRATOR_LOCKED_FAILURE.errorCode, MANAGED_ADMINISTRATOR_LOCKED_FAILURE.error);
+    }
     if (account.facts.present !== false) throw unavailable();
 
     const administrator = { stepId: step.id, username };
