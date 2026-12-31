@@ -7,7 +7,11 @@ import {
 } from '@happier-dev/protocol';
 import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
 
-import type { ManagedConnectionTransport } from '@happier-dev/connection-supervisor';
+import {
+    computeManagedConnectionBackoffMs,
+    DEFAULT_MANAGED_CONNECTION_POLICY,
+    type ManagedConnectionTransport,
+} from '@happier-dev/connection-supervisor';
 
 import type { ClientToServerEvents, ServerToClientEvents } from '@/api/types';
 import { createSocketTransportAdapter } from '@/api/connection/createSocketTransportAdapter';
@@ -16,8 +20,29 @@ import { ensureSessionMachineAccessKeyBinding } from '@/api/session/ensureSessio
 import { beginSessionPublisherConnection, bindSessionPublisherConnection } from '@/daemon/sessionPublisherStopFence';
 import { logger } from '@/ui/logger';
 import { getSocketIoProxyOptions } from '@/utils/proxy/socketIoProxy';
+import { delayUnrefAbortable } from '@/utils/time';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
 import { resolveSessionControlSocketConnectTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
+
+async function attestPublisherBinding(
+    connectionAttempt: Awaited<ReturnType<typeof beginSessionPublisherConnection>>,
+    publisherGeneration: number,
+    signal: AbortSignal,
+): Promise<void> {
+    const { backoffMinMs, backoffMaxMs, jitterRatio } = DEFAULT_MANAGED_CONNECTION_POLICY;
+    for (let attempt = 1; !signal.aborted; attempt += 1) {
+        try {
+            await bindSessionPublisherConnection(connectionAttempt, publisherGeneration, signal);
+            return;
+        } catch (error) {
+            if (signal.aborted) return;
+            logger.warn('[API] Failed to attest local session publisher binding', error);
+        }
+        await delayUnrefAbortable(computeManagedConnectionBackoffMs({
+            attempt, minMs: backoffMinMs, maxMs: backoffMaxMs, jitterRatio,
+        }), signal);
+    }
+}
 
 export function createSessionSocketTransport(params: Readonly<{
     token: string;
@@ -57,12 +82,18 @@ export function createSessionSocketTransport(params: Readonly<{
     });
     const transportLifetime = new AbortController();
     let connectionAttempt: Awaited<ReturnType<typeof beginSessionPublisherConnection>> | undefined;
+    let latestAttestation: { generation: number; controller: AbortController } | undefined;
+    socket.on('disconnect', () => transportLifetime.abort());
     socket.on(SESSION_PUBLISHER_BINDING_EVENT, (payload) => {
         const parsed = SessionPublisherBindingEventSchema.safeParse(payload);
-        if (!connectionAttempt || !parsed.success || parsed.data.sessionId !== params.sessionId) return;
-        void bindSessionPublisherConnection(connectionAttempt, parsed.data.publisherGeneration).catch((error) => {
-            logger.warn('[API] Failed to attest local session publisher binding', error);
-        });
+        if (transportLifetime.signal.aborted || !connectionAttempt || !parsed.success || parsed.data.sessionId !== params.sessionId) return;
+        const generation = parsed.data.publisherGeneration;
+        if (latestAttestation && latestAttestation.generation >= generation) return;
+        latestAttestation?.controller.abort();
+        const controller = new AbortController();
+        latestAttestation = { generation, controller };
+        // The relay deduplicates generation events. Retry this local write without reconnecting.
+        void attestPublisherBinding(connectionAttempt, generation, AbortSignal.any([transportLifetime.signal, controller.signal]));
     });
     const transport: ManagedConnectionTransport = {
         ...socketTransport,

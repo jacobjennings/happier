@@ -66,13 +66,15 @@ export async function beginSessionPublisherConnection(
 export async function bindSessionPublisherConnection(
   attempt: ConnectionAttempt,
   publisherGeneration: number,
+  signal?: AbortSignal,
 ): Promise<void> {
   await withPublisherConnection(attempt, async (path) => {
     const current = await readPublisherConnection(path);
+    signal?.throwIfAborted();
     if (current?.connectionId !== attempt.connectionId) return;
     if ((current.publisherGeneration ?? 0) >= publisherGeneration) return;
     await writeJsonAtomic(path, { ...current, publisherGeneration });
-  });
+  }, signal);
 }
 
 export type PublisherStopFenceRefusal = 'publisher_generation_unattested' | 'publisher_generation_mismatch';

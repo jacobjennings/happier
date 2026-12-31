@@ -2615,7 +2615,10 @@ The CLI talks to this server via `controlClient.ts`, using a port stored in `dae
 A replacement runner invalidates its predecessor's local publisher binding when
 it claims the Session. The runner also invalidates the binding before opening
 each new session socket, then attests the relay's generation when the binding
-event arrives. Fenced Stop checks that binding under the same local lock when
+event arrives. If local publication fails, the live socket retries the write
+for that generation. Fenced Stop refuses while the local record is pending.
+The retry ends on disconnect or when a different connection owns the record.
+Fenced Stop checks the binding under the same local lock when
 it signals a runner, escalates to force, or retires the exact terminal attachment.
 
 ### Session spawning
