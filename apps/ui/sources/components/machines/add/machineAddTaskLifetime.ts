@@ -53,7 +53,9 @@ export function startMachineAddTask(kind: 'thisComputer' | 'ssh', runner: System
         } }));
         return null;
     });
-    updateMachineAddFlowDraft((draft) => ({ ...draft, [key]: { runner, accountScope, taskId: continuation?.taskId ?? null,
+    // A new task observes arrivals from its own start. A prompt continuation keeps the existing watch.
+    updateMachineAddFlowDraft((draft) => ({ ...draft, ...(!continuation ? { startedAtMs: null, baseline: null } : {}),
+        [key]: { runner, accountScope, taskId: continuation?.taskId ?? null,
         starting: true, startError: null, startPromise: promise, observeCompletion,
         sshSubmission: continuation?.sshSubmission ?? sshSubmission } }));
     return promise;

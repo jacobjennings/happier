@@ -242,7 +242,7 @@ describe('Home Discussion resource transport', () => {
       onTestFinished(() => diagnostics.mockRestore());
       const publish = createDiscussionReplyReturnPublisher({ credentials: keyless, machineId,
         serverId: 'server-1', serverHttpBaseUrl: 'https://home.example.test', signal: new AbortController().signal,
-        workflowAuthorization: accepted.snapshot.authorization, isCurrent: async () => scenario !== 'identity_denied',
+        acceptedWorkflow: accepted.snapshot, isCurrent: async () => scenario !== 'identity_denied',
         ...(retiredSession && scenario !== 'missing_machine_publisher' ? { postWorkflowMessage: async (publication: DiscussionAgentPostPublicationV1 | DiscussionWorkflowPostPublicationV1) => {
           machinePackets.push({ v: 2, operation: 'terminal_return', machineId, publication });
           if (scenario === 'machine_unavailable') return { v: 1 as const, ok: false as const, error: 'discussions_unavailable' as const };
@@ -309,7 +309,7 @@ describe('Home Discussion resource transport', () => {
     const workflow = { runId: 'run', invocationRecordId: 'invocation', invocationAttempt: '0' };
     const typedContent = projectWorkflowDiscussionResultContentV1({ ...workflow, lifecycle: 'completed', result: { checked: true } });
     const publication = createDiscussionReplyReturnPublisher({ credentials: { token, encryption: null }, machineId: 'machine',
-      workflowAuthorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+      acceptedWorkflow: { authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } },
       serverId: 'server-1', serverHttpBaseUrl: 'https://home.example.test', signal: new AbortController().signal,
       isCurrent: async () => true, actionsSettingsProvider: { getAccountSettings: () => accountSettingsParse({}),
         getActionsSettings: () => normalizeActionsSettingsV1({ v: 1,

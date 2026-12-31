@@ -789,7 +789,7 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS: readonly BundledFirstPartyPlug
     pluginId: "happier.provider.deepseek",
     manifestRelativePath: "assets/bundled-plugin-manifests/deepseek.json",
     manifestPath: "bundled:happier.provider.deepseek",
-    daemonEntryPath: null,
+    daemonEntryPath: "@happier-dev/plugins-deepseek",
     sourceSpec: Object.freeze({
       kind: 'bundled',
       locator: "@happier-dev/plugins-deepseek",
@@ -1218,7 +1218,7 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS: readonly BundledFirstPartyPlug
     pluginId: "happier.provider.openrouter",
     manifestRelativePath: "assets/bundled-plugin-manifests/openrouter.json",
     manifestPath: "bundled:happier.provider.openrouter",
-    daemonEntryPath: null,
+    daemonEntryPath: "@happier-dev/plugins-openrouter",
     sourceSpec: Object.freeze({
       kind: 'bundled',
       locator: "@happier-dev/plugins-openrouter",
@@ -1413,7 +1413,7 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS: readonly BundledFirstPartyPlug
     pluginId: "happier.provider.zai",
     manifestRelativePath: "assets/bundled-plugin-manifests/zai.json",
     manifestPath: "bundled:happier.provider.zai",
-    daemonEntryPath: null,
+    daemonEntryPath: "@happier-dev/plugins-zai",
     sourceSpec: Object.freeze({
       kind: 'bundled',
       locator: "@happier-dev/plugins-zai",

@@ -59,6 +59,7 @@ export const DEEPSEEK_PROVIDER_CONTRIBUTION = {
     ],
     probes: [{ endpointTemplateId: 'deepseek-openai-chat', path: '/v1/models', parser: 'openai-models' }],
   },
+  usageSources: [{ id: 'balance', endpointTemplateId: 'deepseek-openai-chat', path: '/user/balance', parser: 'deepseek-balance' }],
   legacyProfileMigrations: [{
     sourceProfileId: 'deepseek',
     descriptorRevision: 2,
