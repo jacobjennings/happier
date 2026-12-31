@@ -39,7 +39,7 @@ export function createCliPromptsActionDeps(
     notSupported: () => never;
     projectHomeId: string;
     readRegistryAppEnvironment: (environmentId: string, context: ActionExecutorContext) =>
-      Promise<import('@happier-dev/protocol/registries').RegistryAppUpdateEnvironmentV1>;
+      Promise<import('@/registries/updates/trackers/appRegistryUpdateTracker').RegistryAppUpdateEnvironmentV1>;
     readCurrentMachineControlIdentity: () => Promise<CurrentMachineControlIdentity>;
     requireLocalPromptActionMachine: (machineId: string) => Promise<Readonly<{
     ok: true;

@@ -33,7 +33,7 @@ import { createCliPendingActionDeps } from '@/session/services/cliPendingActionD
 import { createCliLocalServiceActionDeps } from './cliActionDeps/localServices';
 import { createCliControlActionDeps } from '@/session/services/cliControlActionDeps';
 import { createCliPluginAdministrationActionDeps } from './cliActionDeps/pluginAdministration';
-import { createCliManagedMachineReferences } from './cliActionDeps/machineReferences';
+import { createCliMachineRebootReferenceReader, createCliManagedMachineReferences } from './cliActionDeps/machineReferences';
 import { createCliSessionCatalogActionDeps } from '@/session/catalogControls/cliActionDeps';
 import { createCliPromptsActionDeps } from './cliActionDeps/prompts';
 import { createCliUsageLimitRecoveryActionDeps } from '@/session/usageLimitRecoveryControls/cliActionDeps';
@@ -1141,6 +1141,8 @@ export function createCliActionDeps(params: CliActionDepsParams,
     machineServiceScope: machineResourceDeps.machineServiceScope,
     machineServiceControl: machineResourceDeps.machineServiceControl,
     machineServiceLogsRead: machineResourceDeps.machineServiceLogsRead,
+    machineReboot: machineResourceDeps.machineReboot,
+    machineRebootReferences: createCliMachineRebootReferenceReader(params, { machineReferenceServerUrl, projectAccountAdmission, projectHomeId }),
     machineAdminAccessAction: machineResourceDeps.machineAdminAccessAction,
     machineResourcesPolicyAction: machineResourceDeps.machineResourcesPolicyAction,
     machineGuardAction: machineResourceDeps.machineGuardAction,

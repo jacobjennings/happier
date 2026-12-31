@@ -1098,8 +1098,9 @@ family. `definePlugin.registrySources` projects plugin-local declarations;
 the admitted lazy catalog supplies them without activation or a new runtime
 registry. The registry source owner merges these with built-ins and the
 Account `registry-sources` row, retaining supplier identity and read-only
-plugin ownership. Declarations contain credential-free HTTPS locations and
-format/item-kind facts, never tokens or npm profiles. Source enablement does
+plugin ownership. A declaration gives either a credential-free HTTPS location
+or a package-relative `happier-catalog` path for `app` items. The Machine that
+supplies the plugin reads its packaged catalog. Source enablement does
 not grant execution or credential authority.
 
 In 0.3 development source, `skills` is a descriptor-only declaration family
@@ -3010,6 +3011,12 @@ the selected native generation. Read and watch continuations also bind the
 source revision returned by that page. The installed daemon routes the admitted
 continuations through its Resource handlers. Watch events carry an invalidation
 digest, and the page read obtains redacted bytes through the same Action.
+For systemd, a cursorless read or watch selects a bounded window of recent
+journal entries and presents them in chronological order. Each window carries
+a forward continuation from its newest entry, including the remaining bytes
+when that entry exceeds the page budget. The daemon's Machine-native filesystem
+service observes journal metadata through the shared file watcher. The mounted
+tab refreshes the window when the watch reports a change.
 A retired generation or source stops follow for that selection. The Machine
 page closes the watch when Services is hidden and checks the selected
 generation again when the tab is shown.

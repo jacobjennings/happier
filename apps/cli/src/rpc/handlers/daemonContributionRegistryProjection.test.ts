@@ -1448,6 +1448,11 @@ describe('daemon contribution registry projection rpc handler', () => {
         const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, scopedApprovalPreferences: [{
             actionId, scope: { kind: 'machine', machineId }, approvalRequiredSurfaces: [], approvalWaivedSurfaces: ['ui'],
         }] });
+        const requireApprovalSettings = ActionsSettingsV1Schema.parse({ v: 1, scopedApprovalPreferences: [{
+            actionId, scope: { kind: 'machine', machineId }, approvalRequiredSurfaces: ['ui'], approvalWaivedSurfaces: [],
+        }] });
+        let requireApproval = false;
+        const updateApproval = vi.fn(async () => ({ ok: true as const }));
         let finishDisposal!: () => void;
         const disposal = new Promise<void>(resolve => { finishDisposal = resolve; });
         const disposed = vi.fn().mockImplementationOnce(() => disposal);
@@ -1468,9 +1473,20 @@ describe('daemon contribution registry projection rpc handler', () => {
         const executor = createActionExecutor({
             ...createUnavailableActionTransportDeps(), machineServiceScope: async () => ({ kind: 'machine', machineId }),
             machineServiceLogsRead: nativeRead,
+            // Artifact storage and the remote approver are the external ports.
+            approvalsCreate: async ({ request }) => {
+                expect(request).toMatchObject({ v: 2, actionId, status: 'open' });
+                expect(nativeRead).not.toHaveBeenCalled();
+                return { artifactId: 'service-logs-approval', request };
+            },
+            approvalsWaitForDecision: async ({ request, signal }) => {
+                expect(signal?.aborted).toBe(false);
+                return { decision: 'reject', request };
+            },
+            approvalsUpdate: updateApproval,
         });
         const requester = { execute: (...[id, value, context]: Parameters<typeof executor.execute>) =>
-            executor.execute(id, value, { ...context, actionsSettings }) };
+            executor.execute(id, value, { ...context, actionsSettings: requireApproval ? requireApprovalSettings : actionsSettings }) };
         const watches = createStablePluginUiResourceWatchOwner({ isPluginConsumerCurrent: () => false, readPluginOccurrenceId: () => null });
         const rpc = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain', logger: () => {} });
         const runtime = createRuntimeRegistry(createResolvedContributionRegistry({}), { hostResourceWatches: watches });
@@ -1507,6 +1523,14 @@ describe('daemon contribution registry projection rpc handler', () => {
                 : execution.response.v === 1 ? execution.response.execution : null;
         };
         try {
+            requireApproval = true;
+            await expect(run({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, params }))
+                .resolves.toMatchObject({ ok: false, errorCode: 'approval_rejected' });
+            expect(updateApproval).toHaveBeenCalledWith(expect.objectContaining({
+                artifactId: 'service-logs-approval', request: expect.objectContaining({ status: 'rejected' }),
+            }));
+            expect(nativeRead).not.toHaveBeenCalled();
+            requireApproval = false;
             await expect(run({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN,
                 params: { ...params, resource: { ...resource, expectedGeneration: 'old' } } }))
                 .resolves.toMatchObject({ ok: false, errorCode: 'service_generation_changed' });

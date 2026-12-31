@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
+import type { RegistryRemoteSourceDescriptorV1, RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
 import { normalizeRegistrySourceUrlV1 } from '@happier-dev/protocol/registries';
 import type { FreshMachineAdministrationExecutionTargetV1 } from '@/sync/domains/machines/administration/useTargetSelection';
 import { useRegistrySources } from '@/registries/useRegistrySources';
@@ -48,7 +48,7 @@ export function usePluginRegistrySourceAdministration(
     const [mutationOutcomeUnknown, setMutationOutcomeUnknown] = React.useState(false);
     const registry = React.useMemo(() => read.hasValue ? { sources: read.sources
         // The old screen already has a separate community-npm information row.
-        .filter(source => source.format !== 'happier-npm')
+        .filter((source): source is RegistryRemoteSourceDescriptorV1 => !('packageContent' in source) && source.format !== 'happier-npm')
         .map(source => ({ id: source.id, title: source.title, sourceUrl: source.url, enabled: source.enabled,
             origin: source.origin.kind === 'user' ? 'user' as const : 'curated' as const,
             addedAtMs: source.addedAt, updatedAtMs: source.addedAt,
@@ -72,7 +72,7 @@ export function usePluginRegistrySourceAdministration(
         if (input.sourceId) {
             const source = read.sources.find(source => source.id === input.sourceId);
             if (!source) return { status: 'unavailable' };
-            if (source.url !== url) return { status: 'unavailable', reason: 'not_supported' };
+            if ('packageContent' in source || source.url !== url) return { status: 'unavailable', reason: 'not_supported' };
             return apply(async () => {
               await mutations.update({ sourceId: source.id,
                 ...(input.title?.trim() ? { title: input.title.trim() } : {}),

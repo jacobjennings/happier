@@ -44,6 +44,7 @@ export type ActionOperationProgressUpdate = Readonly<{
 
 export type ActionOperationOwnerUpdate = Readonly<{
   state?: 'running';
+  cancellation?: 'supported' | 'unsupported';
   progress?: ActionOperationProgressUpdate;
   domainRef?: ActionOperationDomainRefV1;
   observation?: ActionOperationObservationV1 | null;
