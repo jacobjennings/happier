@@ -1,4 +1,9 @@
 import * as React from 'react';
+import { defineSettingsCollectionAdapter } from '@/components/settings/shell/settingsCollectionAdapter';
+import { useSettingsColumnFilter } from '@/components/settings/shell/useSettingsColumnFilter';
+import { discoverEntryKey } from './readPluginMarketplaceCatalog';
+import { storeColumnAdapter, storeListingFacts } from './model/storeColumnAdapter';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -46,6 +51,7 @@ import { PLUGIN_CARD_MIN_WIDTH_PX } from './collection/PluginCardStatus';
 import {
     createPluginSettingsViews,
     filterInstalledPlugins,
+    installedPluginFilterStatus,
     type InstalledPluginStatusFilter,
     type PluginSettingsViewId,
 } from './model/pluginMarketplaceModel';
@@ -69,6 +75,8 @@ import { PluginUpdateReviewSettingsEntry } from './PluginUpdateReviewSettingsEnt
  * state owner models as `null`; it is deliberately not a source id so it can never collide with one
  * the machine actually has configured.
  */
+const installedColumnAdapter = defineSettingsCollectionAdapter(['status']);
+
 const DISCOVER_ALL_SOURCES_ID = 'all';
 
 /**
@@ -94,12 +102,13 @@ const PLUGINS_PAGE_MIN_WIDTH_PX = PLUGIN_CARD_MIN_WIDTH_PX * 2 + 16 * 2 + 12;
  */
 export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeScreen() {
     const isFocused = useIsFocused();
+    const layoutPresented = useLayoutPresentationActive();
     const router = useRouter();
     // Settings or the app page: a listing or a plugin's page opens within the host this page is shown in.
     const host = usePluginsSurfaceHost();
     const appShellColumn = useAppShellColumn();
     const viewChoiceInColumn = host === 'app' && appShellColumn.columnVisible;
-    const state = usePluginSettingsScreenState({ focused: isFocused });
+    const state = usePluginSettingsScreenState({ focused: isFocused && layoutPresented });
     // The webhook administration screen and its account API are both behind the
     // server's public-webhook feature, so the entry only exists where it leads
     // somewhere the server will answer.
@@ -131,18 +140,50 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
     // Installed search and status filter narrow the machine's list locally; Browse searches every source.
     // The page owns the collection's one search control; the column only chooses the destination.
     const installedQuery = usePluginsInstalledQuery();
-    const [installedStatus, setInstalledStatus] = React.useState<InstalledPluginStatusFilter>('all');
-    const visibleInstalledPlugins = React.useMemo(
-        () => filterInstalledPlugins(state.installedPlugins, { query: installedQuery, status: installedStatus }),
-        [installedQuery, installedStatus, state.installedPlugins],
-    );
+    const queriedInstalled = React.useMemo(() => filterInstalledPlugins(state.installedPlugins, { query: installedQuery, status: 'all' }),
+        [installedQuery, state.installedPlugins]);
+    const installedFacts = React.useMemo(() => queriedInstalled.map(entry => ({
+        key: entry.pluginId, fields: { status: [installedPluginFilterStatus(entry)] },
+    })), [queriedInstalled]);
+    const installedFilter = useSettingsColumnFilter({
+        column: 'plugins', lifetime: state.installedFilterLifetime, presented: isFocused && state.activeView === 'installed',
+        adapter: installedColumnAdapter, facts: installedFacts,
+        search: { value: installedQuery, set: setPluginsInstalledQuery },
+        coverage: state.installedPluginsRead && !state.readOnlySnapshotNotice ? 'complete'
+            : state.installedPlugins.length > 0 ? 'partial' : 'unavailable',
+    });
+    const { active: installedFiltered, matches: matchesInstalled, setFilters: setInstalledFilters } = installedFilter;
+    const status = installedFilter.filters.status;
+    const installedStatus = !installedFiltered ? 'all' : status?.include.length === 1 && status.exclude.length === 0
+        ? INSTALLED_STATUS_FILTERS.find(candidate => candidate === status.include[0]) ?? null : null;
+    const setInstalledStatus = React.useCallback((next: InstalledPluginStatusFilter) => {
+        setInstalledFilters(next === 'all' ? {} : { status: { include: [next], exclude: [] } });
+    }, [setInstalledFilters]);
+    const visibleInstalledPlugins = React.useMemo(() => installedFiltered ? queriedInstalled.filter(entry => matchesInstalled(entry.pluginId))
+        : queriedInstalled, [installedFiltered, matchesInstalled, queriedInstalled]);
+
+    const browsePresented = isFocused && host === 'app' && state.activeView === 'discover';
+    const discoverFacts = React.useMemo(() => state.discoverEntries.map(storeListingFacts), [state.discoverEntries]);
+    const { active: discoverFiltered, matches: matchesDiscover, clear: clearDiscoverFilters } = useSettingsColumnFilter({
+        column: 'store', lifetime: state.discoverFilterLifetime, presented: browsePresented,
+        adapter: storeColumnAdapter, facts: discoverFacts, draft: state.discoverFilterDraft,
+        search: { value: state.discoverSearchText, set: state.submitDiscoverSearch },
+        coverage: state.discoverResultsSearchText === null || state.discoverError
+            || state.discoverSourceStatuses.length > 0 && state.discoverSourceStatuses.every(source => source.freshness !== 'fresh')
+            ? state.discoverEntries.length ? 'partial' : 'unavailable'
+            : state.loadingDiscover || state.discoverStale || state.discoverNextCursor !== null || state.discoverDiagnostics.length > 0
+                ? 'partial' : 'complete',
+    });
+    const visibleDiscoverEntries = React.useMemo(() => discoverFiltered
+        ? state.discoverEntries.filter(entry => matchesDiscover(discoverEntryKey(entry))) : state.discoverEntries,
+    [discoverFiltered, matchesDiscover, state.discoverEntries]);
     const installedCollectionState = resolvePluginsCollectionState({
         noTarget,
         noticeReason: null,
         listRead: state.installedPluginsRead,
         itemCount: state.installedPlugins.length,
         visibleCount: visibleInstalledPlugins.length,
-        filtering: installedQuery.trim().length > 0 || installedStatus !== 'all',
+        filtering: installedQuery.trim().length > 0 || installedFiltered,
     });
     // Where each plugin runs across the Account, from the one plugin/machine matrix owner.
     const machineMatrix = usePluginMachineMatrix();
@@ -153,7 +194,12 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
     const clearInstalledFilters = React.useCallback(() => {
         setPluginsInstalledQuery('');
         setInstalledStatus('all');
-    }, []);
+    }, [setInstalledStatus]);
+
+    const clearBrowse = React.useCallback(() => {
+        clearDiscoverFilters();
+        state.clearDiscoverSearch();
+    }, [clearDiscoverFilters, state.clearDiscoverSearch]);
 
     // The detail beside the collection, in the app's details pane; without one, its own page.
     const besidePage = useDetailsPaneAvailable();
@@ -261,8 +307,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                 status: installedStatus,
                 onSelectStatus: setInstalledStatus,
                 // The status filter earns its place only when it could change the list.
-                statusFilterUseful: installedStatus !== 'all' || state.installedPlugins.some((entry) => (
-                    filterInstalledPlugins([entry], { query: '', status: 'enabled' }).length === 0)),
+                statusFilterUseful: installedFiltered || state.installedPlugins.some(entry => installedPluginFilterStatus(entry) !== 'enabled'),
             } : null}
             discover={state.activeView === 'discover' ? {
                 searchText: state.discoverSearchText,
@@ -270,7 +315,8 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                 onChangeSearchText: state.setDiscoverSearchText,
                 onSubmitSearch: state.canRefreshDiscover ? state.refreshDiscover : undefined,
                 sources: state.discoverSources,
-                selectedSourceId: state.selectedDiscoverSourceId,
+                selectedSourceId: state.selectedDiscoverSourceId
+                    ?? (state.discoverFilterDraft?.filters.source ? null : DISCOVER_ALL_SOURCES_ID),
                 onSelectSource: state.setSelectedDiscoverSourceId,
             } : null}
         />
@@ -359,8 +405,8 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                         installedPlugins={visibleInstalledPlugins}
                         presentation={presentation}
                         selectedPluginId={openItem?.kind === 'installed' && paneOpen ? openItem.pluginId : null}
-                        searchText={installedQuery.trim() || installedStatusFilterTitle(installedStatus)}
-                        filtering={installedQuery.trim().length > 0 || installedStatus !== 'all'}
+                        searchText={installedQuery.trim() || (installedStatus ? installedStatusFilterTitle(installedStatus) : '')}
+                        filtering={installedQuery.trim().length > 0 || installedFiltered}
                         projectionByPluginId={state.pluginProjectionById}
                         machineId={state.executionMachineId}
                         serverId={state.executionServerId}
@@ -389,7 +435,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                                     loading={state.loadingDiscover}
                                     error={state.discoverError}
                                     stale={state.discoverStale}
-                                    entryCount={state.discoverEntries.length}
+                                    entryCount={visibleDiscoverEntries.length}
                                     sourceStatuses={state.discoverSourceStatuses}
                                     diagnostics={state.discoverDiagnostics}
                                     nonInstallable={state.discoverNonInstallable}
@@ -397,7 +443,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                                     noTarget={noTarget}
                                     // The query the shown results answer, not the draft typed since.
                                     searchText={state.discoverResultsSearchText}
-                                    onClearSearch={state.clearDiscoverSearch}
+                                    onClearSearch={browsePresented ? clearBrowse : state.clearDiscoverSearch}
                                     onRetry={state.canRefreshDiscover ? state.refreshDiscover : undefined}
                                     onOpenSources={openPluginSources}
                                 />
@@ -408,7 +454,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                             </>
                         )}
                         footer={pageFooter}
-                        entries={state.discoverEntries}
+                        entries={visibleDiscoverEntries}
                         presentation={presentation}
                         selectedListing={openItem?.kind === 'listing' && paneOpen ? openItem : null}
                         loading={state.loadingDiscover}
@@ -438,7 +484,7 @@ type InstalledToolbarState = Readonly<{
     /** `null` where the Plugins column shows the search over the same query. */
     query: string | null;
     onChangeQuery: (text: string) => void;
-    status: InstalledPluginStatusFilter;
+    status: InstalledPluginStatusFilter | null;
     onSelectStatus: (status: InstalledPluginStatusFilter) => void;
     /** Some plugin is disabled or needs attention, or a status is already chosen. */
     statusFilterUseful: boolean;
@@ -541,6 +587,7 @@ function PluginsToolbar(props: Readonly<{
                         testID="settings.plugins.marketplace.installed.statusFilter"
                         label={t('settingsPlugins.surfaces.statusFilterLabel')}
                         items={INSTALLED_STATUS_FILTERS.map((status) => ({ id: status, title: installedStatusFilterTitle(status) }))}
+                        placeholder={t('settingsPlugins.surfaces.statusFilterLabel')}
                         selectedId={props.installed.status}
                         onSelect={(id) => {
                             const status = INSTALLED_STATUS_FILTERS.find((candidate) => candidate === id);
@@ -556,7 +603,8 @@ function PluginsToolbar(props: Readonly<{
                                 { id: DISCOVER_ALL_SOURCES_ID, title: t('settingsPlugins.surfaces.allSources') },
                                 ...props.discover.sources.map((source) => ({ id: source.id, title: source.title })),
                             ]}
-                            selectedId={props.discover.selectedSourceId ?? DISCOVER_ALL_SOURCES_ID}
+                            placeholder={t('settingsPlugins.discoverSourceFilterLabel')}
+                            selectedId={props.discover.selectedSourceId}
                             onSelect={(id) => props.discover?.onSelectSource(id === DISCOVER_ALL_SOURCES_ID ? null : id)}
                         />
                     ) : null}

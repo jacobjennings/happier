@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { defineSettingsCollectionAdapter } from '@/components/settings/shell/settingsCollectionAdapter';
+import { useSettingsColumnFilter } from '@/components/settings/shell/useSettingsColumnFilter';
 import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ProviderDiscoveryCandidateV1 } from '@happier-dev/protocol/providers/detection/v1';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -59,6 +61,8 @@ const SEARCH_THRESHOLD = 8;
 export const PROVIDERS_COLLECTION_ROUTE = '/settings/providers';
 export const NEW_PROVIDER_ROUTE = '/settings/providers/new';
 
+const providerColumnAdapter = defineSettingsCollectionAdapter(['status', 'source']);
+
 function candidatePort(candidate: ProviderDiscoveryCandidateV1): string {
     const endpoint = new URL(candidate.normalizedEndpointUrl);
     if (endpoint.port) return endpoint.port;
@@ -104,7 +108,7 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
         machineId,
         enabled: active && accountAddressAvailable && teamCredentialResourcesEnabled,
     });
-    const { data, error, machineError, loading, refresh, declarationContext } = useProviderConnections({
+    const { data, error, machineError, loading, refresh, declarationContext, lifetime, collectionCoverage } = useProviderConnections({
         enabled: enabled && accountAddressAvailable, active, machineId, serverId,
     });
     const catalogCounts = useProviderCatalogCounts(serverId, declarationContext);
@@ -128,9 +132,29 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
         initiatingLifetime: accountAddressAvailable ? undefined : null, refresh: refreshConnections });
     const [searchQuery, setSearchQuery] = React.useState('');
     const [discoverySelectionError, setDiscoverySelectionError] = React.useState<ProviderErrorV1 | null>(null);
-    const collection = React.useMemo(() => buildProviderCollection({
+    const queried = React.useMemo(() => buildProviderCollection({
         data, query: searchQuery, localDiscoveryEnabled, catalogCounts, declarationContext,
     }), [catalogCounts, data, declarationContext, localDiscoveryEnabled, searchQuery]);
+    const facts = React.useMemo(() => [
+        ...queried.connections.map(row => ({
+            key: row.connectionId, fields: { status: [row.status], source: row.contributionKey ? [row.contributionKey] : null },
+        })),
+        ...queried.found.map(row => ({
+            key: row.key, fields: { status: null, source: [
+                row.kind === 'candidate' ? row.candidate.contributionKey : row.installation.contributionKey,
+            ] },
+        })),
+    ], [queried]);
+    const { active: filtered, matches } = useSettingsColumnFilter({
+        column: 'providers', adapter: providerColumnAdapter, facts, lifetime,
+        presented: active && enabled && accountAddressAvailable && !availabilityPresentation,
+        search: { value: searchQuery, set: setSearchQuery },
+        coverage: collectionCoverage,
+    });
+    const collection = React.useMemo(() => !filtered ? queried : ({
+        ...queried, connections: queried.connections.filter(row => matches(row.connectionId)),
+        found: queried.found.filter(row => matches(row.key)),
+    }), [filtered, matches, queried]);
     const searchable = collection.total > SEARCH_THRESHOLD || searchQuery.trim().length > 0;
     const noMatches = collection.total > 0 && collection.connections.length === 0 && collection.found.length === 0;
     const machineLabel = machineId

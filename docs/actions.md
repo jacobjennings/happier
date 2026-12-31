@@ -4389,9 +4389,24 @@ See [App shell panes](app-shell-panes.md) for visibility and layout ownership.
 
 `discussion.list.view.get/set/reset` reach the focused Discussion list for
 the addressed Home and Account. `settings.column.filter.get/set/clear` reach
-the presented Settings column for that scope. The MCP Servers column supports
-Status, Runs on and search over its loaded rows. Clear resets conditions and
-keeps the search query. Missing or ambiguous mounted owners return
+the presented Settings column for that scope. The development client accepts
+these condition fields and reuses the column's search draft.
+
+| Presented column | Condition fields |
+| --- | --- |
+| Connected Services rail | `service`, `status` |
+| Skills | `source`, `machine` |
+| MCP Servers | `status`, `runsOn` |
+| Agents | `status`, `machine` |
+| Providers | `status`, `source` |
+| Plugins Installed | `status` |
+| Store Browse | `kind`, `source`, `category`, `job`, `verified` |
+
+Store applies kind and source to registry demand. Its Plugin listings carry
+native categories where available. Editorial jobs and publisher verification
+are unknown in this view, so filtering on those fields can return partial
+coverage. Clear resets conditions and keeps the search query. A missing,
+hidden, retired, wrong-Account or ambiguous owner returns
 `client_surface_unavailable`.
 
 `file.view.preference.set` writes through the answering Account's Settings

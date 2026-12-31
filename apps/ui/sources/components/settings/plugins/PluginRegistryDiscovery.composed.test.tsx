@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { createSettingsColumnFilterActions } from '@/dev/testkit/harness/settingsColumnFilterActions';
 import { act } from 'react-test-renderer';
 import { expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1 } from '@happier-dev/protocol/marketplace';
@@ -7,7 +8,11 @@ import { renderHook, standardCleanup } from '@/dev/testkit';
 import { createRegistryPluginCatalogFixture, createRegistryNpmPackageFixture } from '@/dev/testkit/fixtures/registryPluginCatalog';
 import { installPromptRegistriesCommonModuleMocks } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
 
-installPromptRegistriesCommonModuleMocks({ storage: original => original(), modal: async () =>
+const route = vi.hoisted(() => ({ pathname: '/' }));
+installPromptRegistriesCommonModuleMocks({ storage: original => original(), router: async () => {
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    return { ...createExpoRouterMock().module, usePathname: () => route.pathname };
+}, modal: async () =>
     (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module });
 vi.mock('@react-navigation/native', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
@@ -193,6 +198,35 @@ it('settles the latest selected source while an earlier catalog response is stil
     await act(async () => { release(); });
     expect(hook.getCurrent().selectedDiscoverSourceId).toBe(COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1);
     expect(hook.getCurrent().discoverEntries[0]?.sourceId).toBe(COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1);
+});
+
+it('filters the mounted Settings column over Store Browse demand and preserves its submitted search', async () => {
+    route.pathname = '/plugins';
+    onTestFinished(() => { route.pathname = '/'; });
+    const { sourceId, requests } = await setup('store-actions');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const scope = storage.getState().profileScope;
+    if (!scope) throw new Error('Expected the Browse Account scope');
+    const screen = await renderSettingsView(<AppPaneProvider><PluginSettingsHomeScreen /></AppPaneProvider>);
+    const actions = await createSettingsColumnFilterActions(scope, 'store');
+    expect(await actions.get()).toMatchObject({ errorCode: 'client_surface_unavailable' });
+    await act(async () => { screen.pressByTestId('settings.plugins.management.view:discover'); });
+    const row = `settings.plugins.marketplace.entry.${sourceId}.sample.plugin`;
+    await waitForHomeGovernance(() => expect(screen.findByTestId(row)).not.toBeNull());
+    await waitForHomeGovernance(async () => expect(await actions.get()).toMatchObject({ filters: {}, coverage: 'complete', matchedCount: 1 }));
+    requests.length = 0;
+    const source = { include: [sourceId], exclude: [] };
+    await actions.set({ source }, 'Sample');
+    await waitForHomeGovernance(async () => expect(await actions.get()).toMatchObject({
+        filters: { source }, searchQuery: 'Sample', coverage: 'complete', matchedCount: 1,
+    }));
+    expect(requests.some(url => url.includes('registry.npmjs.org'))).toBe(false);
+    await actions.set({ source, job: { include: ['missing-editorial-fact'], exclude: [] } }, 'Sample');
+    expect(await actions.get()).toMatchObject({ searchQuery: 'Sample', coverage: 'partial', matchedCount: 0 });
+    expect(screen.findByTestId(row)).toBeNull();
+    await actions.clear();
+    await waitForHomeGovernance(() => expect(screen.findByTestId(row)).not.toBeNull());
+    expect(await actions.get()).toMatchObject({ filters: {}, searchQuery: 'Sample', matchedCount: 1 });
 });
 
 it('renders current registry listings and a single polite status region through the Plugins page', async () => {

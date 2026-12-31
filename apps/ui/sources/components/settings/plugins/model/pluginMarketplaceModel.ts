@@ -934,6 +934,11 @@ export function partitionInstalledPlugins(entries: readonly InstalledPluginEntry
 
 export type InstalledPluginStatusFilter = 'all' | 'enabled' | 'disabled' | 'attention';
 
+export function installedPluginFilterStatus(entry: InstalledPluginEntry): Exclude<InstalledPluginStatusFilter, 'all'> {
+    const status = resolveInstalledRowStatusId(entry);
+    return status === 'enabled' || status === 'disabled' ? status : 'attention';
+}
+
 /**
  * The Installed view's search and status filter over the machine's installed plugins. Status
  * follows the one the row shows (`projectInstalledPluginPresentation`): "attention" is every row
@@ -946,13 +951,7 @@ export function filterInstalledPlugins(
     const query = params.query.trim().toLocaleLowerCase();
     if (!query && params.status === 'all') return entries;
     return entries.filter((entry) => {
-        if (params.status !== 'all') {
-            const statusId = resolveInstalledRowStatusId(entry);
-            const matchesStatus = params.status === 'attention'
-                ? statusId !== 'enabled' && statusId !== 'disabled'
-                : statusId === params.status;
-            if (!matchesStatus) return false;
-        }
+        if (params.status !== 'all' && installedPluginFilterStatus(entry) !== params.status) return false;
         if (!query) return true;
         return [entry.title, entry.description ?? '', entry.pluginId]
             .some((text) => text.toLocaleLowerCase().includes(query));
