@@ -109,20 +109,20 @@
       "setup": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" node scripts/ci/run-with-pinned-node.mjs --label legacy-automation-summary-upgrade-sqlite:setup -- sh -ec 'npm_config_prefix=\"$PWD/.harness-toolchain\" node scripts/ci/setup-pnpm.mjs; CI=1 HAPPIER_INSTALL_SCOPE=server SHARP_IGNORE_GLOBAL_LIBVIPS=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip REDISMS_DISABLE_POSTINSTALL=1 pnpm install --frozen-lockfile --prefer-offline; node packages/protocol/scripts/generate-embedded-feature-policies.mjs; node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir=\"$PWD\"'",
       "command": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" CI=1 HAPPIER_FEATURE_POLICY_ENV= node scripts/ci/run-with-pinned-node.mjs --label legacy-automation-summary-upgrade-sqlite -- ./apps/stack/bin/hstack-exec --local --cwd=apps/server -- env HAPPIER_DB_PROVIDER=sqlite HAPPIER_TEST_AUTOMATION_SUMMARY_UPGRADE=1 pnpm run test:db-contract sources/app/automations/legacyAutomationSummaryUpgrade.dbcontract.spec.ts"
     },
-      {
-        "name": "workflow-failure-browser",
-        "host": "wb1",
-        "git_history": true,
-        "setup": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" node scripts/ci/run-with-pinned-node.mjs --label workflow-failure-browser:setup -- sh -ec 'npm_config_prefix=\"$PWD/.harness-toolchain\" node scripts/ci/setup-pnpm.mjs; CI=1 HAPPIER_INSTALL_SCOPE=server,cli,ui SHARP_IGNORE_GLOBAL_LIBVIPS=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip REDISMS_DISABLE_POSTINSTALL=1 pnpm install --frozen-lockfile --prefer-offline; node packages/protocol/scripts/generate-embedded-feature-policies.mjs; node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir=\"$PWD\"; pnpm --dir packages/tests exec playwright install chromium'",
-        "command": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" CI=1 HAPPIER_FEATURE_POLICY_ENV= node scripts/ci/run-with-pinned-node.mjs --label workflow-failure-browser:suite -- sh -ec 'git merge-base --is-ancestor 528b4dc186031ba8bd5480210c37a64863bb43cf HEAD; ./apps/stack/bin/hstack-exec --local -- pnpm --dir packages/tests run test:ui:e2e suites/ui-e2e/workflow.failureAcknowledgement.spec.ts'"
-      },
-      {
-        "name": "workflow-failure-ui-typecheck",
-        "host": "compute",
-        "setup": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" node scripts/ci/run-with-pinned-node.mjs --label workflow-failure-ui-typecheck:setup -- sh -ec 'npm_config_prefix=\"$PWD/.harness-toolchain\" node scripts/ci/setup-pnpm.mjs; CI=1 HAPPIER_INSTALL_SCOPE=server,cli,ui SHARP_IGNORE_GLOBAL_LIBVIPS=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip REDISMS_DISABLE_POSTINSTALL=1 pnpm install --frozen-lockfile --prefer-offline; node packages/protocol/scripts/generate-embedded-feature-policies.mjs; node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir=\"$PWD\"'",
-        "command": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" CI=1 HAPPIER_FEATURE_POLICY_ENV= node scripts/ci/run-with-pinned-node.mjs --label workflow-failure-ui-typecheck:suite -- sh -ec 'git merge-base --is-ancestor 528b4dc186031ba8bd5480210c37a64863bb43cf HEAD; git rev-parse HEAD; ./apps/stack/bin/hstack-exec --local -- pnpm --dir apps/ui run typecheck'",
-        "git_history": true
-      },
+    {
+      "name": "workflow-failure-browser",
+      "host": "wb1",
+      "git_history": true,
+      "setup": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" node scripts/ci/run-with-pinned-node.mjs --label workflow-failure-browser:setup -- sh -ec 'npm_config_prefix=\"$PWD/.harness-toolchain\" node scripts/ci/setup-pnpm.mjs; CI=1 HAPPIER_INSTALL_SCOPE=server,cli,ui SHARP_IGNORE_GLOBAL_LIBVIPS=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip REDISMS_DISABLE_POSTINSTALL=1 pnpm install --frozen-lockfile --prefer-offline; node packages/protocol/scripts/generate-embedded-feature-policies.mjs; node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir=\"$PWD\"; pnpm --dir packages/tests exec playwright install chromium'",
+      "command": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" CI=1 HAPPIER_FEATURE_POLICY_ENV= node scripts/ci/run-with-pinned-node.mjs --label workflow-failure-browser:suite -- sh -ec 'git merge-base --is-ancestor 528b4dc186031ba8bd5480210c37a64863bb43cf HEAD; ./apps/stack/bin/hstack-exec --local -- pnpm --dir packages/tests run test:ui:e2e suites/ui-e2e/workflow.failureAcknowledgement.spec.ts'"
+    },
+    {
+      "name": "workflow-failure-ui-typecheck",
+      "host": "compute",
+      "git_history": true,
+      "setup": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" node scripts/ci/run-with-pinned-node.mjs --label workflow-failure-ui-typecheck:setup -- sh -ec 'npm_config_prefix=\"$PWD/.harness-toolchain\" node scripts/ci/setup-pnpm.mjs; CI=1 HAPPIER_INSTALL_SCOPE=server,cli,ui SHARP_IGNORE_GLOBAL_LIBVIPS=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip REDISMS_DISABLE_POSTINSTALL=1 pnpm install --frozen-lockfile --prefer-offline; node packages/protocol/scripts/generate-embedded-feature-policies.mjs; node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir=\"$PWD\"'",
+      "command": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" CI=1 HAPPIER_FEATURE_POLICY_ENV= node scripts/ci/run-with-pinned-node.mjs --label workflow-failure-ui-typecheck:suite -- sh -ec 'git merge-base --is-ancestor 528b4dc186031ba8bd5480210c37a64863bb43cf HEAD; git rev-parse HEAD; ./apps/stack/bin/hstack-exec --local -- pnpm --dir apps/ui run typecheck'"
+    },
     {
       "name": "workflow-run-acknowledgement-postgres",
       "host": "compute",
