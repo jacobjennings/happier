@@ -15,6 +15,7 @@ import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowReadResponseV
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { NOTIFICATION_CHANNELS_ROUTE_V1, NotificationChannelCatalogReadResponseV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowReadResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { Item } from '@/components/ui/lists/Item';
 import type { IModal } from '@/modal';
 import { createManagedResourceDependencyFixture } from '@/dev/testkit/fixtures/managedResourceDependencyFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -267,9 +268,12 @@ describe('Saved Secrets editor continuity through the settings screen', () => {
                 ? { body: { items: [first, boundary], nextCursor: 'older-page' } }
                 : { body: { items: [second, first], nextCursor: 'shifted-head' }, respondAfter: refresh.promise };
         } });
-        const visibleReveals = () => screen.getTextContent().match(/secretsSettings\.historyRevealed\b/g) ?? [];
+        const rowsWithTitle = (title: string) => screen.findAllByType(Item).filter(row => row.props.title === title);
+        const visibleReveals = () => rowsWithTitle('secretsSettings.historyRevealed');
         const showOlder = () => act(async () => {
-            screen.findByProps({ title: 'secretsSettings.historyOlder' }).props.onPress();
+            const [row] = rowsWithTitle('secretsSettings.historyOlder');
+            expect(row).toBeDefined();
+            row!.props.onPress();
         });
         const reveal = async () => {
             await vi.waitFor(() => expect(screen.findByTestId(`${prefix}:reveal`)?.props.disabled).toBe(false));
@@ -283,6 +287,7 @@ describe('Saved Secrets editor continuity through the settings screen', () => {
         expect(harness.requestsFor(history)).toHaveLength(0);
         await screen.pressByTestIdAsync(`${prefix}:history`);
         await vi.waitFor(() => expect(visibleReveals()).toHaveLength(1));
+        const firstRevealTimestamp = visibleReveals()[0]!.props.subtitle;
         await showOlder();
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('secretsSettings.historyNotShown'));
 
@@ -296,9 +301,12 @@ describe('Saved Secrets editor continuity through the settings screen', () => {
             await act(async () => { refresh.resolve(); });
         }
         await vi.waitFor(() => expect(visibleReveals()).toHaveLength(2));
+        const [newReveal, firstReveal] = visibleReveals();
+        expect(newReveal!.props.subtitle).not.toBe(firstRevealTimestamp);
+        expect(firstReveal!.props.subtitle).toBe(firstRevealTimestamp);
         expect(screen.getTextContent()).toContain('secretsSettings.historyNotShown');
         await showOlder();
-        await vi.waitFor(() => expect(screen.getTextContent().match(/secretsSettings\.historyUnconfirmed\b/g)).toHaveLength(2));
+        await vi.waitFor(() => expect(rowsWithTitle('secretsSettings.historyUnconfirmed')).toHaveLength(2));
         expect(screen.getTextContent()).not.toContain('secretsSettings.historyOlder');
         expect(harness.requestsFor(history).map(request => request.input)).toEqual([
             { ref }, { ref, cursor: 'older-page' }, { ref }, { ref, cursor: 'oldest-page' },
