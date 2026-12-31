@@ -1,5 +1,5 @@
 import { LIVE_CLI_APPROVAL_DECIDE_METHOD, LIVE_CLI_APPROVAL_ORIGIN_CLIENT_PURPOSE, LiveCliApprovalDecisionSchema,
-  liveCliApprovalUnavailable, readLiveCliApprovalOriginScope, StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+  readLiveCliApprovalOriginScope, StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildActionExecuteResultFromRecordedApprovalExecution, createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { isActionEnabledByActionsSettings, normalizeActionsSettingsV1, type ActionSettingsActionId } from '@happier-dev/protocol/actions/actionSettings';
@@ -192,23 +192,23 @@ export function createCliActionExecutorHarness(
                 }
                 const decision = LiveCliApprovalDecisionSchema.safeParse(incoming.params);
                 if (!decision.success || decision.data.artifactId !== args.artifactId) {
-                  reply(liveCliApprovalUnavailable());
+                  reply(readUnavailable);
                   return;
                 }
                 const socketId = socket.id;
-                pendingDelivery ??= (async (): Promise<ActionExecuteResult> => {
+                const delivery = pendingDelivery ??= (async (): Promise<ActionExecuteResult> => {
                   const request = await readRequest();
                   if (!request) return readUnavailable;
                   if ('kind' in request || readLiveCliApprovalOriginScope(request) !== originScope
                     || !await params.isCredentialCurrent?.() || args.signal?.aborted
-                    || !socket.connected || socket.id !== socketId) return liveCliApprovalUnavailable();
+                    || !socket.connected || socket.id !== socketId) return readUnavailable;
                   const { resolved } = await coordinator.resolveBlockingDecision({
                     artifactId: args.artifactId, request, decision: 'approve', decisionAuthority: callerAuthority,
                   });
-                  return resolved ? { ok: true, result: { ok: true, status: 'approved' } } : liveCliApprovalUnavailable();
+                  return resolved ? { ok: true, result: { ok: true, status: 'approved' } } : readUnavailable;
                 })().catch(() => readUnavailable);
-                void pendingDelivery.then(result => {
-                  if (!result.ok) pendingDelivery = undefined;
+                void delivery.then(result => {
+                  if (!result.ok && pendingDelivery === delivery) pendingDelivery = undefined;
                   reply(result);
                 });
               });

@@ -8,7 +8,7 @@ import { approvalArtifactBodyMatchesHeaderV1, buildExecutionRunHostActionApprova
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { ExecutionRunHostActionApprovalRequestV1Schema, type ExecutionRunHostActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/executionRunHostActionApprovalRequestV1';
 import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
-import { ApprovalRequesterConfirmationV1Schema, isSessionDiscussionApprovalPublicationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ApprovalRequesterConfirmationV1Schema, isApprovalAwaitingExecution, isSessionDiscussionApprovalPublicationV1, requiresLiveCliApprovalOrigin } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { WorkspaceSyncConflictResolutionResultV1Schema, WorkspaceSyncConflictResolutionV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 
 import { Text } from '@/components/ui/text/Text';
@@ -376,9 +376,16 @@ export const ApprovalDetailScreen = React.memo((props: Readonly<{
       })
       : null
   ), [handoffTargetApproval, handoffTargetActionArgs, handoffTargetMachine, machine, machineId, session, sessionContext]);
+  const liveCliApproval = React.useMemo(
+    () => parsed?.kind === 'built_in' && requiresLiveCliApprovalOrigin(parsed.request),
+    [parsed],
+  );
+  const canRecoverLiveCliApproval = liveCliApproval && parsed?.kind === 'built_in'
+    && isApprovalAwaitingExecution(parsed.request);
   const decide = React.useCallback(
     async (decision: 'approve' | 'reject' | 'cancel', choice?: Readonly<{ keepUndo?: boolean }>) => {
-      if (!parsed || decisionInFlightRef.current || parsed.request.status !== 'open') return;
+      if (!parsed || decisionInFlightRef.current) return;
+      if (parsed.request.status !== 'open' && (!canRecoverLiveCliApproval || decision === 'reject')) return;
       // Fails closed for a programmatic press too, not only for the dimmed control.
       if (decision === 'approve' && (approvalWithheld || confidentialAction || proposal?.approveWithheld)) return;
 
@@ -481,7 +488,7 @@ export const ApprovalDetailScreen = React.memo((props: Readonly<{
       } catch (err) {
         const isStaleDecision = isApprovalDecisionStale(err);
         const isVersionConflict = !isStaleDecision && err instanceof Error && err.message.includes('modified by another client');
-        if (isVersionConflict || isStaleDecision || (err instanceof ApprovalExecutionError
+        if (liveCliApproval || isVersionConflict || isStaleDecision || (err instanceof ApprovalExecutionError
           && (parsed.kind !== 'target' || parsed.request.requesterConfirmation))) {
           try {
             await refreshArtifact();
@@ -496,7 +503,7 @@ export const ApprovalDetailScreen = React.memo((props: Readonly<{
         setIsDeciding(false);
       }
     },
-    [approvalWithheld, confidentialAction, computerChoice, decideActionApproval, parsed, proposal, props.artifactId, refreshArtifact, replayRoute, requestedServerId, sessionId, setRecordedDecision],
+    [approvalWithheld, canRecoverLiveCliApproval, confidentialAction, computerChoice, decideActionApproval, liveCliApproval, parsed, proposal, props.artifactId, refreshArtifact, replayRoute, requestedServerId, sessionId, setRecordedDecision],
   );
 
   const requestTitle = useApprovalRequestTitle(
@@ -564,18 +571,19 @@ export const ApprovalDetailScreen = React.memo((props: Readonly<{
   // Only an open request shows a recorded answer; any later stored status is the newer fact.
   const answeredWhileOpen = parsed.request.status === 'open' ? recordedDecision : null;
   // The same status projection the retained tab reads; a recorded answer applies only while open.
-  const statusLabel = formatApprovalStatusLabel(answeredWhileOpen === 'approve' ? 'approved'
+  const displayStatus = answeredWhileOpen === 'approve' ? 'approved'
     : answeredWhileOpen === 'reject' ? 'rejected'
       : answeredWhileOpen === 'cancel' ? 'canceled'
         : parsed.kind === 'built_in' ? resolveApprovalDisplayStatus(parsed.request, builtInExecutionFailure)
-          : parsed.request.status);
+          : parsed.request.status;
+  const statusLabel = formatApprovalStatusLabel(displayStatus);
   const executionFailureResult = builtInExecutionFailure ?? (parsed.kind === 'host_action'
     || parsed.request.status !== 'failed'
     || parsed.request.execution?.ok !== false
     ? null
     : { errorCode: parsed.request.execution.errorCode, error: parsed.request.execution.error });
   // The readable reason leads; its typed code waits in the technical disclosure.
-  const executionFailure = executionFailureResult
+  const executionFailure = executionFailureResult && displayStatus !== 'canceled'
     ? presentRecordedApprovalFailure(executionFailureResult)
     : null;
   // The same outcome headline the composer card reads, so one failed request names itself alike on both.
@@ -799,7 +807,7 @@ export const ApprovalDetailScreen = React.memo((props: Readonly<{
             serverId={approvalServerId ?? null} disabled={isDeciding || approvalRouteUnavailable}
             onDismiss={() => { void decide('cancel'); }} />
         </ItemGroup>
-      ) : parsed.request.status === 'open' && !answeredWhileOpen && !confidentialApproval
+      ) : (canRecoverLiveCliApproval || parsed.request.status === 'open' && !answeredWhileOpen) && !confidentialApproval
         && (!requesterConfirmation || requesterMayDecide) ? (
         <ItemGroup surface="none">
           {/* Dismiss closes without an answer; Reject answers no. Consent remains with decide. */}
@@ -807,16 +815,20 @@ export const ApprovalDetailScreen = React.memo((props: Readonly<{
             irreversible={review?.irreversible === true && !confidentialAction}
             layout={handoffTargetPresentation ? 'stacked' : 'inline'}
             approve={!confidentialAction ? {
-              testID: 'approvals.approve', label: handoffTargetPresentation?.decisionLabel ?? projectCommandDecisions?.approve ?? proposalLabels?.approve
+              testID: canRecoverLiveCliApproval ? 'approvals.retry' : 'approvals.approve',
+              label: canRecoverLiveCliApproval ? t('common.retry') : handoffTargetPresentation?.decisionLabel ?? projectCommandDecisions?.approve ?? proposalLabels?.approve
                 ?? discussionDraftDecisions?.approve ?? review?.approveVerb ?? undefined,
               disabled: isDeciding || approvalWithheld || approvalRouteUnavailable || Boolean(proposal?.approveWithheld),
               accessibilityHint: approvalRouteUnavailable ? t('actionConfirmations.homeUnavailable')
                 : approvalWithheld ? t('approvals.approveUnavailableHint') : undefined,
               onPress: () => decide('approve'),
             } : undefined}
-            dismiss={projectCommand ? undefined : { testID: 'approvals.cancel', disabled: isDeciding, accessibilityHint: t('approvals.dismissHint'),
+            dismiss={canRecoverLiveCliApproval ? {
+              testID: 'approvals.cancel', label: t('common.cancel'), disabled: isDeciding || homeUnavailable,
+              onPress: () => decide('cancel'),
+            } : projectCommand ? undefined : { testID: 'approvals.cancel', disabled: isDeciding, accessibilityHint: t('approvals.dismissHint'),
               onPress: () => decide('cancel') }}
-            reject={{ testID: 'approvals.reject', label: projectCommandDecisions?.reject ?? proposalLabels?.reject ?? discussionDraftDecisions?.reject, disabled: isDeciding || approvalRouteUnavailable,
+            reject={canRecoverLiveCliApproval ? undefined : { testID: 'approvals.reject', label: projectCommandDecisions?.reject ?? proposalLabels?.reject ?? discussionDraftDecisions?.reject, disabled: isDeciding || approvalRouteUnavailable,
               accessibilityHint: approvalRouteUnavailable ? t('actionConfirmations.homeUnavailable') : undefined,
               onPress: () => decide('reject') }} />
         </ItemGroup>

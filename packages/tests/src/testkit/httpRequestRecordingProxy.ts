@@ -2,6 +2,7 @@ import { once } from 'node:events';
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { connect, type Socket } from 'node:net';
+import type { Duplex } from 'node:stream';
 
 export const RECORDED_HTTP_PROXY_REQUEST_BODY_MAX_BYTES = 256 * 1024;
 
@@ -41,6 +42,7 @@ export type HttpRequestRecordingProxy = Readonly<{
   clear: () => void;
   count: (predicate?: (request: RecordedHttpProxyRequest) => boolean) => number;
   maxConcurrent: (predicate?: (request: RecordedHttpProxyRequest) => boolean) => number;
+  setWebSocketAvailable: (available: boolean) => void;
   stop: () => Promise<void>;
 }>;
 
@@ -138,6 +140,8 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
   let nextId = 1;
   const entries: MutableRecordedHttpProxyRequest[] = [];
   const sockets = new Set<Socket>();
+  const upgradeSockets = new Set<Duplex>();
+  let webSocketAvailable = true;
   const trackSocket = (socket: Socket): Socket => {
     sockets.add(socket);
     socket.once('close', () => {
@@ -410,6 +414,12 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
 
   server.on('upgrade', (req, socket, head) => {
     const entry = begin(req, true);
+    if (!webSocketAvailable) {
+      finish(entry, { statusCode: 503 });
+      socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      return;
+    }
+    upgradeSockets.add(socket);
     const targetSocket = trackSocket(connect({
       host: target.hostname,
       port: Number(target.port),
@@ -431,6 +441,7 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
       socket.destroy();
     });
     socket.once('close', () => {
+      upgradeSockets.delete(socket);
       finish(entry);
       targetSocket.destroy();
     });
@@ -445,6 +456,12 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
   return {
     baseUrl: `${params.tls ? 'https' : 'http'}://127.0.0.1:${address.port}`,
     entries: () => entries.map(snapshot),
+    setWebSocketAvailable: available => {
+      webSocketAvailable = available;
+      if (!available) {
+        for (const socket of upgradeSockets) socket.destroy();
+      }
+    },
     clear: () => {
       entries.length = 0;
     },

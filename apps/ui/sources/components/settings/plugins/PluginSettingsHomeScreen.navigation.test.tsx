@@ -232,7 +232,6 @@ describe('Settings > Plugins information architecture', () => {
 
     it('keeps the single installed-plugins search on the page beside the navigation-only Plugins column', async () => {
         const { AppShellColumnContext } = await import('@/components/navigation/shell/appRail/appShellColumnContext');
-        const { setPluginsInstalledQuery } = await import('./model/pluginsInstalledSearch');
         mocks.pathname = '/plugins';
         mocks.installedPlugins = [
             { pluginId: 'acme.alpha', title: 'Alpha', description: null, version: '1', enabled: true, source: { kind: 'npm', locator: 'a' }, install: { mode: 'copy', manifestVersion: '1' }, compatibility: { status: 'compatible', diagnostics: [] }, diagnostics: [] },
@@ -243,11 +242,13 @@ describe('Settings > Plugins information architecture', () => {
             { value: { present: true, columnVisible: true } },
             React.createElement(PluginSettingsHomeScreen),
         ));
-        expect(screen.findByTestId('settings.plugins.marketplace.installed.search')).not.toBeNull();
-        await act(async () => { setPluginsInstalledQuery('bet'); });
+        const search = screen.findAll(node => node.props.testID === 'settings.plugins.marketplace.installed.search'
+            && typeof node.props.onChangeText === 'function')[0];
+        expect(search).toBeDefined();
+        await act(async () => { search!.props.onChangeText('bet'); });
         const installedSection = screen.findAll((node) => typeof node.props?.onNavigateToPlugin === 'function')[0];
         expect(installedSection?.props.installedPlugins.map((entry: { pluginId: string }) => entry.pluginId)).toEqual(['acme.beta']);
-        await act(async () => { setPluginsInstalledQuery(''); });
+        await act(async () => { search!.props.onChangeText(''); });
     });
 
     it('opens a plugin in the details pane by naming it in the route, keeping the collection mounted', async () => {

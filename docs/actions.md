@@ -92,9 +92,10 @@ multi-file writer and inverse-restore owner as workspace replacement; no native
 language-server command payload is an agent-facing execution authority.
 
 Administrator inspection uses Machine Use access. Policy updates use Machine
-Manage access and the installed daemon's policy writer. Managed creation
-continuations that change administrator access or Agent isolation are
-unavailable on this fork.
+Manage access and the installed daemon's policy writer. During managed Machine
+creation, Home binds administrator access and Agent isolation Actions to the
+retained enrollment review. The guest checks the reviewed policy before
+executing the Action.
 
 In 0.3 development, `machines reboot` uses the existing reviewed Machine
 Action. The daemon binds it to the current custodian and the requested Home,
@@ -110,12 +111,17 @@ Machine RPC, outside the stored operation and approval. With no attendance
 opt-in or no encrypted connection, the daemon returns `needs_attendance`
 and reopens admission. Cancellation or an administrator refusal also
 reopens admission. An accepted receipt records acknowledgement from the
-native reboot scheduler. If that acknowledgement is lost, the operation
-records an uncertain outcome.
+native reboot scheduler. The daemon saves the dispatch under the original
+Action request ID before asking the scheduler to reboot. After reconnect or
+daemon replacement, replaying the same request with the same inputs returns
+the original receipt or the retained uncertain outcome. Replay sends no
+second request to the native scheduler. An acknowledgement confirms scheduling.
+Confirm a completed reboot separately from the Machine's boot identity after
+it reconnects.
 
-The v0.3 fork returns `action_disabled` at CLI and daemon Action admission for
-Provider usage refresh, managed installation prompt responses and local computer
-setup. Their execution owners are absent from this fork.
+In 0.3 development, Provider usage refresh goes through the selected Machine's
+Provider runtime and uses the requester's connection. Managed installation
+prompt responses and local computer setup run in the answering client.
 
 The same unreleased review work extends `scm.diffSummary.reviewed.mark` and
 `scm.diffSummary.reviewed.unmark` with live source/content-key selectors; Keep
@@ -561,9 +567,10 @@ In 0.3 development, another authenticated client can approve an Account Action
 whose private input is held by a standalone CLI. The original invocation keeps
 its decision route through settlement. Overlapping approvals can acknowledge the
 same delivery, and the Artifact's execution claim permits one effect. If the
-origin cannot read the Artifact while receiving the decision, approval returns
-`approval_context_unavailable` and the person can retry. A missing route with
-an unchanged, unclaimed approval can settle with `live_invocation_unavailable`.
+origin cannot read the Artifact while receiving the decision, or Home cannot
+reach the origin, approval returns `approval_context_unavailable`. The Artifact
+keeps the recorded consent so the Inbox approval detail and the deciding CLI can
+retry delivery after reconnect.
 
 Ordinary public sign-in link Copy, Share, QR and Open, route-only navigation,
 and local draft/result disclosure are client presentation. The public member
@@ -2180,6 +2187,12 @@ at admission. The guest checks opened operands against the same review before
 Action execution. The existing policy owners still apply field comparison and
 check the current Agent isolation plan before applying effects.
 
+When Retry first enrolls the guest, the controller sends the same administrator
+and isolation Actions. Home matches the Retry's signed resource and revision
+to the retained creation. The review digest and guest installation still come
+from that creation. The Agent isolation owner preserves an explicit disable.
+Retries on already enrolled guests leave the creation defaults alone.
+
 Managed installation questions use the development client-placed
 `machines.managed.bootstrap.respond` Action through that same answering-App
 placement. Its strict input identifies the Home profile and identity, managed
@@ -2187,13 +2200,14 @@ resource, creation operation, installer task, exact question and explicit approv
 The client reads that exact resource and operation, checks the retained native
 resource/controller and current unanswered question, and answers the existing
 `tool.systemTasks` task. The managed prompt union covers SSH host trust, host-key
-replacement, Account sign-in and remote background-service replacement. Trust
-questions use the task's host and current/new fingerprints for review. The response
-must match the current question, so a stale trust decision cannot approve a later
-sign-in question on the same task. Managed SSH uses its generated unencrypted
-keyfile; password entry remains with the ordinary SSH setup owner.
-The existing task response also carries the expected question kind, which the
-task owner checks synchronously when accepting the answer.
+replacement, Account sign-in and remote background-service replacement. While
+managed SSH enrollment waits for trust, the Machine detail and
+`action.operations.get` show the host, key type and new fingerprint. A
+replacement also shows the previous fingerprint when available. The Action
+rechecks the exact current key evidence before sending the decision. The task
+accepts the answer only for the expected question kind and, for current managed
+SSH prompts, the expected prompt ID. Managed SSH uses its generated unencrypted
+keyfile. Password entry remains with the ordinary SSH setup owner.
 The Action never accepts a caller-selected controller
 or arbitrary task answer. UI and Agent/MCP use the same executor and configurable
 dangerous-Action approval policy; automation defaults to Ask. Action approval
@@ -4391,9 +4405,25 @@ See [App shell panes](app-shell-panes.md) for visibility and layout ownership.
 
 `discussion.list.view.get/set/reset` reach the focused Discussion list for
 the addressed Home and Account. `settings.column.filter.get/set/clear` reach
-the presented Settings column for that scope. The MCP Servers column supports
-Status, Runs on and search over its loaded rows. Clear resets conditions and
-keeps the search query. Missing or ambiguous mounted owners return
+the presented Settings column for that scope. The development client accepts
+these condition fields and reuses the column's search draft.
+
+| Presented column | Condition fields |
+| --- | --- |
+| Connected Services rail | `service`, `status` |
+| Skills | `source`, `machine` |
+| MCP Servers | `status`, `runsOn` |
+| Agents | `status`, `machine` |
+| Providers | `status`, `source` |
+| Plugins Installed | `status` |
+| Store Browse | `kind`, `source`, `category`, `job`, `verified` |
+
+Store applies kind and source to registry demand. Its Plugin listings carry
+native categories where available. Coverage remains partial while retained
+listings are being refreshed for a new query or source selection. Editorial jobs
+and publisher verification are unknown in this view, so filtering on those
+fields can also return partial coverage. Clear resets conditions and keeps the search query. A missing,
+hidden, retired, wrong-Account or ambiguous owner returns
 `client_surface_unavailable`.
 
 `file.view.preference.set` writes through the answering Account's Settings
@@ -6840,19 +6870,37 @@ copied from a transcript alone cannot supply that Machine proof.
 such as passwords. The artifact carries only the declared input projection from creation, and a
 replay without the live invocation fails closed. CLI rows with either live-only custody declaration
 retain their blocking invocation; Agent and MCP blocking callers are unchanged.
-In 0.3 development, deciding a request whose live input invocation has ended settles
-the Artifact as `failed`, with `approval_stale`, reason `live_invocation_unavailable`
-and `effectAttempted: false`. The Approve Action returns that typed refusal, including
-on repeat decisions; the requester and Inbox can read the same terminal receipt.
-Re-run the original Action to supply fresh live inputs. An attached caller instead
-executes once with its retained input and receives its terminal result. Approval
-history never acquires the omitted inputs, and durable-input replay is unchanged.
+Re-run the original Action to supply fresh live inputs after retirement. An
+attached caller executes once with its retained input and receives its terminal
+result. Approval history never acquires the omitted inputs.
 
 For an eligible standalone CLI Account Action, a person can approve from another
 client signed in to the same Account on the same Home. Home delivers the approval
 reference to the original CLI over its approval observation socket. The CLI opens
 the approved Artifact and matches it to its live invocation before resuming with
-its retained input.
+its retained input. If Home cannot deliver the decision, consent stays recorded
+and the original invocation can receive it on a later retry. The Inbox approval
+detail offers Retry and Cancel for that exact request until the execution claim
+or a terminal receipt takes over.
+Retry calls `approval.request.decide` with `decision: 'approve'` to redeliver
+the recorded consent after reconnect. Cancel uses `decision: 'cancel'` to
+record a no-effect cancellation. The CLI exposes the same decisions. If the
+original CLI has exited without recording retirement, cancel the old approval
+and re-run the command to supply fresh input.
+
+If the original CLI receives the decision but its next Artifact read fails
+before the claim, it retires the invocation. Its settlement can record a
+no-effect refusal only after the Artifact writer verifies the same approval is
+still unclaimed and commits against that revision. Repeat Approve reads the
+refusal. If the outage also prevents settlement, the person can cancel the
+unclaimed approval and re-run the original command.
+
+A command interrupted while waiting withdraws an open request as `canceled`.
+If consent already won and execution has yet to be claimed, the originating CLI
+settles the Artifact as `failed` with `approval_stale`, reason
+`live_invocation_unavailable` and `effectAttempted: false`. Repeat Approve reads
+that same refusal. The Artifact transition and revision check arbitrate withdrawal
+and the execution claim.
 
 The development personal Saved Secret `secrets.create` and `secrets.update`
 Actions use this live-only input custody when carrying a value. Their observation
