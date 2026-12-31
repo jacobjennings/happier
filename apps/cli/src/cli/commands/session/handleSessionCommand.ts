@@ -55,7 +55,7 @@ function inferSessionKind(argv: readonly string[]): string {
   if (sub === 'stop') return 'session_stop';
   if (sub === 'conditional-stop') return 'session_conditional_stop';
   if (sub === 'archive') return 'session_archive';
-  if (sub === 'conditional-archive-idle') return 'session_conditional_archive';
+  if (sub === 'conditional-archive-stopped') return 'session_conditional_archive';
   if (sub === 'unarchive') return 'session_unarchive';
   if (sub === 'history') return 'session_history';
   if (sub === 'actions') {
@@ -99,7 +99,7 @@ const SESSION_HELP_BY_COMMAND = {
   'set-permission-mode': 'happier session set-permission-mode <session-id-or-prefix-or-tag> <mode> [--json]',
   'set-model': 'happier session set-model <session-id-or-prefix-or-tag> <model-id> [--json]',
   archive: 'happier session archive <session-id-or-prefix-or-tag> [--json]',
-  'conditional-archive-idle': SESSION_CONDITIONAL_ARCHIVE_IDLE_USAGE,
+  'conditional-archive-stopped': SESSION_CONDITIONAL_ARCHIVE_IDLE_USAGE,
   unarchive: 'happier session unarchive <session-id-or-prefix-or-tag> [--json]',
   'review start': 'happier session review start <session-id-or-prefix-or-tag> --engines <id1,id2> [--instructions <text>] [--json]',
   'plan start': 'happier session plan start <session-id-or-prefix-or-tag> --backends <id1,id2> --instructions <text> [--json]',
@@ -240,7 +240,7 @@ export async function handleSessionCommand(
       case 'archive':
         await cmdSessionArchive(argv, { readCredentialsFn });
         return;
-      case 'conditional-archive-idle':
+      case 'conditional-archive-stopped':
         await cmdSessionConditionalArchiveIdle(argv, { readCredentialsFn });
         return;
       case 'unarchive':

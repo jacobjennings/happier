@@ -7,6 +7,7 @@ import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-
 import { auth } from "@/app/auth/auth";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { eventRouter } from "@/app/events/eventRouter";
+import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
 import { activityCache } from "@/app/presence/sessionCache";
 import { enqueuePendingMessage } from "@/app/session/pending/pendingMessageService";
 import { createSessionMessage } from "@/app/session/sessionWriteService";
@@ -98,11 +99,27 @@ describe("sessionRoutes conditional-archive-idle fence (SQLite integration)", ()
             data: { pendingVersion: 2 },
         });
 
-        const first = await app.inject({
+        const oldRequest = await app.inject({
             method: "POST",
             url: `/v2/sessions/${session.id}/conditional-archive-idle`,
             headers,
             payload: { expectedSeq: 1, expectedPendingVersion: 2 },
+        });
+        expect(oldRequest.statusCode).toBe(404);
+        const unfencedRequest = await app.inject({
+            method: "POST",
+            url: `/v2/sessions/${session.id}/conditional-archive-stopped`,
+            headers,
+            payload: { expectedSeq: 1, expectedPendingVersion: 2 },
+        });
+        expect(unfencedRequest.statusCode).toBe(400);
+        expect((await db.session.findUniqueOrThrow({ where: { id: session.id } })).archivedAt).toBeNull();
+
+        const first = await app.inject({
+            method: "POST",
+            url: `/v2/sessions/${session.id}/conditional-archive-stopped`,
+            headers,
+            payload: { expectedSeq: 1, expectedPendingVersion: 2, expectedPublisherGeneration: 0 },
         });
         expect(first.statusCode).toBe(200);
         const firstBody = first.json();
@@ -113,6 +130,7 @@ describe("sessionRoutes conditional-archive-idle fence (SQLite integration)", ()
             archivedAt: expect.any(Number),
             expectedSeq: 1,
             pendingVersion: 2,
+            publisherGeneration: 0,
             wasActive: false,
             alreadyArchived: false,
         });
@@ -120,9 +138,9 @@ describe("sessionRoutes conditional-archive-idle fence (SQLite integration)", ()
         // Simulate receipt loss: retrying the exact same command returns alreadyArchived: true with identical archivedAt.
         const retry = await app.inject({
             method: "POST",
-            url: `/v2/sessions/${session.id}/conditional-archive-idle`,
+            url: `/v2/sessions/${session.id}/conditional-archive-stopped`,
             headers,
-            payload: { expectedSeq: 1, expectedPendingVersion: 2 },
+            payload: { expectedSeq: 1, expectedPendingVersion: 2, expectedPublisherGeneration: 0 },
         });
         expect(retry.statusCode).toBe(200);
         expect(retry.json()).toEqual({
@@ -132,6 +150,7 @@ describe("sessionRoutes conditional-archive-idle fence (SQLite integration)", ()
             archivedAt: firstBody.archivedAt,
             expectedSeq: 1,
             pendingVersion: 2,
+            publisherGeneration: 0,
             wasActive: false,
             alreadyArchived: true,
         });
@@ -139,6 +158,61 @@ describe("sessionRoutes conditional-archive-idle fence (SQLite integration)", ()
         const stored = await db.session.findUniqueOrThrow({ where: { id: session.id } });
         expect(stored.active).toBe(false);
         expect(stored.archivedAt?.getTime()).toBe(firstBody.archivedAt);
+    });
+
+    it("preserves an inactive predecessor when a replacement publisher opens and closes at the same sequence and queue version", async () => {
+        const app = createTestApp();
+        const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` } });
+        const token = await auth.createToken(account.id);
+        const headers = { authorization: `Bearer ${token}` };
+        const machine = await db.machine.create({
+            data: { id: randomUUID(), accountId: account.id, metadata: "{}" },
+        });
+        const session = await db.session.create({
+            data: {
+                tag: `tag-${randomUUID()}`,
+                accountId: account.id,
+                encryptionMode: "plain",
+                metadata: "{}",
+                active: false,
+                seq: 4,
+                pendingVersion: 7,
+                publisherGeneration: 1n,
+            },
+        });
+        await db.accessKey.create({
+            data: { accountId: account.id, machineId: machine.id, sessionId: session.id, data: "encrypted" },
+        });
+
+        const presence = createSessionPublisherPresence();
+        const socket = {};
+        const registration = await presence.registerPublisher({
+            socket,
+            binding: { accountId: account.id, machineId: machine.id, sessionId: session.id },
+            completeActivitySnapshot: { state: "idle", activeCount: 0 },
+        });
+        expect(registration).toMatchObject({ status: "registered", publisherGeneration: 2n });
+        expect(await presence.closePublisher({ socket })).toMatchObject({ status: "closed" });
+
+        const response = await app.inject({
+            method: "POST",
+            url: `/v2/sessions/${session.id}/conditional-archive-stopped`,
+            headers,
+            payload: { expectedSeq: 4, expectedPendingVersion: 7, expectedPublisherGeneration: 1 },
+        });
+        expect(response.statusCode).toBe(409);
+        expect(response.json()).toMatchObject({
+            reason: "publisher_generation_changed",
+            seq: 4,
+            pendingVersion: 7,
+        });
+        expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({
+            active: false,
+            archivedAt: null,
+            seq: 4,
+            pendingVersion: 7,
+            publisherGeneration: 2n,
+        });
     });
 
     it("rejects late pending input at unchanged seq with 409 pending_input_changed and keeps pending input intact", async () => {
@@ -177,9 +251,9 @@ describe("sessionRoutes conditional-archive-idle fence (SQLite integration)", ()
 
         const response = await app.inject({
             method: "POST",
-            url: `/v2/sessions/${session.id}/conditional-archive-idle`,
+            url: `/v2/sessions/${session.id}/conditional-archive-stopped`,
             headers,
-            payload: { expectedSeq: 1, expectedPendingVersion: 0 },
+            payload: { expectedSeq: 1, expectedPendingVersion: 0, expectedPublisherGeneration: 0 },
         });
         expect(response.statusCode).toBe(409);
         expect(response.json()).toEqual({
@@ -236,9 +310,9 @@ describe("sessionRoutes conditional-archive-idle fence (SQLite integration)", ()
 
         const response = await app.inject({
             method: "POST",
-            url: `/v2/sessions/${session.id}/conditional-archive-idle`,
+            url: `/v2/sessions/${session.id}/conditional-archive-stopped`,
             headers,
-            payload: { expectedSeq: 1, expectedPendingVersion: 3 },
+            payload: { expectedSeq: 1, expectedPendingVersion: 3, expectedPublisherGeneration: 0 },
         });
         expect(response.statusCode).toBe(409);
         expect(response.json()).toEqual({
@@ -274,9 +348,9 @@ describe("sessionRoutes conditional-archive-idle fence (SQLite integration)", ()
 
         const response = await app.inject({
             method: "POST",
-            url: `/v2/sessions/${session.id}/conditional-archive-idle`,
+            url: `/v2/sessions/${session.id}/conditional-archive-stopped`,
             headers,
-            payload: { expectedSeq: 1, expectedPendingVersion: 0 },
+            payload: { expectedSeq: 1, expectedPendingVersion: 0, expectedPublisherGeneration: 0 },
         });
         expect(response.statusCode).toBe(409);
         expect(response.json()).toEqual({
@@ -324,9 +398,9 @@ describe("sessionRoutes conditional-archive-idle fence (SQLite integration)", ()
 
         const stale = await app.inject({
             method: "POST",
-            url: `/v2/sessions/${session.id}/conditional-archive-idle`,
+            url: `/v2/sessions/${session.id}/conditional-archive-stopped`,
             headers,
-            payload: { expectedSeq: 1, expectedPendingVersion: 0 },
+            payload: { expectedSeq: 1, expectedPendingVersion: 0, expectedPublisherGeneration: 0 },
         });
         expect(stale.statusCode).toBe(409);
         expect(stale.json()).toEqual({
@@ -427,9 +501,9 @@ describe("sessionRoutes conditional-archive-idle fence (SQLite integration)", ()
         const emitUpdateSpy = vi.spyOn(eventRouter, "emitUpdate");
         const request = () => app.inject({
             method: "POST",
-            url: `/v2/sessions/${session.id}/conditional-archive-idle`,
+            url: `/v2/sessions/${session.id}/conditional-archive-stopped`,
             headers,
-            payload: { expectedSeq: 1, expectedPendingVersion: 0 },
+            payload: { expectedSeq: 1, expectedPendingVersion: 0, expectedPublisherGeneration: 0 },
         });
 
         try {
@@ -468,6 +542,7 @@ describe("sessionRoutes conditional-archive-idle fence (SQLite integration)", ()
                 archivedAt: expect.any(Number),
                 expectedSeq: 1,
                 pendingVersion: 0,
+                publisherGeneration: 0,
                 wasActive: false,
                 alreadyArchived: false,
             });
@@ -529,9 +604,9 @@ describe("sessionRoutes conditional-archive-idle fence (SQLite integration)", ()
                     },
                 }, () => app.inject({
                     method: "POST",
-                    url: `/v2/sessions/${session.id}/conditional-archive-idle`,
+                    url: `/v2/sessions/${session.id}/conditional-archive-stopped`,
                     headers: { authorization: `Bearer ${token}` },
-                    payload: { expectedSeq: 1, expectedPendingVersion: 0 },
+                    payload: { expectedSeq: 1, expectedPendingVersion: 0, expectedPublisherGeneration: 0 },
                 })),
             );
 
@@ -612,9 +687,9 @@ describe("sessionRoutes conditional-archive-idle fence (SQLite integration)", ()
                 },
                 () => app.inject({
                     method: "POST",
-                    url: `/v2/sessions/${casSession.id}/conditional-archive-idle`,
+                    url: `/v2/sessions/${casSession.id}/conditional-archive-stopped`,
                     headers,
-                    payload: { expectedSeq: 1, expectedPendingVersion: 0 },
+                    payload: { expectedSeq: 1, expectedPendingVersion: 0, expectedPublisherGeneration: 0 },
                 }),
             );
             expect(casPendingConflict.statusCode).toBe(409);
@@ -628,6 +703,33 @@ describe("sessionRoutes conditional-archive-idle fence (SQLite integration)", ()
             });
             expect(await db.session.findUniqueOrThrow({ where: { id: casSession.id } })).toEqual(beforeCasSession);
             expect(await db.sessionPendingMessage.count({ where: { sessionId: casSession.id } })).toBe(0);
+
+            // Advance the generation after the precondition read. The archive CAS
+            // must reject this even if the session is still inactive.
+            const generationConflict = await withConditionalSessionChildReads(
+                {
+                    pending: async (readNumber, tx) => {
+                        if (readNumber !== 1) return;
+                        await tx.session.update({
+                            where: { id: casSession.id },
+                            data: { publisherGeneration: 1n },
+                        });
+                    },
+                },
+                () => app.inject({
+                    method: "POST",
+                    url: `/v2/sessions/${casSession.id}/conditional-archive-stopped`,
+                    headers,
+                    payload: { expectedSeq: 1, expectedPendingVersion: 0, expectedPublisherGeneration: 0 },
+                }),
+            );
+            expect(generationConflict.statusCode).toBe(409);
+            expect(generationConflict.json()).toMatchObject({
+                reason: "publisher_generation_changed",
+                seq: 1,
+                pendingVersion: 0,
+            });
+            expect(await db.session.findUniqueOrThrow({ where: { id: casSession.id } })).toEqual(beforeCasSession);
 
             // 2. Mid-transaction child-only transcript insert between initial reads and guarded updateMany:
             // updateMany succeeds (count=1), then post-write verification rolls back both projection and archivedAt.
@@ -646,9 +748,9 @@ describe("sessionRoutes conditional-archive-idle fence (SQLite integration)", ()
                 },
                 () => app.inject({
                     method: "POST",
-                    url: `/v2/sessions/${casSession.id}/conditional-archive-idle`,
+                    url: `/v2/sessions/${casSession.id}/conditional-archive-stopped`,
                     headers,
-                    payload: { expectedSeq: 1, expectedPendingVersion: 0 },
+                    payload: { expectedSeq: 1, expectedPendingVersion: 0, expectedPublisherGeneration: 0 },
                 }),
             );
             expect(childOnlyConflict.statusCode).toBe(409);

@@ -28,7 +28,8 @@ import { type Fastify } from "../../types";
 
 type ConditionalArchiveIdlePreconditionReason =
     | ConditionalSessionSnapshotGuardFailureReason
-    | "active";
+    | "active"
+    | "publisher_generation_changed";
 
 type RuntimeActivityUpdateFields = {
     runtimeActivityState?: SessionRuntimeActivityState;
@@ -62,7 +63,7 @@ class ConditionalArchiveIdleTxRollbackError extends Error {
     readonly outcome: ConditionalArchiveIdleTxOutcome;
 
     constructor(outcome: ConditionalArchiveIdleTxOutcome) {
-        super("conditional-archive-idle-rollback");
+        super("conditional-archive-stopped-rollback");
         this.outcome = outcome;
     }
 }
@@ -74,6 +75,7 @@ const SESSION_PRECONDITION_SELECT = {
     pendingPermissionRequestCount: true,
     pendingUserActionRequestCount: true,
     active: true,
+    publisherGeneration: true,
     archivedAt: true,
     runtimeActivityState: true,
     runtimeActivityActiveCount: true,
@@ -87,6 +89,7 @@ interface LoadedSessionRow extends ConditionalSessionSnapshotRow {
     readonly pendingPermissionRequestCount: number;
     readonly pendingUserActionRequestCount: number;
     readonly active: boolean;
+    readonly publisherGeneration: bigint;
     readonly archivedAt: Date | null;
     readonly runtimeActivityState: string;
     readonly runtimeActivityActiveCount: number;
@@ -129,8 +132,9 @@ async function evaluateIdleArchivePrecondition(params: Readonly<{
     session: LoadedSessionRow;
     expectedSeq: number;
     expectedPendingVersion: number;
+    expectedPublisherGeneration: bigint;
 }>): Promise<ConditionalArchiveIdleTxOutcome | null> {
-    const { tx, sessionId, session, expectedSeq, expectedPendingVersion } = params;
+    const { tx, sessionId, session, expectedSeq, expectedPendingVersion, expectedPublisherGeneration } = params;
     const guard = await evaluateConditionalSessionSnapshotGuardInTx({
         tx,
         sessionId,
@@ -159,6 +163,15 @@ async function evaluateIdleArchivePrecondition(params: Readonly<{
         };
     }
 
+    // Even a publisher that has already closed supersedes the stopped lifetime.
+    if (session.publisherGeneration !== expectedPublisherGeneration) {
+        return {
+            ok: false,
+            error: "precondition-failed",
+            reason: "publisher_generation_changed",
+            ...guard.snapshot,
+        };
+    }
     return null;
 }
 
@@ -167,8 +180,9 @@ async function resolveIdleArchiveConflictOutcomeInTx(params: Readonly<{
     sessionId: string;
     expectedSeq: number;
     expectedPendingVersion: number;
+    expectedPublisherGeneration: bigint;
 }>): Promise<ConditionalArchiveIdleTxOutcome> {
-    const { tx, sessionId, expectedSeq, expectedPendingVersion } = params;
+    const { tx, sessionId, expectedSeq, expectedPendingVersion, expectedPublisherGeneration } = params;
     const current = await tx.session.findUnique({
         where: { id: sessionId },
         select: SESSION_PRECONDITION_SELECT,
@@ -182,6 +196,7 @@ async function resolveIdleArchiveConflictOutcomeInTx(params: Readonly<{
         session: current,
         expectedSeq,
         expectedPendingVersion,
+        expectedPublisherGeneration,
     });
     if (failureNow !== null) {
         return failureNow;
@@ -205,13 +220,14 @@ async function resolveIdleArchiveConflictOutcomeInTx(params: Readonly<{
 }
 
 export function registerSessionConditionalArchiveIdleRoute(app: Fastify) {
-    app.post("/v2/sessions/:sessionId/conditional-archive-idle", {
+    app.post("/v2/sessions/:sessionId/conditional-archive-stopped", {
         preHandler: app.authenticate,
         schema: {
             params: z.object({ sessionId: z.string() }),
             body: z.object({
                 expectedSeq: z.number().int().min(0),
                 expectedPendingVersion: z.number().int().min(0),
+                expectedPublisherGeneration: z.number().int().nonnegative().safe(),
             }),
             response: {
                 200: z.object({
@@ -221,6 +237,7 @@ export function registerSessionConditionalArchiveIdleRoute(app: Fastify) {
                     archivedAt: z.number().int().nonnegative(),
                     expectedSeq: z.number().int().nonnegative(),
                     pendingVersion: z.number().int().nonnegative(),
+                    publisherGeneration: z.number().int().nonnegative().safe(),
                     wasActive: z.literal(false),
                     alreadyArchived: z.boolean(),
                 }),
@@ -231,6 +248,7 @@ export function registerSessionConditionalArchiveIdleRoute(app: Fastify) {
                     reason: z.enum([
                         ...CONDITIONAL_SESSION_SNAPSHOT_GUARD_FAILURE_REASONS,
                         "active",
+                        "publisher_generation_changed",
                     ]),
                     seq: z.number().int().nonnegative(),
                     pendingCount: z.number().int().nonnegative(),
@@ -243,6 +261,7 @@ export function registerSessionConditionalArchiveIdleRoute(app: Fastify) {
         const userId = request.userId;
         const { sessionId } = request.params;
         const { expectedSeq, expectedPendingVersion } = request.body;
+        const expectedPublisherGeneration = BigInt(request.body.expectedPublisherGeneration);
 
         const access = await checkSessionAccess(userId, sessionId);
         if (!access || !requireAccessLevel(access, "admin")) {
@@ -266,6 +285,7 @@ export function registerSessionConditionalArchiveIdleRoute(app: Fastify) {
                     session,
                     expectedSeq,
                     expectedPendingVersion,
+                    expectedPublisherGeneration,
                 });
                 if (failureBefore !== null) {
                     return failureBefore;
@@ -292,6 +312,7 @@ export function registerSessionConditionalArchiveIdleRoute(app: Fastify) {
                         sessionId,
                         expectedSeq,
                         expectedPendingVersion,
+                        expectedPublisherGeneration,
                     });
                 }
 
@@ -303,6 +324,7 @@ export function registerSessionConditionalArchiveIdleRoute(app: Fastify) {
                             expectedSeq,
                             expectedPendingVersion,
                         }),
+                        publisherGeneration: expectedPublisherGeneration,
                         archivedAt: null,
                         active: false,
                     },
@@ -317,6 +339,7 @@ export function registerSessionConditionalArchiveIdleRoute(app: Fastify) {
                             sessionId,
                             expectedSeq,
                             expectedPendingVersion,
+                            expectedPublisherGeneration,
                         }),
                     );
                 }
@@ -428,6 +451,7 @@ export function registerSessionConditionalArchiveIdleRoute(app: Fastify) {
             archivedAt: res.archivedAt,
             expectedSeq,
             pendingVersion: res.pendingVersion,
+            publisherGeneration: request.body.expectedPublisherGeneration,
             wasActive: false,
             alreadyArchived: res.alreadyArchived,
         });
