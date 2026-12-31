@@ -49,15 +49,17 @@ export async function createUiRegistryHostV1(account: LazyActionAccountContext, 
     context: ActionExecutorContext, options?: Readonly<{ explicitRefresh?: boolean }>) {
     const [{ Platform }, { runtimeFetch }] = await Promise.all([import('react-native'), import('@/utils/system/runtimeFetch')]);
     const memo = memoFor(account);
-    const readSources = async (): Promise<readonly RegistrySourceDescriptorV1[]> => {
+    const readSourceSnapshot = async () => {
         account.assertCurrent(); context.signal?.throwIfAborted();
         const projection = await port.readCatalog(context.signal, 'registry-sources');
         account.assertCurrent(); context.signal?.throwIfAborted();
         const read = readPromptLibraryCatalogRecordV1({ ...projection, key: 'registry-sources' });
         if (read.status !== 'ready' || read.record.key !== 'registry-sources') throw new RegistryFetchErrorV1({ state: 'invalid_source' });
-        return listRegistrySourcesV1({ record: read.record.value, pluginSources: projectPluginRegistrySources(
-            readCurrentAppShellPluginUiProjection({ scope: account, declarationsOnly: true })) });
+        const { sources: pluginSources, packageSupplies } = projectPluginRegistrySources(
+            readCurrentAppShellPluginUiProjection({ scope: account, declarationsOnly: true }));
+        return { sources: listRegistrySourcesV1({ record: read.record.value, pluginSources }), packageSupplies };
     };
+    const readSources = async () => (await readSourceSnapshot()).sources;
     const executeOnMachine = async (machineId: string, actionId: ActionId, input: unknown) => {
         const [{ executeOriginalAccountMachineAction }, { randomUUID }] = await Promise.all([
             import('@/sync/api/externalActionAccountTransport'), import('@/platform/randomUUID'),
@@ -154,7 +156,7 @@ export async function createUiRegistryHostV1(account: LazyActionAccountContext, 
         const read = actionId === 'registries.items.read' || actionId === 'registries.items.list';
         const args = admitted as Record<string, unknown>;
         const cacheable = read && (actionId === 'registries.items.read' || !args.cursor && !args.query);
-        const sourceSignature = cacheable ? JSON.stringify(await readSources()) : null;
+        const sourceSignature = cacheable ? JSON.stringify(await readSourceSnapshot()) : null;
         if (cacheable && memo.sourceSignature !== sourceSignature) {
             memo.values.clear(); memo.pending.clear(); memo.sourceSignature = sourceSignature;
         }

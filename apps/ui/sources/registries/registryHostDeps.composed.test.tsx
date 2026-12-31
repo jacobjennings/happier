@@ -22,10 +22,14 @@ import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/prompts/li
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { DEFAULT_CURATED_MARKETPLACE_SOURCE_URL } from '@happier-dev/protocol/marketplace';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { checkRegistryUpstreamV1, type RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
+import { checkRegistryUpstreamV1, createPluginRegistrySourceDescriptorV1, createRegistryHostV1, type RegistryFetchResponseV1, type RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
 import { createUiRegistryHttpV1 } from './registryHttpV1';
 
-const transport = vi.hoisted(() => ({ calls: [] as ServerScopedMachineRpcParams<RegistryFetchRequestV1>[], platform: 'web' }));
+const transport = vi.hoisted(() => ({
+    calls: [] as ServerScopedMachineRpcParams<RegistryFetchRequestV1>[],
+    platform: 'web',
+    fetchApp: undefined as ((machineId: string, request: RegistryFetchRequestV1) => Promise<RegistryFetchResponseV1>) | undefined,
+}));
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 // Machine RPC leaves this process; source ownership, supplier selection and REACH stay real.
@@ -33,6 +37,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
     machineRpcWithServerScope: async (request: ServerScopedMachineRpcParams<RegistryFetchRequestV1>) => {
         transport.calls.push(request);
         const input = RegistryFetchRequestV1Schema.parse(request.payload);
+        if ('kind' in input && input.kind === 'app' && transport.fetchApp) return transport.fetchApp(request.machineId, input);
         if (input.op !== 'list') throw new Error('Fixture serves registry lists');
         return { op: 'list', page: { sourceId: input.sourceId, status: { state: 'ok', fetchedAt: 1 }, items: [], nextCursor: null } };
     },
@@ -52,7 +57,7 @@ const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orch
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { normalizePluginInstalledUiDeclarations } = await import('@/sync/domains/plugins/ui/projection');
-const { unionPluginUiProjections } = await import('@/sync/domains/plugins/ui/projectionUnion');
+const { createPluginUiProjectionUnionPublication, unionPluginUiProjections } = await import('@/sync/domains/plugins/ui/projectionUnion');
 const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
 const { createConnectedAccountDescriptorProjectionLoadingState } = await import('@/sync/domains/connectedServices/connectedAccountDescriptorProjection');
 const { createUiRegistryHostV1 } = await import('./registryHostDeps');
@@ -554,6 +559,118 @@ it('reads same-Account offline declarations, routes only to suppliers, retries u
         await expect(host.execute('registries.sources.list', {})).rejects.toThrow();
     } finally {
         clearMachineRequestReachabilityForTest();
+        storage.setState({ machines: previousActiveMachines, machineListByServerId: previousMachines });
+        await act(async () => { screen.tree.unmount(); });
+    }
+});
+
+
+it('invalidates app list and read when the serving supplier replaces its package at the same version', async () => {
+    const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://registry-package-suppliers.test', {
+        key: 'registry-sources', value: { v: 2, sources: [], disabledSourceIds: [] },
+    }, 'updated');
+    onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    const account = await captureLazyActionAccountContext(fixture.home.id);
+    onTestFinished(() => account.dispose());
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Fixture Account lifetime must be applied');
+
+    const pluginId = 'com.acme.apps';
+    const pluginVersion = '1.0.0';
+    const definition = { id: 'apps', title: 'Packaged apps', format: 'happier-catalog', kinds: ['app'],
+        packageContent: { path: 'apps.json' } } satisfies Parameters<typeof projectPluginRegistrySourceDeclarationV1>[0]['definition'];
+    const app = projectPluginRegistrySourceDeclarationV1({ pluginId, pluginVersion, definition });
+    const remoteDeclarations = [
+        projectPluginRegistrySourceDeclarationV1({ pluginId, pluginVersion, definition: {
+            id: 'skills', title: 'Remote skills', format: 'git', kinds: ['skill'], url: 'https://github.com/acme/skills',
+        } }),
+        projectPluginRegistrySourceDeclarationV1({ pluginId, pluginVersion, definition: {
+            id: 'mcp', title: 'Remote MCP', format: 'mcp-registry', kinds: ['mcpServer'], url: 'https://registry.example',
+        } }),
+    ];
+    const packages = new Map([
+        ['supplier-a', { materializationId: 'package-a', title: 'App on A' }],
+        ['supplier-b', { materializationId: 'package-b', title: 'App on B' }],
+    ]);
+    const publication = createPluginUiProjectionUnionPublication();
+    // Native installations publish package facts separately from unchanged declarations.
+    const model = normalizePluginInstalledUiDeclarations({}, undefined, {
+        id: pluginId, displayName: 'Acme apps', version: pluginVersion, enabled: true, source: { kind: 'localPath' },
+    }, [app, ...remoteDeclarations]);
+    const accountProjection = () => publication.publish([...packages].map(([machineId, { materializationId }]) => ({
+        machineId, serverId: account.serverId, serverIdentityId: 'srv_registry_packages', phase: 'current' as const,
+        interactionEnabled: false, projection: model,
+        materializationsByPluginId: { [pluginId]: { serverIdentityId: 'srv_registry_packages', machineId,
+            pluginId, materializationId, version: pluginVersion, sourceClass: 'localPath' as const, portableRelease: false,
+            enabled: true, trustState: 'trusted' as const, observedAt: 1, uiArtifacts: [] } },
+    })), new Map()).pluginUiProjection;
+
+    let projected = accountProjection();
+    let revision: string | undefined;
+    const { useRegistrySourceRevision } = await import('./useRegistrySourceRevision');
+    function RevisionProbe() {
+        const current = useRegistrySourceRevision();
+        React.useLayoutEffect(() => { revision = current; }, [current]);
+        return null;
+    }
+    const content = () => React.createElement(AppShellPluginUiProjectionValueProvider, { value: {
+        pluginUiProjection: projected, pluginBrowserProjection: null, phase: 'current',
+        interactionEnabled: false, machineId: null, serverId: account.serverId, platform: 'web',
+        accountLifetime: lifetime, reloadConnectedAccountProjection: () => {},
+        connectedAccountProjectionState: createConnectedAccountDescriptorProjectionLoadingState('fixture'),
+        clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {},
+    }, children: React.createElement(RevisionProbe) });
+    const screen = await renderScreen(content());
+    const previousMachines = storage.getState().machineListByServerId;
+    const previousActiveMachines = storage.getState().machines;
+    const machines = ['supplier-a', 'supplier-b', 'other-machine'].map(id => createMachineFixture({ id, activeAt: Date.now() }));
+    storage.setState({ machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
+        machineListByServerId: { ...previousMachines, [account.serverId]: machines } });
+    transport.calls.length = 0;
+    transport.fetchApp = (machineId, request) => {
+        const pkg = packages.get(machineId);
+        if (!pkg) throw new Error(`Unexpected package supplier ${machineId}`);
+        const source = createPluginRegistrySourceDescriptorV1({ pluginId, definition, suppliers: [],
+            packageIdentity: { pluginVersion, occurrenceId: pkg.materializationId } });
+        return createRegistryHostV1({ host: 'node', readSources: async () => [source],
+            http: createUiRegistryHttpV1(async () => { throw new Error('Packaged apps use no HTTP registry'); }),
+            packageContent: { read: async () => ({ fetchedAt: 1, text: JSON.stringify({ schemaVersion: 1, apps: [{
+                itemId: 'web', app: { schemaVersion: 1, title: pkg.title, compose: {
+                    document: 'services:\n  web:\n    image: nginx:1\n', profiles: [], services: ['web'],
+                }, variables: [], generatedSecrets: [], domains: [], volumes: [] },
+            }] }) }) },
+        }).fetchRequest(request);
+    };
+    try {
+        const port = createUiPromptLibraryArtifactStore(account.workflowArtifacts, account).organization!;
+        const host = await createUiRegistryHostV1(account, port, { externalActionTarget: { kind: 'machine', machineId: 'supplier-b' } });
+        const sources = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.list'].parse(await host.execute('registries.sources.list', {}));
+        expect(sources.sources).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: app.id, origin: { kind: 'plugin', pluginId, localId: 'apps', suppliers: ['supplier-a', 'supplier-b'] } }),
+            ...remoteDeclarations.map(entry => expect.objectContaining({ id: entry.id, url: 'url' in entry.definition ? entry.definition.url : undefined })),
+        ]));
+        const list = () => host.execute('registries.items.list', { kind: 'app', sourceIds: [app.id] });
+        const read = () => host.execute('registries.items.read', { kind: 'app', sourceId: app.id, itemId: 'web' });
+        const expectCatalog = async (title: string, occurrenceId: string) => {
+            expect(await list()).toMatchObject({ pages: [{ machineId: 'supplier-b', items: [{ itemId: 'web', title }] }] });
+            expect(await read()).toMatchObject({ item: { summary: { itemId: 'web', title, version: pluginVersion },
+                payload: { kind: 'app', state: 'ready', ref: { kind: 'packageContent', occurrenceId, pluginVersion } } } });
+        };
+        await expectCatalog('App on B', 'package-b');
+        await expectCatalog('App on B', 'package-b');
+        expect(transport.calls.map(call => call.machineId)).toEqual(['supplier-b', 'supplier-b']);
+
+        const previousRevision = revision;
+        expect(previousRevision).toBeDefined();
+        packages.set('supplier-b', { materializationId: 'package-b-replacement', title: 'New app on B' });
+        projected = accountProjection();
+        await act(async () => { screen.tree.update(content()); });
+        expect(revision).not.toBe(previousRevision);
+        await expectCatalog('New app on B', 'package-b-replacement');
+        expect(transport.calls.map(call => call.machineId)).toEqual(['supplier-b', 'supplier-b', 'supplier-b', 'supplier-b']);
+    } finally {
+        transport.fetchApp = undefined;
         storage.setState({ machines: previousActiveMachines, machineListByServerId: previousMachines });
         await act(async () => { screen.tree.unmount(); });
     }

@@ -1698,11 +1698,12 @@ function derivePluginUiProjectionUnion(
     // source facts are retained separately, including offline supplying copies.
     const normalizedSupplies = new Map<PluginUiContributionOriginV1, Readonly<{
         occurrenceId: string | null;
+        packageMaterializationId?: string;
         resourceCapability: ReturnType<typeof readSelectedPluginUiResourceCapability>;
         supply: PluginUiContributionSupplyV1;
     }>>();
     const publishFirstAdmitted = <T>(member: PluginUiProjectionUnionMember & Readonly<{ projection: PluginUiProjectionModel }>, map: Record<string, T>, key: string, value: T, origin: PluginUiContributionOriginV1,
-        retainDeclarationOccurrence = false): void => {
+        options?: Readonly<{ retainDeclarationOccurrence?: boolean; packageMaterializationId?: string }>): void => {
         const model = member.projection;
         const sourceEntry = asRecord(value);
         const pluginId = readString(sourceEntry?.pluginId);
@@ -1714,22 +1715,24 @@ function derivePluginUiProjectionUnion(
         const installed = model.installedPackagesById[pluginId];
         const sourceCustody = installed?.sourceCustody ?? null;
         const occurrenceId = readString(entry.occurrenceId);
+        const packageMaterializationId = options?.packageMaterializationId;
         const normalized = normalizedSupplies.get(origin);
         const prepared = supplyFacts?.get(member);
         const cached = prepared?.facts.get(sourceEntry);
         const resourceCapability = cached?.resourceCapability ?? readSelectedPluginUiResourceCapability(sourceEntry);
-        let supply = cached ?? (normalized?.occurrenceId === occurrenceId
+        let supply = cached ?? (normalized?.occurrenceId === occurrenceId && normalized.packageMaterializationId === packageMaterializationId
             && normalized.resourceCapability.readable === resourceCapability.readable
             && normalized.resourceCapability.dynamic === resourceCapability.dynamic ? normalized.supply : undefined);
         if (!supply) {
             const rawSupply: PluginUiContributionSupplyV1 = { ...origin, occurrenceId,
+                ...(packageMaterializationId ? { packageMaterializationId } : {}),
                 pluginVersion: installed?.version ?? null, sourceCustody,
                 executionTargetDefault: installed?.executionTarget?.default === 'installation',
                 executionTargetAutoPick: installed?.executionTarget?.autoPick, resourceCapability };
             const parsedSupply = readPluginUiContributionSupplies({ hostSupplies: [rawSupply] })[0];
             if (!parsedSupply) return;
             supply = retainPluginUiProjectionValue(prepared?.previousFacts?.get(sourceEntry), parsedSupply) as PluginUiContributionSupplyV1;
-            normalizedSupplies.set(origin, { occurrenceId, resourceCapability, supply });
+            normalizedSupplies.set(origin, { occurrenceId, packageMaterializationId, resourceCapability, supply });
         }
         if (!cached) prepared?.facts.set(sourceEntry, supply);
         const supplies = publishPluginUiContributionSupplies([...readPluginUiContributionSupplies(previous), supply]);
@@ -1751,7 +1754,7 @@ function derivePluginUiProjectionUnion(
                 ? { executionOrigin: binding.executionOrigin } : {}),
             // Executable rows may not borrow an unselected replica's runtime
             // identity. Schema declarations retain their separate type identity.
-            ...(!binding ? { occurrenceId: retainDeclarationOccurrence && !conflict ? representative.occurrenceId : undefined,
+            ...(!binding ? { occurrenceId: options?.retainDeclarationOccurrence && !conflict ? representative.occurrenceId : undefined,
                 executionOrigin: undefined } : {}),
             hostOrigin: binding,
             hostSupplies: supplies,
@@ -1876,7 +1879,7 @@ function derivePluginUiProjectionUnion(
             // A registered type's schema remains a declaration when its source
             // cannot execute. Keep that occurrence for schema/options identity;
             // only the selected hostOrigin may authorize Resource or picker effects.
-            if (origin) publishFirstAdmitted(member, inputTypesById, id, entry, origin, true);
+            if (origin) publishFirstAdmitted(member, inputTypesById, id, entry, origin, { retainDeclarationOccurrence: true });
         }
         for (const [id, entry] of Object.entries(model.registrySourcesById)) {
             // Source visibility and suppliers are installation declarations;
@@ -1886,7 +1889,14 @@ function derivePluginUiProjectionUnion(
             // A supplier must declare this row's content, not a conflicting URL.
             if (representative && !sameDeclarationContent(entry.definition, representative.definition, comparisons)) continue;
             const origin = model.installedPackagesById[entry.pluginId]?.enabled === true ? originFor(entry) : null;
-            if (origin) publishFirstAdmitted(member, registrySourcesById, id, entry, origin);
+            if (!origin) continue;
+            const installation = member.materializationsByPluginId?.[entry.pluginId];
+            const execution = origin.executionOrigin;
+            const packageMaterializationId = 'packageContent' in entry.definition
+                ? execution && 'materializationRef' in execution ? execution.materializationRef.materializationId
+                    : installation?.version === entry.pluginVersion ? installation.materializationId : undefined
+                : undefined;
+            publishFirstAdmitted(member, registrySourcesById, id, entry, origin, { packageMaterializationId });
         }
         for (const [id, entry] of Object.entries(model.skillsById)) {
             const origin = model.installedPackagesById[entry.pluginId]?.enabled === true ? originFor(entry) : null;

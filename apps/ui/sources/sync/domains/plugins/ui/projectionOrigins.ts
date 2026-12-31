@@ -30,6 +30,8 @@ export type PluginUiContributionOriginV1 = Readonly<{
 
 export type PluginUiContributionSupplyV1 = PluginUiContributionOriginV1 & Readonly<{
     occurrenceId: string | null;
+    /** Host-held package bytes for a packaged registry declaration. */
+    packageMaterializationId?: string;
     pluginVersion: string | null;
     sourceCustody: PluginSourceCustodyV1 | null;
     executionTargetDefault: boolean;
@@ -160,9 +162,11 @@ function parseContributionSupplies(supplies: readonly unknown[]): PluginUiContri
         const facts = asRecord(supply);
         const custody = facts?.sourceCustody == null ? null : PluginSourceCustodyV1Schema.safeParse(facts.sourceCustody);
         const resourceCapability = PluginUiResourceBindingCapabilityV1Schema.safeParse(facts?.resourceCapability);
+        const packageMaterializationId = readString(facts?.packageMaterializationId);
         const parsed: PluginUiContributionSupplyV1 = {
             ...origin,
             occurrenceId: readString(facts?.occurrenceId),
+            ...(packageMaterializationId ? { packageMaterializationId } : {}),
             pluginVersion: readString(facts?.pluginVersion),
             sourceCustody: custody?.success ? custody.data : null,
             executionTargetDefault: facts?.executionTargetDefault === true,
