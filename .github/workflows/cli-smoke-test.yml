@@ -5,12 +5,14 @@ on:
     branches: [ main, v0.3 ]
     paths:
       - 'apps/cli/**'
+      - 'packages/cli-common/**'
       - '.github/workflows/cli-smoke-test.yml'
       - 'scripts/pipeline/smoke/cli-smoke.mjs'
   pull_request:
     branches: [ main, v0.3 ]
     paths:
       - 'apps/cli/**'
+      - 'packages/cli-common/**'
       - '.github/workflows/cli-smoke-test.yml'
       - 'scripts/pipeline/smoke/cli-smoke.mjs'
   workflow_dispatch:
