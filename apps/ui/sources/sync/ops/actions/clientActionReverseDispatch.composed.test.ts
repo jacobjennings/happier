@@ -126,11 +126,14 @@ afterEach(async () => {
 describe('admitted app Actions and daemon-to-app continuations', () => {
   it('delivers the admitted Machine setup Actions to the Account App and returns typed refusals', async () => {
     const { createCliActionExecutorHarness } = await import('../../../../../cli/src/session/actions/createCliActionExecutorHarness');
+    const { selectRpcTarget } = await import('../../../../../server/sources/app/api/socket/rpc/rpcTargetSelection');
+    const { ClientActionReverseRuntime } = await import('@/components/appShell/runtime/ClientActionReverseRuntime');
     const { createManualSystemTaskRunner } = await import('@/dev/testkit/harness/manualSystemTaskRunner');
     const runnerRuntime = await import('@/components/systemTasks/systemTasksRuntime');
     const { publishLocalDaemonStatus } = await import('@/components/settings/machines/localControl/localDaemonSharedState');
     const { readLocalDaemonStatusData } = await import('@/components/settings/machines/localControl/useLocalDaemonControl');
     const { discardMachineAddFlowDraft, readMachineAddFlowDraft } = await import('@/components/machines/add/machineAddFlowStore');
+    const { beginMachineAddWatch } = await import('@/components/machines/add/machineAddTaskLifetime');
     const { ManagedMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
     const { managedMachineActionEndpointPathV1 } = await import('@happier-dev/protocol/machines/managed/actionsV1');
     const { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');
@@ -151,8 +154,11 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       scope: { accountId, machineId: controller.machineId }, cancellation: 'supported',
       domainRef: { kind: 'managedMachine', id: machine.id, controller, resource,
         bootstrapTask: { id: 'task', taskKind: 'remote.ssh.bootstrapMachine.v1', prompt } } });
+    let installerAvailable = false;
     const rpc = vi.spyOn(controllerRpc, 'machineRpcWithServerScope').mockImplementation(async params => {
-      if (params.method === ACTION_OPERATION_RPC_METHODS_V2.get) return { kind: 'found', operation: snapshot } as never;
+      if (params.method === ACTION_OPERATION_RPC_METHODS_V2.get) {
+        return (installerAvailable ? { kind: 'found', operation: snapshot } : { kind: 'not_found' }) as never;
+      }
       if (params.method === RPC_METHODS.CAPABILITIES_INVOKE) return { ok: true, result: { ok: true } } as never;
       throw new Error(`Unexpected controller RPC ${params.method}`);
     });
@@ -161,21 +167,42 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     const runner = vi.spyOn(runnerRuntime, 'getSystemTasksRunner').mockReturnValue(unavailable.runner);
     releases.push(() => { rpc.mockRestore(); runner.mockRestore(); discardMachineAddFlowDraft(); });
     discardMachineAddFlowDraft();
+    const appMachine = createMachineFixture({ id: 'setup-action-machine', activeAt: Date.now(),
+      storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
+    storage.setState({ machineListByServerId: { [serverId]: [] } });
+    beginMachineAddWatch(serverId, 'anotherComputer');
+    storage.setState(state => ({ profile: { ...state.profile!, id: accountId },
+      machines: { [appMachine.id]: appMachine }, machineListByServerId: { [serverId]: [appMachine] } }));
     const status = readLocalDaemonStatusData({ protocolVersion: 1, taskId: 'status', ok: true, data: { serviceInstalled: false } });
     if (!status) throw new Error('Missing native status fixture');
     publishLocalDaemonStatus(manual.runner, status);
 
-    const receive = createUiClientActionReverseHandler({ serverId, accountId, isCurrent: () => true });
-    let connected = false;
+    const socket = clientSockets.slice().reverse().find(candidate => candidate.listeners(SOCKET_RPC_EVENTS.REQUEST).length > 0);
+    if (!socket) throw new Error('Account reverse receiver absent');
+    const registered = new Set<string>();
+    const emit = vi.spyOn(socket, 'emit').mockImplementation((event, ...args) => {
+      const payload: unknown = args[0];
+      if (payload && typeof payload === 'object' && 'method' in payload && typeof payload.method === 'string') {
+        if (event === SOCKET_RPC_EVENTS.REGISTER) registered.add(payload.method);
+        if (event === SOCKET_RPC_EVENTS.UNREGISTER) registered.delete(payload.method);
+      }
+      return socket;
+    });
+    releases.push(() => emit.mockRestore());
+    const receiver = { id: 'setup-app', timeout: () => ({ emitWithAck: async (_event: string, payload: unknown) =>
+      await new Promise<unknown>(resolve => {
+        for (const receive of socket.listeners(SOCKET_RPC_EVENTS.REQUEST)) receive(payload, resolve);
+      }) }) };
     const reverse = createClientActionReverseDispatcher(() => ({
-      hasConnectedClientRpcHandler: () => connected,
+      hasConnectedClientRpcHandler: method => registered.has(`${appMachine.id}:${method}`),
       callConnectedClientRpc: async (method, payload, options) => {
         expect(method).toBe(RPC_METHODS.UI_ACTION_EXECUTE);
-        expect(options.answeringClient).toEqual({ requireSingle: true });
-        if (!connected) return { ok: false, errorCode: 'RPC_CLIENT_NOT_AVAILABLE' };
+        const qualifiedMethod = `${appMachine.id}:${method}`;
+        const selection = selectRpcTarget({ targets: registered.has(qualifiedMethod) ? [receiver] : [], answeringClient: options.answeringClient });
+        if (selection.type !== 'target') return { ok: false, errorCode: 'RPC_CLIENT_NOT_AVAILABLE' };
         options.onIssued();
-        return { ok: true, result: await receive(JSON.parse(JSON.stringify(payload)),
-          { signal: options.signal ?? new AbortController().signal }) };
+        return { ok: true, result: await selection.target.timeout(0).emitWithAck(SOCKET_RPC_EVENTS.REQUEST,
+          { method: qualifiedMethod, params: JSON.parse(JSON.stringify(payload)) }) };
       },
     }));
     const { executor } = createCliActionExecutorHarness({ token: 'fixture', sessionId: '', mode: 'plain', ctx: null },
@@ -189,25 +216,32 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       .resolves.toMatchObject({ ok: false, errorCode: 'unavailable', error: 'noClient' });
     await expect(executor.execute('machines.add.local.start', { serverId }, context))
       .resolves.toMatchObject({ ok: false, errorCode: 'unavailable', error: 'noClient' });
-    connected = true;
-    await expect(executor.execute('machines.add.local.start', { serverId }, context))
-      .resolves.toMatchObject({ ok: false, errorCode: 'machine_enroll_unavailable' });
-    await expect(executor.execute('machines.managed.bootstrap.respond', { ...answer, prompt: { ...prompt, message: 'Earlier question' } }, context))
-      .resolves.toMatchObject({ ok: false, errorCode: 'no_prompt' });
-    expect(rpc.mock.calls.some(([request]) => request.method === RPC_METHODS.CAPABILITIES_INVOKE)).toBe(false);
-    await expect(executor.execute('machines.managed.bootstrap.respond', answer, context))
-      .resolves.toEqual({ ok: true, result: { taskId: 'task' } });
-    expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ machineId: controller.machineId, method: RPC_METHODS.CAPABILITIES_INVOKE,
-      payload: { id: 'tool.systemTasks', method: 'respond', params: { taskId: 'task', expectedPromptKind: prompt.kind, answer: { approved: false } } } }));
+    const runtime = await renderScreen(React.createElement(ClientActionReverseRuntime));
+    try {
+      expect(registered.has(`${appMachine.id}:${RPC_METHODS.UI_ACTION_EXECUTE}`)).toBe(true);
+      await expect(executor.execute('machines.add.local.start', { serverId }, context))
+        .resolves.toMatchObject({ ok: false, errorCode: 'machine_enroll_unavailable' });
+      await expect(executor.execute('machines.managed.bootstrap.respond', answer, context))
+        .resolves.toMatchObject({ ok: false, errorCode: 'no_prompt' });
+      installerAvailable = true;
+      await expect(executor.execute('machines.managed.bootstrap.respond', { ...answer, prompt: { ...prompt, message: 'Earlier question' } }, context))
+        .resolves.toMatchObject({ ok: false, errorCode: 'no_prompt' });
+      expect(rpc.mock.calls.some(([request]) => request.method === RPC_METHODS.CAPABILITIES_INVOKE)).toBe(false);
+      await expect(executor.execute('machines.managed.bootstrap.respond', answer, context))
+        .resolves.toEqual({ ok: true, result: { taskId: 'task' } });
+      expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ machineId: controller.machineId, method: RPC_METHODS.CAPABILITIES_INVOKE,
+        payload: { id: 'tool.systemTasks', method: 'respond', params: { taskId: 'task', expectedPromptKind: prompt.kind, answer: { approved: false } } } }));
 
-    runner.mockReturnValue(manual.runner);
-    await expect(executor.execute('machines.add.local.start', { serverId }, context))
-      .resolves.toEqual({ ok: true, result: { taskId: 'personal-home-task-1' } });
-    expect(readMachineAddFlowDraft().thisComputerTask?.taskId).toBe('personal-home-task-1');
-    expect(manual.bridge.start).toHaveBeenCalledWith(expect.objectContaining({ kind: 'setup.thisComputer.v1',
-      params: expect.objectContaining({ activeAccountId: accountId, activeRelayUrl: 'https://relay.test' }) }));
-    manual.emitResult('personal-home-task-1', { protocolVersion: 1, taskId: 'personal-home-task-1', ok: false,
-      error: { code: 'fixture', message: 'Fixture settled' } });
+      runner.mockReturnValue(manual.runner);
+      await expect(executor.execute('machines.add.local.start', { serverId }, context))
+        .resolves.toEqual({ ok: true, result: { taskId: 'personal-home-task-1' } });
+      expect(readMachineAddFlowDraft().thisComputerTask?.taskId).toBe('personal-home-task-1');
+      expect(readMachineAddFlowDraft().baseline?.knownIds.has(appMachine.id)).toBe(true);
+      expect(manual.bridge.start).toHaveBeenCalledWith(expect.objectContaining({ kind: 'setup.thisComputer.v1',
+        params: expect.objectContaining({ activeAccountId: accountId, activeRelayUrl: 'https://relay.test' }) }));
+      manual.emitResult('personal-home-task-1', { protocolVersion: 1, taskId: 'personal-home-task-1', ok: false,
+        error: { code: 'fixture', message: 'Fixture settled' } });
+    } finally { await runtime.unmount(); }
   });
 
   it.each(['cli', 'agent'] as const)('changes the answering device Administration target through the %s reverse-dispatch path', async surface => {
