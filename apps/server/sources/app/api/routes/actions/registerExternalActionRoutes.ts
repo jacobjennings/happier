@@ -7,7 +7,8 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HTTP_PATH_TEMPLATE_V1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_VERIFY_HTTP_PATH_TEMPLATE_V1, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionActionIdV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, ExternalActionExecutionAuthorizationRequestV1Schema, externalActionExecutionAuthorizationRequestSchemaForActionV1, ExternalActionExecutionAuthorizationVerifyRequestV1Schema, ExternalActionRequestEnvelopeSchema, isExternalActionRequestWithinLimit, isExternalActionRequestVersionAllowedForAccountModeV1, type ExternalActionServerPrincipalV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionRequestEnvelope, type PreparedExternalActionResponseEnvelope, projectExternalActionHttpError, projectExternalActionResponseEnvelopeV1, type ExternalActionHttpErrorCode, prepareExternalActionResponseEnvelopeV1, readExternalActionProtectedRequestId } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { projectExternalActionPendingResetStartEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectExternalActionPendingResetStartEnvelopeAdmissionV1,
+    projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
 import {
     type ExternalActionDaemonDispatcher,
@@ -563,9 +564,13 @@ export function registerExternalActionRoutes(
                 machineId: body.data.machineId,
             };
             let pendingResetStartAdmission: ExternalActionExecutionAuthorizationBindingV1['pendingResetStartAdmission'];
+            let registryAppUpdateAdmission: ExternalActionExecutionAuthorizationBindingV1['registryAppUpdateAdmission'];
             try {
                 pendingResetStartAdmission = projectExternalActionPendingResetStartEnvelopeAdmissionV1({
                     actionId: actionId.data, envelope: body.data.envelope, target });
+                registryAppUpdateAdmission = projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1({
+                    actionId: actionId.data, envelope: body.data.envelope });
+                if (registryAppUpdateAdmission && target.kind !== 'machine') throw new TypeError('Expected Machine target');
             } catch { return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId); }
             let managedAdmission: ExternalActionExecutionAuthorizationBindingV1['managedAdmission'];
             try { managedAdmission = readExternalActionManagedControlAdmission(actionId.data, body.data.envelope); }
@@ -627,6 +632,7 @@ export function registerExternalActionRoutes(
                     ...(body.data.envelope.idempotencyKey === undefined ? {} : { idempotencyKey: body.data.envelope.idempotencyKey }),
                     target,
                     ...(pendingResetStartAdmission ? { pendingResetStartAdmission } : {}),
+                    ...(registryAppUpdateAdmission ? { registryAppUpdateAdmission } : {}),
                     ...(managedAdmission ? { managedAdmission } : {}),
                     ...(handoffAdmission ? { handoffAdmission } : {}),
                     ...(handoffPreflight ? { handoffPreflight: handoffPreflight.binding.handoffPreflight,

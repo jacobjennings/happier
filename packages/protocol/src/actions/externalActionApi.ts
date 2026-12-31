@@ -17,7 +17,7 @@ import { DeploymentPreparationAdmissionV1Schema } from '../deployments/deploymen
 import { DeploymentCandidatePublicationV1Schema } from '../deployments/deploymentCandidatePublicationV1.js';
 import { DeploymentDomainNativeAdmissionV1Schema } from '../deployments/deploymentCandidatePublicationV1.js';
 import { DeploymentRestartNativeAdmissionV1Schema } from '../deployments/deploymentCandidatePublicationV1.js';
-import { RegistryAppUpdateAdmissionV1Schema } from '../registries/registryAppUpdateAdmissionV1.js';
+import { RegistryAppUpdateAdmissionV1Schema, projectRegistryAppUpdateAdmissionV1 } from '../registries/registryAppUpdateAdmissionV1.js';
 import { DeploymentChildRoutingV1Schema } from '../deployments/deploymentChildRoutingV1.js';
 import { ExternalActionWorkflowSessionLeafV1Schema } from './workflowSessionChildV1.js';
 export { ExternalActionWorkflowSessionLeafV1Schema, projectExternalActionWorkflowSessionLeafContextV1, type ExternalActionWorkflowSessionLeafV1,
@@ -918,12 +918,23 @@ export const ExternalActionRequestEnvelopeV2Schema = lazyZodSchema(() => z.stric
   sessionSpawnAdmission: z.optional(ApiTokenSessionSpawnAdmissionV1Schema),
   handoffAdmission: z.optional(ExternalActionHandoffAdmissionV1Schema),
   pendingResetStartAdmission: z.optional(ExternalActionPendingResetStartAdmissionV1Schema),
+  registryAppUpdateAdmission: z.optional(RegistryAppUpdateAdmissionV1Schema),
 }));
 export type ExternalActionRequestEnvelopeV2 = z.infer<typeof ExternalActionRequestEnvelopeV2Schema>;
 export const ExternalActionRequestEnvelopeSchema = lazyZodSchema(() => z.union([
   ExternalActionRequestEnvelopeV1Schema, ExternalActionRequestEnvelopeV2Schema,
 ]));
 export type ExternalActionRequestEnvelope = z.infer<typeof ExternalActionRequestEnvelopeSchema>;
+
+export function projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1(input: Readonly<{
+  actionId: string; envelope: ExternalActionRequestEnvelope;
+}>) {
+  if (input.envelope.v === 1) return projectRegistryAppUpdateAdmissionV1(input.actionId, input.envelope.input);
+  if (input.actionId !== 'registries.updates.check' && input.envelope.registryAppUpdateAdmission !== undefined) {
+    throw new TypeError('Unexpected registry app admission');
+  }
+  return input.envelope.registryAppUpdateAdmission;
+}
 /** One input-bound reset purpose for both Home issuance and ordinary daemon relay. */
 export function projectExternalActionPendingResetStartEnvelopeAdmissionV1(input: Readonly<{
   actionId: string; envelope: ExternalActionRequestEnvelope; target?: ExternalActionTargetV1;

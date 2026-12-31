@@ -15,7 +15,7 @@ export type RegistryAppUpdateEnvironmentV1 = Readonly<{
 export async function checkAppRegistryUpdates(input: Readonly<{
     environments: readonly RegistryAppUpdateDemandV1[];
     keys?: readonly string[];
-    readEnvironment?: (id: string) => Promise<RegistryAppUpdateEnvironmentV1>;
+    readEnvironment?: (demand: RegistryAppUpdateDemandV1) => Promise<RegistryAppUpdateEnvironmentV1>;
     ctx: RegistryFetchContextV1;
     readSources: () => Promise<readonly RegistrySourceDescriptorV1[]>;
 }>): Promise<RegistryUpdateCheckResultV1> {
@@ -34,7 +34,7 @@ export async function checkAppRegistryUpdates(input: Readonly<{
     if (!readEnvironment) throw new RegistryFetchErrorV1({ state: 'needs_machine' });
 
     const selected = await Promise.all([...demand].map(async ([key, revision]) => {
-        const { environment, content } = await readEnvironment(key);
+        const { environment, content } = await readEnvironment({ environmentId: key, expectedRevision: revision });
         input.ctx.signal?.throwIfAborted();
         const pin = content.template?.templateRef;
         return environment.id === key && environment.revision === revision && pin?.ref.kind === 'packageContent'

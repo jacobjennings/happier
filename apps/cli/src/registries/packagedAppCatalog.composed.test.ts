@@ -129,7 +129,7 @@ it('lists and reads installed package apps through the Machine host and checks o
 
             await installCatalog([{ itemId: 'steady', app }, { itemId: 'changed', app: { ...app, title: 'New title' } }], '1.1.0', 'relocated.json');
             const demands = [...pins.keys()].map(environmentId => ({ environmentId, expectedRevision: 1 }));
-            const readEnvironment = vi.fn(async (environmentId: string) => ({
+            const readEnvironment = vi.fn(async ({ environmentId }: { environmentId: string }) => ({
                 environment: { id: environmentId, revision: 1 }, content: { template: { templateRef: pins.get(environmentId)! } },
             }));
             const checker = createRegistryUpdateCheck({ trackers: [], readEnvironment,
@@ -147,7 +147,7 @@ it('lists and reads installed package apps through the Machine host and checks o
                 ['app', 'steady', 'current'], ['app', 'changed', 'update_available'], ['app', 'removed', 'removed_from_source'],
             ]);
             expect(checked.results[1]?.upstream).toMatchObject({ latest: { path: 'relocated.json', pluginVersion: '1.1.0' } });
-            expect(readEnvironment.mock.calls).toEqual([['steady'], ['changed'], ['removed']]);
+            expect(readEnvironment.mock.calls).toEqual(demands.map(demand => [demand]));
             await checker.runBackgroundAutoUpdateCheck();
             expect(readEnvironment).toHaveBeenCalledTimes(3);
             const missingDemand = await executor.execute('registries.updates.check', { kind: 'app', keys: ['steady'] }, { surface: 'cli' });
