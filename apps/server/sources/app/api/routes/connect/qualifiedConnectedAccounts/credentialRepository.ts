@@ -562,6 +562,7 @@ export type QualifiedConnectedAccountSourceIdentity = Readonly<{
         | typeof CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1
         | null;
     contributionContractVersion: string | null;
+    savedSecretResourceIds?: readonly string[];
 }>;
 
 function projectQualifiedConnectedAccountSourceIdentity(
@@ -580,6 +581,7 @@ function projectQualifiedConnectedAccountSourceIdentity(
         authenticationModeId: current.authenticationModeId,
         directExportContract: projection.directExportContract,
         contributionContractVersion: projection.contributionContractVersion,
+        ...(projection.savedSecretResourceIds?.length ? { savedSecretResourceIds: projection.savedSecretResourceIds } : {}),
     };
 }
 

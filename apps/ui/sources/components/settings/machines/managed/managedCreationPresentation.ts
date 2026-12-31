@@ -215,13 +215,14 @@ export function currentManagedCreationOperation(machine: ManagedMachineV1, opera
     return operation;
 }
 
-/** The installer task's open sign-in consent, while its operation still runs; the add flow asks the same task kind the same way. */
+/** Reviewable questions from the running installer. Older label-only SSH snapshots lack the evidence to answer. */
 export function readManagedInstallationPrompt(operation: ActionOperationProjection | null | undefined) {
     const snapshot = operation?.snapshot;
     if (!snapshot || snapshot.state !== 'running' || operation.observation !== 'available' || operation.isUnavailableProjection
         || snapshot.domainRef?.kind !== 'managedMachine' || !snapshot.domainRef.bootstrapTask) return null;
     const { prompt, id } = snapshot.domainRef.bootstrapTask;
-    return prompt?.kind === 'auth.approveRemoteProvisioning' ? { ...prompt, taskId: id } : null;
+    if (prompt?.kind === 'auth.approveRemoteProvisioning') return { kind: prompt.kind, message: prompt.message, taskId: id } as const;
+    return prompt && 'fingerprint' in prompt ? { ...prompt, taskId: id } : null;
 }
 
 /** Enrollment can outlive the resource. Ended creations keep their managed detail. */

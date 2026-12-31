@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { createSettingsColumnFilterActions } from '@/dev/testkit/harness/settingsColumnFilterActions';
 import { describe, expect, it, vi } from 'vitest';
 import type { QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol';
 
@@ -69,6 +70,23 @@ function render(overrides: Partial<ConnectedServicesRailViewProps> = {}) {
 const CLAUDE_KEY = 'happier.agent.claude/claude-subscription';
 
 describe('ConnectedServicesRailView (lab csvc C1 rail)', () => {
+    it('filters the mounted Settings column over held Connected Services accounts', async () => {
+        const scope = { serverId: 'fixture-home', accountId: 'fixture-account' };
+        const screen = await render({ lifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) } });
+        try {
+            const actions = await createSettingsColumnFilterActions(scope, 'connected-services');
+            const row = `connected-services-rail:account:${CLAUDE_KEY}:work`;
+            const filters = { status: { include: ['needs_reauth'], exclude: [] } };
+            expect(await actions.get()).toMatchObject({ filters: {}, coverage: 'complete', matchedCount: 4 });
+            await actions.set(filters, 'Claude');
+            expect(await actions.get()).toMatchObject({ filters, searchQuery: 'Claude', matchedCount: 1 });
+            expect(screen.findByTestId(row)).toBeNull();
+            await actions.clear();
+            expect(await actions.get()).toMatchObject({ filters: {}, searchQuery: 'Claude', matchedCount: 2 });
+            expect(screen.findByTestId(row)).not.toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
     it('opens a service with several accounts, keeps a single-account service closed, and opens the pressed account', async () => {
         const onOpenAccount = vi.fn();
         const screen = await render({ onOpenAccount });

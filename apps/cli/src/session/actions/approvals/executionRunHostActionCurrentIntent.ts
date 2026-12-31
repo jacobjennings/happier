@@ -1,11 +1,10 @@
 import { createHash } from 'node:crypto';
 
-import { ExecutionRunHostActionApprovalRequestV1Schema, StoredExecutionRunHostActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/executionRunHostActionApprovalRequestV1';
+import { ExecutionRunHostActionApprovalRequestV1Schema, StoredExecutionRunHostActionApprovalRequestV1Schema, executionRunHostActionApprovalSubjectsEqual } from '@happier-dev/protocol/approvals/executionRunHostActionApprovalRequestV1';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import type { ExecutionRunHostActionApprovalRequestV1, ReviewCommentProposalV1 } from '@happier-dev/protocol';
 
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
-import { executionRunHostActionApprovalSubjectsEqual } from './executionRunHostActionApprovalSubject';
 
 export type ExecutionRunHostActionCurrentIntentSubject = Readonly<{
   actionId: 'reviews.comments.create';

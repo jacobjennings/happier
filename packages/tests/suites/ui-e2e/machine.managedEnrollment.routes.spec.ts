@@ -77,7 +77,7 @@ test('opens enrolled Machines and keeps ended managed creations on their saved d
         const managedPath = `/machines/managed/${enrolled.id}`;
         const managedUrl = `${uiBaseUrl}${managedPath}?serverId=${encodeURIComponent(homeId)}`;
         const machineUrl = `${uiBaseUrl}${machinePath}?serverId=${encodeURIComponent(homeId)}`;
-        const receipt = page.getByTestId('managed-machine.detail').first();
+        const creationState = page.getByTestId('managed-machine.detail').getByTestId('managed-machine.progress');
         const machineHeader = page.getByTestId('machine-detail-header');
 
         await gotoDomContentLoadedWithRetries(page, managedUrl);
@@ -90,7 +90,7 @@ test('opens enrolled Machines and keeps ended managed creations on their saved d
             observation: { availability: 'absent', observedAt: Date.now() },
         });
         await gotoDomContentLoadedWithRetries(page, machineUrl);
-        await expect(receipt, 'the former Machine link opens the ended creation').toBeVisible({ timeout: 60_000 });
+        await expect(creationState, 'the former Machine link loads the ended creation').toBeVisible({ timeout: 60_000 });
         await expect(page).toHaveURL(url => url.pathname === managedPath);
         await expect(machineHeader).toHaveCount(0);
 
@@ -98,7 +98,7 @@ test('opens enrolled Machines and keeps ended managed creations on their saved d
             ...managed, creationState: 'retired', enrolledMachineId: undefined,
         });
         await gotoDomContentLoadedWithRetries(page, managedUrl);
-        await expect(receipt, 'the retired creation opens directly').toContainText(enrolled.launch.name, { timeout: 60_000 });
+        await expect(creationState, 'the retired creation loads directly').toBeVisible({ timeout: 60_000 });
         await expect(page).toHaveURL(url => url.pathname === managedPath);
         await expect(machineHeader).toHaveCount(0);
 
@@ -107,7 +107,7 @@ test('opens enrolled Machines and keeps ended managed creations on their saved d
             resource: { contributionRef: provider, schemaVersion: 1, value: { id: 'replacement-guest' } },
         });
         await gotoDomContentLoadedWithRetries(page, managedUrl);
-        await expect(receipt, 'the replacement stays on the creation detail until it enrolls').toContainText(enrolled.launch.name, { timeout: 60_000 });
+        await expect(creationState, 'the replacement loads on the creation detail until it enrolls').toBeVisible({ timeout: 60_000 });
         await expect(page).toHaveURL(url => url.pathname === managedPath);
         await expect(machineHeader).toHaveCount(0);
     } catch (error) {

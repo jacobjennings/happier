@@ -155,7 +155,7 @@ export function createCapabilitiesService(opts: {
             });
         } catch (e) {
             const message = e instanceof Error ? e.message : 'Invoke failed';
-            const code = e instanceof CapabilityError ? e.code : 'invoke-failed';
+            const code = e instanceof CapabilityError || e instanceof SystemTaskExecutionError ? e.code : 'invoke-failed';
             return { ok: false, error: { message, code } };
         }
     };
