@@ -21,6 +21,11 @@ export type ConnectedAccountCredentialSecretReader = Readonly<{
         value: string;
         fingerprint: string;
     }> | null>;
+    /** Captures the resource revisions and the reader for the same admitted catalog. */
+    admitCredentialReplacement?(references: readonly string[], options?: SecretReadOptions): Promise<Readonly<{
+        resourcesByRef: ReadonlyMap<string, Readonly<{ resourceId: string; revision: number }>>;
+        read(reference: string): Promise<string | null>;
+    }>>;
 }>;
 
 export type ConnectedAccountCredentialOperationSecretReader = Pick<ConnectedAccountCredentialSecretReader, 'read' | 'readMaterial'>;

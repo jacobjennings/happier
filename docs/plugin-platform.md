@@ -5393,6 +5393,11 @@ refresh lease, staging, CAS and distribution lifecycle; it neither rotates token
 nor provides positive authentication/quota evidence. A successful rotation without
 fresh attested context removes old organization metadata instead of preserving it.
 
+When an established refresh changes an inline credential field, its V4 write
+carries the retained Saved Secret references and their captured resource
+revisions. The credential writer checks that custody with the existing lease
+and revision fences. The Saved Secret records keep their values and revisions.
+
 Credential settlement removes old profile and pool usage aliases when context
 changes. The UI's canonical qualified quota store checks current public credential
 metadata before presenting quota, invalidates the exact binding after a changed
