@@ -91,6 +91,11 @@ All edits, including server-requested command edits, use the same guarded
 multi-file writer and inverse-restore owner as workspace replacement; no native
 language-server command payload is an agent-facing execution authority.
 
+Administrator inspection uses Machine Use access. Policy updates use Machine
+Manage access and the installed daemon's policy writer. Managed creation
+continuations that change administrator access or Agent isolation are
+unavailable on this fork.
+
 The v0.3 fork returns `action_disabled` at CLI and daemon Action admission for
 Machine reboot, Provider usage refresh, managed installation prompt responses
 and local computer setup. Their execution owners are absent from this fork.
