@@ -30,6 +30,7 @@ import { markSessionListQueryResultV1 } from '../../sessions/awareness/action.js
 import { createActionExecutor } from '../actionExecutor.js';
 import { resolveWorkflowAcceptedStepSelectionV1 } from '../../workflows/workflowStepSelectionV1.js';
 import { ActionsSettingsV1Schema } from '../actionSettings.js';
+import { createProjectAccountRowCipherV1 } from '../../projects/projectAccountRowCipherV1.js';
 
 const runId = '11111111-1111-4111-8111-111111111111';
 const definition = validateWorkflowDefinition({
@@ -179,6 +180,61 @@ describe('shared Account workflow run owner', () => {
     await expect(owner.execute({ actionId: 'workflow.run.list', input: { originDiscussionId: 'discussion-1' },
       context: { surface: 'ui', serverId: 'other-home' } })).resolves.toMatchObject({ runs: [] });
   });
+  it.each(['app', 'terminal', 'stale', 'agent', 'unsigned'] as const)(
+    'freezes only the admitted direct Workflow starter (%s)', async scenario => {
+      const target = { kind: 'machine' as const, machineId: 'machine-a',
+        project: { machineId: 'machine-a', directory: '/repo' } };
+      let retained: ReturnType<typeof runSnapshot> | undefined;
+      const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
+        if (operation.operation === 'get') {
+          if (retained) return retained;
+          throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+        }
+        if (operation.operation !== 'admit' || typeof operation.acceptedEnvelope !== 'string') throw new Error('unexpected_storage_operation');
+        retained = { ...runSnapshot(), acceptedEnvelope: operation.acceptedEnvelope };
+        return { kind: 'created', run: retained.run };
+      } }), prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: {
+        ...target.project, checkoutRootPath: '/repo' } } }),
+        resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+      });
+      const input = WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'inline', definition } });
+      expect(WorkflowRunStartRequestV1Schema.safeParse({ ...input, authenticatedStarterV1: {} }).success).toBe(false);
+      const context: ActionExecutorContext = {
+        surface: scenario === 'app' ? 'ui' : 'cli',
+        authority: scenario === 'app' ? 'present_user' : 'account_automation',
+        actionCaller: scenario === 'agent' ? { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 } : { kind: 'host' },
+        callerPermissionMode: 'default', runtimeAccountId: 'account-1', serverId: 'home',
+        serverIdentityId: 'srv_home', actionRequestId: 'signed-start', externalActionTarget: target,
+        ...(scenario === 'unsigned' ? {} : { externalActionExecutionAuthorization: {
+          v: 1, token: 'verified-auth-boundary-fixture',
+          binding: { serverIdentityId: 'srv_home', accountId: 'account-1', custodianAccountId: 'account-1',
+            authentication: { kind: scenario === 'app' ? 'account' : 'terminal', tokenEpoch: 0 },
+            machineId: 'machine-a', installationId: 'installation', actionId: 'workflow.run.start',
+            requestId: 'signed-start', requestEnvelopeDigest: 'd'.repeat(43), target },
+          requesterAccountProjection: { accountId: 'account-1', serverId: 'home', accountEncryptionMode: 'plain',
+            projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes }),
+            isCurrent: async () => scenario !== 'stale', readArtifact: async () => null },
+        } }),
+      };
+      const start = () => owner.execute({ actionId: 'workflow.run.start', input, context });
+      if (scenario === 'unsigned' || scenario === 'stale') {
+        await expect(start()).rejects.toMatchObject({ code: 'approval_requester_unavailable' });
+        expect(retained).toBeUndefined();
+        return;
+      }
+      await expect(start()).resolves.toMatchObject({ admission: 'created' });
+      const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+        envelope: parseWorkflowStoredContentEnvelopeV1(retained!.acceptedEnvelope)!,
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId } });
+      if (opened.kind !== 'available') throw new Error('accepted_envelope_unavailable');
+      if (scenario === 'agent') expect(opened.content.origin?.authenticatedStarterV1).toBeUndefined();
+      else expect(opened.content.origin?.authenticatedStarterV1).toEqual({
+        requestRef: 'signed-start', requester: { serverId: 'srv_home', accountId: 'account-1' },
+      });
+      await expect(start()).resolves.toMatchObject({ admission: 'existing' });
+    },
+  );
+
   it.each([
     { name: 'a lost admission reply', failure: Object.assign(new Error('timeout of 30000ms exceeded'), { code: 'ECONNABORTED' }), code: 'workflow_outcome_unresolved' },
     { name: 'a received storage refusal', failure: Object.assign(new Error('HTTP 503'), { response: { status: 503, data: { error: 'storage_unavailable' } } }), code: 'storage_unavailable' },
@@ -2332,7 +2388,8 @@ describe('shared Account workflow run owner', () => {
   it('reads public Automation statuses without opening accepted private content and refuses the wrong summary family', async () => {
     const result = { automationSummaries: [{ automationId: 'habit-a', lastRun: {
       id: runId, state: 'succeeded', workflowCustodyState: 'settled', attentionRequired: false,
-      createdAt: '2026-10-21T00:00:00.000Z',
+      failureUnseen: false, invocationAttentionRequired: false,
+      createdAt: '2026-10-21T00:00:00.000Z', startedAt: '2026-10-21T00:00:00.000Z',
     } }], remainingAutomationIds: [] };
     let response: unknown = result;
     const deps = ownerDeps({ execute: async (operation, options) => {

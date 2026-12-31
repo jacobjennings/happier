@@ -1429,6 +1429,10 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       // retained guest is online. Keep policy/approval in the shared executor;
       // admitted Session/Run origins retain their existing credentialed owner.
       const originalCliCaller = isOriginalCliActionContext(context);
+      const personWorkflowStart = originalCliCaller && actionId === 'workflow.run.start';
+      if (personWorkflowStart && !hasStoredSessionCredentialProvenance(credentials)) {
+        return { context, invocation: createOneShotPatInvocation(async () => actionFailure('approval_requester_unavailable')) };
+      }
       // Archive state belongs to Home. The archive service requests Stop only
       // when Home reports an active Session; an inactive record must remain
       // archivable after its worker grant or daemon has gone away.
@@ -1554,7 +1558,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       // A semantic Machine selector needs the same admitted delivery as an
       // outer CLI selector, even for Machine-placed friendly commands.
       const usesDaemonIngress = params.externalActionClient || requiresSessionDaemonAdmission
-        || selectedOriginalMachine?.kind === 'ready' || liveResultCustody || requireDaemonIngress;
+        || selectedOriginalMachine?.kind === 'ready' || liveResultCustody || requireDaemonIngress || personWorkflowStart;
       const originalDaemonTarget = usesDaemonIngress && originalCliCaller
         ? await (await import('@/daemon/multiDaemon')).resolveLiveDaemonControlTargetForServer(
           fixedServerId ?? approvalServerId,
@@ -1643,6 +1647,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                 ...(signal ? { signal } : {}) });
             } catch { return actionFailure(signal?.aborted ? 'cancelled' : 'target_unavailable'); }
           }
+          if (personWorkflowStart && target?.kind !== 'machine') return actionFailure('target_required');
           if (target?.kind === 'machine') {
             // Home's API URL need not be the daemon's control URL. Preserve
             // the fixed-Home publication's own Account/Machine offline dispatcher.
@@ -1682,6 +1687,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                   isCurrent: async () => sameStoredCredentials(credentials, await readCurrentCredentials()),
                   ...(signal ? { signal } : {}) });
                 if (requester) return requester;
+                if (personWorkflowStart) return actionFailure('approval_requester_unavailable');
               } catch { return actionFailure(signal?.aborted ? 'cancelled' : 'target_unavailable'); }
             }
           }

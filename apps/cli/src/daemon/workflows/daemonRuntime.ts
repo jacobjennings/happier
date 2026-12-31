@@ -85,6 +85,8 @@ export function buildWorkflowActionContext(execution: Readonly<{
       kind: 'workflowRun' as const,
       runId: execution.runId,
       authorization: execution.authorization,
+      ...(!execution.origin?.actionRequestAttributionV1 && execution.origin?.authenticatedStarterV1
+        ? { authenticatedStarterV1: execution.origin.authenticatedStarterV1 } : {}),
     },
     executionRunWorkflowRunId: execution.runId,
     ...(execution.origin?.actionRequestAttributionV1 ? {

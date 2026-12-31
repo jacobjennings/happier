@@ -254,7 +254,10 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
         // confirmed Second opinion path already supplies invited Sessions.
         authority: 'account_automation' as const,
         actionRequestId, actionCaller: { kind: 'workflowRun' as const,
-        runId: deps.originRunId, authorization: startupAuthorization, discussionModelReservation: {
+        runId: deps.originRunId, authorization: startupAuthorization,
+        ...(context.actionCaller?.kind === 'workflowRun' && context.actionCaller.authenticatedStarterV1
+          ? { authenticatedStarterV1: context.actionCaller.authenticatedStarterV1 } : {}),
+        discussionModelReservation: {
           ...discussionParticipant, ...(policy?.surface ? { policySurface: policy.surface } : {}),
         } } };
       const input = { discussionId: discussionParticipant.discussionId,
@@ -942,6 +945,10 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     await params.beforeInputAdmission();
     assertWorkflowAdmissionSignal(params.signal);
     const discussionDestination = params.input.discussionReplyTo ?? params.origin?.discussion;
+    const starter = params.origin?.authenticatedStarterV1;
+    const requester = params.origin?.actionRequestAttributionV1 ?? (starter ? {
+      ...starter, persona: { serverId: starter.requester.serverId, sessionId: conversation.sessionId }, origin: null,
+    } : undefined);
     const admission = await sessionInput.enqueue({
       credentials: deps.credentials,
       sessionId: conversation.sessionId,
@@ -961,9 +968,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       ...(params.authorization.sourceAuthority
         ? { sourceAuthority: params.authorization.sourceAuthority }
         : {}),
-      ...(params.origin?.actionRequestAttributionV1
-        ? { actionRequestAttributionV1: params.origin.actionRequestAttributionV1 }
-        : {}),
+      ...(requester ? { actionRequestAttributionV1: requester } : {}),
       ...(discussionDestination ? { discussionAddressing: {
         discussionId: discussionDestination.discussion.discussionId,
         messageId: discussionDestination.messageId,

@@ -15,14 +15,15 @@ describe('Workflow model reservation approval custody', () => {
   it.each(['missing-run', 'wrong-discussion', 'wrong-slot', 'wrong-invocation', 'wrong-request', 'wrong-launch',
     'wrong-authorization', 'cancelled', 'terminal', 'cancel-requested', 'reclaim',
     'cancel-before-final-root', 'cancel-after-final-root', 'cancel-during-accepted-snapshot',
-    'cancelled-root', 'terminal-root'] as const)(
+    'cancelled-root', 'terminal-root', 'substituted-starter', 'omitted-starter'] as const)(
     'replays only the exact live accepted invitation (%s)', async variant => {
       const runId = 'accepted-run';
       const slot = `workflow:${runId}:invocation-1`;
       const launch = { executionTarget: { serverId: 'home', machineId: 'machine' },
         directory: { kind: 'path' as const, path: '/repo' },
         agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
-      const origin = { kind: 'direct' as const, discussion: {
+      const starter = { requestRef: 'signed-start', requester: { serverId: 'srv_home', accountId: 'account' } };
+      const origin = { kind: 'direct' as const, authenticatedStarterV1: starter, discussion: {
         discussion: { serverId: 'home', discussionId: 'discussion' }, messageId: 'question', throughSeq: 1 } };
       const materialized = await materializeWorkflowAcceptedSnapshotV1({
         definition: { version: 1, defaults: {}, inputs: [{ name: 'reviewer', valueType: 'json', required: true,
@@ -43,7 +44,7 @@ describe('Workflow model reservation approval custody', () => {
         actionId: 'discussion.invite', actionArgs: input, approval: { flow: 'deferred', result: 'none' },
         decision: { kind: 'approve', authority: 'present_user', decidedAtMs: 2 },
         executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent',
-          caller: { kind: 'workflowRun', runId, authorization: accepted.authorization,
+          caller: { kind: 'workflowRun', runId, authorization: accepted.authorization, authenticatedStarterV1: starter,
             discussionModelReservation: { discussionId: 'discussion', participantSlotId: slot } },
           serverId: 'home', serverIdentityId: 'srv_home', accountId: 'account', machineId: 'machine',
           target: { kind: 'machine', machineId: 'machine' }, actionId: 'discussion.invite', requestId: `${slot}:discussion.invite` },
@@ -141,6 +142,8 @@ describe('Workflow model reservation approval custody', () => {
         launch: { ...launch, directory: { kind: 'path', path: '/other' } } } };
       if (variant === 'wrong-authorization') caller.authorization = { principal: { kind: 'session', sessionId: 'forged' },
         admittedPermissionCeiling: 'default' };
+      if (variant === 'substituted-starter') caller.authenticatedStarterV1 = { ...starter, requestRef: 'other-start' };
+      if (variant === 'omitted-starter') delete caller.authenticatedStarterV1;
       request = ApprovalRequestV2Schema.parse(forged);
       let reservations = 0;
       let starts = 0;
@@ -159,6 +162,12 @@ describe('Workflow model reservation approval custody', () => {
       const result = await executor.replayApprovedApprovalRequest({ artifactId: 'approval', callerAuthority: 'present_user',
         currentAccount: { accountId: 'account', serverId: 'home', serverIdentityId: 'srv_home' } });
       expect(starts).toBe(0);
+      if (variant === 'omitted-starter') {
+        expect(result).toMatchObject({ ok: false, errorCode: 'approval_requester_unavailable' });
+        expect(reservations).toBe(0);
+        expect(request.status).toBe('approved');
+        return;
+      }
       if (variant === 'reclaim' || variant === 'cancel-after-final-root') {
         // INT-accepted residual: cancellation after the final read cannot guard
         // the invite HTTP effect. At most one removable orphan slot may remain;

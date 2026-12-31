@@ -309,11 +309,15 @@ export const WorkflowRunSummariesRequestV1Schema = lazyZodSchema(() => z.union([
   WorkflowRunSourceSummariesRequestV1Schema, WorkflowRunAutomationSummariesRequestV1Schema,
 ]));
 export type WorkflowRunSummariesRequestV1 = z.infer<typeof WorkflowRunSummariesRequestV1Schema>;
-const WorkflowRunRecentSummaryV1Schema = lazyZodSchema(() => z.strictObject({ runId: WorkflowRunIdV1Schema, state: WorkflowRunStateV1Schema }));
+const WorkflowRunRecentSummaryV1Schema = lazyZodSchema(() => z.strictObject({
+  runId: WorkflowRunIdV1Schema, state: WorkflowRunStateV1Schema,
+  workflowCustodyState: WorkflowRunSummaryV1Schema.shape.workflowCustodyState,
+  attentionRequired: z.boolean(), failureUnseen: z.boolean(), invocationAttentionRequired: z.boolean(),
+}));
 export const WorkflowRunSourceSummariesResultV1Schema = lazyZodSchema(() => z.strictObject({
   summaries: z.array(z.strictObject({
     sourceArtifactId: WorkflowDefinitionIdV1Schema,
-    lastRun: z.nullable((<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(WorkflowRunRecentSummaryV1Schema, { createdAt: z.string().check(z.iso.datetime()), finishedAt: z.nullable(z.string().check(z.iso.datetime())) }))),
+    lastRun: z.nullable((<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(WorkflowRunRecentSummaryV1Schema, { createdAt: z.string().check(z.iso.datetime()), startedAt: z.string().check(z.iso.datetime()), finishedAt: z.nullable(z.string().check(z.iso.datetime())) }))),
     recent: z.array(WorkflowRunRecentSummaryV1Schema),
     needsYouCount: z.number().check(z.int(), z.nonnegative(), z.int()),
     needsYouRunId: zMini.nullable(WorkflowRunIdV1Schema),
@@ -329,7 +333,10 @@ export const WorkflowRunAutomationSummariesResultV1Schema = lazyZodSchema(() => 
       state: WorkflowRunStateV1Schema,
       workflowCustodyState: WorkflowRunSummaryV1Schema.shape.workflowCustodyState,
       attentionRequired: z.boolean(),
+      failureUnseen: z.boolean(),
+      invocationAttentionRequired: z.boolean(),
       createdAt: z.string().check(z.iso.datetime()),
+      startedAt: z.string().check(z.iso.datetime()),
     })),
   })),
   remainingAutomationIds: z.array(asProtocolZod(AutomationIdV1Schema)),
