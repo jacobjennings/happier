@@ -1,0 +1,239 @@
+import { randomBytes } from 'node:crypto';
+import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import tweetnacl from 'tweetnacl';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+    QualifiedConnectedAccountCredentialSnapshotV4Schema,
+    QualifiedConnectedAccountRefSchema,
+    encodeQualifiedConnectedAccountV4StructuredQueryValue,
+} from '@happier-dev/protocol';
+import { PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { parseQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
+import { openQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
+import { deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { ConnectedAccountUiProjectionEntryV1Schema } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
+import { auth } from '@/app/auth/auth';
+import { db } from '@/storage/db';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { withAuthenticatedTestApp } from '../../../testkit/sqliteFastify';
+import { registerAccountEncryptionRoutes } from '../../account/registerAccountEncryptionRoutes';
+import { registerAccountSettingsRoutes } from '../../account/registerAccountSettingsRoutes';
+import { registerQualifiedConnectedAccountCredentialRoutesV4 } from './registerQualifiedConnectedAccountCredentialRoutesV4';
+import { handleActionsCommand } from '../../../../../../../cli/src/cli/commands/actions';
+import { reloadConfiguration } from '../../../../../../../cli/src/configuration';
+import { seedTestServerProfile } from '../../../../../../../cli/src/testkit/serverProfiles';
+import { createResolvedContributionRegistry } from '../../../../../../../cli/src/plugins/projection/registry/createResolvedContributionRegistry';
+import { pluginReloadController } from '../../../../../../../cli/src/plugins/runtime/reload/singleton';
+import { resolveExecutablePluginRuntimeRegistry } from '../../../../../../../cli/src/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import { serveAccountHomes } from '../../../../../../../ui/sources/dev/testkit/harness/actionHomesHttpHarness';
+import { createRootLayoutFeaturesResponse } from '../../../../../../../ui/sources/dev/testkit/fixtures/featureFixtures';
+import { createDefaultActionExecutor } from '../../../../../../../ui/sources/sync/ops/actions/defaultActionExecutor';
+import { storage } from '../../../../../../../ui/sources/sync/domains/state/storage';
+import { publishAppliedActiveServerSnapshot } from '../../../../../../../ui/sources/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } from '../../../../../../../ui/sources/sync/domains/scope/activeServerAccountScope';
+import { installConnectedAccountDescriptorProjection, retireConnectedAccountDescriptorProjection } from '../../../../../../../ui/sources/sync/domains/connectedServices/connectedServiceRegistry';
+
+const actionId = 'connectedServices.accounts.credentials.save';
+const credentialPath = '/v4/connect/qualified/credential';
+const currentnessPath = '/v1/account/encryption/currentness';
+const service = { pluginId: 'example.credential-save', localId: 'fixture' };
+const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse({
+    id: service.localId, title: 'Credential save fixture',
+    authentication: { defaultModeId: 'manual', modes: [{
+        id: 'manual', kind: 'manual', outcomeReconciliation: 'none',
+        accountDirectSave: { fieldKeys: { token: 'apiKey' } },
+        fields: [{ id: 'token', title: 'Token', secret: true, schema: { type: 'string', minLength: 1 } }],
+    }] },
+});
+
+const homeId = 'srv_credential_save_fixture';
+const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+const issueToken = (accountId: string) => auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user' });
+
+function readPath(ref: { service: typeof service; accountId: string }) {
+    const query = encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountRefSchema, ref);
+    return `${credentialPath}?ref=${encodeURIComponent(query)}`;
+}
+
+function parseJson(body: string): unknown {
+    try {
+        return JSON.parse(body);
+    } catch {
+        throw new Error('Expected a JSON response from the credential journey');
+    }
+}
+
+function parseCredential(body: string) {
+    const parsed = QualifiedConnectedAccountCredentialSnapshotV4Schema.safeParse(parseJson(body));
+    if (!parsed.success) throw new Error('Invalid qualified credential readback');
+    return parsed.data;
+}
+
+describe('Account-direct credential save from composed clients', () => {
+    let database: LightSqliteHarness;
+
+    beforeAll(async () => {
+        database = await createLightSqliteHarness({ tempDirPrefix: 'happier-client-credential-save-', initAuth: true, initEncrypt: true });
+    }, 120_000);
+    afterAll(async () => { await database?.close(); });
+
+    it('saves plaintext on the UI Home and refuses a declaration whose Account scope retired', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const token = await issueToken(account.id);
+        const ref = { service, accountId: 'ui-fixture' };
+        const refusedRef = { service, accountId: 'retired-ui-fixture' };
+        const value = randomBytes(24).toString('hex');
+        await withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async app => {
+            const homes = await serveAccountHomes({
+                homes: [{ key: 'intended', serverUrl: 'https://credential-save-ui.test', accountId: account.id,
+                    credentials: { token } }],
+                route: async request => {
+                    if (request.path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+                    if (request.path !== credentialPath) return;
+                    const response = await app.inject({
+                        method: request.method, url: request.url.pathname + request.url.search,
+                        headers: Object.fromEntries(request.headers),
+                        ...(request.body === undefined ? {} : { payload: JSON.stringify(request.body) }),
+                    });
+                    return new Response(response.body, { status: response.statusCode });
+                },
+            });
+            const home = homes.homes.intended!;
+            publishAppliedActiveServerSnapshot({ serverId: home.id, serverUrl: home.serverUrl, generation: 0 });
+            storage.setState({ profileScope: { serverId: home.id, accountId: account.id }, profile: AccountProfileSchema.parse({ id: account.id }) });
+            const lifetime = captureActiveServerAccountScopeLifetime();
+            try {
+                if (!lifetime) throw new Error('Missing active UI Account scope');
+                installConnectedAccountDescriptorProjection({
+                    scopeKey: 'credential-save-fixture', status: 'ready', conflicts: [], errorReason: null,
+                    descriptors: [ConnectedAccountUiProjectionEntryV1Schema.parse({
+                        ...descriptor, serviceId: service.localId, pluginId: service.pluginId,
+                        provenance: 'external', sourceKind: 'installed', capabilities: [],
+                        availability: { state: 'available', reason: 'resolved' }, diagnostics: [],
+                    })],
+                }, lifetime);
+                const executor = createDefaultActionExecutor();
+                const save = (target: typeof ref) => executor.executeConfirmed(actionId, {
+                    account: target, modeId: 'manual', fields: { token: value },
+                }, { surface: 'ui', serverId: home.id });
+                const from = homes.httpRequests.length;
+                const result = await save(ref);
+                const traffic = homes.httpRequests.slice(from);
+                const writeIndex = traffic.findIndex(request => request.method === 'POST' && request.path === credentialPath);
+                expect(writeIndex >= 0 && traffic.slice(0, writeIndex).some(request =>
+                    request.path === currentnessPath && request.home === 'intended' && request.accountId === account.id)).toBe(true);
+                const stored = await app.inject({ method: 'GET', url: readPath(ref), headers: { authorization: `Bearer ${token}` } });
+                expect(stored.statusCode).toBe(200);
+                const row = parseCredential(stored.body);
+                expect(result.ok).toBe(true);
+                expect(result.ok && isDeepStrictEqual(result.result, {
+                    applied: true, account: ref, credentialRevision: row.credentialRevision,
+                })).toBe(true);
+                expect(row.content.t === 'plain').toBe(true);
+                if (row.content.t !== 'plain') throw new Error('Expected plaintext Account envelope');
+                const payload = parseQualifiedConnectedAccountCredentialPlaintextV1({
+                    ref, authenticationModeId: 'manual', plaintext: row.content.v,
+                });
+                expect(payload.values.apiKey === value && !Object.hasOwn(payload.values, 'token')).toBe(true);
+
+                retireActiveServerAccountScopeLifetime();
+                const afterRetirement = homes.httpRequests.length;
+                const refused = await save(refusedRef);
+                expect(refused.ok ? null : refused.errorCode).toBe('connected_account_configuration_target_unavailable');
+                expect(homes.httpRequests.slice(afterRetirement).some(request => request.method === 'POST' && request.path === credentialPath)).toBe(false);
+                const missing = await app.inject({ method: 'GET', url: readPath(refusedRef), headers: { authorization: `Bearer ${token}` } });
+                expect(missing.statusCode).toBe(404);
+            } finally {
+                if (lifetime) retireConnectedAccountDescriptorProjection(lifetime);
+                await homes.dispose();
+            }
+        }, { authentication: 'real' });
+    }, 120_000);
+
+    it('saves E2EE through the CLI Action command and opens the exact Home writer revision', async () => {
+        const secret = randomBytes(32);
+        const material = { type: 'legacy' as const, secret };
+        const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey;
+        const account = await db.account.create({ data: {
+            ...createSignedAccountContentBinding(contentPublicKey), encryptionMode: 'e2ee', settingsVersion: 1,
+            settingsContent: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                kind: 'account_settings', material, randomBytes,
+                payload: { actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { [actionId]: ['cli'] } } },
+            }) },
+        } });
+        const token = await issueToken(account.id);
+        const credentials = { token, encryption: material };
+        const ref = { service, accountId: 'cli-fixture' };
+        const value = randomBytes(24).toString('hex');
+        const homeDir = join(database.baseDir, 'cli-home');
+        const authenticatedRequests: string[] = [];
+        vi.stubEnv('HAPPIER_HOME_DIR', homeDir);
+        reloadConfiguration();
+        try {
+            await withAuthenticatedTestApp(app => {
+                app.addHook('onRequest', async (request: { headers: { authorization?: string }; method: string; url: string }) => {
+                    if (request.headers.authorization === `Bearer ${token}`) {
+                        authenticatedRequests.push(`${request.method} ${request.url}`);
+                    }
+                });
+                registerAccountEncryptionRoutes(app);
+                registerAccountSettingsRoutes(app);
+                registerQualifiedConnectedAccountCredentialRoutesV4(app);
+                app.get('/v1/features', async () => features);
+            }, async app => {
+                const endpoint = await app.listen({ host: '127.0.0.1', port: 0 });
+                const profile = await seedTestServerProfile({ id: 'fixture-cli', homeId,
+                    serverUrl: 'https://credential-save-cli.test', localServerUrl: endpoint });
+                const lease = await pluginReloadController.acquireRuntimeRegistry({
+                    resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({ happyHomeDir: homeDir,
+                        pluginIds: [], contributes: createResolvedContributionRegistry({ connectedAccountDescriptors: [{
+                            definition: descriptor, pluginId: service.pluginId, provenance: 'external', source: { kind: 'path' },
+                        }] }) }),
+                });
+                try {
+                    let output = '';
+                    const previousExit = process.exitCode;
+                    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
+                        output += String(chunk);
+                        const callback = args.find(argument => typeof argument === 'function');
+                        callback?.();
+                        return true;
+                    });
+                    try {
+                        await handleActionsCommand(['invoke', actionId, '--server-id', profile.id, '--input-json',
+                            JSON.stringify({ account: ref, modeId: 'manual', fields: { token: value } }), '--json'], {
+                            readCredentialsFn: async () => null,
+                            readCredentialsForServerIdFn: async id => id === profile.id ? credentials : null,
+                        });
+                        expect(process.exitCode ?? 0).toBe(0);
+                    } finally {
+                        stdout.mockRestore();
+                        process.exitCode = previousExit;
+                    }
+                    const writeIndex = authenticatedRequests.indexOf(`POST ${credentialPath}`);
+                    expect(writeIndex >= 0 && authenticatedRequests.slice(0, writeIndex).includes(`GET ${currentnessPath}`)).toBe(true);
+                    const stored = await app.inject({ method: 'GET', url: readPath(ref), headers: { authorization: `Bearer ${token}` } });
+                    expect(stored.statusCode).toBe(200);
+                    const row = parseCredential(stored.body);
+                    expect(output.includes(value)).toBe(false);
+                    expect(isDeepStrictEqual(parseJson(output), { v: 1, ok: true, kind: 'actions_invoke',
+                        data: { applied: true, account: ref, credentialRevision: row.credentialRevision } })).toBe(true);
+                    expect(row.content.t === 'encrypted').toBe(true);
+                    const plaintext = openQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee',
+                        envelope: row.content, material });
+                    const payload = parseQualifiedConnectedAccountCredentialPlaintextV1({ ref, authenticationModeId: 'manual', plaintext });
+                    expect(payload.values.apiKey === value && !Object.hasOwn(payload.values, 'token')).toBe(true);
+                } finally {
+                    await lease.release();
+                    await pluginReloadController.shutdown();
+                }
+            }, { authentication: 'real' });
+        } finally {
+            vi.unstubAllEnvs();
+            reloadConfiguration();
+        }
+    }, 120_000);
+});
