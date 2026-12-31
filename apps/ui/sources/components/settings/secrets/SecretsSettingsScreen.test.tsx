@@ -238,6 +238,73 @@ describe('Saved Secrets editor continuity through the settings screen', () => {
         expect(screen.getTextContent()).not.toContain('test-value-secret-a');
     });
 
+    it('keeps open reveal history visible through a refresh and continues paging from the loaded tail', async () => {
+        const { screen, scope, entries } = await mount(false);
+        const ref = entries[0]!.ref;
+        const prefix = `saved-secret:${ref}`;
+        const activity = '/v1/account/saved-secrets/resources/activity';
+        const history = `${activity}/read`;
+        const refresh = createDeferred<void>();
+        const first = { id: 'reveal-1', resourceRevision: 3, createdAt: '2026-12-15T12:00:00.000Z', outcome: 'displayed' };
+        const second = { ...first, id: 'reveal-2', createdAt: '2026-12-15T12:01:00.000Z' };
+        const boundary = { ...first, id: 'boundary', createdAt: '2026-12-15T11:59:00.000Z', outcome: 'requested' };
+        const older = { ...first, id: 'older', createdAt: '2026-12-15T11:58:00.000Z', outcome: 'refused' };
+        const oldest = { ...boundary, id: 'oldest', createdAt: '2026-12-15T11:57:00.000Z' };
+        let revealCount = 0;
+        harness.answer(scope.serverId, activity, { select: body => {
+            if ((body as { outcome: string }).outcome === 'requested') revealCount++;
+            return { body: { historyEntryId: revealCount === 1 ? first.id : second.id } };
+        } });
+        harness.answer(scope.serverId, history, { select: body => {
+            if ((body as { cursor?: string }).cursor === 'older-page') {
+                return { body: { items: [older], nextCursor: 'oldest-page' } };
+            }
+            if ((body as { cursor?: string }).cursor === 'oldest-page') {
+                return { body: { items: [oldest], nextCursor: null } };
+            }
+            expect(body).toEqual({ ref });
+            return revealCount === 1
+                ? { body: { items: [first, boundary], nextCursor: 'older-page' } }
+                : { body: { items: [second, first], nextCursor: 'shifted-head' }, respondAfter: refresh.promise };
+        } });
+        const visibleReveals = () => screen.getTextContent().match(/secretsSettings\.historyRevealed\b/g) ?? [];
+        const showOlder = () => act(async () => {
+            screen.findByProps({ title: 'secretsSettings.historyOlder' }).props.onPress();
+        });
+        const reveal = async () => {
+            await vi.waitFor(() => expect(screen.findByTestId(`${prefix}:reveal`)?.props.disabled).toBe(false));
+            confirm.mockResolvedValueOnce(true);
+            await screen.pressByTestIdAsync(`${prefix}:reveal`);
+            await vi.waitFor(() => expect(screen.findByTestId(`${prefix}:hide`)).not.toBeNull());
+        };
+
+        await screen.pressByTestIdAsync(`${prefix}:header`);
+        await reveal();
+        expect(harness.requestsFor(history)).toHaveLength(0);
+        await screen.pressByTestIdAsync(`${prefix}:history`);
+        await vi.waitFor(() => expect(visibleReveals()).toHaveLength(1));
+        await showOlder();
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('secretsSettings.historyNotShown'));
+
+        await screen.pressByTestIdAsync(`${prefix}:hide`);
+        try {
+            await reveal();
+            await vi.waitFor(() => expect(harness.requestsFor(history)).toHaveLength(3));
+            expect(visibleReveals()).toHaveLength(1);
+            expect(screen.getTextContent()).toContain('secretsSettings.historyNotShown');
+        } finally {
+            await act(async () => { refresh.resolve(); });
+        }
+        await vi.waitFor(() => expect(visibleReveals()).toHaveLength(2));
+        expect(screen.getTextContent()).toContain('secretsSettings.historyNotShown');
+        await showOlder();
+        await vi.waitFor(() => expect(screen.getTextContent().match(/secretsSettings\.historyUnconfirmed\b/g)).toHaveLength(2));
+        expect(screen.getTextContent()).not.toContain('secretsSettings.historyOlder');
+        expect(harness.requestsFor(history).map(request => request.input)).toEqual([
+            { ref }, { ref, cursor: 'older-page' }, { ref }, { ref, cursor: 'oldest-page' },
+        ]);
+    });
+
     it.each([
         ['older Home with no activity route', 'Not found', true],
         ['current Home that reports a missing resource', 'resource_not_found', false],
