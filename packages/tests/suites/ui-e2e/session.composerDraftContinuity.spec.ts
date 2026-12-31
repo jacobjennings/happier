@@ -694,9 +694,10 @@ test.describe('ui e2e: session composer draft continuity', () => {
         expect(rows).toMatchObject([{ localId: successor, content: { t: 'plain', v: {
             content: { text: editedText },
         } } }]);
-        expect(rows[0]?.content.v.meta).not.toHaveProperty('happier');
-        expect(rows[0]?.content.v.meta).not.toHaveProperty('happierMedia');
-        expect(rows[0]?.content.v.meta).not.toHaveProperty('happierStructuredInputV1.composerAttachments');
+        const successorMeta = rows[0]?.content.v.meta ?? {};
+        expect(successorMeta).not.toHaveProperty('happier');
+        expect(successorMeta).not.toHaveProperty('happierMedia');
+        expect(successorMeta).not.toHaveProperty('happierStructuredInputV1.composerAttachments');
         await expect(composer).toHaveValue(draft);
     });
 

@@ -3254,6 +3254,7 @@ export async function updatePendingMessageV2(params: {
         throw new Error('Pending Composer admission requires a canonical structured input');
     }
     const composerEdit = params.composerEdit;
+    if (composerEdit?.isCurrent?.() === false) throw staleEdit();
     const mediaEdit = composerEdit && readPendingComposerMediaEdit(existing.rawRecord?.meta, composerEdit.structuredInput);
     if (composerEdit) {
         const input = composerEdit.structuredInput;
@@ -3273,7 +3274,6 @@ export async function updatePendingMessageV2(params: {
                 && (mediaEdit ? mediaEdit.needsPreparation.length > 0 : (input.composerAttachments?.length ?? 0) > 0))
         );
         if (replacementLocalId !== undefined) assertValidPendingMessageId(replacementLocalId);
-        if (composerEdit.isCurrent?.() === false) throw staleEdit();
         const prepareInput = mediaEdit ? { ...input, composerAttachments: mediaEdit.needsPreparation } : input;
         const prepareMeta = { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: prepareInput };
         if (hasRawComposerAttachmentSelectionV1(prepareMeta) || hasRawSessionAttachmentSelectionV1(prepareMeta)) {
