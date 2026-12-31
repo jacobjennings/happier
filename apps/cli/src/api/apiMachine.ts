@@ -1120,7 +1120,13 @@ export class ApiMachineClient {
                                     return snapshot.source === 'none' ? null : snapshot.settings;
                                 },
                             }) } : {}),
-                            signal: active.controller.signal, isCurrent }),
+                            signal: active.controller.signal, isCurrent,
+                            ...(scope === null ? { recordPublication: async (original, operation, signal) => {
+                                const payload = SessionMessageReplyMachineMutationV1Schema.parse({ v: 1, machineId: this.machine.id,
+                                    requestSessionId: original.requestSessionId, requestLocalId: original.requestLocalId, operation });
+                                return SessionMessageReplyMutationResultV1Schema.parse(await emitSocketWithAck({ socket,
+                                    event: SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, payload, signal }));
+                            } } : {}) }),
                         markReturned: async request => {
                             if (scope !== null || !await isCurrent()) return { v: 1, ok: false, error: 'unavailable' };
                             const payload = SessionMessageReplyMachineMutationV1Schema.parse({ v: 1, machineId: this.machine.id,

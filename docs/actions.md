@@ -7384,9 +7384,11 @@ including its `discussion.invite`, the exact accepted starter is the approval
 subject. The host carries `authenticatedStarterV1` on its `workflowRun` caller;
 the shared approval owner binds confirmation to that person's Account and Home,
 through ordinary Account approval and exact-daemon replay. An origin Session is
-not required. The invitation's existing replay-currentness owner compares the
-retained starter with the accepted snapshot; a substituted or omitted subject
-cannot acquire consent. No Session or Run persona is fabricated.
+not required. The exact daemon compares an unsettled Workflow Action's retained starter or
+causal requester attribution with the accepted Run snapshot before effect
+execution. Invitation replay also checks the accepted reservation. Missing or
+different Run custody refuses replay. Settled receipts remain readable through
+the existing approval reader.
 A person starting another round or replay starts a new Run with that person's
 authenticated starter; the prior Run's requester and program remain unchanged.
 
