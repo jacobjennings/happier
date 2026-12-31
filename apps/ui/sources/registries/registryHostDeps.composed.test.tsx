@@ -58,7 +58,7 @@ const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orch
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { normalizePluginInstalledUiDeclarations } = await import('@/sync/domains/plugins/ui/projection');
-const { createPluginUiProjectionUnionPublication, unionPluginUiProjections } = await import('@/sync/domains/plugins/ui/projectionUnion');
+const { createPluginUiProjectionUnionPublication, readPluginUiContributionSupplies, unionPluginUiProjections } = await import('@/sync/domains/plugins/ui/projectionUnion');
 const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
 const { createConnectedAccountDescriptorProjectionLoadingState } = await import('@/sync/domains/connectedServices/connectedAccountDescriptorProjection');
 const { createUiRegistryHostV1 } = await import('./registryHostDeps');
@@ -749,6 +749,10 @@ it('invalidates app list and read when the serving supplier replaces its package
         expect(initialRequests).toBeGreaterThanOrEqual(2);
         packages.set('supplier-b', { materializationId: 'package-b-replacement', title: 'New app on B' });
         projected = accountProjection();
+        expect(readPluginUiContributionSupplies(projected?.registrySourcesById[app.id])).toEqual(expect.arrayContaining([
+            expect.objectContaining({ machineId: 'supplier-a', packageMaterializationId: 'package-a' }),
+            expect.objectContaining({ machineId: 'supplier-b', packageMaterializationId: 'package-b-replacement', occurrenceId: 'runtime-b' }),
+        ]));
         await screen.update(content());
         expect(readMounts).toBe(initialMounts);
         expect(mounted.app.sourceRevision).not.toBe(initialRevision);
