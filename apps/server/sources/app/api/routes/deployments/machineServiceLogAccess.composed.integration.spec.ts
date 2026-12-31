@@ -89,7 +89,7 @@ describe('Environment log watch access through Home and the daemon', () => {
         const address = app.server.address();
         if (!address || typeof address === 'string') throw new Error('Expected the HTTP listener');
         origin = `http://127.0.0.1:${address.port}`;
-    });
+    }, 120_000);
 
     afterAll(async () => {
         try { await app?.close(); } finally { eventRouter.clearIo(); await harness?.close(); }
