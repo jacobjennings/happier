@@ -1003,7 +1003,9 @@ export const defaultWorkspaceBuildBoundary = {
 };
 
 async function captureWorkspacePackage({ monorepoRoot, packageDir, dependencyDirs, env }) {
-  const directory = await mkdtemp(join(tmpdir(), 'happier-workspace-capture-'));
+  const captureRoot = env.HAPPIER_WORKSPACE_CAPTURE_ROOT;
+  if (captureRoot) await mkdir(captureRoot, { recursive: true, mode: 0o700 });
+  const directory = await mkdtemp(join(captureRoot || tmpdir(), 'happier-workspace-capture-'));
   const repoDir = join(directory, 'repo');
   const capturedDirs = [packageDir, ...dependencyDirs];
   try {
