@@ -1245,6 +1245,12 @@ resolveServerFeaturesSnapshot?: () =>
               machineActionDirectTargetTransport: {
                 machineId: params.machineId,
                 machineServiceAction: request => apiMachineForSessions.executeMachineServiceAction(request),
+                machineReboot: request => {
+                  const ingress = resolveRequesterIngress(request.context, 'manage');
+                  const context: RpcActionExecutorContext = { ...request.context, machineAdmission: ingress?.machineAdmission,
+                    verifyMachineAdmissionCurrent: ingress?.verifyMachineAdmissionCurrent };
+                  return apiMachineForSessions.executeMachineRebootAction({ ...request, context });
+                },
                 openProject: async (input, context) => {
                   const ingress = resolveRequesterIngress(context);
                   if (!ingress?.machineAdmission || !ingress.verifyMachineAdmissionCurrent) {

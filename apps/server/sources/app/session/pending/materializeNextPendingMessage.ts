@@ -19,7 +19,7 @@ import {
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { decideRuntimeIdleAdmission, readSessionRuntimeActivityProjectionForPendingDrain } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { isStoredContentKindAllowedForSessionByStoragePolicy, type SessionStoredContentKind } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
-import { normalizePendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { normalizePendingRequestedActionV1, PendingRequestedActionV1StoredSchema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { pendingDeliveryStatusV1ToPersistedFields } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { type SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { type SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -197,6 +197,7 @@ async function resolvePendingProviderRejoinInTx(params: {
     targetExecutionRunId: string | null;
     expectedSidechainId: string | null;
     retainedContextLocalIds: readonly string[];
+    recoveryLocalId?: string;
 }): Promise<PendingMaterializationPublications | null> {
     if (!await hasExactCurrentPublisherAuthorityInTx(
         params.tx,
@@ -236,6 +237,17 @@ async function resolvePendingProviderRejoinInTx(params: {
         },
     });
     if (!row) return null;
+    const requestedAction = normalizePendingRequestedActionV1(row.requestedAction, 'stored');
+    if (requestedAction.kind === 'recover_execution_run'
+        ? row.localId !== params.recoveryLocalId
+        : params.recoveryLocalId !== undefined) {
+        return {
+            ok: true, didMaterialize: false,
+            pendingOwnerCount: session.pendingOwnerCount, pendingCount: session.pendingCount,
+            pendingBlockedCount: session.pendingBlockedCount, pendingVersion: session.pendingVersion,
+            deferredReason: 'waiting_for_predecessor', deliveryState: params.noopDeliveryState,
+        };
+    }
     if (!await isSessionInputTargetCurrentForPublisherInTx(params.tx, row.inputAdmissionReceipt, params.authority)) {
         return { ok: false, error: "forbidden" };
     }
@@ -343,7 +355,7 @@ async function resolvePendingProviderRejoinInTx(params: {
             localId: row.localId,
             messageRole,
             content,
-            requestedAction: normalizePendingRequestedActionV1(row.requestedAction, 'stored'),
+            requestedAction,
             providerAction: row.providerAction,
             inputAdmissionReceipt: readPendingInputAdmissionReceipt(row.inputAdmissionReceipt),
             createdAt: row.createdAt,
@@ -367,6 +379,7 @@ type MaterializeNextPendingMessageParams = Readonly<{
     deliveryTiming: PendingMaterializationDeliveryTiming;
     foregroundState: PendingClaimForegroundState;
     expectedRuntimeActivityRevision?: number;
+    recoveryLocalId?: string;
     publisherAuthority: CurrentSessionPublisherAuthority;
     deadlineAtMs?: number;
     targetExecutionRunId?: string | null;
@@ -475,7 +488,9 @@ async function materializePendingTargetInTx(
         sessionId,
     )) return { ok: false, error: "forbidden" };
 
-    if (params.targetExecutionRunId !== null && !await hasCurrentPublisherTargetAdmissionCapabilityInTx(tx, params.publisherAuthority)) {
+    if (params.targetExecutionRunId !== null && !await hasCurrentPublisherTargetAdmissionCapabilityInTx(
+        tx, params.publisherAuthority, params.recoveryLocalId === undefined ? 2 : 3,
+    )) {
         return { ok: false, error: "session_input_target_update_required" };
     }
 
@@ -578,6 +593,7 @@ async function materializePendingTargetInTx(
                 targetExecutionRunId: params.targetExecutionRunId,
                 expectedSidechainId: params.expectedSidechainId,
                 retainedContextLocalIds,
+                recoveryLocalId: params.recoveryLocalId,
             });
             if (rejoin) return rejoin;
 
@@ -592,6 +608,9 @@ async function materializePendingTargetInTx(
                 // later questions; ordinary blocked FIFO items keep their contract.
                 rows: pendingCandidates.filter(row => {
                     if (retainedContextLocalIds.includes(row.localId)) return false;
+                    const action = PendingRequestedActionV1StoredSchema.safeParse(row.requestedAction);
+                    const recovery = action.success && action.data.kind === 'recover_execution_run';
+                    if (params.recoveryLocalId === undefined ? recovery : !recovery || row.localId !== params.recoveryLocalId) return false;
                     if (row.deliveryState !== 'blocked' || row.deliveryBlockedReason !== 'session_input_target_unavailable') return true;
                     const receipt = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
                     const address = receipt?.issuer === 'authenticatedMachine' ? receipt.discussionAddressing : undefined;

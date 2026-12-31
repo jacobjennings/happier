@@ -900,7 +900,7 @@ export type DefinePluginInput<
         >>;
         registrySources?: Readonly<Record<
             PluginContributionLocalId,
-            Omit<NonNullable<NonNullable<PluginManifest['contributes']>['registrySources']>[number], 'id'>
+            DistributiveOmit<NonNullable<PluginManifestContributes['registrySources']>[number], 'id'>
         >>;
         skills?: Readonly<Record<PluginContributionLocalId, Omit<PluginSkillContributionV1, 'id'>>>;
         dragSources?: Readonly<Record<PluginContributionLocalId, Omit<NonNullable<NonNullable<PluginManifest['contributes']>['dragSources']>[number], 'id'>>>;

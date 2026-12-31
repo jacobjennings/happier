@@ -519,6 +519,20 @@ async function runSdkStreamUntilEof() {
       continue;
     }
 
+    if (scenario === 'permission-prompt-write' && promptText.includes('HAPPIER_E2E_RUN_')) {
+      const marker = promptText.match(/HAPPIER_E2E_RUN_(FAIL|RECOVER|ORDINARY)_[a-z]+/)?.[0];
+      if (marker) {
+        safeAppendJsonl(logPath, { type: 'guarded_run_input', marker, sessionId, invocationId });
+        const text = marker.includes('_FAIL_')
+          ? marker
+          : `${marker}
+${JSON.stringify({ summary: marker, deliverables: [] })}`;
+        emitSdk(createAssistantMessage([{ type: 'text', text }]));
+        emitSdk(createResultSuccess());
+        continue;
+      }
+    }
+
     if (scenario === 'permission-prompt-write') {
       emitSdk(createRuntimeDescriptorMessage());
       emitSdk(createRuntimeCapabilitiesMessage());

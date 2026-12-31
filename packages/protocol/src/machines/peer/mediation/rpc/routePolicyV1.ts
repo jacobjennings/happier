@@ -934,7 +934,7 @@ export const MACHINE_RPC_ROUTE_POLICIES = Object.freeze([
   actionSpecServerRequired(RPC_METHODS.DAEMON_LSP_IMPORTS_ORGANIZE_APPLY, 'destructive_or_recovery_mutation', 'Reviewed import organization uses guarded edits through the canonical Action.', 'code.imports.organize'),
   actionSpecServerRequired(RPC_METHODS.MACHINE_ADMIN_ACCESS_INSPECT, 'auth', 'Machine admission binds administrator access observation to the installed daemon.', 'machines.setup.adminAccess.inspect'),
   actionSpecServerRequired(RPC_METHODS.MACHINE_ADMIN_ACCESS_SET, 'destructive_or_recovery_mutation', 'Manage admits the administrator policy update at the target metadata writer and host reconciler.', 'machines.setup.adminAccess.set'),
-  serverRequired(RPC_METHODS.MACHINES_REBOOT, 'destructive_or_recovery_mutation', 'Reserved for the reboot lifecycle owner. The fork refuses the Action at admission while that owner is absent.'),
+  serverRequired(RPC_METHODS.MACHINES_REBOOT, 'destructive_or_recovery_mutation', 'Reboot requires the current custodian and the exact installed Machine lifecycle owner.'),
   actionSpecServerRequired(RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH, 'auth', 'Provider usage requires the installed Machine and exact requester Account custody.', 'providers.usage.refresh'),
   actionSpecServerRequired(RPC_METHODS.PROJECTS_OPEN, 'auth', 'Project Open requires current requester Account and exact Machine admission before SCM/Sync realization and Account ref acceptance.', 'projects.open'),
   ...Object.entries(PROJECT_FINITE_ACTION_RPC_METHODS_V1).map(([actionId, method]) => actionSpecServerRequired(method, 'auth',

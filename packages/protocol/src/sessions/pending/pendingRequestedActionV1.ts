@@ -29,6 +29,7 @@ const PendingOrdinaryRequestedActionV1Schema = lazyZodSchema(() => z.strictObjec
 export const PendingRequestedActionV1Schema = lazyZodSchema(() => z.union([
   PendingOrdinaryRequestedActionV1Schema,
   z.strictObject({ v: z.literal(1), kind: z.literal('reset_start'), reset: PendingResetStartBindingV1Schema }),
+  z.strictObject({ v: z.literal(2), kind: z.literal('recover_execution_run') }),
 ]));
 export const PendingRequestedActionV1StoredSchema = createStoredReadSchema(PendingRequestedActionV1Schema);
 

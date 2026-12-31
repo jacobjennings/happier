@@ -15,6 +15,8 @@ export type LiveWorkItemV1 = Readonly<{
     ownerRef: unknown;
     attribution: RequesterWorkAttributionV1 | Readonly<{ kind: 'unknown' }>;
     lifecyclePurpose?: 'development' | 'deployment' | 'infrastructure';
+    serviceActivity?: 'residency' | 'transition';
+    actionOperationId?: string;
     state: 'active' | 'settled' | 'unknown';
     /** Owner-reported anchor; never reconstructed from daemon uptime. */
     settledAt?: number;
@@ -47,6 +49,22 @@ export type ManagedActivityInventory = Readonly<{
     subscribeFacts(listener: () => void): () => void;
     dispose(): void;
 }>;
+
+/** Maintenance needs a fresh observation of the existing work owners. */
+export async function readMachineMaintenanceBlockers(
+    inventory: Pick<ManagedActivityInventory, 'read'>,
+    operationId: string,
+): Promise<readonly (LiveWorkCategoryV1 | 'coverage_unknown')[]> {
+    const { items, coverage } = await inventory.read();
+    const reasons = new Set<LiveWorkCategoryV1 | 'coverage_unknown'>();
+    for (const item of items) {
+        if (item.state === 'settled' || item.actionOperationId === operationId
+            || (item.state === 'active' && item.serviceActivity === 'residency')) continue;
+        reasons.add(item.category);
+    }
+    if (coverage === 'unknown') reasons.add('coverage_unknown');
+    return [...reasons];
+}
 
 /** Project-service eligibility reads Session facts, never the service's residency. */
 export function readWorkspaceSessionIdle(
