@@ -48,7 +48,7 @@ import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import {
-    SAVED_SECRET_REVEAL_ACTIVITY_PATH, SharedSavedSecretMutationOutputV1Schema,
+    SAVED_SECRET_REVEAL_ACTIVITY_PATH, SavedSecretRevealActivityReceiptV1Schema, SharedSavedSecretMutationOutputV1Schema,
     type SavedSecretRevealActivityInputV1,
 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -165,6 +165,38 @@ describe('scoped Account workflow Artifact operations', () => {
             for (const pending of historyWrites) pending.release.resolve();
             releaseReads.resolve();
             await Promise.allSettled(reads);
+            account.dispose();
+        }
+    });
+
+    it('preserves Saved Secret history write cancellation and unknown outcomes', async () => {
+        const home = await upsertAndActivateServer({ serverUrl: 'https://artifact-reveal-failure.test', scope: 'tab' });
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
+        const account = await captureLazyActionAccountContext(home.id);
+        const input = { ref: formatSharedSavedSecretRefV1('shared-secret'), expectedRevision: 1, outcome: 'requested' } as const;
+        const controller = new AbortController();
+        const lostResponse = new TypeError('Connection lost after dispatch');
+        const cancelled = new TypeError('Request stopped by caller');
+        let dispatched = 0;
+        let observedAbort = false;
+        runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
+            const path = new URL(String(url)).pathname;
+            if (path !== SAVED_SECRET_REVEAL_ACTIVITY_PATH) throw new Error(`Unexpected route ${path}`);
+            if (++dispatched === 1) throw lostResponse;
+            controller.abort();
+            observedAbort = init?.signal?.aborted === true;
+            throw cancelled;
+        });
+        try {
+            await expect(requestHomeDomain({
+                scope: account, requestAuthority: account, path: SAVED_SECRET_REVEAL_ACTIVITY_PATH,
+                effect: 'history-write', input, schema: SavedSecretRevealActivityReceiptV1Schema,
+            })).resolves.toEqual({ ok: false, failure: { kind: 'outcome_unknown', retryable: false, code: null } });
+            await expect(recordSavedSecretRevealInContext(account, input, controller.signal)).rejects.toBe(cancelled);
+            expect(observedAbort).toBe(true);
+            expect(dispatched).toBe(2);
+        } finally {
             account.dispose();
         }
     });

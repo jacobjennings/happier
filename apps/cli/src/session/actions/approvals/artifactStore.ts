@@ -33,10 +33,7 @@ import type { SkillActionPortV1 } from '@happier-dev/protocol/prompts/library/sk
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 
 import { admitTargetActionApprovalTransition } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
-import {
-  executionRunHostActionApprovalRequestsEqual,
-  executionRunHostActionApprovalSubjectsEqual,
-} from './executionRunHostActionApprovalSubject';
+import { executionRunHostActionApprovalSubjectsEqual } from '@happier-dev/protocol/approvals/executionRunHostActionApprovalRequestV1';
 
 /** One adaptation of an already-readable Account Artifact for the Prompt owner. */
 export function projectAccountArtifactToPromptLibraryStoredArtifact(artifact: AccountArtifact | null): PromptLibraryStoredArtifact | null {
@@ -298,7 +295,7 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
       if (!existing || !executionRunHostActionApprovalSubjectsEqual(existing, request)) {
         return { ok: false, errorCode: 'subject_mismatch', error: 'execution_run_host_action_approval_subject_mismatch' };
       }
-      if (executionRunHostActionApprovalRequestsEqual(existing, request)) return { ok: true };
+      if (sameStrictJsonValue(existing, request)) return { ok: true };
       if (existing.status !== 'open'
         || (request.status !== 'approved' && request.status !== 'rejected' && request.status !== 'canceled')
         || request.updatedAtMs < existing.updatedAtMs) {

@@ -125,7 +125,8 @@ it.each(['acknowledged', 'acknowledgement lost', 'acknowledgement unreadable', '
     machineId: target.machineId, observeExecution: operations.observeExecution,
     resolveActionExecutor: () => ({ execute: (id, input, context) => daemon.execute(id, input, {
       ...context, surface: 'ui', actionCaller: { kind: 'host' }, presentUserConfirmation: {
-        actionId: id, accountId: scope.accountId, serverId: target.serverId,
+        // A correctly reviewed foreign request should still fail Machine admission.
+        actionId: id, accountId: context?.runtimeAccountId, serverId: target.serverId,
         requestId: context?.actionRequestId,
         target: { kind: 'machine', machineId: target.machineId },
         inputDigest: computeActionInputApprovalDigestV1(id, input),

@@ -9,10 +9,11 @@ import type { ArtifactBlobWriteV1 } from '@happier-dev/protocol/artifacts/artifa
 import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { readDatabaseErrorCode } from '@/app/api/utils/enableErrorHandlers';
+import type { ApprovalArtifactQueryHintsV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 
 export type ArtifactHttpMutationResult = Awaited<ReturnType<typeof createArtifactHttpMutation | typeof updateArtifactHttpMutation>>;
-export type ArtifactCreateHttpInput = Readonly<{ id: string; kind?: string; header: string; body: string; dataEncryptionKey: string; provenance?: string | null; provenanceDataEncryptionKey?: string | null; blob?: ArtifactBlobWriteV1; memoryDecisionSource?: CoordinationMessageRefV1 }>;
-export type ArtifactUpdateHttpInput = Readonly<{ kind?: string; header?: string; expectedHeaderVersion?: number; body?: string; expectedBodyVersion?: number; provenance?: string | null; provenanceDataEncryptionKey?: string | null; blob?: ArtifactBlobWriteV1 | null; memoryDecisionSource?: CoordinationMessageRefV1 }>;
+export type ArtifactCreateHttpInput = Readonly<{ id: string; kind?: string; header: string; body: string; dataEncryptionKey: string; provenance?: string | null; provenanceDataEncryptionKey?: string | null; blob?: ArtifactBlobWriteV1; memoryDecisionSource?: CoordinationMessageRefV1 } & Partial<ApprovalArtifactQueryHintsV1>>;
+export type ArtifactUpdateHttpInput = Readonly<{ kind?: string; header?: string; expectedHeaderVersion?: number; body?: string; expectedBodyVersion?: number; provenance?: string | null; provenanceDataEncryptionKey?: string | null; blob?: ArtifactBlobWriteV1 | null; memoryDecisionSource?: CoordinationMessageRefV1 } & Partial<ApprovalArtifactQueryHintsV1>>;
 
 function memoryDecisionHttpFailure(error: string) {
     if (error === 'memory_decision_source_unavailable') return { statusCode: 404 as const, body: { error: 'memory_decision_source_unavailable' as const } };
@@ -31,6 +32,8 @@ export async function createArtifactHttpMutation(userId: string, input: Artifact
                 actorUserId: userId,
                 artifactId: id,
                 kind: input.kind,
+                approvalState: input.approvalState,
+                approvalSessionId: input.approvalSessionId,
                 header: privacyKit.decodeBase64(header),
                 body: privacyKit.decodeBase64(body),
                 dataEncryptionKey: privacyKit.decodeBase64(dataEncryptionKey),
@@ -120,14 +123,12 @@ export async function updateArtifactHttpMutation(userId: string, artifactId: str
                 ? { bytes: privacyKit.decodeBase64(body), expectedVersion: expectedBodyVersion }
                 : undefined;
 
-            if (!headerParam && !bodyParam && (input.kind === undefined || expectedHeaderVersion === undefined)) {
-                return { statusCode: 400 as const, body: { error: 'Invalid parameters' as const } };
-            }
-
             const result = await updateArtifact({
                 actorUserId: userId,
                 artifactId: id,
                 kind: input.kind,
+                approvalState: input.approvalState,
+                approvalSessionId: input.approvalSessionId,
                 expectedHeaderVersion,
                 header: headerParam,
                 body: bodyParam,
