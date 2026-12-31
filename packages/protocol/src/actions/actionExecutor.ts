@@ -1384,7 +1384,15 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
         ? await deps.approvalsGet({ artifactId: args.artifactId, serverId: args.artifactServerId })
         : null;
     } catch {
-      if (liveCliOrigin) return approvalContextUnavailable();
+      if (liveCliOrigin) {
+        if (args.liveOnlyActionArgs !== undefined && isApprovalAwaitingExecution(args.request)) {
+          // The authenticated continuation is exiting with its process-local input.
+          // The write re-reads the exact subject and consent and only settles an
+          // unclaimed revision. A failed observation cannot retire a remote origin.
+          return await persistExecutionFailure(args.request, liveCliApprovalUnavailable());
+        }
+        return approvalContextUnavailable();
+      }
       // An unreadable receipt cannot rule out another executor's claim.
       // The normal CAS writer either records that uncertainty or reports its
       // own persistence failure; it never publishes a false no-effect fact.
