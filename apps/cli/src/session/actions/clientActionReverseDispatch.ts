@@ -44,7 +44,6 @@ export function createClientActionReverseDispatcher(
       ok: false as const, errorCode, error: errorCode,
     });
     const client = getMachineClient();
-    // Voice and Settings use the answering Account client's owners even when
     const mountedDiagnosticsActionId = MOUNTED_BROWSER_DIAGNOSTICS_ACTION_IDS.find(id => id === actionId);
     if (mountedDiagnosticsActionId) {
       // The Action has already been admitted here. Continue at its exact mounted
@@ -63,9 +62,11 @@ export function createClientActionReverseDispatcher(
         : parseClientActionDispatchResult(actionId, { v: 1, execution: { ok: true, result } })
           ?? { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
     }
+    // Account Actions use the answering client's owner even when
     // the invoking Agent's Session is in the background. View-specific Actions
     // still require the App viewing their exact Session, without fallback.
-    const accountClientAction = isVoiceConversationActionId(actionId) || isSettingsDeclarationActionIdV1(actionId);
+    const accountClientAction = isVoiceConversationActionId(actionId) || isSettingsDeclarationActionIdV1(actionId)
+      || actionId === 'machines.add.local.start' || actionId === 'machines.managed.bootstrap.respond';
     const composerAction = actionId === 'ui.prompts.picker.open' || actionId === 'composer.transaction.apply'
       || actionId === 'composer.attachments.pick';
     const composerRef = composerAction && input && typeof input === 'object'
