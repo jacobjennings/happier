@@ -8,6 +8,8 @@ import { promisify } from 'node:util';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedResourceV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { CHECKLIST_IDS } from '@/capabilities/checklistIds';
+import { createCapabilitiesService } from '@/capabilities/service';
 import { runManagedMachineEnrollment, type ManagedNativeBootstrapIO } from './enrollment';
 
 const execFileAsync = promisify(execFile);
@@ -91,7 +93,7 @@ describe('runManagedMachineEnrollment', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it('publishes the guest sign-in consent while the task waits on it, and clears it once answered', async () => {
+  it('publishes guest sign-in consent and returns no_prompt for a stale answer through capabilities', async () => {
     if (process.platform === 'win32') return; // Managed guest installation targets POSIX.
     const root = await mkdtemp(join(tmpdir(), 'happier-native-consent-'));
     const payloadRoot = join(root, 'payload');
@@ -115,27 +117,46 @@ describe('runManagedMachineEnrollment', () => {
         },
         putFile: async ({ path, bytes }) => { await mkdir(dirname(path), { recursive: true }); await writeFile(path, bytes); },
       };
-      const prompts: unknown[] = [];
+      const prompts: Array<Readonly<{ kind: string; message: string }> | null> = [];
       let taskId = '';
       const { getLiveSystemTasksRunnerAdapter } = await import('@/capabilities/systemTasks/liveSystemTasksRunner');
+      const { systemTasksCapability } = await import('@/capabilities/registry/toolSystemTasks');
+      const capabilities = createCapabilitiesService({
+        capabilities: [systemTasksCapability],
+        checklists: { [CHECKLIST_IDS.NEW_SESSION]: [], [CHECKLIST_IDS.MACHINE_DETAILS]: [] },
+        buildContext: async () => ({ cliSnapshot: null }),
+      });
+      const runner = getLiveSystemTasksRunnerAdapter();
       const consent = { kind: 'auth.approveRemoteProvisioning', message: 'Sign this managed machine into your Account for Account-wide automation?' };
       await withReleaseMirror(async () => {
         const enrollment = runManagedMachineEnrollment({ correlation, target, carrier, channel: 'stable',
           onTask: (task) => { taskId = task.taskId; }, onPrompt: (prompt) => { prompts.push(prompt); },
         }, { readCurrentManagedRow: async () => machine, native });
         enrollment.catch(() => {});
-        await vi.waitFor(async () => {
-          expect(taskId).not.toBe('');
-          expect(await getLiveSystemTasksRunnerAdapter().poll({ taskId, cursor: 0 }))
-            .toMatchObject({ pendingPrompt: { kind: consent.kind } });
-        }, { timeout: 20_000 });
-        // The waiting surface reads the question from the operation while the task holds it.
-        expect(prompts).toEqual([consent]);
-        // The user declines there, through the task's own response owner.
-        await getLiveSystemTasksRunnerAdapter().respond({ taskId, answer: { approved: false } });
-        await expect(enrollment).rejects.toMatchObject({ code: 'approval_declined' });
+        try {
+          await vi.waitFor(async () => {
+            expect(taskId).not.toBe('');
+            expect(await runner.poll({ taskId, cursor: 0 })).toMatchObject({ pendingPrompt: { kind: consent.kind } });
+          }, { timeout: 20_000 });
+          // Capture the question the enrollment owner publishes for the App to read.
+          expect(prompts).toEqual([consent]);
+          const observedPrompt = prompts[0];
+          if (!observedPrompt) throw new Error('Expected the installer to publish its question');
+          const respond = (approved: boolean) => capabilities.invoke({
+            id: 'tool.systemTasks', method: 'respond', params: { taskId, expectedPromptKind: observedPrompt.kind, answer: { approved } },
+          });
+
+          await expect(respond(false)).resolves.toMatchObject({ ok: true });
+          await expect(enrollment).rejects.toMatchObject({ code: 'approval_declined' });
+          expect(prompts).toEqual([consent, null]);
+
+          await expect(respond(true)).resolves.toMatchObject({ ok: false, error: { code: 'no_prompt' } });
+          await expect(runner.wait({ taskId })).resolves.toMatchObject({ ok: false, error: { code: 'approval_declined' } });
+        } finally {
+          if (taskId) await runner.cancel({ taskId });
+          await enrollment.catch(() => {});
+        }
       });
-      expect(prompts).toEqual([consent, null]);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
