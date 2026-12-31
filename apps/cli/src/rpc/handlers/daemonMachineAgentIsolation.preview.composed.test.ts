@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { MachineAgentIsolationPreviewResultV1Schema } from '@happier-dev/protocol';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { isMachinePublishedContentSafeV1, MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
@@ -11,7 +12,6 @@ import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketH
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { createDaemonMachineRpcRouteAttachmentCache } from '@/daemon/machineRpcRouteAttachments';
 import { MachineUpdateMetadataRequestSchema, MachineUpdateStateRequestSchema } from '@happier-dev/protocol/machines/metadataUpdate';
-import { MachineAgentIsolationPreviewResultV1Schema } from '@happier-dev/protocol/machines/agentIsolationV1';
 
 const database = vi.hoisted(() => ({ current: null as ReturnType<typeof createInstalledMachineRpcDatabaseBoundary> | null,
   homeServerIdentityId: null as string | null }));

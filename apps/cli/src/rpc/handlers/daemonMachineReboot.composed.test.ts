@@ -1,4 +1,7 @@
+import { readdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
+import { finished } from 'node:stream/promises';
 import { expect, it } from 'vitest';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { createActionExecutor, MachineRebootResultV1Schema } from '@happier-dev/protocol/actions';
@@ -16,23 +19,32 @@ import { createMachineNativeEffectAdmission } from '@/daemon/local/services/laun
 import { runMachineSetupEffectInternal } from '@/machines/setup/effectInternal';
 import type { MachineElevationSpawn } from '@/machines/adminAccess/runElevatedEffect';
 import { createCliMachineResourceActionDeps } from '@/session/actions/cliActionDeps/machineResources';
+import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { registerCapabilitiesHandlers } from './capabilities';
 import { registerDaemonMachineRebootRpcHandler } from './daemonMachineReboot';
 
-it.each(['acknowledged', 'acknowledgement lost', 'administrator password'] as const)('dispatches one reviewed reboot when %s', async acknowledgement => {
+it.each(['acknowledged', 'acknowledgement lost', 'acknowledgement unreadable', 'administrator password'] as const)('dispatches one reviewed reboot when %s', async acknowledgement => {
   const target = { serverId: 'home', machineId: 'machine', installationId: 'installation', custodianAccountId: 'owner' };
   const request = { serverId: target.serverId, machineId: target.machineId, expectedInstallationId: target.installationId };
   const scope = { accountId: 'owner', machineId: target.machineId };
-  const operations = createHostActionOperationRuntime({ machineId: target.machineId, resolveAccountId: async () => scope.accountId });
+  const rebootCustodyDirectory = await createTempDir('happier-reboot-custody-');
+  const openOperations = () => createHostActionOperationRuntime({
+    machineId: target.machineId,
+    custodyBinding: { serverId: target.serverId, installationId: target.installationId },
+    resolveAccountId: async () => scope.accountId,
+    rebootCustodyDirectory,
+  });
+  let operations = openOperations();
   let busy = false;
   let targetAvailable = true;
   let adminPolicy: MachineAdminAccessV1 = { version: 1, mode: 'preauthorized' };
-  const inventory = createManagedActivityInventory({ producers: [operations.activity, {
+  const openInventory = () => createManagedActivityInventory({ producers: [operations.activity, {
     read: () => ({ coverage: 'complete', items: busy
       ? [{ category: 'setup', ownerRef: 'different-operation', attribution: { kind: 'unknown' }, state: 'active' }] : [] }),
     subscribe: () => () => {},
   }] });
-  const drain = createDaemonAdmissionDrain();
+  let inventory = openInventory();
+  let drain = createDaemonAdmissionDrain();
   const commands: string[][] = [];
   let acceptPassword = true;
   let droppedAcknowledgements = 0;
@@ -68,13 +80,27 @@ it.each(['acknowledged', 'acknowledgement lost', 'administrator password'] as co
       return runMachineSetupEffectInternal(args, {
         stdin, stdout: effectOutput, platform: 'linux', readUid: () => 0,
         readNativeInit: async () => 'systemd\n',
-        runNative: async command => { commands.push([command.executable, ...command.args]); return { code: 0, stdout: '', stderr: '' }; },
+        runNative: async command => {
+          commands.push([command.executable, ...command.args]);
+          if (acknowledgement === 'acknowledgement unreadable') {
+            const dispatchFiles = await readdir(rebootCustodyDirectory);
+            expect(dispatchFiles).toHaveLength(1);
+            await writeFile(join(rebootCustodyDirectory, `${dispatchFiles[0]}.ack`), 'unreadable acknowledgement', { mode: 0o600 });
+          }
+          return { code: 0, stdout: '', stderr: '' };
+        },
       });
     };
-    const settled = privileged().then(code => ({ code, signal: null })).finally(() => { stdout.end(); stderr.end(); });
+    const settled = privileged().then(code => ({ code, signal: null })).finally(async () => {
+      // The interpreter can queue its terminal record behind progress writes.
+      // Drain the fake child's output before reporting its exit.
+      effectOutput.end();
+      try { await finished(effectOutput); }
+      finally { stdout.end(); stderr.end(); }
+    });
     return { stdin, stdout, stderr, settled, terminate: async () => { stdin.end(); } };
   };
-  const effect = createMachineRebootAction({ target: () => targetAvailable ? target : null, inventory, admissionDrain: drain,
+  const createEffect = () => createMachineRebootAction({ target: () => targetAvailable ? target : null, inventory, admissionDrain: drain,
     nativeAdmission: createMachineNativeEffectAdmission(), readBootedAt: () => 1000, operations,
     captureElevation: () => ({
       installationId: target.installationId, installedCli: '/fixture/happier', spawn,
@@ -84,7 +110,7 @@ it.each(['acknowledged', 'acknowledgement lost', 'administrator password'] as co
         managedDropIn: 'valid', tailscaledOperator: { authorization: 'unknown' } }),
     }),
   });
-  const daemon = createActionExecutor({ machineReboot: effect });
+  let daemon = createActionExecutor({ machineReboot: createEffect() });
   const ingress: RpcHandlerContext = {
     signal: new AbortController().signal, callerAuthority: 'present_user',
     machineAdmission: { machineId: target.machineId, installationId: target.installationId,
@@ -95,7 +121,7 @@ it.each(['acknowledged', 'acknowledgement lost', 'administrator password'] as co
   const registrar = { registerHandler(method: string, handler: NonNullable<ReturnType<RpcHandlerMap['get']>>) {
     handlers.set(method, handler);
   } };
-  registerDaemonMachineRebootRpcHandler(registrar, {
+  const registerReboot = () => registerDaemonMachineRebootRpcHandler(registrar, {
     machineId: target.machineId, observeExecution: operations.observeExecution,
     resolveActionExecutor: () => ({ execute: (id, input, context) => daemon.execute(id, input, {
       ...context, surface: 'ui', actionCaller: { kind: 'host' }, presentUserConfirmation: {
@@ -106,6 +132,15 @@ it.each(['acknowledged', 'acknowledgement lost', 'administrator password'] as co
       },
     }) }),
   });
+  registerReboot();
+  const replaceRuntime = () => {
+    inventory.dispose();
+    operations = openOperations();
+    inventory = openInventory();
+    drain = createDaemonAdmissionDrain();
+    daemon = createActionExecutor({ machineReboot: createEffect() });
+    registerReboot();
+  };
   registerCapabilitiesHandlers(registrar);
   const method = RPC_METHODS.MACHINES_REBOOT;
   expect(resolveMachineRpcRoutePolicy(method)).toMatchObject({
@@ -238,13 +273,13 @@ it.each(['acknowledged', 'acknowledgement lost', 'administrator password'] as co
     expect(commands).toEqual([]);
     expect(drain.isQuiescing()).toBe(false);
     const receipt = await (attendance ? completeAttendedReboot() : invoke());
-    if (acknowledgement === 'acknowledgement lost') {
-      expect(droppedAcknowledgements).toBe(1);
+    if (acknowledgement === 'acknowledgement lost' || acknowledgement === 'acknowledgement unreadable') {
+      expect(droppedAcknowledgements).toBe(acknowledgement === 'acknowledgement lost' ? 1 : 0);
       expect(receipt).toMatchObject({ ok: false, errorCode: 'action_outcome_unknown' });
       const retained = operations.store.findByRequestIdentity(scope, 'machines.reboot', 'reboot-request');
       if (!retained) throw new Error('Missing retained reboot operation');
       expect(drain.isQuiescing()).toBe(true);
-      await expect(invoke()).resolves.toMatchObject({ ok: false });
+      await expect(invoke()).resolves.toMatchObject({ ok: false, errorCode: 'action_outcome_unknown' });
       expect(operations.store.findByRequestIdentity(scope, 'machines.reboot', 'reboot-request')?.operationId)
         .toBe(retained.operationId);
       await expect(operations.handlers.get({ operationId: retained.operationId }, ingress, 2)).resolves.toMatchObject({
@@ -252,6 +287,14 @@ it.each(['acknowledged', 'acknowledgement lost', 'administrator password'] as co
           domainRef: { kind: 'machineReboot', basis: { bootedAt: 1000, dispatchStarted: true } },
           observation: { kind: 'outcome_uncertain', code: 'action_outcome_unknown' },
         },
+      });
+      replaceRuntime();
+      await expect(invoke()).resolves.toEqual(receipt);
+      await expect(operations.handlers.get({ operationId: retained.operationId }, ingress, 2)).resolves.toMatchObject({
+        kind: 'found', operation: { observation: { kind: 'outcome_uncertain', code: 'action_outcome_unknown' } },
+      });
+      await expect(invoke({ ...request, attendInApp: true })).resolves.toMatchObject({
+        ok: false, errorCode: 'action_request_input_conflict',
       });
       expect(commands).toEqual([['systemctl', '--no-block', 'reboot']]);
       return;
@@ -271,8 +314,19 @@ it.each(['acknowledged', 'acknowledgement lost', 'administrator password'] as co
     expect(legacy).not.toHaveProperty('operation.domainRef');
     expect(drain.isQuiescing()).toBe(true);
     await expect(invoke(attendance ? attended : request)).resolves.toEqual(receipt);
+    replaceRuntime();
+    receivingIngress = { ...ingress, machineAdmission: { ...ingress.machineAdmission!, role: 'use' } };
+    await expect(invoke(attendance ? attended : request)).resolves.toMatchObject({
+      ok: false, errorCode: 'machine_admission_required',
+    });
+    receivingIngress = ingress;
+    await expect(invoke(attendance ? attended : request)).resolves.toEqual(receipt);
+    await expect(operations.handlers.get({ operationId }, ingress, 2)).resolves.toMatchObject({
+      kind: 'found', operation: { state: 'succeeded', result: receipt },
+    });
     expect(commands).toEqual([['systemctl', '--no-block', 'reboot']]);
   } finally {
     inventory.dispose();
+    await removeTempDir(rebootCustodyDirectory);
   }
 });

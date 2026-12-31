@@ -7,6 +7,7 @@ import type { ConnectedAccountSourceCustodyV1 } from '@happier-dev/protocol/conn
 import type { RequestAuthFailureOutcomeV1 } from '@happier-dev/protocol/connect/connected-account-request-auth';
 import type { ConnectedServiceCredentialRevisionV1, JsonValue, PluginConnectedAccountAuthenticationModeV2, QualifiedConnectedAccountCredentialPayloadV1, QualifiedConnectedAccountConfigurationSnapshotV4, QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import type { TeamCredentialDirectMaterialPayloadV1 } from '@happier-dev/protocol/teams';
+import type { QualifiedCredentialSavedSecretCustodyV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { ConnectedAccountRuntimeConfiguration as PluginConnectedAccountRuntimeConfiguration } from './authenticationTypes.js';
 import { createConnectedAccountConfigurationOwner, parseConnectedAccountConfigurationRecordContent, type ConnectedAccountConfigurationOwner, type ConnectedAccountConfigurationRecord, type ConnectedAccountConfigurationTarget } from './configurationOwner.js';
 import { resolveQualifiedConnectedAccountCredentialSecrets as resolveCredentialSecrets } from './credentialMaterial.js';
@@ -214,6 +215,7 @@ export type QualifiedConnectedAccountCredentialReplacementPreparation =
     authenticationModeId: string;
     content: QualifiedConnectedAccountCredentialSnapshotV4['content'];
     metadata: QualifiedConnectedAccountCredentialSnapshotV4['metadata'];
+    savedSecretSelection?: QualifiedCredentialSavedSecretCustodyV4['selected'];
   }>;
 
 function sameService(
@@ -842,6 +844,17 @@ export function createConnectedAccountEstablishedRuntimeOwner<
                 }), input.signal)),
               })
             : baseConfiguration;
+        const credentialSecrets = params.configuration.secrets;
+        const admitReplacement = credentialSecrets.admitCredentialReplacement;
+        let admittedReplacement: ReturnType<NonNullable<typeof admitReplacement>> | undefined;
+        function admitHeldSecrets() {
+          if (!admitReplacement) throw new QualifiedConnectedAccountCredentialSecretUnavailableError();
+          // Plugin reads and the eventual write use the same catalog revisions.
+          return admittedReplacement ??= runCurrentAccountRead(() => admitReplacement(
+            [...new Set(Object.values(credentialPayload.secretRefs ?? {}))], { signal: input.signal },
+          ), input.signal);
+        }
+        const refreshesCredential = input.operation.kind === 'refresh' || input.operation.kind === 'enrichCredentialContext';
         const credentialReader: ConnectedAccountCredentialReader =
           Object.freeze({
             async get(key, options) {
@@ -849,7 +862,13 @@ export function createConnectedAccountEstablishedRuntimeOwner<
               await assertAccountRuntimeCurrent(input.signal);
               const reference = credentialPayload.secretRefs?.[key];
               if (reference) {
-                return observeSecret(await runCurrentAccountRead(() => readCredentialSecret(reference, params.configuration.secrets,
+                if (refreshesCredential && admitReplacement) {
+                  const admitted = await admitHeldSecrets();
+                  const value = await runCurrentAccountRead(() => admitted.read(reference), options?.signal ?? input.signal);
+                  if (value === null) throw new QualifiedConnectedAccountCredentialSecretUnavailableError();
+                  return value;
+                }
+                return observeSecret(await runCurrentAccountRead(() => readCredentialSecret(reference, credentialSecrets,
                   options?.signal ?? input.signal), input.signal));
               }
               return credentialPayload.values[key] ?? null;
@@ -1016,6 +1035,16 @@ export function createConnectedAccountEstablishedRuntimeOwner<
                   },
                   ...(Object.keys(secretRefs).length ? { secretRefs } : {}),
                 });
+              const retainedReferences = [...new Set(Object.values(payload.secretRefs ?? {}))];
+              const selected = [];
+              if (retainedReferences.length > 0) {
+                const admitted = await admitHeldSecrets();
+                for (const reference of retainedReferences) {
+                  const resource = admitted.resourcesByRef.get(reference);
+                  if (!resource) throw new QualifiedConnectedAccountCredentialSecretUnavailableError();
+                  selected.push({ resourceId: resource.resourceId, expectedRevision: resource.revision });
+                }
+              }
               const metadata =
                 QualifiedConnectedAccountCredentialMetadataV4Schema.parse({
                   ...initial.credential.metadata,
@@ -1039,6 +1068,7 @@ export function createConnectedAccountEstablishedRuntimeOwner<
                 authenticationModeId,
                 content,
                 metadata,
+                ...(selected.length > 0 ? { savedSecretSelection: selected } : {}),
               });
             },
           }),
