@@ -29,6 +29,10 @@ export type AccountDirectCredentialSaveHost = Readonly<{
   }> | null>;
   seal(payload: ReturnType<typeof projectQualifiedConnectedAccountCredentialPlaintextV1>): Promise<StoredJsonContentEnvelope>;
   open?(content: StoredJsonContentEnvelope): Promise<unknown>;
+  readSelectedSecrets?(selections: readonly SharedSavedSecretReferenceSelectionV1[]): Promise<
+    | Readonly<{ status: 'ready'; valuesByRef: ReadonlyMap<string, string> }>
+    | Readonly<{ status: 'changed' | 'unavailable' }>
+  >;
   createResourceId?(): string;
   prepareSecretCreates?(secrets: readonly SecretDraft[]): Promise<QualifiedCredentialSavedSecretCustodyV4['creates']>;
   prepareSecretRotations?(secrets: readonly SecretRotation[]): Promise<QualifiedCredentialSavedSecretCustodyV4['rotations']>;
@@ -45,6 +49,18 @@ export function areConnectedAccountManualFieldsValidV1(mode: Extract<PluginConne
       && mode.fields.every(field => Object.hasOwn(selectedSecrets, field.id)
         || isValidPluginJsonSchemaValue(compilePluginJsonSchema(field.schema), values[field.id] ?? ''));
   } catch { return false; }
+}
+
+/** Validate material against the source field IDs, before any credential-key projection. */
+export function areConnectedAccountSelectedManualFieldsValidV1(
+  mode: Extract<PluginConnectedAccountAuthenticationModeV2, { kind: 'manual' }>,
+  selections: Readonly<Record<string, SharedSavedSecretReferenceSelectionV1>>,
+  values: Readonly<Record<string, string>>,
+): boolean {
+  return Object.keys(selections).every(id => Object.hasOwn(values, id))
+    && areConnectedAccountManualFieldsValidV1({
+      ...mode, fields: mode.fields.filter(field => Object.hasOwn(selections, field.id)),
+    }, values);
 }
 
 function failure(errorCode: string) {
@@ -77,13 +93,31 @@ export async function saveAccountDirectCredential(
   const enteredSecrets = entered.filter(([key]) => secretKeys.has(key));
   const selected = new Map<string, number>();
   const references = new Map<string, string>();
-  for (const [id, selection] of Object.entries(args.selectedSecrets ?? {})) {
+  const selections = args.selectedSecrets ?? {};
+  for (const [id, selection] of Object.entries(selections)) {
     const parsed = parseSavedSecretRefV1(selection.ref);
     if (parsed.kind !== 'shared_resource' || !secretKeys.has(credentialKey(id))) return failure(secretUnavailable);
     const previous = selected.get(parsed.resourceId);
     if (previous !== undefined && previous !== selection.resourceRevision) return failure('connect_saved_secret_changed');
     selected.set(parsed.resourceId, selection.resourceRevision);
     references.set(credentialKey(id), selection.ref);
+  }
+  if (selected.size) {
+    const material = await owner.readSelectedSecrets?.([...selected].map(([resourceId, resourceRevision]) => ({
+      ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision,
+    })));
+    host.assertCurrent();
+    if (material?.status === 'changed') return failure('connect_saved_secret_changed');
+    if (material?.status !== 'ready') return failure(secretUnavailable);
+    const fields: [string, string][] = [];
+    for (const [id, { ref }] of Object.entries(selections)) {
+      const value = material.valuesByRef.get(ref);
+      if (value === undefined) return failure(secretUnavailable);
+      fields.push([id, value]);
+    }
+    if (!areConnectedAccountSelectedManualFieldsValidV1(mode, selections, Object.fromEntries(fields))) {
+      return failure('connected_account_manual_fields_invalid');
+    }
   }
 
   let heldRefs: Readonly<Record<string, string>> = {};

@@ -38,7 +38,6 @@ import { changesRoutes } from '../changes/changesRoutes';
 import { machinesRoutes } from '../machines/machinesRoutes';
 import { projectSourceRoutes } from '../projects/projectSourceRoutes';
 import { deploymentRoutes } from './deploymentRoutes';
-import serverIntegrationConfig from '../../../../../vitest.integration.config';
 
 import { createCredentialedAccountArtifactStore } from '../../../../../../cli/src/api/artifacts/accountArtifactStore';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '../../../../../../cli/src/api/clientCompatibility/cliClientCompatibility';
@@ -231,7 +230,7 @@ describe('Environment log watch access through Home and the daemon', () => {
                 daemon.connect();
             });
             expect(await manager.waitForRegisteredHandlers([EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1], {
-                timeoutMs: serverIntegrationConfig.test!.testTimeout!,
+                timeoutMs: 60_000,
             })).toEqual({ status: 'ready' });
 
             const call = async (peer: typeof retained, method: typeof RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN
@@ -259,14 +258,14 @@ describe('Environment log watch access through Home and the daemon', () => {
             const [first, second] = producers;
             if (!first || !second) throw new Error('Expected two independent native producers');
             const beforeRename = [reads.get(withdrawn.id) ?? 0, reads.get(retained.id) ?? 0] as const;
+            first.emit(page('queued before rename'));
+            second.emit(page('queued before rename'));
             const renamed = await patch(project.revision, { name: 'Renamed log fixture' });
             if (!renamed.ok) throw new Error(renamed.error);
             await vi.waitFor(() => {
                 expect(reads.get(withdrawn.id)).toBeGreaterThan(beforeRename[0]);
                 expect(reads.get(retained.id)).toBeGreaterThan(beforeRename[1]);
             });
-            first.emit(page('after rename'));
-            second.emit(page('after rename'));
             for (const peer of [withdrawn, retained]) {
                 await expect(call(peer, next)).resolves.toMatchObject({ ok: true, result: { status: 'event', event: { kind: 'invalidated' } } });
             }
