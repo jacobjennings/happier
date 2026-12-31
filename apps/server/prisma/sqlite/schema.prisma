@@ -3501,6 +3501,7 @@ model ProjectSource {
     repository Json
     defaultRef String?
     subdir String?
+    owner Json?
     audience Json
     attachments Json
     createdAt DateTime @default(now())
@@ -3525,6 +3526,8 @@ model Artifact {
     id                String   @id // UUID provided by client
     accountId         String
     kind              String?
+    approvalState     String?
+    approvalSessionId String?
     account           Account  @relation(fields: [accountId], references: [id])
     header            Bytes // Encrypted header (can contain JSON)
     headerVersion     Int      @default(0)
@@ -3545,6 +3548,8 @@ model Artifact {
     @@index([accountId])
     @@index([accountId, updatedAt])
     @@index([accountId, kind])
+    @@index([accountId, kind, approvalState, updatedAt, id])
+    @@index([accountId, approvalSessionId, updatedAt, id])
 }
 
 model ArtifactRevision {

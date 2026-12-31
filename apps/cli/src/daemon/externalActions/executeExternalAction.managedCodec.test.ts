@@ -4,7 +4,7 @@ import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, projectExternalActionManagedAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { sealExternalActionRequestV2, openExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { sealExternalActionRequestV2, openExternalActionRequestV2, openExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { ManagedMachineEnrollmentIdentityV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -21,9 +21,14 @@ const enrollmentIdentity = ManagedMachineEnrollmentIdentityV1Schema.parse({
 });
 
 describe('managed controller invocation codec', () => {
-  it.each((['plain', 'e2ee'] as const).flatMap(accountEncryptionMode =>
-    (['machines.managed.inspect', 'machines.managed.acquire', 'machines.managed.bootstrap.retry'] as const)
-      .map(actionId => ({ accountEncryptionMode, actionId }))))('opens only the fresh codec and retains the custodian executor ($accountEncryptionMode, $actionId)', async ({ accountEncryptionMode, actionId }) => {
+  it.each([
+    ...(['plain', 'e2ee'] as const).flatMap(accountEncryptionMode =>
+      (['machines.managed.inspect', 'machines.managed.acquire', 'machines.managed.bootstrap.retry'] as const)
+        .map(actionId => ({ accountEncryptionMode, actionId, legacyRetry: false }))),
+    { accountEncryptionMode: 'e2ee', actionId: 'machines.managed.bootstrap.retry', legacyRetry: true } as const,
+  ])('opens only the fresh codec and retains the custodian executor ($accountEncryptionMode, $actionId, legacy Retry=$legacyRetry)', async ({
+    accountEncryptionMode, actionId, legacyRetry,
+  }) => {
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
     const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'company' })).toString('base64url')}.signature`, encryption: null };
     const target = { kind: 'machine' as const, machineId: 'company-controller' };
@@ -38,13 +43,22 @@ describe('managed controller invocation codec', () => {
     const binding = { serverIdentityId: homeId, accountId: 'member', authentication,
       actionId, requestId: 'codec-inspect', target };
     const material = { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
-    const envelope = ExternalActionRequestEnvelopeSchema.parse(accountEncryptionMode === 'e2ee'
-      ? sealExternalActionRequestV2({ binding, material, input: actionInput, randomBytes: tweetnacl.randomBytes })
-      : { v: 1 as const, requestId: binding.requestId, target, input: actionInput });
+    const envelope = ExternalActionRequestEnvelopeSchema.parse(accountEncryptionMode === 'e2ee' ? (() => {
+      const sealed = sealExternalActionRequestV2({ binding, material, input: actionInput, randomBytes: tweetnacl.randomBytes });
+      const { managedAdmission, ...envelopeWithoutProjection } = sealed;
+      if (legacyRetry) return envelopeWithoutProjection;
+      if (managedAdmission?.actionId === 'machines.managed.bootstrap.retry') {
+        expect(openExternalActionRequestV2({ binding, material, envelope: { ...sealed, managedAdmission: {
+          ...managedAdmission, input: { ...managedAdmission.input, expectedIntentRevision: 2 },
+        } } })).toBeNull();
+      }
+      return sealed;
+    })() : { v: 1 as const, requestId: binding.requestId, target, input: actionInput });
     const authorization = sealManagedControllerActionCodecV1({ authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-managed-root', binding: {
       ...binding, custodianAccountId: 'company', accountEncryptionMode,
       machineId: target.machineId, installationId: 'company-installation',
-      ...(actionId !== 'machines.managed.acquire' ? { managedAdmission: projectExternalActionManagedAdmissionV1(actionId, actionInput) } : {}),
+      ...(actionId !== 'machines.managed.acquire' && !legacyRetry
+        ? { managedAdmission: projectExternalActionManagedAdmissionV1(actionId, actionInput) } : {}),
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
     } }), material, invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
       installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });

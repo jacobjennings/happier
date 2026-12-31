@@ -1,6 +1,6 @@
 import { printJsonEnvelope } from '@/cli/output/jsonEnvelope';
 
-export const PROVIDERS_HELP = `happier providers
+const PROVIDERS_HELP = `happier providers
 
 Manage model-provider connections.
 
@@ -17,15 +17,21 @@ Manage model-provider connections.
   happier providers remove-model <connection-id> --model <model-id>
   happier providers probe|test|models <connection-id> [--machine <machine-id>]
   happier providers load-model <connection-id> --model <model-id> [--machine <machine-id>]
-  happier providers remove <connection-id>
-
-Agent CLI setup moved to 'happier agents'.`;
+  happier providers remove <connection-id>`;
 
 export async function printProvidersHelp(json: boolean): Promise<void> {
+  const { listPublishedActionCliUsageLinesForRoot } = await import('@/cli/actions/publishedHelp');
+  const usageLines = listPublishedActionCliUsageLinesForRoot(['providers', 'usage']);
+  const help = [
+    PROVIDERS_HELP,
+    ...usageLines.map((line) => `  ${line}`),
+    '',
+    "Agent CLI setup moved to 'happier agents'.",
+  ].join('\n');
   if (json) {
-    await printJsonEnvelope({ ok: true, kind: 'providers_help', data: { help: PROVIDERS_HELP } });
+    await printJsonEnvelope({ ok: true, kind: 'providers_help', data: { help } });
     return;
   }
-  console.log(PROVIDERS_HELP);
+  console.log(help);
 }
 

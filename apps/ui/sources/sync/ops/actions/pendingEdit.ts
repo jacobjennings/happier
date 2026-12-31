@@ -12,6 +12,8 @@ import { acceptPendingMessageComposerAdmission, abandonPendingMessageComposerAdm
 import { HappyError } from '@/utils/errors/errors';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
 import type { RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { Session } from '@/sync/domains/state/storageTypes';
@@ -20,6 +22,7 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 export async function editPendingMessageWithComposerAdmission(input: Readonly<{
     sessionId: string;
     pendingId: string;
+    sourceComposerRef?: Extract<ComposerRefV1, { kind: 'pendingMessage' }>;
     text: string;
     structuredInput: RawIngressStructuredInputV1;
     resolveReplacementLocalId: (requiresReplacement: boolean) => string | undefined;
@@ -48,7 +51,10 @@ export async function editPendingMessageWithComposerAdmission(input: Readonly<{
                 isCurrent: input.isCurrent,
                 patchOutcomeMayBeUnknown: value => { mayHaveAccepted = value; },
                 async prepare(request) {
-                    const result = await preparePendingMessageComposerAdmission(sessionId, request, { ...options, signal });
+                    const result = await preparePendingMessageComposerAdmission(sessionId, {
+                        ...request,
+                        ...(input.sourceComposerRef ? { sourceComposerRef: input.sourceComposerRef } : {}),
+                    }, { ...options, signal });
                     if (!result.ok) throw new HappyError(result.error, false, { code: result.errorCode });
                     preparation = { localId: request.localId, result };
                     return result;
@@ -61,10 +67,17 @@ export async function editPendingMessageWithComposerAdmission(input: Readonly<{
         const cleanup = preparation?.result.sessionMediaCleanup;
         if (!mayHaveAccepted && preparation && cleanup && accountLifetime?.isCurrent() !== false) {
             const { localId, result } = preparation;
+            // A rejected PATCH leaves these source handles in the mounted document for retry.
+            const mountedStages = input.sourceComposerRef
+                ? (input.structuredInput.composerAttachments ?? []).flatMap(attachment =>
+                    attachment.content?.kind === 'stagedMedia' ? [attachment.content.handle] : [])
+                : [];
+            const releaseIntents = result.stagedMediaReleaseIntents?.filter(intent =>
+                !mountedStages.some(handle => sameStrictJsonValue(handle, intent.handle)));
             await abandonPendingMessageComposerAdmission(sessionId, {
                 sessionId, localId, structuredInput: result.structuredInput,
-                stagedMediaHandles: result.stagedMediaHandles,
-                ...(result.stagedMediaReleaseIntents ? { stagedMediaReleaseIntents: result.stagedMediaReleaseIntents } : {}),
+                stagedMediaHandles: releaseIntents?.map(({ handle }) => handle) ?? result.stagedMediaHandles,
+                ...(releaseIntents ? { stagedMediaReleaseIntents: releaseIntents } : {}),
                 sessionMediaCleanup: cleanup,
             }, options).catch(() => undefined);
         }

@@ -1,4 +1,5 @@
 import { z } from 'zod/mini';
+import { CollectionSpaceSelectionV1Schema } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
 
 import { SessionCompanionPreferencesV1Schema } from '@/components/sessions/companion/state/sessionCompanionPreference';
 import { normalizeSessionMobileSurface, type SessionMobileSurface } from '@/components/workspaceCockpit/session/sessionCockpitState';
@@ -33,6 +34,12 @@ const compactAppDestinationPreferencesSchema = z.strictObject({
 });
 
 export const LAYOUT_LOCAL_SETTING_DEFINITIONS = {
+    collectionSpaceV1: {
+        schema: CollectionSpaceSelectionV1Schema,
+        default: { v: 1, byAccountScope: {} },
+        description: 'Selected collection space per Home and Account on this device',
+        storageScope: 'local',
+    },
     paneArrangement: {
         schema: z.catch(z.enum(['session', 'editor']), 'session'), default: 'session',
         description: 'Pane arrangement on this device', storageScope: 'local',

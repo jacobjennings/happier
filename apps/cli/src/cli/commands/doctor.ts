@@ -8,18 +8,16 @@ import { isInteractiveTerminal } from '@/terminal/prompts/promptInput';
 import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
 import { runDoctorCommand } from '@/ui/doctor';
 import { buildDoctorSnapshot } from '@/ui/doctorSnapshot';
-import { renderHelpPage } from '@happier-dev/cli-common/output';
 import { handleServiceRepairCliCommand } from './service/repair/handleServiceRepairCliCommand';
 
 import type { CommandContext } from '@/cli/commandRegistry';
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
-
-
+import { isFamilyHelpRequest } from '@/cli/processArgs';
 
 export async function handleDoctorCliCommand(context: CommandContext): Promise<void> {
   const args = context.args;
 
-  if (args[1] === 'help' || args[1] === '--help' || args[1] === '-h') {
+  if (isFamilyHelpRequest(args)) {
     printDoctorHelp();
     return;
   }

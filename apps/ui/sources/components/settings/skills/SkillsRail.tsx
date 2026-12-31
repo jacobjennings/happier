@@ -1,4 +1,9 @@
 import * as React from 'react';
+import { defineSettingsCollectionAdapter } from '@/components/settings/shell/settingsCollectionAdapter';
+import { useSettingsColumnFilter, useSettingsColumnFilterDraft, useSettingsColumnSearch } from '@/components/settings/shell/useSettingsColumnFilter';
+import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { skillSourceId } from './skillSource';
 import {
   useGlobalSearchParams,
   usePathname,
@@ -50,6 +55,7 @@ import {
   SKILLS_COLLECTION_ROUTE,
   SKILLS_SEARCH_THRESHOLD,
   filterSkills,
+  skillReachesMachine,
   groupSkillsByFolder,
   groupSkillsByUse,
   skillHref,
@@ -62,6 +68,8 @@ import { SKILLS_CHOOSE_ROUTE, useSkillsFirstRun } from './firstRun/useSkillsFirs
 import { SKILLS_UPDATES_ROUTE, countSkillUpdates } from './updates/skillsUpdatesModel';
 import { setPreviewedSkill } from './skillsPreviewStore';
 import { skillStatus } from './status/skillStatus';
+
+const skillsColumnAdapter = defineSettingsCollectionAdapter(['source', 'machine']);
 
 function readParam(value: string | string[] | undefined): string | null {
   const raw = Array.isArray(value) ? value[0] : value;
@@ -140,11 +148,13 @@ export const SkillsList = React.memo(function SkillsList(
   const pathname = usePathname().replace(/\/+$/, '');
   const { library } = props;
   const { machines } = useReachMachines();
-  const machineFilter = useSkillsMachineFilter(machines);
+  const routeMachineId = useSkillsMachineFilter(machines)?.machineId;
   const foundCount = useFoundSkillsCount(
     React.useMemo(() => machines.map((machine) => machine.machineId), [machines]),
   );
-  const [query, setQuery] = React.useState('');
+  const activeLifetime = useActiveServerAccountScopeLifetime();
+  const lifetime = activeLifetime && areServerAccountScopesEqual(activeLifetime.scope, library.scope) ? activeLifetime : null;
+  const [query, setQuery] = useSettingsColumnSearch(lifetime);
   const agentIds = React.useMemo(
     () => [...new Set(machines.flatMap((machine) => machine.agentIds))],
     [machines],
@@ -161,15 +171,30 @@ export const SkillsList = React.memo(function SkillsList(
     agentIds,
     machines: placeMachines,
   });
-  const searchable = library.items.length > SKILLS_SEARCH_THRESHOLD;
-  const visible = React.useMemo(
-    () =>
-      filterSkills(library.items, {
-        query: searchable ? query : '',
-        machine: machineFilter,
-      }),
-    [library.items, machineFilter, query, searchable],
-  );
+  const searchable = library.items.length > SKILLS_SEARCH_THRESHOLD || query.length > 0;
+  const seed = React.useMemo(() => routeMachineId ? { machine: { include: [routeMachineId], exclude: [] } } : undefined, [routeMachineId]);
+  const draft = useSettingsColumnFilterDraft(lifetime, seed);
+  const queried = React.useMemo(() => filterSkills(library.items, { query, machine: null }), [library.items, query]);
+  const machineSelection = draft.filters.machine;
+  const selectedMachines = React.useMemo(() => {
+    if (!machineSelection) return [];
+    const ids = new Set([...machineSelection.include, ...machineSelection.exclude]);
+    return machines.filter(machine => ids.has(machine.machineId));
+  }, [machines, machineSelection]);
+  const facts = React.useMemo(() => queried.map(item => ({ key: item.skillId, fields: {
+    source: [skillSourceId(item)],
+    machine: selectedMachines.filter(machine => skillReachesMachine(item, machine)).map(machine => machine.machineId),
+  } })), [queried, selectedMachines]);
+  const { active: filtered, matches } = useSettingsColumnFilter({
+    column: 'skills', lifetime, adapter: skillsColumnAdapter, facts, draft,
+    search: { value: query, set: setQuery },
+    coverage: library.status !== 'ready' || library.stale || library.unavailableItems?.length
+      ? library.items.length ? 'partial' : 'unavailable' : 'complete',
+  });
+  const machineId = machineSelection?.include.length === 1 && machineSelection.exclude.length === 0
+    ? machineSelection.include[0] : null;
+  const machineFilter = machines.find(machine => machine.machineId === machineId) ?? null;
+  const visible = React.useMemo(() => filtered ? queried.filter(item => matches(item.skillId)) : queried, [filtered, matches, queried]);
   const groups = React.useMemo(() => groupSkillsByUse(visible), [visible]);
   const folders = usePromptLibraryCatalogSelection('folders', readFolders);
   // Folder groups replace In use / Off once the person files a skill in a folder (IR-83).
@@ -220,12 +245,15 @@ export const SkillsList = React.memo(function SkillsList(
     [atRoot, rail, router],
   );
   const clearFilter = React.useCallback(() => {
+    const { machine: _machine, ...remaining } = draft.filters;
+    draft.setFilters(remaining);
+    if (!routeMachineId) return;
     const result = runGuardedNavigation(() =>
       router.replace(pathname as never),
     );
     if (result !== true)
       fireAndForget(result, { tag: 'SkillsRail.clearFilter' });
-  }, [pathname, router]);
+  }, [draft.filters, draft.setFilters, pathname, routeMachineId, router]);
 
   const renderRow = (item: SkillListItemV1) => (
     <SkillListRow

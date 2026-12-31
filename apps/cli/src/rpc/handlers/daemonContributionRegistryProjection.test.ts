@@ -24,7 +24,7 @@ import axios from 'axios';
 import { resolveMessageActionReferenceSnapshotV1 } from '@/api/session/messageActionReference';
 import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
 
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DaemonPluginActionSchemasReadResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -106,6 +106,10 @@ import { createPluginReloadController } from '@/plugins/runtime/reload/controlle
 import type { DaemonConnectedAccountPurposeBindingRuntime } from '@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
 
 const executePluginActionIfAvailableMock = vi.hoisted(() => vi.fn());
+
+beforeEach(() => {
+    executePluginActionIfAvailableMock.mockReset();
+});
 
 let managedServicesFixture: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
 beforeAll(async () => {
@@ -1450,12 +1454,10 @@ describe('daemon contribution registry projection rpc handler', () => {
         const installation = tweetnacl.sign.keyPair();
         const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(7) };
         const page = (text: string) => ({ kind: 'page' as const, page: { sourceRevision: 'stdout', text, nextCursor: null, truncated: false } });
-        const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, scopedApprovalPreferences: [{
-            actionId, scope: { kind: 'machine', machineId }, approvalRequiredSurfaces: [], approvalWaivedSurfaces: ['ui'],
-        }] });
-        const requireApprovalSettings = ActionsSettingsV1Schema.parse({ v: 1, scopedApprovalPreferences: [{
-            actionId, scope: { kind: 'machine', machineId }, approvalRequiredSurfaces: ['ui'], approvalWaivedSurfaces: [],
-        }] });
+        const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1 });
+        const requireApprovalSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+            [actionId]: { approvalRequiredSurfaces: ['ui'] },
+        } });
         let requireApproval = false;
         const updateApproval = vi.fn(async () => ({ ok: true as const }));
         let finishDisposal!: () => void;
@@ -1465,6 +1467,7 @@ describe('daemon contribution registry projection rpc handler', () => {
         const observed: { observation: Observation | undefined } = { observation: undefined };
         let replaceSourceDuringOpen = false;
         let environmentFeed: Parameters<typeof observeMachineServiceLogEnvironmentAccess>[0] | undefined;
+        let environmentReadable = true;
         const nativeRead = vi.fn(async ({ context }: Parameters<NonNullable<import('@happier-dev/protocol/actions/actionExecutor').ActionExecutorDeps['machineServiceLogsRead']>>[0]) => {
             if (context.machineServiceLogsResource?.expectedGeneration !== 'current') {
                 return { ok: false as const, errorCode: 'service_generation_changed', error: 'service_generation_changed' };
@@ -1473,6 +1476,7 @@ describe('daemon contribution registry projection rpc handler', () => {
             observed.observation = observation;
             if (observation && environmentFeed) {
                 const stopAccess = await observeMachineServiceLogEnvironmentAccess(environmentFeed, 'environment', observation.signal,
+                    async () => environmentReadable,
                     () => observation.emit({ kind: 'unavailable', reason: 'denied' }));
                 observation.accept({ async dispose() { await stopAccess(); await disposed(); } });
             } else observation?.accept({ dispose: disposed });
@@ -1617,6 +1621,7 @@ describe('daemon contribution registry projection rpc handler', () => {
                     .resolves.toMatchObject({ ok: true, result: { status: 'event', event: { kind: 'invalidated' } } });
                 const disposalCalls = disposed.mock.calls.length;
                 observed.observation?.emit(page('queued when access changes'));
+                environmentReadable = false;
                 changes.push(change('environment', 3));
                 await channel.hintAccountChange(3);
                 await vi.waitFor(() => expect(observed.observation?.signal.aborted).toBe(true));
