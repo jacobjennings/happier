@@ -1,12 +1,21 @@
 import * as z from 'zod/mini';
 import { lazyDefinition } from '../../lazyZodSchema.js';
 import { MachineAdministratorUsernameV1Schema, MachineAdminAccessFieldV1, type MachineAdminAccessV1, type MachineAdminAccessMutationV1 } from '../adminAccessV1.js';
-import { agentIsolationMetadataFieldV1, type MachineAgentIsolationPolicyV1, type MachineAgentIsolationPreviewInputV1, type MachineAgentIsolationSetInputV1 } from '../agentIsolationV1.js';
+import { MachineAdminAccessSetInputV1Schema } from '../../actions/specs/machine/adminAccess.js';
+import { MachineAgentIsolationPreviewInputV1Schema, MachineAgentIsolationSetInputV1Schema, agentIsolationMetadataFieldV1, type MachineAgentIsolationPolicyV1, type MachineAgentIsolationPreviewInputV1, type MachineAgentIsolationSetInputV1 } from '../agentIsolationV1.js';
+
+export const MANAGED_CREATION_POLICY_CHILD_ACTION_IDS_V1 = [
+  'machines.setup.adminAccess.set', 'machines.agentIsolation.preview', 'machines.agentIsolation.set',
+] as const;
+type ManagedCreationPolicyChildActionId = typeof MANAGED_CREATION_POLICY_CHILD_ACTION_IDS_V1[number];
+
+export function isManagedCreationPolicyChildActionV1(actionId: string): actionId is ManagedCreationPolicyChildActionId {
+  return MANAGED_CREATION_POLICY_CHILD_ACTION_IDS_V1.some(candidate => candidate === actionId);
+}
 
 /** Exact child Actions of the retained creation, never a general guest grant. */
 export const MANAGED_MACHINE_CREATION_CHILD_ACTION_IDS_V1 = [
-  'session.spawn_new', 'machines.setup.plan', 'machines.setup.apply', 'machines.setup.adminAccess.set',
-  'machines.agentIsolation.preview', 'machines.agentIsolation.set',
+  'session.spawn_new', 'machines.setup.plan', 'machines.setup.apply', ...MANAGED_CREATION_POLICY_CHILD_ACTION_IDS_V1,
 ] as const;
 
 /** Reviewed creation intent; credentials never belong to this retained value. */
@@ -57,4 +66,17 @@ export function matchesManagedMachineEnrollmentAdminAccessV1(target: Readonly<{
     && (request.serverId === undefined || request.serverId === target.homeId)
     && request.comparison === 'field' && request.expectedAdminAccess.mode === 'none'
     && MachineAdminAccessFieldV1.equal(policy, request.adminAccess);
+}
+
+/** Check the opened Action operand against the reviewed enrollment policy. */
+export function matchesManagedCreationPolicyChildV1(actionId: ManagedCreationPolicyChildActionId, input: unknown,
+  target: Readonly<{ homeId: string; machineId: string; enrollmentIdentity: ManagedMachineEnrollmentIdentityV1 }>,
+): boolean {
+  if (actionId === 'machines.setup.adminAccess.set') {
+    const request = MachineAdminAccessSetInputV1Schema.safeParse(input);
+    return request.success && matchesManagedMachineEnrollmentAdminAccessV1(target, request.data);
+  }
+  const request = (actionId === 'machines.agentIsolation.preview'
+    ? MachineAgentIsolationPreviewInputV1Schema : MachineAgentIsolationSetInputV1Schema).safeParse(input);
+  return request.success && matchesManagedMachineEnrollmentAgentIsolationV1(target, request.data);
 }

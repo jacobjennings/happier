@@ -28,6 +28,7 @@ import { devRoutes } from "./routes/dev/devRoutes";
 import { versionRoutes } from "./routes/version/versionRoutes";
 import { voiceRoutes } from "./routes/voice/voiceRoutes";
 import { artifactsRoutes } from "./routes/artifacts/artifactsRoutes";
+import { deploymentRoutes } from "./routes/deployments/deploymentRoutes";
 import { projectSourceRoutes } from "./routes/projects/projectSourceRoutes";
 import { accessKeysRoutes } from "./routes/accessKeys/accessKeysRoutes";
 import { enableMonitoring } from "./utils/enableMonitoring";
@@ -221,6 +222,7 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
     connectRoutes(typed);
     machinesRoutes(typed);
     artifactsRoutes(typed);
+    deploymentRoutes(typed);
     projectSourceRoutes(typed);
     accessKeysRoutes(typed);
     devRoutes(typed);

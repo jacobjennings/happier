@@ -15,6 +15,7 @@ import { MachineEnvironmentV1Schema } from './machineEnvironmentV1.js';
 
 export { ManagedMachineEnrollmentIdentityV1Schema, resolveManagedMachineEnrollmentAdminAccessV1, matchesManagedMachineEnrollmentAdminAccessV1,
   MANAGED_MACHINE_CREATION_CHILD_ACTION_IDS_V1, resolveManagedMachineEnrollmentAgentIsolationV1, matchesManagedMachineEnrollmentAgentIsolationV1,
+  MANAGED_CREATION_POLICY_CHILD_ACTION_IDS_V1, isManagedCreationPolicyChildActionV1, matchesManagedCreationPolicyChildV1,
   type ManagedMachineEnrollmentIdentityV1 } from './enrollmentIdentityV1.js';
 
 const id = () => z.string().check(z.trim(), z.minLength(1));

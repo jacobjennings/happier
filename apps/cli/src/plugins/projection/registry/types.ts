@@ -127,7 +127,9 @@ export type ResolvedRoleContribution = ResolvedTargetUiContribution<PluginRoleDe
 export type ResolvedWorkflowContribution = ResolvedTargetUiContribution<PluginWorkflowContributionV1>;
 export type ResolvedInputTypeContribution = ResolvedTargetUiContribution<PluginInputTypeContributionV1>;
 export type ResolvedAtmospherePictureContribution = ResolvedTargetUiContribution<PluginAtmospherePictureContributionV1>;
-export type ResolvedRegistrySourceContribution = ResolvedTargetUiContribution<import('@happier-dev/protocol').PluginRegistrySourceContributionV1>;
+export type ResolvedRegistrySourceContribution = ResolvedTargetUiContribution<import('@happier-dev/protocol').PluginRegistrySourceContributionV1> & Readonly<{
+    pluginRootPath: string;
+}>;
 export type ResolvedLanguageServerContribution = ResolvedTargetUiContribution<PluginLanguageServerContributionV1>;
 export type ResolvedSkillContribution = ResolvedTargetUiContribution<import('@happier-dev/protocol').PluginSkillContributionV1> & Readonly<{
     pluginRootPath: string;
@@ -278,6 +280,7 @@ type ResolvedProviderContributionBase = Readonly<{
      * contributes, keyed by the `parser` id its declared probes name.
      */
     catalogParsers?: ResolvedProviderCatalogParsers;
+    usageParsers?: ResolvedProviderUsageParsers;
 }>;
 
 type ProviderRuntimeRegistrationValue = Extract<
@@ -294,6 +297,12 @@ export type ResolvedManagedProviderRuntime = Readonly<{
 
 export type ResolvedProviderCatalogParsers = Readonly<{
     parsersByFormat: NonNullable<ProviderRuntimeRegistrationValue['catalogParsers']>;
+    activationOccurrenceId: string;
+    sourceCustody: import('@/plugins/runtime/sourceAuthority').PluginSourceCustody;
+    isCurrent(): boolean;
+}>;
+export type ResolvedProviderUsageParsers = Readonly<{
+    parsersByFormat: NonNullable<ProviderRuntimeRegistrationValue['usageParsers']>;
     activationOccurrenceId: string;
     sourceCustody: import('@/plugins/runtime/sourceAuthority').PluginSourceCustody;
     isCurrent(): boolean;

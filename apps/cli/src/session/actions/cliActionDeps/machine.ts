@@ -79,7 +79,8 @@ export function createCliMachineActionDeps(
     },
     actionOperationAction: async ({ actionId, input, context, signal }) => executeActionOperationActionV1({
       actionId, input, ...(signal ? { signal } : {}),
-      transport: async ({ serverId, machineId, method, payload, signal: requestSignal }) => {
+      transport: async ({ serverId, machineId, method, payload, signal: requestSignal, requireEncryptedPayload }) => {
+        if (requireEncryptedPayload) return { ok: false, errorCode: 'client_context_required', error: 'client_context_required' };
         if (!params.credentials && params.machineActionDirectTargetTransport?.machineId !== machineId) {
           return { ok: false, errorCode: 'operation_transport_unavailable', error: 'An authenticated machine transport is required.' };
         }

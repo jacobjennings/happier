@@ -1098,8 +1098,9 @@ family. `definePlugin.registrySources` projects plugin-local declarations;
 the admitted lazy catalog supplies them without activation or a new runtime
 registry. The registry source owner merges these with built-ins and the
 Account `registry-sources` row, retaining supplier identity and read-only
-plugin ownership. Declarations contain credential-free HTTPS locations and
-format/item-kind facts, never tokens or npm profiles. Source enablement does
+plugin ownership. A declaration gives either a credential-free HTTPS location
+or a package-relative `happier-catalog` path for `app` items. The Machine that
+supplies the plugin reads its packaged catalog. Source enablement does
 not grant execution or credential authority.
 
 In 0.3 development source, `skills` is a descriptor-only declaration family
@@ -3010,9 +3011,20 @@ the selected native generation. Read and watch continuations also bind the
 source revision returned by that page. The installed daemon routes the admitted
 continuations through its Resource handlers. Watch events carry an invalidation
 digest, and the page read obtains redacted bytes through the same Action.
-A retired generation or source stops follow for that selection. The Machine
-page closes the watch when Services is hidden and checks the selected
-generation again when the tab is shown.
+For systemd, a cursorless read or watch selects a bounded window of recent
+journal entries and presents them in chronological order. Each window carries
+a forward continuation from its newest entry, including the remaining bytes
+when that entry exceeds the page budget. The daemon's Machine-native filesystem
+service observes journal metadata through the shared file watcher. The mounted
+tab refreshes the window when the watch reports a change.
+A retired generation or source stops follow for that selection. The daemon
+also releases the requester's watches when Home reports final Machine access
+loss, including between polls. An Environment-backed watch retains the
+requester's Account change subscription. An invalidation for its Environment,
+a feed reset, or loss of feed continuity ends that watch and drops queued
+digests. Opening again requires a fresh Environment read. The Machine page
+closes the watch when Services is hidden and checks the selected generation
+again when the tab is shown.
 
 Preparation must establish read admission, not merely prepare remote delivery.
 The current API-token preparation path defers server grant checks until
@@ -5493,10 +5505,23 @@ credential revision acknowledged by the V4 writer. Creation expects an absent
 credential. Replacement supplies the last observed credential revision and
 requires the credential to have no Account-specific configuration. A stale
 revision returns the writer's typed conflict. The receipt confirms storage only.
-This fork's V4 writer takes live field values and cannot atomically verify
-Saved Secret selection revisions, so this Action refuses those selections.
-`accountDirectSave` controls eligibility for this Action. Creating a credential
-here leaves it without the contribution version required for Team direct export.
+A declared secret field stores a Saved Secret reference in the credential. The
+Action can reuse a selected resource at its captured revision, create an owned
+resource for an entered value, or rotate the resource already held by that
+credential. The V4 writer commits resource changes and the credential together.
+A stale resource or credential revision refuses the save and preserves both
+records. Resource creation and rotation require present-user authority. A
+Saved Secret stays in use while one of its owner's credentials references it.
+Reference-bearing credentials require qualified readers.
+`accountDirectSave` controls eligibility for this Action. Team direct export also
+requires `directExport` and the current occurrence of the exact contribution
+that supplied the mode, as identified by the existing runtime registry. The
+Account-wide UI catalog combines declarations across Machines and supplies
+no exact occurrence. The CLI can supply one from its active runtime registry.
+When provenance is unavailable or retires before write admission, the Action
+can still save the credential and explicitly clears any prior export opt-in on
+replacement. The Team owner compares the recorded version with the exporting
+runtime's source version before accepting direct material.
 Machine-backed submission keeps the existing attempt contract.
 
 The Codex and Claude token-exchange owners classify HTTP 429 and unsuccessful

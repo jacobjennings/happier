@@ -39,6 +39,14 @@ export type ProviderConnectionSourceFactsV1 = Readonly<{
 }>;
 
 /** Account grant authoring and machine admission fingerprint the same declared effects. */
+export function isProviderConnectionCredentialSlotDeclaredV1(
+  definition: ProviderContributionV1 | CustomProviderTemplateV1,
+  slotId: string,
+): boolean {
+  return definition.credential?.slotId === slotId
+    || ('kind' in definition && definition.usageSources?.some(source => source.billingCredential?.slotId === slotId) === true);
+}
+
 export function readProviderConnectionSourceFactsV1(
   definition: ProviderContributionV1 | CustomProviderTemplateV1,
 ): ProviderConnectionSourceFactsV1 {

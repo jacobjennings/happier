@@ -560,7 +560,13 @@ export function registerCapabilitiesHandlers(
     rpcHandlerManager.registerHandler<CapabilitiesInvokeRequest, CapabilitiesInvokeResponse>(RPC_METHODS.CAPABILITIES_INVOKE, async (data, context) => {
         return await (await getService()).invoke(
             data,
-            context?.signal ? { signal: context.signal } : {},
+            { ...(context?.signal ? { signal: context.signal } : {}),
+                ...(data?.id === 'tool.systemTasks' && data.method === 'respond'
+                    && context?.machineAdmission && context.verifyMachineAdmissionCurrent ? {
+                    machineSystemTaskResponse: { admission: context.machineAdmission, callerAuthority: context.callerAuthority,
+                        signal: context.signal, verifyCurrent: context.verifyMachineAdmissionCurrent },
+                } : {}),
+            },
         );
     });
 }

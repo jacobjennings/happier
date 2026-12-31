@@ -64,7 +64,10 @@ Machine target. A received content ACK survives later cancellation or projection
 failure; preview/read content still requires the captured Account to be current.
 
 Plugin declarations are read-only locations from the existing lazy contribution
-catalog. Their Account union retains proven Machine suppliers, including retained
+catalog. A packaged app source declares a portable package-relative catalog
+path. The supplying Machine resolves it inside the admitted package root before
+reading. Registry RPC requests identify the source without carrying filesystem
+paths. The Account union retains proven Machine suppliers, including retained
 offline declarations for the same Account. Supplier retirement removes the
 declaration. Enablement is Account state, not permission to edit the declaration
 or disclose credentials. See [plugin ownership](plugin-platform.md).
@@ -257,6 +260,18 @@ pins, environment edits and session defaults, and duplicate observations write
 nothing. A registry Agent update remains an explicitly approved
 `agents.acp.backends.installFromRegistry` Action. Plugins retain their existing
 update policy.
+An explicit packaged app check selects Environment ids and expected revisions.
+In v0.3, Home reads live Environment metadata after checking project source read
+access. A signed Machine Action binds the selected ids and revisions. Its
+Artifact read opens only the matching Environment content revision, with the
+caller's existing Artifact access. The selected Machine opens the saved template
+pin using the ordinary Artifact codec. A stale revision requires a fresh
+Environment selection. The check reports
+changes to the selected entry's content across package versions, including when
+the same declaration moves its catalog file. It reports
+removal only after reading a catalog that omits the entry. The observations
+leave the Environment pin intact. App checks have no background inventory.
+
 The registry Action declarations admit original Account roots so this transport
 can reach the daemon while retaining Account placement, strict inputs and the
 existing approval policy. Expected upstream failures return per-item `unchecked`

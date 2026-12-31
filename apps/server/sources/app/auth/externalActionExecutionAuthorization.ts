@@ -1,3 +1,4 @@
+import { MANAGED_CREATION_POLICY_CHILD_ACTION_IDS_V1, isManagedCreationPolicyChildActionV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import * as z from 'zod/mini';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { DaemonLocalServiceLauncherStartRequestV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
@@ -31,7 +32,7 @@ import { MANAGED_ACTIVITY_READ_RPC_METHOD, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_M
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { resolveMachineAdmission, resolveMachineAdmissionInTx } from "@/app/machines/machineAccess";
 import { ManagedMachineError, requireCurrentManagedMachineInTx, sameManagedInput, readManagedMachineInTx, readManagedAdmissionState, projectManagedMachine,
-    readMachineDevcontainerWorkspaceSyncRouteInTx, readMachineDevcontainerWorkspaceSyncEndpointInTx } from '@/app/machines/managed/managedRows';
+    readMachineDevcontainerWorkspaceSyncRouteInTx, readMachineDevcontainerWorkspaceSyncEndpointInTx, readManagedEnrollmentPolicy } from '@/app/machines/managed/managedRows';
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
@@ -70,6 +71,7 @@ import { SCM_REVIEWED_MARKS_KV_PREFIX, buildScmReviewedMarksKey } from '@happier
 import { KvMutationRequestSchema } from '@/app/kv/kvMutate';
 import { isHomeDomainActionIdV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
+import { DeploymentEnvironmentGetInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { isDiscussionActionIdV1, discussionActionHttpWireInputSchemaV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import { DISCUSSION_HTTP_PATHS_V1, DiscussionListQueryV1Schema, DiscussionRouteDiscussionParamsV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DiscussionListInputV1Schema } from '@happier-dev/protocol/discussions/actions';
@@ -446,8 +448,10 @@ async function readCurrentExternalActionPrincipal(
             && !await hasCurrentExternalActionWorkflowOriginInTx(reader, binding))) return null;
     if (binding.managedContinuation) {
         const continuation = binding.managedContinuation;
-        if (!['session.spawn_new', 'machines.environment.apply'].includes(binding.actionId) || binding.target.kind !== 'machine'
-            || binding.target.machineId !== binding.machineId) return null;
+        const policyChild = isManagedCreationPolicyChildActionV1(binding.actionId);
+        if (!(policyChild || binding.actionId === 'session.spawn_new' || binding.actionId === 'machines.environment.apply')
+            || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId
+            || policyChild && binding.requestId !== continuation.creationRequestId) return null;
         try {
             const row = await requireCurrentManagedMachineInTx(reader, { homeId: binding.serverIdentityId,
                 managedId: continuation.managedId, requestId: continuation.creationRequestId,
@@ -455,7 +459,9 @@ async function readCurrentExternalActionPrincipal(
                 { requestAuthority: 'creation' });
             const admissionState = readManagedAdmissionState(row.admittedInput);
             const setup = projectManagedMachine(row).environmentSetup;
-            const acquisitionDigest = binding.actionId === 'machines.environment.apply'
+            const policy = policyChild ? readManagedEnrollmentPolicy(admissionState) : null;
+            if (!sameManagedInput(policy?.enrollmentIdentity, continuation.enrollmentIdentity)) return null;
+            const acquisitionDigest = policyChild ? policy?.digest : binding.actionId === 'machines.environment.apply'
                 ? admissionState.environmentSetup?.requestEnvelopeDigest : admissionState.continuation?.requestEnvelopeDigest;
             if (row.custodianAccountId !== binding.custodianAccountId || row.enrolledMachineId !== binding.machineId
                 || row.allocation !== 'bound' || !row.resource
@@ -468,7 +474,7 @@ async function readCurrentExternalActionPrincipal(
             if (!guest || guest.accountId !== binding.custodianAccountId || guest.installationId !== binding.installationId
                 || classifyMachineAvailabilityState(guest) !== 'available') return null;
             const guestAdmission = await resolveMachineAdmissionInTx(reader, { actorAccountId: binding.accountId,
-                machineId: binding.machineId, actionId: binding.actionId });
+                machineId: binding.machineId, actionId: binding.actionId, ...(policyChild ? { requiredRole: 'manage' as const } : {}) });
             if (guestAdmission.kind !== 'admitted' || guestAdmission.custodianAccountId !== binding.custodianAccountId
                 || guestAdmission.installationId !== binding.installationId) return null;
             const controller = await resolveMachineAdmissionInTx(reader, { actorAccountId: binding.accountId,
@@ -483,7 +489,8 @@ async function readCurrentExternalActionPrincipal(
     if ('authentication' in binding) {
         if (!isOriginalAccountExecutionAction(binding.actionId, binding)
             && !(binding.authentication.kind === 'terminal' && isOriginalTerminalExecutionAction(binding.actionId, binding))
-            && !(['session.spawn_new', 'machines.environment.apply'].includes(binding.actionId) && binding.managedContinuation)
+            && !((['session.spawn_new', 'machines.environment.apply'].includes(binding.actionId)
+                || isManagedCreationPolicyChildActionV1(binding.actionId)) && binding.managedContinuation)
             && !(binding.actionId === 'session.spawn_new' && binding.handoffContinuation)
             && !(binding.handoffContinuation && isOriginalAccountHandoffAction(binding.actionId))) return null;
         if (!await hasCurrentOriginalSessionActionTargetInTx(reader, binding)) return null;
@@ -776,6 +783,10 @@ function refuseExternalActionExecutionRequest(phase:
     return null;
 }
 
+function isRegistryAppEnvironmentRead(binding: ExternalActionExecutionAuthorizationBindingV1, effectActionId: string): boolean {
+    return binding.registryAppUpdateAdmission !== undefined && effectActionId === 'deployments.environments.get';
+}
+
 async function verifyCommon(
     proof: ExternalActionExecutionRequestProof,
 ): Promise<VerifiedExternalActionExecutionRequest | null> {
@@ -798,6 +809,7 @@ async function verifyCommon(
             || !isContributedActionRoot(binding.actionId) && !resolvesPatEffect && !isTeamCredentialUsageExportReadEffect(binding.actionId, effectActionId.data)
                 && !isDocDiscussionEffect(binding.actionId, effectActionId.data)
                 && !isDocReadEffect(binding.actionId, effectActionId.data)
+                && !isRegistryAppEnvironmentRead(binding, effectActionId.data)
                 && !isSecondOpinionEffect(binding.actionId, effectActionId.data)
                 && !isWorkflowDiscussionPreparationEffect(binding.actionId, effectActionId.data)
                 && !isMemoryExposureReadEffect(binding.actionId, effectActionId.data)
@@ -1683,6 +1695,17 @@ export async function verifyExternalActionDomainExecutionRequest(
         // the signed placement, Machine installation and principal.
     } else if (isAdmittedRootRelay || verified.binding.handoffPreflight) {
         // Exact root re-entry is not a family grant or a new originator.
+    } else if (verified.binding.registryAppUpdateAdmission) {
+        if (isRegistryAppEnvironmentRead(verified.binding, verified.effectActionId)) {
+            const inputSchema = DeploymentEnvironmentGetInputV1Schema;
+            const input = inputSchema.safeParse(proof.routeInput);
+            const transport = getActionSpec('deployments.environments.get').serverTransport;
+            if (!transport || !input.success || input.data.serverId !== verified.binding.serverIdentityId
+                || input.data.includeRetainedTargetLinkCleanup || proof.body !== undefined || proof.method !== 'GET'
+                || bindHomeDomainHttpRequestV1({ transport, inputSchema, input: input.data }).path !== proof.path) return null;
+        } else if (verified.effectActionId !== verified.binding.actionId || !isReadOnlyArtifactHttpPurpose(proof)) {
+            return null;
+        }
     } else if (managedRoot.success) {
         const path = proof.path.split('?')[0];
         const method = proof.method.toUpperCase();
@@ -1695,7 +1718,7 @@ export async function verifyExternalActionDomainExecutionRequest(
             && path === managedMachineActionEndpointPathV1(managedRoot.data);
         const continuation = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(proof.body);
         const childPurpose = managedRoot.data === 'machines.managed.acquire' && method === 'POST'
-            && ['session.spawn_new', 'machines.environment.apply'].some(action =>
+            && ['session.spawn_new', 'machines.environment.apply', ...MANAGED_CREATION_POLICY_CHILD_ACTION_IDS_V1].some(action =>
                 path === bindExternalActionExecutionAuthorizationHttpPathV1(action)
                 || path === `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${action}`)
             && continuation.success && continuation.data.managedContinuation !== undefined;
@@ -1855,6 +1878,7 @@ export async function verifyExternalActionDomainExecutionRequest(
     }
     const effect = parseExternalActionEffectAction(verified.binding, verified.effectActionId);
     const credentialAction = isDocDecisionPreparationEffect(verified.binding.actionId, verified.effectActionId)
+        || isRegistryAppEnvironmentRead(verified.binding, verified.effectActionId)
         || isSecondOpinionEffect(verified.binding.actionId, verified.effectActionId)
         || isMemoryExposureReadEffect(verified.binding.actionId, verified.effectActionId)
         ? parseExternalActionEffectAction(verified.binding, verified.binding.actionId)

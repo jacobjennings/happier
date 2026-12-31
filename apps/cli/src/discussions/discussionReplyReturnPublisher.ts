@@ -2,10 +2,12 @@ import { DiscussionAgentPostRequestV1Schema, DiscussionAgentPostResponseV1Schema
   type DiscussionAgentPostResponseV1 } from '@happier-dev/protocol/discussions/api';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionInputSourceSessionV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import { classifySessionMessageReplyPublicationFailureV1, deriveSessionMessageReplyReturnLocalIdV1,
+  type SessionMessageReplyMachineDiscussionPublicationV1, type SessionMessageReplyMutationResultV1,
+  type SessionMessageReplyPublicationFailureV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import type { StoredCredentials } from '@/persistence';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
-import { readSessionMessageReply, type DiscussionReplyReturnPublisher } from '@/session/services/sessionMessageReply';
+import { readSessionMessageReply, type DiscussionReplyReturnPublisher, type DiscussionSessionReplyReturnPublication } from '@/session/services/sessionMessageReply';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import { logger } from '@/ui/logger';
@@ -15,7 +17,7 @@ import type { DiscussionAgentPostPublicationV1, DiscussionWorkflowPostPublicatio
 import { deriveWorkflowDiscussionReplyLocalIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 /** Account composition supplies policy and resource crypto, never a second writer. */
 export function createDiscussionReplyReturnPublisher(params: Readonly<{
@@ -27,6 +29,8 @@ export function createDiscussionReplyReturnPublisher(params: Readonly<{
   isCurrent(): Promise<boolean>;
   actionsSettingsProvider?: RuntimeActionSettingsProvider;
   workflowAuthorization?: import('@happier-dev/protocol/workflows').WorkflowAcceptedSnapshotV1['authorization'];
+  recordPublication?: (original: DiscussionSessionReplyReturnPublication, operation: SessionMessageReplyMachineDiscussionPublicationV1,
+    signal: AbortSignal) => Promise<SessionMessageReplyMutationResultV1>;
   postWorkflowMessage?: (publication: DiscussionWorkflowPostPublicationV1 | DiscussionAgentPostPublicationV1,
     options?: Readonly<{ signal?: AbortSignal }>) => Promise<DiscussionAgentPostResponseV1>;
 }>): DiscussionReplyReturnPublisher {
@@ -112,12 +116,13 @@ export function createDiscussionReplyReturnPublisher(params: Readonly<{
         || progress.discussion.discussionId !== original.discussion.discussionId
         || progress.discussion.messageId !== original.discussion.messageId
         || progress.discussion.throughSeq !== original.discussion.throughSeq) return denied();
+      if (progress.returnPublication?.kind === 'approval_pending') return progress.returnPublication;
     }
     const { createCliActionExecutor } = await import('@/session/actions/createCliActionExecutor');
     if (!await current()) return denied();
     const receipt: { value?: DiscussionAgentPostResponseV1 } = {};
     const transportFailure: { value?: Readonly<{ error: unknown }> } = {};
-    let phase = 'action_admission';
+    let phase: SessionMessageReplyPublicationFailureV1['phase'] = 'action_admission';
     const executor = createCliActionExecutor({ token: params.credentials.token, credentials: params.credentials,
       sessionId: '', mode: 'plain', ctx: null, serverId: params.serverId, serverHttpBaseUrl: params.serverHttpBaseUrl,
       serverIdentityId: origin.serverIdentityId,
@@ -184,6 +189,27 @@ export function createDiscussionReplyReturnPublisher(params: Readonly<{
     // Action admission reports failures as values. Do not reinterpret a native
     // append whose acknowledgement was lost as an authoritative refusal.
     if (transportFailure.value) throw transportFailure.value.error;
+    const record = async (publication: SessionMessageReplyMachineDiscussionPublicationV1['publication']) => {
+      if (!params.recordPublication || !await current()) return false;
+      const observed = await params.recordPublication(original, { kind: 'discussion_publication',
+        discussionId: original.discussion.discussionId, messageId: original.discussion.messageId,
+        ...(original.acceptedTurnId ? { acceptedTurnId: original.acceptedTurnId } : {}), publication }, signal);
+      return observed.ok;
+    };
+    if (!original.workflow && params.recordPublication) {
+      const approval = result.ok && !receipt.value ? ActionApprovalRequestCreatedResultSchema.safeParse(result.result) : undefined;
+      if (approval?.success && approval.data.actionId === 'discussion.reply') {
+        const pending = { kind: 'approval_pending' as const, artifactId: approval.data.artifactId };
+        return await record(pending) ? pending : unavailable();
+      }
+      const code = receipt.value ? (receipt.value.ok ? undefined : receipt.value.error) : !result.ok ? result.errorCode : undefined;
+      // Generic execution/output errors do not establish whether a publication committed.
+      const failure = classifySessionMessageReplyPublicationFailureV1(code, phase);
+      if (failure && !failure.retryable && code !== 'action_failed' && code !== 'invalid_action_output'
+        && code !== 'approval_rejected' && code !== 'approval_canceled') {
+        if (!await record({ kind: 'failed', failure })) return unavailable();
+      }
+    }
     if (!receipt.value) logger.warnLocalFile('[Discussion reply return] Action has no publication receipt', {
       errorCode: result.ok ? 'publication_pending' : result.errorCode, phase,
     });

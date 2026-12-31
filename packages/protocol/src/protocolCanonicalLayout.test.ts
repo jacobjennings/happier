@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
@@ -80,6 +81,22 @@ describe('Protocol package runtime contracts', () => {
             expect(requireFromTest.resolve(packageSpecifier), packageSpecifier)
                 .toBe(resolve(packageDir, target.default ?? ''));
         }
+    });
+
+    it.each([
+        { conditionArgs: ['--conditions=happier-source'], target: 'src/push/pushNotificationTest.ts' },
+        { conditionArgs: [], target: 'dist/push/pushNotificationTest.js' },
+    ])('loads the push diagnostic schema from $target through its package subpath', ({ conditionArgs, target }) => {
+        // A plain Node process exercises the actual export conditions without Vitest's source aliases.
+        execFileSync(process.execPath, [
+            ...conditionArgs, '--input-type=module', '--eval', `
+                import assert from 'node:assert/strict';
+                import { PushNotificationTestResultSchema } from '@happier-dev/protocol/push/pushNotificationTest';
+
+                assert.equal(import.meta.resolve('@happier-dev/protocol/push/pushNotificationTest'), process.argv[1]);
+                assert.deepEqual(PushNotificationTestResultSchema.parse({ status: 'accepted' }), { status: 'accepted' });
+            `, pathToFileURL(resolve(packageDir, target)).href,
+        ], { cwd: packageDir });
     });
 
     it('emits current Follow, permission, and Board helpers through their declared public entrypoints', async () => {

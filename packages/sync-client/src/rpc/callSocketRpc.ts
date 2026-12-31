@@ -9,7 +9,9 @@ import { createSocketRpcAbortError, createSocketRpcRequestId, issueSocketRpcCall
 import { ExternalActionRequestEnvelopeSchema, type ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
 import { isReadOnlyMachineRpcMethod } from '@happier-dev/protocol/actions/actionSpecs';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { createRpcCallError, RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { createRpcCallError, readRpcErrorCode, RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { LIVE_CLI_APPROVAL_DECIDE_METHOD, liveCliApprovalUnavailable } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ActionExecuteResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readProjectServiceMoveChildEffectV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import { WorkspaceSyncSourceExecutionV1Schema, WorkspaceSyncSeedRoutingV1Schema,
   type WorkspaceSyncSourceExecutionV1, type WorkspaceSyncSeedRoutingV1 } from '@happier-dev/protocol/socketRpc';
@@ -129,7 +131,7 @@ export async function emitWithAckCancellable<T>(params: Readonly<{
   }
 }
 export async function callSocketRpc<R>(params: Readonly<{
-  socket: SocketRpcSocket; target: Readonly<{ kind: 'session' | 'machine'; id: string }>;
+  socket: SocketRpcSocket; target: Readonly<{ kind: 'session' | 'machine' | 'account'; id: string }>;
   method: string; params: unknown; content: SocketRpcContent;
   authorization?: SocketRpcAuthorizationContext; timeoutMs?: number | null;
   answeringClient?: SocketRpcAnsweringClientV1;
@@ -241,5 +243,35 @@ export async function callSocketRpc<R>(params: Readonly<{
       }), { cause: error }), 'outcomeUnknown');
     }
     throw readRpcRequestDisposition(error) === null ? markRpcRequestDisposition(error, acknowledged ? 'outcomeUnknown' : 'notSent') : error;
+  }
+}
+
+/** The live origin carries only a decision reference. Private Action input stays in its waiter. */
+export async function callLiveCliApprovalDecision(params: Readonly<{
+  socket: SocketRpcSocket;
+  scope: string;
+  artifactId: string;
+  signal?: AbortSignal;
+  onDispatched?: (dispatched?: boolean) => void;
+  randomBytes?: (length: number) => Uint8Array;
+}>): Promise<ActionExecuteResult> {
+  try {
+    const result = await callSocketRpc({
+      socket: params.socket, target: { kind: 'account', id: params.scope },
+      method: LIVE_CLI_APPROVAL_DECIDE_METHOD, params: { artifactId: params.artifactId, decision: 'approve' },
+      content: { mode: 'plain' }, timeoutMs: null, signal: params.signal,
+      onIssued: params.onDispatched, randomBytes: params.randomBytes,
+    });
+    const parsed = ActionExecuteResultSchema.safeParse(result);
+    return parsed.success ? parsed.data
+      : { ok: false, errorCode: 'invalid_action_transport_output', error: 'invalid_action_transport_output' };
+  } catch (error) {
+    if (readRpcRequestDisposition(error) === 'notSent') {
+      params.onDispatched?.(false);
+      const code = readRpcErrorCode(error);
+      if (code === RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE || code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
+        || code === RPC_ERROR_CODES.METHOD_NOT_FOUND) return liveCliApprovalUnavailable();
+    }
+    throw error;
   }
 }
