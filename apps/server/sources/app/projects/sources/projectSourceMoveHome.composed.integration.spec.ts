@@ -34,7 +34,7 @@ describe('Answering client against fork Home Source receivers', () => {
     afterEach(async () => { await homes.reset(); standardCleanup(); });
     afterAll(async () => { if (harness) await harness.close(); });
 
-    it.each(['complete', 'missing', 'partial', 'stale', 'unavailable'] as const)(
+    it.each(['complete', 'missing', 'partial', 'unknownDomain', 'unknownTarget', 'stale', 'unavailable'] as const)(
         'settles %s inventory and continuity through the fork Home', async scenario => {
             const homeIdentity = await getOrCreateServerIdentityId();
             const account = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -52,13 +52,15 @@ describe('Answering client against fork Home Source receivers', () => {
                     repository: { nameWithOwner: 'acme/app', cloneUrl: 'https://github.com/acme/app.git', visibility: 'private' },
                     protocol: 'https' },
             } });
-            const machine = await db.machine.create({ data: {
+            const createMachine = () => db.machine.create({ data: {
                 id: crypto.randomUUID(), installationId: crypto.randomUUID(), accountId: account.id,
                 metadata: encodePlainMachineStoredContent({ host: 'builder', platform: 'linux', happyCliVersion: 'test',
                     homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
                 daemonState: encodePlainMachineStoredContent({ status: 'offline' }),
                 dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
             } });
+            const machine = await createMachine();
+            const domainMachine = await createMachine();
             async function artifact(storedKind: string, kind: string, body: unknown) {
                 const saved = await db.artifact.create({ data: {
                     id: crypto.randomUUID(), accountId: account.id, kind: storedKind,
@@ -87,16 +89,42 @@ describe('Answering client against fork Home Source receivers', () => {
                 requestKey: 'initial-deploy', actionOperationId: 'deploy-operation', operation: 'deploy', state: 'succeeded',
                 ...await artifact(DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, 'deployment-receipt.v1', {}),
             } });
+            const detachedAt = new Date();
+            const detachedLink = await db.deploymentTargetLink.create({ data: {
+                environmentId: environment.id, createdByAccountId: account.id, role: 'runtime', state: 'detached',
+                sourceKind: 'host', hostTargetId: 'ownServer', targetKind: 'ownServer', detachedAt,
+                machines: { create: { machineId: machine.id, installationId: machine.installationId!, position: 0, state: 'active' } },
+                contentArtifactId: link.contentArtifactId, contentHeaderVersion: link.contentHeaderVersion,
+                contentBodyVersion: link.contentBodyVersion,
+            } });
+
+            const domainContent = await artifact(DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, 'deployment-domain.v1', {});
+            const retainedDomainContent = await artifact(DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, 'deployment-domain.v1', {});
+            const domainId = crypto.randomUUID();
             const domain = await db.deploymentDomain.create({ data: {
-                environmentId: environment.id, targetLinkId: link.id, createdByAccountId: account.id,
-                state: 'active', capturedPlacements: [],
-                ...await artifact(DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, 'deployment-domain.v1', {}),
+                id: domainId, environmentId: environment.id, targetLinkId: link.id, createdByAccountId: account.id,
+                state: 'active', capturedPlacements: scenario === 'unknownDomain' ? [] : [{
+                    placement: { serverId: homeIdentity, accountId: account.id, environmentId: environment.id,
+                        targetLinkId: detachedLink.id, domainId, machineId: domainMachine.id, installationId: domainMachine.installationId!,
+                        actionOperationId: 'domain-operation', requestId: 'domain-request', nativeServer: 'retained-edge' },
+                    desired: false, listener: 'public', content: retainedDomainContent, installationPublicKey: 'fixture-key',
+                }],
+                ...domainContent,
             } });
             const retained = await db.deploymentEnvironment.create({ data: {
                 projectSourceId: source.id, createdByAccountId: account.id, controllerMachineId: machine.id,
                 protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', deletedAt: new Date(),
                 ...environmentContent,
             } });
+
+            if (scenario === 'unknownTarget') {
+                await db.deploymentTargetLink.create({ data: {
+                    environmentId: retained.id, createdByAccountId: account.id, role: 'data', state: 'provisioned',
+                    sourceKind: 'plugin', pluginId: 'fixture-plugin', contributionLocalId: 'fixture-target',
+                    targetKind: 'fixture-storage', contentArtifactId: link.contentArtifactId,
+                    contentHeaderVersion: link.contentHeaderVersion, contentBodyVersion: link.contentBodyVersion,
+                } });
+            }
 
             await withAuthenticatedTestApp(app => {
                 projectSourceRoutes(app);
@@ -119,7 +147,9 @@ describe('Answering client against fork Home Source receivers', () => {
                             ...(method === 'GET' ? {} : { payload: JSON.stringify(input) }),
                         });
                         const body = result.json();
-                        if (scenario === 'partial' && path === environmentsPath) return { body: { ...body, coverage: 'partial' } };
+                        if (scenario === 'partial' && path === environmentsPath && result.statusCode === 200) {
+                            return { body: { ...body, coverage: 'partial' } };
+                        }
                         return { status: result.statusCode, body };
                     } });
                 };
@@ -133,9 +163,11 @@ describe('Answering client against fork Home Source receivers', () => {
                     forward('GET', `${environmentsPath}/${id}/domains`);
                 }
                 forward('POST', '/v1/artifacts/read');
-                forward('GET', `/v1/machines/${machine.id}/access`);
-                forward('PUT', `/v1/machines/${machine.id}/access`);
-                for (const { contentArtifactId } of [environment, link, receipt, domain]) {
+                for (const { id } of [machine, domainMachine]) {
+                    forward('GET', `/v1/machines/${id}/access`);
+                    forward('PUT', `/v1/machines/${id}/access`);
+                }
+                for (const { contentArtifactId } of [environment, link, receipt, domain, retainedDomainContent]) {
                     forward('GET', `/v1/artifacts/${contentArtifactId}`);
                     forward('GET', `/v1/artifacts/${contentArtifactId}/access/grants`);
                     forward('PUT', `/v1/artifacts/${contentArtifactId}/access/grants`);
@@ -149,6 +181,7 @@ describe('Answering client against fork Home Source receivers', () => {
                     // A direct receiver call cannot commit a transfer whose destination grants are missing.
                     const result = await app.inject({ method: 'PATCH', url: sourcePath, headers: { 'x-test-user-id': account.id },
                         payload: { serverId: homeIdentity, sourceId: source.id, expectedRevision: 1, patch: { owner: teamOwner } } });
+                    expect(result.statusCode).toBe(503);
                     expect(result.json()).toEqual({ ok: false, error: 'source_backend_unavailable' });
                 } else {
                     const result = await createDefaultActionExecutor().executeConfirmed('projects.sources.moveToTeam', input, { serverId });
@@ -158,7 +191,12 @@ describe('Answering client against fork Home Source receivers', () => {
                         expect(homes.requests.some(request => request.path.startsWith(`${environmentsPath}/${retained.id}?`))).toBe(true);
                         expect(await db.machineTeamGrant.findUnique({ where: { machineId_teamId: { machineId: machine.id, teamId: team.id } } }))
                             .toMatchObject({ accessLevel: 'admin' });
-                        expect(await db.artifactTeamGrant.count({ where: { teamId: team.id, accessLevel: 'admin' } })).toBe(4);
+                        expect(await db.machineTeamGrant.findUnique({ where: { machineId_teamId: { machineId: domainMachine.id, teamId: team.id } } }))
+                            .toMatchObject({ accessLevel: 'admin' });
+                        expect(await db.artifactTeamGrant.count({ where: { teamId: team.id, accessLevel: 'admin' } })).toBe(5);
+                        expect(await db.artifactTeamGrant.findUnique({ where: { artifactId_teamId: {
+                            artifactId: retainedDomainContent.contentArtifactId, teamId: team.id,
+                        } } })).toMatchObject({ accessLevel: 'admin' });
                         const stale = await app.inject({ method: 'PATCH', url: sourcePath, headers: { 'x-test-user-id': account.id },
                             payload: { serverId: homeIdentity, sourceId: source.id, expectedRevision: 1, patch: { owner: teamOwner } } });
                         expect(stale.statusCode).toBe(409);
@@ -170,7 +208,11 @@ describe('Answering client against fork Home Source receivers', () => {
                         const memberRead = await app.inject({ method: 'GET', url, headers: { 'x-test-user-id': member.id } });
                         expect(memberRead.json()).toMatchObject({ ok: true, canManage: false, source: { owner: teamOwner } });
                     } else {
-                        expect(result).toMatchObject({ ok: false });
+                        const expectedCode = scenario === 'stale' ? 'source_conflict'
+                            : scenario === 'missing' ? 'unsupported_action' : 'deployment_content_unavailable';
+                        expect(result).toMatchObject({ ok: false, errorCode: expectedCode });
+                        expect(homes.requests.some(request => request.path.split('?')[0] === environmentsPath))
+                            .toBe(scenario !== 'stale');
                         expect(mutations).toEqual([]);
                     }
                 }

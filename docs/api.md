@@ -2629,7 +2629,9 @@ For transfer preparation, an authenticated Source manager can request
 for paged live and retained Environment metadata. The matching Environment
 detail accepts `includeRetainedTargetLinkCleanup=true` and includes the IDs
 whose cleanup can be established. The `/deployments` and `/domains` subpaths
-page receipt and domain headers. `GET /v1/projects/:projectSourceId/deployment-defaults`
+page receipt and domain headers. Domain headers include current and retained
+placement references needed to prepare destination grants.
+`GET /v1/projects/:projectSourceId/deployment-defaults`
 takes the Home identity as `serverId` and returns the Source revision and current
 defaults Artifact reference, or a null reference when defaults have no content.
 Artifact bodies remain available through their own reader.

@@ -3,7 +3,6 @@ import {
     DeploymentEnvironmentListResultV1Schema, DeploymentReceiptListResultV1Schema, DeploymentDomainListResultV1Schema,
     deploymentInProgressStates,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DeploymentDomainCapturedPlacementsV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import type { RegistryAppUpdateAdmissionV1 } from '@happier-dev/protocol/registries';
 import { readProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -14,7 +13,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { DeploymentEnvironment } from '@prisma/client';
-import { readCompletedRetainedDeploymentLinkIdsInTx, readDeploymentAcceptedExecution } from './deploymentInventoryFacts';
+import { hasUnplacedRetainedDeploymentLink, readCompletedRetainedDeploymentLinkIdsInTx, readDeploymentAcceptedExecution, readDeploymentDomainPlacements } from './deploymentInventoryFacts';
 
 export type Reader = Readonly<{ accountId: string; serverId: string; authentication: TeamOperationAuthenticationContext }>;
 const invalidContent = { ok: false, error: 'deployment_content_unavailable' } as const;
@@ -116,16 +115,19 @@ export function listDeploymentDomains(input: Page & { environmentId: string }, r
         const size = pageSize(input);
         const rows = await tx.deploymentDomain.findMany({ where: { environmentId: input.environmentId, ...afterCursor(input) },
             orderBy: { id: 'asc' }, take: size + 1 });
-        const page = rows.slice(0, size);
-        if (page.some(row => !DeploymentDomainCapturedPlacementsV1Schema.safeParse(row.capturedPlacements).success)) return invalidContent;
-        const result = DeploymentDomainListResultV1Schema.safeParse({
-            ok: true, environmentId: loaded.row.id, revision: loaded.row.revision, nextCursor: nextCursor(rows, size),
-            domains: page.map(row => ({
+        const domains = [];
+        for (const row of rows.slice(0, size)) {
+            const placements = readDeploymentDomainPlacements(row, reader.serverId);
+            if (!placements) return invalidContent;
+            domains.push({
                 v: 1, id: row.id, environmentId: row.environmentId, targetLinkId: row.targetLinkId, revision: row.revision,
-                state: row.state, ...contentReference(row), createdByAccountId: row.createdByAccountId,
+                state: row.state, ...contentReference(row), createdByAccountId: row.createdByAccountId, placements,
                 observedAtMs: row.observedAt?.getTime(), createdAtMs: row.createdAt.getTime(), updatedAtMs: row.updatedAt.getTime(),
                 deletedAtMs: row.deletedAt?.getTime(),
-            })),
+            });
+        }
+        const result = DeploymentDomainListResultV1Schema.safeParse({
+            ok: true, environmentId: loaded.row.id, revision: loaded.row.revision, nextCursor: nextCursor(rows, size), domains,
         });
         return result.success ? result.data : invalidContent;
     });
@@ -147,17 +149,20 @@ export function readDeploymentEnvironment(input: DeploymentEnvironmentGetInputV1
             orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         }) : [];
         const receipts = includeRetained ? await tx.deployment.findMany({ where: { environmentId: row.id } }) : [];
+        const completed = includeRetained ? await readCompletedRetainedDeploymentLinkIdsInTx(tx, row, links, receipts) : [];
+        if (includeRetained && hasUnplacedRetainedDeploymentLink(links, row.deletedAt, new Set(completed))) return invalidContent;
         const result = DeploymentEnvironmentGetResultV1Schema.safeParse({
             ok: true,
             environment: projectEnvironment(row, source, reader.serverId),
-            ...(includeRetained ? { retainedTargetLinkCleanupCompleteIds:
-                await readCompletedRetainedDeploymentLinkIdsInTx(tx, row, links, receipts) } : {}),
+            ...(includeRetained ? { retainedTargetLinkCleanupCompleteIds: completed } : {}),
             targetLinks: links.map(link => ({
                 v: 1, id: link.id, environmentId: link.environmentId, revision: link.revision, role: link.role,
                 source: link.sourceKind === 'plugin'
                     ? { kind: 'plugin', contribution: { pluginId: link.pluginId, localId: link.contributionLocalId } }
                     : { kind: 'host', id: link.hostTargetId },
-                targetKind: link.targetKind, state: link.state,
+                targetKind: link.targetKind,
+                // The fork's V1 wire records a detached link through the disposition timestamps.
+                state: link.state === 'detached' && (link.detachedAt || link.deletedAt) ? 'none' : link.state,
                 machines: link.machines.map(member => member.machineId),
                 members: link.machines.map(({ machineId, installationId, state }) => ({ machineId, installationId, state })),
                 machineId: link.machineId ?? undefined, installationId: link.installationId ?? undefined,

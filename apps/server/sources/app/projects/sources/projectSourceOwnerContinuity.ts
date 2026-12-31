@@ -5,13 +5,12 @@ import {
 } from '@happier-dev/protocol';
 import { deploymentInProgressStates } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DeploymentDomainCapturedPlacementsV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import type { ProjectSourceOwnerV1, ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import {
     listArtifactAccessGrantsInTx, projectPlainArtifactSharingResourceV1,
     readArtifactForCallerInTx, readArtifactRecipientCensusInTx,
 } from '@/app/artifacts/artifactAccessService';
-import { isRetainedDeploymentLink, readCompletedRetainedDeploymentLinkIdsInTx, readDeploymentAcceptedExecution } from '@/app/deployments/deploymentInventoryFacts';
+import { hasUnplacedRetainedDeploymentLink, isRetainedDeploymentLink, readCompletedRetainedDeploymentLinkIdsInTx, readDeploymentAcceptedExecution, readDeploymentDomainPlacements } from '@/app/deployments/deploymentInventoryFacts';
 import { listMachineAccessGrantsInTx } from '@/app/machines/machineAccess';
 import { readProjectDeploymentDefaultsReferenceInTx } from '@/app/projects/projectDeploymentDefaultsReference';
 import { readResourceGrantPrincipalAudienceInTx } from '@/app/teams/resourceGrantAccess';
@@ -45,6 +44,7 @@ export async function hasProjectSourceOwnerContinuityInTx(tx: Tx, input: Readonl
         references.push({ reference: environment, kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
             ...(environment.deletedAt === null ? { liveEnvironment: true } : {}) });
         const completed = new Set(await readCompletedRetainedDeploymentLinkIdsInTx(tx, environment, environment.targetLinks, environment.deployments));
+        if (hasUnplacedRetainedDeploymentLink(environment.targetLinks, environment.deletedAt, completed)) return false;
         for (const link of environment.targetLinks) {
             references.push({ reference: link, kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 });
             if (isRetainedDeploymentLink(link, environment.deletedAt) && completed.has(link.id)) continue;
@@ -60,14 +60,14 @@ export async function hasProjectSourceOwnerContinuityInTx(tx: Tx, input: Readonl
             requireMachine(execution.controller.machineId, execution.controller.installationId);
             if (execution.builder) requireMachine(execution.builder.machineId, execution.builder.installationId);
         }
+        const targetLinkIds = new Set(environment.targetLinks.map(link => link.id));
         for (const domain of environment.domains) {
-            if (!environment.targetLinks.some(link => link.id === domain.targetLinkId)) return false;
+            if (!targetLinkIds.has(domain.targetLinkId)) return false;
             references.push({ reference: domain, kind: DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1 });
-            const captured = DeploymentDomainCapturedPlacementsV1Schema.safeParse(domain.capturedPlacements);
-            if (!captured.success) return false;
-            for (const { placement, content, environmentContent, targetLinkContent } of captured.data) {
-                if (placement.serverId !== serverId || placement.environmentId !== environment.id
-                    || placement.targetLinkId !== domain.targetLinkId || placement.domainId !== domain.id) return false;
+            const placements = readDeploymentDomainPlacements(domain, serverId);
+            if (!placements) return false;
+            for (const { placement, content, environmentContent, targetLinkContent } of placements) {
+                if (!targetLinkIds.has(placement.targetLinkId)) return false;
                 requireMachine(placement.machineId, placement.installationId);
                 references.push({ reference: content, kind: DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1 });
                 if (environmentContent) references.push({ reference: environmentContent, kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 });
