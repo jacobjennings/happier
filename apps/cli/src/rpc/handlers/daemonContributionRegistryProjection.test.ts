@@ -1444,8 +1444,8 @@ describe('daemon contribution registry projection rpc handler', () => {
     it.each(['plain', 'e2ee'] as const)('carries signed Machine service logs through the registered Resource handlers (%s)', async mode => {
         const home = 'service-home';
         const machineId = 'service-machine';
+        const approvalMachineId = 'service-machine-ask';
         const actionId = 'machines.services.logs.read' as const;
-        const target = { kind: 'machine' as const, machineId };
         const input = { serverId: home, machineId, serviceId: 'runner' };
         const resource = { hostRead: 'machines.services.logs' as const, input, expectedGeneration: 'current', sourceRevision: 'stdout' };
         const subscriptionId = 'native-log-view';
@@ -1454,11 +1454,14 @@ describe('daemon contribution registry projection rpc handler', () => {
         const installation = tweetnacl.sign.keyPair();
         const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(7) };
         const page = (text: string) => ({ kind: 'page' as const, page: { sourceRevision: 'stdout', text, nextCursor: null, truncated: false } });
-        const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1 });
-        const requireApprovalSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
-            [actionId]: { approvalRequiredSurfaces: ['ui'] },
-        } });
-        let requireApproval = false;
+        const actionsSettings = ActionsSettingsV1Schema.parse({
+            v: 1,
+            approvalWaivedSurfaces: { [actionId]: ['ui'] },
+            scopedApprovalPreferences: [{
+                actionId, scope: { kind: 'machine', machineId: approvalMachineId },
+                approvalRequiredSurfaces: ['ui'], approvalWaivedSurfaces: [],
+            }],
+        });
         const updateApproval = vi.fn(async () => ({ ok: true as const }));
         let finishDisposal!: () => void;
         const disposal = new Promise<void>(resolve => { finishDisposal = resolve; });
@@ -1486,8 +1489,15 @@ describe('daemon contribution registry projection rpc handler', () => {
             }
             return page('redacted line');
         });
+        const { createCliActionExecutorHarness } = await import('@/session/actions/createCliActionExecutorHarness');
+        const { deps: { isActionApprovalRequired } } = createCliActionExecutorHarness({
+            token: 'service-log-requester', sessionId: 'cli-global', mode: 'plain', ctx: null,
+            actionsSettingsProvider: { getActionsSettings: () => actionsSettings },
+        });
         const executor = createActionExecutor({
-            ...createUnavailableActionTransportDeps(), machineServiceScope: async () => ({ kind: 'machine', machineId }),
+            ...createUnavailableActionTransportDeps(),
+            isActionApprovalRequired,
+            machineServiceScope: async ({ input }) => ({ kind: 'machine', machineId: input.machineId }),
             machineServiceLogsRead: nativeRead,
             // Artifact storage and the remote approver are the external ports.
             approvalsCreate: async ({ request }) => {
@@ -1497,22 +1507,31 @@ describe('daemon contribution registry projection rpc handler', () => {
             },
             approvalsWaitForDecision: async ({ request, signal }) => {
                 expect(signal?.aborted).toBe(false);
+                expect(nativeRead).not.toHaveBeenCalled();
                 return { decision: 'reject', request };
             },
             approvalsUpdate: updateApproval,
         });
         const requester = { execute: (...[id, value, context]: Parameters<typeof executor.execute>) =>
-            executor.execute(id, value, { ...context, actionsSettings: requireApproval ? requireApprovalSettings : actionsSettings }) };
+            executor.execute(id, value, { ...context, actionsSettings }) };
         const watches = createStablePluginUiResourceWatchOwner({ isPluginConsumerCurrent: () => false, readPluginOccurrenceId: () => null });
-        const rpc = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain', logger: () => {} });
-        const runtime = createRuntimeRegistry(createResolvedContributionRegistry({}), { hostResourceWatches: watches });
+        const approvalWatches = createStablePluginUiResourceWatchOwner({ isPluginConsumerCurrent: () => false, readPluginOccurrenceId: () => null });
         const { registerDaemonContributionRegistryProjectionHandler } = await import('./daemonContributionRegistryProjection');
-        registerDaemonContributionRegistryProjectionHandler(rpc, {
-            resolveRuntimeRegistry: async () => runtime, resolveInstalledPackages: async () => [],
-        });
+        const registerResourceMachine = (id: string, hostResourceWatches: typeof watches) => {
+            const rpc = new RpcHandlerManager({ scopePrefix: id, localMachineId: id, encryptionMode: 'plain', logger: () => {} });
+            const runtime = createRuntimeRegistry(createResolvedContributionRegistry({}), { hostResourceWatches });
+            registerDaemonContributionRegistryProjectionHandler(rpc, {
+                resolveRuntimeRegistry: async () => runtime, resolveInstalledPackages: async () => [],
+            });
+            return rpc;
+        };
+        const rpc = registerResourceMachine(machineId, watches);
+        const approvalRpc = registerResourceMachine(approvalMachineId, approvalWatches);
 
         let id = 0;
-        const run = async (continuation: z.infer<typeof MachineServiceLogsResourceContinuationV1Schema>) => {
+        const run = async (continuation: z.infer<typeof MachineServiceLogsResourceContinuationV1Schema>, receiver = rpc) => {
+            const { machineId, resource: { input } } = continuation.params;
+            const target = { kind: 'machine' as const, machineId };
             const binding = { serverIdentityId: 'srv_service_home', accountId: principal.accountId,
                 authentication: principal.authentication, actionId, requestId: `logs-${++id}`, target };
             const envelope = mode === 'e2ee'
@@ -1532,21 +1551,22 @@ describe('daemon contribution registry projection rpc handler', () => {
                 }),
                 resolveTarget: async () => target, executor: requester,
                 signal: new AbortController().signal,
-                invokeResource: (method, raw, context) => rpc.invokeLocal(method, raw, { rpcContext: context, signal: context.signal }),
+                invokeResource: (method, raw, context) => receiver.invokeLocal(method, raw, { rpcContext: context, signal: context.signal }),
             });
             if (execution.kind !== 'response') throw new Error(execution.errorCode);
             return envelope.v === 2 ? openExternalActionResponseV2({ envelope: execution.response, binding, material, request: envelope })
                 : execution.response.v === 1 ? execution.response.execution : null;
         };
         try {
-            requireApproval = true;
-            await expect(run({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, params }))
+            await expect(run({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, params: {
+                ...params, machineId: approvalMachineId,
+                resource: { ...resource, input: { ...input, machineId: approvalMachineId } },
+            } }, approvalRpc))
                 .resolves.toMatchObject({ ok: false, errorCode: 'approval_rejected' });
             expect(updateApproval).toHaveBeenCalledWith(expect.objectContaining({
                 artifactId: 'service-logs-approval', request: expect.objectContaining({ status: 'rejected' }),
             }));
             expect(nativeRead).not.toHaveBeenCalled();
-            requireApproval = false;
             await expect(run({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN,
                 params: { ...params, resource: { ...resource, expectedGeneration: 'old' } } }))
                 .resolves.toMatchObject({ ok: false, errorCode: 'service_generation_changed' });
@@ -1639,6 +1659,7 @@ describe('daemon contribution registry projection rpc handler', () => {
         } finally {
             finishDisposal();
             watches.retire();
+            approvalWatches.retire();
         }
     });
 
