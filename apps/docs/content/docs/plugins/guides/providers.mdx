@@ -47,7 +47,10 @@ Connected Account quota meter format.
 If the endpoint needs a separate billing key, declare `billingCredential` on
 that source with its own `slotId` and `destination`. Bind a Saved Secret to
 that slot through `providers.connections.secrets.bind`. An unbound billing
-source returns `not_configured` without contacting the Provider.
+source returns `not_configured` without contacting the Provider. For example,
+the bundled OpenRouter Provider uses the connection key to read its spend and
+allowance. To read account credits, bind an OpenRouter management key to
+`managementKey`.
 
 ## Managed Provider
 

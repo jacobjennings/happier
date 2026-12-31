@@ -1,3 +1,5 @@
+import { readdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { expect, it } from 'vitest';
@@ -21,7 +23,7 @@ import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { registerCapabilitiesHandlers } from './capabilities';
 import { registerDaemonMachineRebootRpcHandler } from './daemonMachineReboot';
 
-it.each(['acknowledged', 'acknowledgement lost', 'administrator password'] as const)('dispatches one reviewed reboot when %s', async acknowledgement => {
+it.each(['acknowledged', 'acknowledgement lost', 'acknowledgement unreadable', 'administrator password'] as const)('dispatches one reviewed reboot when %s', async acknowledgement => {
   const target = { serverId: 'home', machineId: 'machine', installationId: 'installation', custodianAccountId: 'owner' };
   const request = { serverId: target.serverId, machineId: target.machineId, expectedInstallationId: target.installationId };
   const scope = { accountId: 'owner', machineId: target.machineId };
@@ -78,7 +80,15 @@ it.each(['acknowledged', 'acknowledgement lost', 'administrator password'] as co
       return runMachineSetupEffectInternal(args, {
         stdin, stdout: effectOutput, platform: 'linux', readUid: () => 0,
         readNativeInit: async () => 'systemd\n',
-        runNative: async command => { commands.push([command.executable, ...command.args]); return { code: 0, stdout: '', stderr: '' }; },
+        runNative: async command => {
+          commands.push([command.executable, ...command.args]);
+          if (acknowledgement === 'acknowledgement unreadable') {
+            const dispatchFiles = await readdir(rebootCustodyDirectory);
+            expect(dispatchFiles).toHaveLength(1);
+            await writeFile(join(rebootCustodyDirectory, `${dispatchFiles[0]}.ack`), 'unreadable acknowledgement', { mode: 0o600 });
+          }
+          return { code: 0, stdout: '', stderr: '' };
+        },
       });
     };
     const settled = privileged().then(code => ({ code, signal: null })).finally(async () => {
@@ -263,8 +273,8 @@ it.each(['acknowledged', 'acknowledgement lost', 'administrator password'] as co
     expect(commands).toEqual([]);
     expect(drain.isQuiescing()).toBe(false);
     const receipt = await (attendance ? completeAttendedReboot() : invoke());
-    if (acknowledgement === 'acknowledgement lost') {
-      expect(droppedAcknowledgements).toBe(1);
+    if (acknowledgement === 'acknowledgement lost' || acknowledgement === 'acknowledgement unreadable') {
+      expect(droppedAcknowledgements).toBe(acknowledgement === 'acknowledgement lost' ? 1 : 0);
       expect(receipt).toMatchObject({ ok: false, errorCode: 'action_outcome_unknown' });
       const retained = operations.store.findByRequestIdentity(scope, 'machines.reboot', 'reboot-request');
       if (!retained) throw new Error('Missing retained reboot operation');

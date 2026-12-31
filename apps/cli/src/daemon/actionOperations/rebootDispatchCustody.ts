@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 
-import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
+import { ActionOperationSnapshotV1Schema, canAdvanceActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { MachineRebootResultV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions';
 import { z } from 'zod/mini';
 
@@ -62,18 +62,18 @@ export function createRebootDispatchCustody(directory: string, binding: Readonly
         || snapshot.domainRef.machineId !== scope.machineId || snapshot.domainRef.installationId !== binding.installationId) {
         throw new Error('Invalid retained reboot dispatch');
       }
-      const acknowledged = await read(`${path}.ack`);
+      // Dispatch is already established. Withhold an unusable acknowledgement
+      // while keeping the original operation and its uncertain outcome.
+      const acknowledged = await read(`${path}.ack`).catch(() => null);
       if (!acknowledged) return pending;
       const settled = acknowledged.snapshot;
-      const accepted = MachineRebootResultV1Schema.parse(settled.result);
-      if (settled.state !== 'succeeded' || settled.actionId !== snapshot.actionId
-        || settled.operationId !== snapshot.operationId || settled.requestId !== requestId
-        || settled.scope.accountId !== scope.accountId || settled.scope.machineId !== scope.machineId
+      const accepted = MachineRebootResultV1Schema.safeParse(settled.result);
+      if (settled.state !== 'succeeded' || !canAdvanceActionOperationSnapshotV1(snapshot, settled)
+        || settled.requestId !== requestId
         || acknowledged.inputIdentity !== pending.inputIdentity
-        || accepted.kind !== 'accepted' || accepted.operation.operationId !== snapshot.operationId
-        || accepted.bootedAt !== snapshot.domainRef.basis.bootedAt) {
-        throw new Error('Invalid retained reboot acknowledgement');
-      }
+        || !accepted.success || accepted.data.kind !== 'accepted'
+        || accepted.data.operation.operationId !== snapshot.operationId
+        || accepted.data.bootedAt !== snapshot.domainRef.basis.bootedAt) return pending;
       return acknowledged;
     },
     async retainDispatch(snapshot: ActionOperationSnapshotV1, inputIdentity: string): Promise<void> {
