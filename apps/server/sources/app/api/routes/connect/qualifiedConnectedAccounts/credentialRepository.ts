@@ -1111,7 +1111,7 @@ function canonicalizeQualifiedCredentialMutation(
             ),
         content: StoredJsonContentEnvelopeSchema.parse(params.content),
         ...(params.reconnect ? { reconnect: params.reconnect } : {}),
-        ...(params.directExportContract
+        ...(params.directExportContract !== undefined
             ? { directExportContract: params.directExportContract }
             : {}),
         ...(params.contributionContractVersion
