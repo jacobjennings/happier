@@ -2629,8 +2629,9 @@ It checks current deployment references, Machine grants, and Artifact recipient
 access before committing the Source update. Missing continuity returns
 `source_backend_unavailable`.
 
-Account erasure removes Sources still owned by that Account and their defaults.
-Team-owned Sources and their defaults survive erasure of their former creator.
+Account erasure removes Sources still owned by that Account and their defaults
+when deployment references permit deletion. Team-owned Sources and their defaults
+survive erasure of their former creator when their deployment custody survives.
 The Source, Environment, target link and domain headers return
 `createdByAccountId: null` when the creator was erased. Deployment receipts
 return `requestedByAccountId: null` when the requester was erased. Machines,

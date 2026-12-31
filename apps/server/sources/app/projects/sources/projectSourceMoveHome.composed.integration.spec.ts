@@ -50,10 +50,9 @@ describe('Answering client against fork Home Source receivers', () => {
                 { teamId: team.id, accountId: owner.id, role: 'owner' },
                 { teamId: team.id, accountId: member.id, role: 'member' },
             ] });
-            const personalOwner = { kind: 'account', accountId: owner.id } as const;
             const teamOwner = { kind: 'team', teamId: team.id } as const;
             const source = await db.projectSource.create({ data: {
-                createdByAccountId: owner.id, owner: personalOwner, name: 'App', audience: [], attachments: [],
+                createdByAccountId: owner.id, ownerAccountId: owner.id, name: 'App', audience: [], attachments: [],
                 repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                     repository: { nameWithOwner: 'acme/app', cloneUrl: 'https://github.com/acme/app.git', visibility: 'private' },
                     protocol: 'https' },
@@ -112,7 +111,8 @@ describe('Answering client against fork Home Source receivers', () => {
                     expect(result.json()).toEqual({ ok: false, error: 'source_backend_unavailable' });
                 }
                 expect(await db.projectSource.findUniqueOrThrow({ where: { id: source.id } })).toMatchObject(scenario === 'empty'
-                    ? { owner: teamOwner, revision: 2 } : { owner: personalOwner, revision: 1 });
+                    ? { ownerTeamId: team.id, ownerAccountId: null, revision: 2 }
+                    : { ownerTeamId: null, ownerAccountId: owner.id, revision: 1 });
             });
         },
     );

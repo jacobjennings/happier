@@ -4858,12 +4858,11 @@ checks have not been executed for this increment.
 
 ## Project Source ownership (0.3 fork development)
 
-The additive migration initializes the owner of each existing Source from its
-creator. Current writes store the Account or Team owner explicitly. Current
-readers accept older rows without that column value and validate any persisted
-owner before admitting access. Source V1 retains its optional owner field so
-legacy wire results remain readable. An answering client requires that field
-and complete Home inventory before it can prepare a Move review. A Home that
+The [ownership migration](#project-source-ownership-and-account-erasure-03-development)
+backfills the Account or Team owner before current readers admit access.
+Source V1 retains its optional owner field so legacy wire results remain
+readable. An answering client requires that field and complete Home inventory
+before it can prepare a Move review. A Home that
 cannot establish the destination's resource continuity refuses the Source
 revision update. For a live E2EE Environment, Home requires an explicit empty
 stored Saved Secret capture and the exact Artifact revision. A missing,
