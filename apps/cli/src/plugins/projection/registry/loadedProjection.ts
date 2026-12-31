@@ -894,7 +894,7 @@ export function projectLoadedPluginRegistry(
     for (const contribution of pluginRegistry.registrySources) {
         registrySourceCandidates.push({ provenance: params.provenance, source: { kind: contribution.sourceSpec.kind },
             pluginId: contribution.pluginId, pluginVersion: contribution.pluginVersion, identity: contribution.identity!,
-            manifestPath: contribution.manifestPath, definition: contribution.definition });
+            pluginRootPath: contribution.pluginRootPath, manifestPath: contribution.manifestPath, definition: contribution.definition });
     }
     for (const contribution of pluginRegistry.languageServers) {
         languageServerCandidates.push({ provenance: params.provenance, source: { kind: contribution.sourceSpec.kind },

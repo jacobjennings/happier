@@ -5946,6 +5946,15 @@ const machineDetailPageTranslations = { de: translated({
             detailsTitle: 'Rechnerdetails',
             tabs: {
                 overview: "Übersicht",
+                services: 'Dienste',
+            },
+            serviceLogs: {
+                emptyServices: 'Auf diesem Rechner gibt es keine Dienste mit Protokollen',
+                servicesUnavailable: 'Dienste konnten nicht geladen werden',
+                emptyLogs: 'Noch keine Protokolleinträge',
+                logsUnavailable: 'Das Dienstprotokoll konnte nicht gelesen werden',
+                followEnded: 'Live-Aktualisierung beendet',
+                sourceChanged: 'Der Dienst hat sich geändert. Öffne das Protokoll erneut, um fortzufahren.',
             },
             thisMachineTitle: "Dieser Rechner",
             connectionFollowsAccount: "Folgt deinem Konto",

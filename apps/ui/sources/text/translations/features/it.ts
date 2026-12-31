@@ -5954,6 +5954,15 @@ const machineDetailPageTranslations = { it: translated({
             detailsTitle: 'Dettagli della macchina',
             tabs: {
                 overview: "Panoramica",
+                services: 'Servizi',
+            },
+            serviceLogs: {
+                emptyServices: 'Nessun servizio con log su questa macchina',
+                servicesUnavailable: 'Impossibile caricare i servizi',
+                emptyLogs: 'Non ci sono ancora righe nel log',
+                logsUnavailable: 'Impossibile leggere il log del servizio',
+                followEnded: 'Gli aggiornamenti in tempo reale sono terminati',
+                sourceChanged: 'Il servizio è cambiato. Riapri il log per continuare.',
             },
             thisMachineTitle: "Questa macchina",
             connectionFollowsAccount: "Segue il tuo account",

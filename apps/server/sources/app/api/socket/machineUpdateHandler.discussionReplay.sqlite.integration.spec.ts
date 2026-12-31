@@ -36,9 +36,9 @@ import { createUnavailableActionTransportDeps } from '../../../../../cli/src/tes
 import { buildWorkflowActionContext } from '../../../../../cli/src/daemon/workflows/daemonRuntime';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { createSessionInputReplyProgressInTx, mutateSessionMessageReplyForAccountInTx } from '@/app/session/messages/sessionMessageReply';
-import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { enqueuePendingMessageByAuthenticatedMachine } from '@/app/session/pending/pendingMessageService';
-import { buildTrustedHostSessionInputAdmissionV1, withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
+import { buildTrustedHostSessionInputAdmissionV1, deriveWorkflowSessionInputLocalIdV2, withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveSessionMessageReplyReturnLocalIdV1, SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyProgressV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 
 const authentication = createPresentUserSessionAccessAuthentication();
@@ -52,10 +52,12 @@ describe('installed Machine reviewed Discussion publication (SQLite)', () => {
             HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED: '1', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } }); }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
-    it.each(['approve', 'decline', 'definite failure'] as const)('settles an installed Machine Discussion return (%s)', async decision => {
+    it.each(['approve answer', 'approve failure', 'decline', 'definite failure'] as const)('settles an installed Machine Discussion return (%s)', async decision => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, installationId: randomUUID(),
-            metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
+            metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] }, sessionMessageReply: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1 } });
         const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
         await db.accessKey.create({ data: { accountId: owner.id, machineId: machine.id, sessionId: session.id, data: 'opaque' } });
         const created = await createDiscussion({ actorAccountId: owner.id, authentication, request: { creationLocalId: randomUUID(),
@@ -72,7 +74,7 @@ describe('installed Machine reviewed Discussion publication (SQLite)', () => {
         if (!question.ok) throw new Error(question.error);
         const discussion = { discussionId, messageId: question.value.message.id, throughSeq: question.value.message.seq,
             participantSessionId: session.id };
-        const requestLocalId = randomUUID();
+        const requestLocalId = deriveDiscussionFollowInputLocalIdV1(discussion);
         const reply = { mode: 'return' as const, discussion };
         const request = { ...buildTrustedHostSessionInputAdmissionV1('agent').request, discussionAddressing: discussion,
             replyIntent: { mode: 'return' as const } };
@@ -82,8 +84,17 @@ describe('installed Machine reviewed Discussion publication (SQLite)', () => {
                 meta: withSessionInputRequestV1({}, request) } } })).toMatchObject({ status: 'accepted' });
         const key = { sessionId_localId: { sessionId: session.id, localId: requestLocalId } };
         const row = await db.sessionPendingMessage.findUniqueOrThrow({ where: key });
-        const native = { ...SessionMessageReplyProgressV1Schema.parse(row.replyProgress), outcome: { kind: 'failed' as const } };
-        await db.sessionPendingMessage.update({ where: key, data: { replyProgress: native } });
+        const nativeAnswer = decision === 'approve answer' ? await db.sessionMessage.create({ data: {
+            sessionId: session.id, seq: 1, messageRole: 'agent',
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Native answer' } } },
+        } }) : null;
+        const acceptedTurnId = nativeAnswer ? randomUUID() : undefined;
+        const replyProgress = SessionMessageReplyProgressV1Schema.parse(row.replyProgress);
+        const outcome = nativeAnswer ? { kind: 'answer' as const, result: { sessionId: session.id, messageId: nativeAnswer.id } }
+            : { kind: 'failed' as const };
+        await db.sessionPendingMessage.update({ where: key, data: { replyProgress: {
+            ...replyProgress, ...(acceptedTurnId ? { acceptedTurnId } : {}), outcome,
+        } } });
         const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
         const socket = Object.assign(createFakeSocket({ data: { clientType: 'machine-scoped', machineId: machine.id,
             authAuthority: 'present_user', [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: machine.installationId } }),
@@ -93,7 +104,7 @@ describe('installed Machine reviewed Discussion publication (SQLite)', () => {
             let ack: unknown;
             await getSocketHandler(socket, SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1)({ v: 1, machineId: machine.id,
                 requestSessionId: session.id, requestLocalId: original, operation: { kind: 'discussion_publication',
-                    discussionId, messageId: discussion.messageId, publication } }, (value: unknown) => { ack = value; });
+                    discussionId, messageId: discussion.messageId, ...(acceptedTurnId ? { acceptedTurnId } : {}), publication } }, (value: unknown) => { ack = value; });
             return ack;
         };
         const artifactId = randomUUID();
@@ -101,11 +112,11 @@ describe('installed Machine reviewed Discussion publication (SQLite)', () => {
         const failure = { kind: 'failed', failure: { code: 'discussion_post_denied', retryable: false, phase: 'action_admission' } };
         if (decision === 'definite failure') {
             for (let i = 0; i < 2; i++) expect(await observe(failure)).toMatchObject({ ok: true, progress: {
-                disposition: 'released', outcome: native.outcome, returnPublication: failure } });
+                disposition: 'released', outcome, returnPublication: failure } });
         } else {
             expect(await observe(pending, randomUUID())).toMatchObject({ ok: false });
             for (let i = 0; i < 2; i++) expect(await observe(pending)).toMatchObject({ ok: true, progress: {
-                disposition: 'return_pending', outcome: native.outcome, returnPublication: pending } });
+                disposition: 'return_pending', outcome, returnPublication: pending } });
             expect(await observe({ ...pending, artifactId: randomUUID() })).toMatchObject({ ok: false, error: 'conflict' });
             expect(await observe(failure)).toMatchObject({ ok: false, error: 'conflict' });
             if (decision === 'decline') {
@@ -115,7 +126,7 @@ describe('installed Machine reviewed Discussion publication (SQLite)', () => {
                 }));
                 expect(await decline(randomUUID())).toMatchObject({ ok: false, error: 'conflict' });
                 for (let i = 0; i < 2; i++) expect(await decline(artifactId)).toMatchObject({ ok: true, progress: {
-                    disposition: 'released', outcome: native.outcome } });
+                    disposition: 'released', outcome } });
                 expect(await decline(randomUUID())).toMatchObject({ ok: false, error: 'conflict' });
             }
         }
@@ -123,22 +134,23 @@ describe('installed Machine reviewed Discussion publication (SQLite)', () => {
             let ack: unknown;
             await getSocketHandler(socket, DISCUSSION_AGENT_POST_EVENT_V1)({ v: 1, operation: 'approved_replay', machineId: machine.id,
                 publication: { v: 1, sessionId: session.id, discussionId, terminalReturn: true,
-                    replyReturn: { serverId: 'home', requestLocalId },
+                    replyReturn: { serverId: 'home', requestLocalId, ...(acceptedTurnId ? { acceptedTurnId } : {}) },
                     draftReview: { artifactId: id, decidingAccountId: owner.id },
-                    request: { localId: deriveSessionMessageReplyReturnLocalIdV1({ sessionId: session.id, localId: requestLocalId }),
-                        content: content('Native failure'), mentionedAccountIds: [],
+                    request: { localId: deriveSessionMessageReplyReturnLocalIdV1({ sessionId: session.id, localId: requestLocalId, acceptedTurnId }),
+                        content: content(acceptedTurnId ? 'Native answer' : 'Native failure'), mentionedAccountIds: [],
                         replyTarget: { kind: 'message', messageId: discussion.messageId } } } }, (value: unknown) => { ack = value; });
             return ack;
         };
         expect(await publish(randomUUID())).toMatchObject({ ok: false, error: 'discussion_post_denied' });
-        if (decision === 'approve') {
+        const approved = decision === 'approve answer' || decision === 'approve failure';
+        if (approved) {
             const first = await publish(artifactId);
             expect(first).toMatchObject({ ok: true });
             expect(await publish(artifactId)).toEqual(first);
         } else expect(await publish(artifactId)).toMatchObject({ ok: false, error: 'discussion_post_denied' });
         expect((await db.sessionPendingMessage.findUniqueOrThrow({ where: key })).replyProgress).toMatchObject({
-            disposition: decision === 'approve' ? 'returned' : 'released', outcome: native.outcome });
-        expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(decision === 'approve' ? 3 : 2);
+            disposition: approved ? 'returned' : 'released', outcome });
+        expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(approved ? 3 : 2);
     });
 
     it.each(['action', 'detached', 'failed_before_start', 'cancelled_before_start'] as const)('carries a real Workflow result producer through the installed Machine append and Discussion reader without a Session (%s)', async executionKind => {

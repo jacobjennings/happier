@@ -2497,8 +2497,6 @@ export class ApiMachineClient {
         });
     }
 
-    private hostResourceRoutes: DaemonLocalServicesMachineRpcRoutes | null = null;
-
     registerLocalServicesRoutes(localServices: DaemonLocalServicesMachineRpcRoutes): void {
         registerDaemonLocalServicesMachineRpcHandlers(this.rpcHandlerManager, localServices);
         if (!this.projectionSchedulingClosed) this.getMachineServicesBinding().start();

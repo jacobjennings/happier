@@ -463,12 +463,9 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
     // Decline releases the original return; it is never a public reply outcome.
     const originalOutcome = returnProgress?.outcome;
     if (originalOutcome?.kind === 'declined') return discussionFailure('discussion_post_denied');
-    // A committed explicit body answers the original, even when its native
-    // final was empty or failed before the person approved publication. Only
-    // the verified host final-return path preserves a non-answer outcome.
-    const terminalOutcome = input.terminalReturn && originalOutcome && originalOutcome.kind !== 'answer'
-        ? { kind: originalOutcome.kind }
-        : undefined;
+    // A verified host final return publishes the existing native outcome.
+    // An explicit reply instead records the Discussion message as the answer.
+    const terminalOutcome = input.terminalReturn ? originalOutcome : undefined;
     if (returned?.success && producer?.kind === 'agent' && returnProgress) producer = { ...producer,
         ...(returnProgress.workflow ? { runId: returnProgress.workflow.runId } : {}),
         ...(returnProgress.actionRequestAttributionV1 ? { actionRequestAttributionV1: returnProgress.actionRequestAttributionV1 } : {}),

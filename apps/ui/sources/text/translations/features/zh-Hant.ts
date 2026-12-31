@@ -5944,6 +5944,15 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
             detailsTitle: '機器詳細資料',
             tabs: {
                 overview: "概覽",
+                services: '服務',
+            },
+            serviceLogs: {
+                emptyServices: '這部裝置上沒有可檢視記錄的服務',
+                servicesUnavailable: '無法載入服務',
+                emptyLogs: '目前沒有記錄',
+                logsUnavailable: '無法讀取服務記錄',
+                followEnded: '即時更新已結束',
+                sourceChanged: '服務已變更。請重新開啟記錄以繼續。',
             },
             thisMachineTitle: "此機器",
             connectionFollowsAccount: "跟隨你的帳號",
