@@ -44,10 +44,9 @@ describe('Answering client against fork Home Source receivers', () => {
                 { teamId: team.id, accountId: account.id, role: 'owner' },
                 { teamId: team.id, accountId: member.id, role: 'member' },
             ] });
-            const accountOwner = { kind: 'account', accountId: account.id } as const;
             const teamOwner = { kind: 'team', teamId: team.id } as const;
             const source = await db.projectSource.create({ data: {
-                createdByAccountId: account.id, owner: accountOwner, name: 'App', audience: [], attachments: [],
+                createdByAccountId: account.id, ownerAccountId: account.id, name: 'App', audience: [], attachments: [],
                 repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                     repository: { nameWithOwner: 'acme/app', cloneUrl: 'https://github.com/acme/app.git', visibility: 'private' },
                     protocol: 'https' },
@@ -217,7 +216,8 @@ describe('Answering client against fork Home Source receivers', () => {
                     }
                 }
                 expect(await db.projectSource.findUniqueOrThrow({ where: { id: source.id } })).toMatchObject(scenario === 'complete'
-                    ? { owner: teamOwner, revision: 2 } : { owner: accountOwner, revision: 1 });
+                    ? { ownerTeamId: team.id, ownerAccountId: null, revision: 2 }
+                    : { ownerTeamId: null, ownerAccountId: account.id, revision: 1 });
             });
         },
     );

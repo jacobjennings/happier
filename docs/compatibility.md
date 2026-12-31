@@ -32,6 +32,24 @@ not a release certification.
 
 Apply this policy when a change affects a cross-component wire shape or semantic, persisted/session/settings data, schema or migration, feature/capability negotiation, installer or service state, upgrade/coexistence, or rollback. Routine internal refactors that leave these seams unchanged do not need a compatibility matrix or shim.
 
+## Project Source ownership and Account erasure (0.3 development)
+
+PostgreSQL, SQLite and MySQL move Source ownership from the stored JSON
+union to separate Account and Team references. The upgrade keeps Source IDs,
+revisions and explicit owners. Rows without an explicit owner keep the
+original creator as their Account owner. The Account owner relation cascades
+to the Source and its defaults. The creator relation and deployment
+creator/requester relations clear their attribution at Account deletion.
+References to deployment Machines and content Artifacts continue to protect
+their custody.
+
+Current closed read schemas accept both retained string IDs and null
+attribution after erasure. Older 0.3 development readers that require string
+attribution need a matching client update to read affected records. Earlier
+development servers depend on the JSON owner column and require their
+matching database schema. The inspected immutable `server-v0.2.30` schema
+at `c239aa84` has no Project Source or Deployment persistence seam.
+
 ## Runtime failure transcript metadata (0.3 development)
 
 Host failure messages carry the existing typed `SessionRuntimeIssueV1` in optional

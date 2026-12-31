@@ -268,7 +268,7 @@ describe(`packaged app Home authority with ${provider}`, () => {
                     provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                     repository: { nameWithOwner: 'fixture/apps', cloneUrl: 'https://github.com/fixture/apps.git', visibility: 'private' },
                     protocol: 'https',
-                }, audience: [], attachments: [], createdByAccountId: accountId } });
+                }, audience: [], attachments: [], createdByAccountId: accountId, ownerAccountId: accountId } });
             const registry = runWithServerHttpBaseUrl(origin, () => createCliRegistryHostV1({ credentials }));
             const rows = [];
             for (const itemId of labels) {
@@ -402,7 +402,7 @@ describe(`packaged app Home authority with ${provider}`, () => {
             expect((await signedGet(currentEnvironment, `/v1/artifacts/${mismatched.contentArtifactId}`)).statusCode).toBe(404);
 
             const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
-            await db.projectSource.update({ where: { id: project.id }, data: { createdByAccountId: outsider.id } });
+            await db.projectSource.update({ where: { id: project.id }, data: { ownerAccountId: outsider.id } });
             expect((await app.inject({ method: 'GET', url: environmentPath(first.id), headers })).statusCode).toBe(404);
             expect((await app.inject({ method: 'GET', url: `/v1/artifacts/${first.contentArtifactId}`, headers })).statusCode).toBe(200);
             expect((await signedGet(selected, environmentPath(first.id), 'deployments.environments.get')).statusCode).toBe(404);
