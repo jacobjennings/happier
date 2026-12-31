@@ -58,7 +58,7 @@ import {
 import { resolvePluginsCollectionState } from './model/pluginsCollectionState';
 import { usePluginSettingsScreenState } from './model/usePluginSettingsScreenState';
 import { usePluginsOpenItem } from './model/usePluginsOpenItem';
-import { setPluginsInstalledQuery, usePluginsInstalledQuery } from './model/pluginsInstalledSearch';
+import { usePluginsInstalledSearch } from './model/pluginsInstalledSearch';
 import {
     buildPluginDetailRoute,
     buildPluginListingRoute,
@@ -139,7 +139,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
 
     // Installed search and status filter narrow the machine's list locally; Browse searches every source.
     // The page owns the collection's one search control; the column only chooses the destination.
-    const installedQuery = usePluginsInstalledQuery();
+    const [installedQuery, setPluginsInstalledQuery] = usePluginsInstalledSearch(state.installedFilterLifetime ?? null);
     const queriedInstalled = React.useMemo(() => filterInstalledPlugins(state.installedPlugins, { query: installedQuery, status: 'all' }),
         [installedQuery, state.installedPlugins]);
     const installedFacts = React.useMemo(() => queriedInstalled.map(entry => ({
@@ -168,11 +168,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
         column: 'store', lifetime: state.discoverFilterLifetime, presented: browsePresented,
         adapter: storeColumnAdapter, facts: discoverFacts, draft: state.discoverFilterDraft,
         search: { value: state.discoverSearchText, set: state.submitDiscoverSearch },
-        coverage: state.discoverResultsSearchText === null || state.discoverError
-            || state.discoverSourceStatuses.length > 0 && state.discoverSourceStatuses.every(source => source.freshness !== 'fresh')
-            ? state.discoverEntries.length ? 'partial' : 'unavailable'
-            : state.loadingDiscover || state.discoverStale || state.discoverNextCursor !== null || state.discoverDiagnostics.length > 0
-                ? 'partial' : 'complete',
+        coverage: state.discoverCoverage,
     });
     const visibleDiscoverEntries = React.useMemo(() => discoverFiltered
         ? state.discoverEntries.filter(entry => matchesDiscover(discoverEntryKey(entry))) : state.discoverEntries,
@@ -194,7 +190,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
     const clearInstalledFilters = React.useCallback(() => {
         setPluginsInstalledQuery('');
         setInstalledStatus('all');
-    }, [setInstalledStatus]);
+    }, [setInstalledStatus, setPluginsInstalledQuery]);
 
     const clearBrowse = React.useCallback(() => {
         clearDiscoverFilters();

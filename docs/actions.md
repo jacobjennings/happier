@@ -92,9 +92,10 @@ multi-file writer and inverse-restore owner as workspace replacement; no native
 language-server command payload is an agent-facing execution authority.
 
 Administrator inspection uses Machine Use access. Policy updates use Machine
-Manage access and the installed daemon's policy writer. Managed creation
-continuations that change administrator access or Agent isolation are
-unavailable on this fork.
+Manage access and the installed daemon's policy writer. During managed Machine
+creation, Home binds administrator access and Agent isolation Actions to the
+retained enrollment review. The guest checks the reviewed policy before
+executing the Action.
 
 In 0.3 development, `machines reboot` uses the existing reviewed Machine
 Action. The daemon binds it to the current custodian and the requested Home,
@@ -118,9 +119,9 @@ second request to the native scheduler. An acknowledgement confirms scheduling.
 Confirm a completed reboot separately from the Machine's boot identity after
 it reconnects.
 
-The v0.3 fork returns `action_disabled` at CLI and daemon Action admission for
-Provider usage refresh, managed installation prompt responses and local computer
-setup. Their execution owners are absent from this fork.
+In 0.3 development, Provider usage refresh goes through the selected Machine's
+Provider runtime and uses the requester's connection. Managed installation
+prompt responses and local computer setup run in the answering client.
 
 The same unreleased review work extends `scm.diffSummary.reviewed.mark` and
 `scm.diffSummary.reviewed.unmark` with live source/content-key selectors; Keep
@@ -2184,6 +2185,12 @@ controller, and enrolled guest installation. Home checks plain policy operands
 at admission. The guest checks opened operands against the same review before
 Action execution. The existing policy owners still apply field comparison and
 check the current Agent isolation plan before applying effects.
+
+When Retry first enrolls the guest, the controller sends the same administrator
+and isolation Actions. Home matches the Retry's signed resource and revision
+to the retained creation. The review digest and guest installation still come
+from that creation. The Agent isolation owner preserves an explicit disable.
+Retries on already enrolled guests leave the creation defaults alone.
 
 Managed installation questions use the development client-placed
 `machines.managed.bootstrap.respond` Action through that same answering-App
@@ -4410,9 +4417,10 @@ these condition fields and reuses the column's search draft.
 | Store Browse | `kind`, `source`, `category`, `job`, `verified` |
 
 Store applies kind and source to registry demand. Its Plugin listings carry
-native categories where available. Editorial jobs and publisher verification
-are unknown in this view, so filtering on those fields can return partial
-coverage. Clear resets conditions and keeps the search query. A missing,
+native categories where available. Coverage remains partial while retained
+listings are being refreshed for a new query or source selection. Editorial jobs
+and publisher verification are unknown in this view, so filtering on those
+fields can also return partial coverage. Clear resets conditions and keeps the search query. A missing,
 hidden, retired, wrong-Account or ambiguous owner returns
 `client_surface_unavailable`.
 

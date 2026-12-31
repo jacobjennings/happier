@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { defineSettingsCollectionAdapter } from '@/components/settings/shell/settingsCollectionAdapter';
-import { useSettingsColumnFilter } from '@/components/settings/shell/useSettingsColumnFilter';
+import { useSettingsColumnFilter, useSettingsColumnSearch } from '@/components/settings/shell/useSettingsColumnFilter';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import type { EntityListFilterResultV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
@@ -114,7 +114,7 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
     const pooled = agentSheets.flatMap((sheet) => sheet.pools.map((pool) => ({ sheet, pool })));
     const accountCount = model.sheets.reduce((total, sheet) => total + sheet.accounts.length, 0);
 
-    const [query, setQuery] = React.useState('');
+    const [query, setQuery] = useSettingsColumnSearch(props.lifetime);
     const searchable = accountCount > SEARCH_THRESHOLD || query.length > 0;
     const needle = query.trim().toLowerCase();
     const queried = React.useMemo(() => new Map(model.sheets.map(sheet => [sheet.serviceKey, sheet.accounts

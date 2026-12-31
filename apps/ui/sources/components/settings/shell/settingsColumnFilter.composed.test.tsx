@@ -4,7 +4,7 @@ import { act, renderSettingsView } from '@/dev/testkit';
 import { invokeScopeAction } from '@/sync/ops/actions/scopeActionFamily';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { useSettingsColumnFilter } from './useSettingsColumnFilter';
+import { useSettingsColumnFilter, useSettingsColumnSearch } from './useSettingsColumnFilter';
 import { defineSettingsCollectionAdapter } from './settingsCollectionAdapter';
 
 const scope = { serverId: 'home-a', accountId: 'account-a' };
@@ -28,18 +28,20 @@ describe('mounted Settings column Action drafts', () => {
             { key: 'different', fields: { [field]: ['other'] } },
             { key: 'unknown', fields: {} },
         ];
-        function Column() {
-            const [query, setQuery] = React.useState('');
+        const nextLifetime: ServerAccountScopeLifetime = { ...lifetime, scope: { ...scope, accountId: 'account-b' } };
+        function Column({ account }: Readonly<{ account: ServerAccountScopeLifetime }>) {
+            const [query, setQuery] = useSettingsColumnSearch(account);
             useSettingsColumnFilter({
-                lifetime, column, adapter, facts: rows,
+                lifetime: account, column, adapter, facts: rows,
                 search: { value: query, set: setQuery },
             });
             return null;
         }
-        function Surface(props: { active: boolean; duplicate?: boolean }) {
+        function Surface(props: { active: boolean; duplicate?: boolean; account?: ServerAccountScopeLifetime }) {
+            const account = props.account ?? lifetime;
             return <PluginSurfaceFocusEligibilityProvider active={props.active}>
-                <Column />
-                {props.duplicate ? <Column /> : null}
+                <Column account={account} />
+                {props.duplicate ? <Column account={account} /> : null}
             </PluginSurfaceFocusEligibilityProvider>;
         }
         const screen = await renderSettingsView(<Surface active />);
@@ -62,10 +64,20 @@ describe('mounted Settings column Action drafts', () => {
         const unavailable = { ok: false, errorCode: 'client_surface_unavailable' };
         expect(await invokeScopeAction('settings.column.filter.get', { ...target, accountId: 'other' })).toMatchObject(unavailable);
         expect(await invokeScopeAction('settings.column.filter.get', target, { runtimeAccountId: 'other' })).toMatchObject(unavailable);
+        const wrongHome = { ...target, serverId: 'other-home' };
+        expect(await invokeScopeAction('settings.column.filter.set', { ...wrongHome, filters, searchQuery: 'wrong home' }))
+            .toMatchObject(unavailable);
+        expect(await invokeScopeAction('settings.column.filter.clear', { ...target, accountId: 'other' }))
+            .toMatchObject(unavailable);
+        expect(await get()).toMatchObject({ filters: {}, searchQuery: 'kept' });
         await screen.update(<Surface active={false} />);
         expect(await get()).toMatchObject(unavailable);
         await screen.update(<Surface active duplicate />);
         expect(await get()).toMatchObject(unavailable);
+        await screen.update(<Surface active account={nextLifetime} />);
+        expect(await get()).toMatchObject(unavailable);
+        expect(await invokeScopeAction('settings.column.filter.get', { ...nextLifetime.scope, column }))
+            .toMatchObject({ filters: {}, searchQuery: '' });
         await screen.unmount();
     });
 });

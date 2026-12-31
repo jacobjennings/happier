@@ -25,5 +25,8 @@ export function storePluginSourceDemand(
     if (matchesKind({ key: '', fields: { kind: ['plugin'] } }) !== 'match') return [];
     if (!source || (!source.include.length && !source.exclude.length)) return undefined;
     const matchesSource = compileEntityListFilterV1(storeColumnAdapter, { source });
-    return enabledSourceIds.filter(id => matchesSource({ key: id, fields: { source: [id] } }) === 'match');
+    // Explicit source IDs can go straight to the registry's admission owner.
+    // Only exclusions need to enumerate the held source list.
+    const candidates = source.include.length > 0 ? source.include : enabledSourceIds;
+    return candidates.filter(id => matchesSource({ key: id, fields: { source: [id] } }) === 'match');
 }

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { defineSettingsCollectionAdapter } from '@/components/settings/shell/settingsCollectionAdapter';
-import { useSettingsColumnFilter, useSettingsColumnFilterDraft } from '@/components/settings/shell/useSettingsColumnFilter';
+import { useSettingsColumnFilter, useSettingsColumnFilterDraft, useSettingsColumnSearch } from '@/components/settings/shell/useSettingsColumnFilter';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { skillSourceId } from './skillSource';
@@ -152,7 +152,9 @@ export const SkillsList = React.memo(function SkillsList(
   const foundCount = useFoundSkillsCount(
     React.useMemo(() => machines.map((machine) => machine.machineId), [machines]),
   );
-  const [query, setQuery] = React.useState('');
+  const activeLifetime = useActiveServerAccountScopeLifetime();
+  const lifetime = activeLifetime && areServerAccountScopesEqual(activeLifetime.scope, library.scope) ? activeLifetime : null;
+  const [query, setQuery] = useSettingsColumnSearch(lifetime);
   const agentIds = React.useMemo(
     () => [...new Set(machines.flatMap((machine) => machine.agentIds))],
     [machines],
@@ -170,8 +172,6 @@ export const SkillsList = React.memo(function SkillsList(
     machines: placeMachines,
   });
   const searchable = library.items.length > SKILLS_SEARCH_THRESHOLD || query.length > 0;
-  const activeLifetime = useActiveServerAccountScopeLifetime();
-  const lifetime = activeLifetime && areServerAccountScopesEqual(activeLifetime.scope, library.scope) ? activeLifetime : null;
   const seed = React.useMemo(() => routeMachineId ? { machine: { include: [routeMachineId], exclude: [] } } : undefined, [routeMachineId]);
   const draft = useSettingsColumnFilterDraft(lifetime, seed);
   const queried = React.useMemo(() => filterSkills(library.items, { query, machine: null }), [library.items, query]);

@@ -11,6 +11,18 @@ import type { SettingsCollectionRowFacts } from './settingsCollectionAdapter';
 
 export const EMPTY_SETTINGS_COLUMN_FILTER: SettingsColumnFilterV1 = Object.freeze({});
 
+/** The presented Account owns its transient search text as well as its conditions. */
+export function useSettingsColumnSearch(lifetime: ServerAccountScopeLifetime | null | undefined) {
+    const [draft, setDraft] = React.useState(() => ({ lifetime, query: '' }));
+    if (draft.lifetime !== lifetime) {
+        setDraft({ lifetime, query: '' });
+    }
+    const setQuery = React.useCallback((query: string) => {
+        setDraft(current => current.lifetime === lifetime && current.query !== query ? { lifetime, query } : current);
+    }, [lifetime]);
+    return [draft.lifetime === lifetime ? draft.query : '', setQuery] as const;
+}
+
 export function useSettingsColumnFilterDraft(lifetime: ServerAccountScopeLifetime | null | undefined, seed?: SettingsColumnFilterV1) {
     const [draft, setDraft] = React.useState(() => ({ lifetime, seed, filters: seed ?? EMPTY_SETTINGS_COLUMN_FILTER }));
     if (draft.lifetime !== lifetime || draft.seed !== seed) {

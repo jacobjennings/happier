@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { defineSettingsCollectionAdapter } from '@/components/settings/shell/settingsCollectionAdapter';
-import { useSettingsColumnFilter } from '@/components/settings/shell/useSettingsColumnFilter';
+import { useSettingsColumnFilter, useSettingsColumnSearch } from '@/components/settings/shell/useSettingsColumnFilter';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { View } from 'react-native';
 import { useGlobalSearchParams, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -221,15 +221,16 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
     const serverId = executionTarget?.serverId ?? null;
     const { backends: customBackends } = useAcpCatalogBackends();
 
-    const [query, setQuery] = React.useState('');
+    const activeLifetime = useActiveServerAccountScopeLifetime();
+    const { projectionScope, targetSelection } = props.catalog;
+    const lifetime = targetSelection.selectedTarget && !targetSelection.selectedTargetServerMatchesActiveAccount ? null : activeLifetime;
+    const [query, setQuery] = useSettingsColumnSearch(lifetime);
     const { collection: queried, inventoryStatus } = useAgentCollection(props.catalog, query);
     const normalizedQuery = query.trim().toLocaleLowerCase();
     const commandBackends = React.useMemo(() => customBackends.filter(isCommandAgentDefinition), [customBackends]);
     const queriedBackends = React.useMemo(() => normalizedQuery
         ? commandBackends.filter(backend => (backend.title || backend.name).toLocaleLowerCase().includes(normalizedQuery))
         : commandBackends, [commandBackends, normalizedQuery]);
-    const lifetime = useActiveServerAccountScopeLifetime();
-    const { projectionScope, targetSelection } = props.catalog;
     const machineId = projectionScope?.machineId;
     const facts = React.useMemo(() => [
         ...[...queried.onMachine, ...queried.available].map(row => ({
@@ -239,7 +240,7 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
     ], [machineId, queried, queriedBackends]);
     const columnFilter = useSettingsColumnFilter({
         column: 'agents', adapter: agentColumnAdapter, facts,
-        lifetime: targetSelection.selectedTarget && !targetSelection.selectedTargetServerMatchesActiveAccount ? null : lifetime,
+        lifetime,
         search: { value: query, set: setQuery },
         coverage: machineId && (!projectionCurrent || inventoryStatus !== 'ready') ? 'partial' : 'complete',
     });

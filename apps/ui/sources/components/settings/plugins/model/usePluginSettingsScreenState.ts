@@ -35,7 +35,8 @@ import { reviewManagedResourceRemoval } from '@/components/settings/machines/man
 import type { ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { useRegistryItems } from '@/registries/useRegistryItems';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
+import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, type RegistryListPageV1 } from '@happier-dev/protocol/registries';
+import type { EntityListFilterResultV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
 import { type PluginProjectionV2, type PluginScaffoldUiMode } from '@happier-dev/protocol';
 import {
     type PluginUpdatePolicyV1,
@@ -172,6 +173,7 @@ export type PluginSettingsScreenState = Readonly<{
     discoverSearchText: string;
     /** The query the shown results answer; null until a query returns, not an empty result. */
     discoverResultsSearchText: string | null;
+    discoverCoverage: EntityListFilterResultV1['coverage'];
     /** Empties the search and shows every listing again (the "no match" Clear). */
     clearDiscoverSearch: () => void;
     canRefreshDiscover: boolean;
@@ -333,7 +335,10 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
     const selectedDiscoverSourceId = sourceSelection?.include.length === 1 && sourceSelection.exclude.length === 0
         ? sourceSelection.include[0] ?? null : null;
     const [desiredDiscoverQuery, setDesiredDiscoverQuery] = React.useState<DiscoverQueryIntent | null>(null);
-    const [acquiredDiscoverQuery, setAcquiredDiscoverQuery] = React.useState<string | null>(null);
+    const [acquiredDiscoverQuery, setAcquiredDiscoverQuery] = React.useState<Readonly<{
+        text: string;
+        pages: readonly RegistryListPageV1[];
+    }> | null>(null);
     const [discoverEntries, setDiscoverEntries] = React.useState<readonly PluginMarketplaceCatalogEntry[]>([]);
     const [discoverNextCursor, setDiscoverNextCursor] = React.useState<string | null>(null);
     const [discoverSourceStatuses, setDiscoverSourceStatuses] = React.useState<
@@ -516,12 +521,16 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
         discoverFilters.kind, sourceSelection, marketplaceSourceRegistryAdministration.sources
             .filter(source => source.enabled).map(source => source.id),
     ), [discoverFilters.kind, marketplaceSourceRegistryAdministration.sources, sourceSelection]);
+    const needsSourceList = sourceSelection !== undefined && sourceSelection.include.length === 0
+        && sourceSelection.exclude.length > 0;
+    const sourceListPending = needsSourceList && marketplaceSourceRegistryAdministration.loading;
+    const sourceListUnavailable = needsSourceList && marketplaceSourceRegistryAdministration.loadError;
     const discoverDemanded = desiredDiscoverQuery !== null && discoverFilterLifetime !== null
         && params.focused !== false && (activeView === 'discover' || Boolean(desiredDiscoverQuery.pluginId));
     const registryBrowse = useRegistryItems({ kind: 'plugin',
         ...(registrySourceIds === undefined ? {} : { sourceIds: registrySourceIds }),
         query: desiredDiscoverQuery?.text.trim() ?? '',
-    }, discoverDemanded);
+    }, discoverDemanded && !sourceListPending && !sourceListUnavailable);
     // Rich cards are a projection of one Account/source snapshot.
     const discoverDataKey = discoverAccountKey === null ? null
         : JSON.stringify([discoverAccountKey, registryBrowse.sourceRevision]);
@@ -695,9 +704,17 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
     const canRefreshInstalledPlugins = daemonOperationsAvailable;
     const canRunDiscoverActions = canRefreshInstalledPlugins && discoverAuthorityKey !== null
         && discoverAuthorityKey === discoverDataKey;
-    const canRefreshDiscover = discoverExecution.ready && !loadingDiscover && !registryBrowse.loading && !loadingMoreDiscover;
-    const discoverStale = registryBrowse.stale || acquiredDiscoverQuery !== null
-        && acquiredDiscoverQuery !== discoverSearchText.trim();
+    const canRefreshDiscover = discoverFilterLifetime !== null && !loadingDiscover
+        && !registryBrowse.loading && !loadingMoreDiscover && !sourceListPending;
+    const discoverStale = sourceListPending || registryBrowse.stale || acquiredDiscoverQuery !== null
+        && (acquiredDiscoverQuery.text !== discoverSearchText.trim() || acquiredDiscoverQuery.pages !== registryBrowse.pages);
+    const discoverRowsCurrent = discoverFilterLifetime !== null && discoverAuthorityKey === discoverDataKey;
+    const discoverCoverage = !discoverRowsCurrent || acquiredDiscoverQuery === null || discoverError || registryBrowse.error
+        || sourceListUnavailable
+        || discoverSourceStatuses.length > 0 && discoverSourceStatuses.every(source => source.freshness !== 'fresh')
+        ? discoverRowsCurrent && discoverEntries.length > 0 ? 'partial' : 'unavailable'
+        : loadingDiscover || registryBrowse.loading || loadingMoreDiscover || discoverStale
+            || discoverNextCursor !== null || discoverDiagnostics.length > 0 ? 'partial' : 'complete';
 
     // Discovery is Account-owned and survives a selected install-machine change.
     React.useEffect(() => {
@@ -1306,13 +1323,13 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
     // the currently selected machine's existing review pipeline.
     React.useEffect(() => {
         const requestId = ++discoverRequestIdRef.current;
-        if (!desiredDiscoverQuery || !discoverDemanded || !discoverAccountKey
-            || registryBrowse.loading || registryBrowse.stale) return;
+        if (!desiredDiscoverQuery || !discoverDemanded || !discoverAccountKey || sourceListPending
+            || registryBrowse.loading || registryBrowse.stale && !registryBrowse.error && !sourceListUnavailable) return;
         const query = desiredDiscoverQuery;
         setLoadingDiscover(true);
         void (async () => {
             try {
-                if (registryBrowse.error) throw new Error(registryBrowse.error);
+                if (sourceListUnavailable || registryBrowse.error) throw new Error(registryBrowse.error ?? 'registry_sources_unavailable');
                 const outcomes = await Promise.allSettled(registryBrowse.items.map(async summary => {
                     const result = await discoverExecution.execute('registries.items.read', {
                         kind: 'plugin', sourceId: summary.sourceId, itemId: summary.itemId,
@@ -1338,7 +1355,8 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
                 if (items.length === 0 && registryBrowse.items.length > 0) throw new Error('registry_item_unavailable');
                 setDiscoverAuthorityKey(discoverDataKey);
                 setDiscoverNextCursor(page.nextCursor);
-                setAcquiredDiscoverQuery(query.text.trim());
+                setAcquiredDiscoverQuery(current => current?.text === query.text.trim() && current.pages === registryBrowse.pages
+                    ? current : { text: query.text.trim(), pages: registryBrowse.pages });
                 setDiscoverEntries(mergeDiscoverEntries([], query.pluginId
                     ? page.entries.filter(entry => entry.id === query.pluginId) : page.entries));
                 setDiscoverNonInstallable(mergeDiscoverNonInstallableListings([], query.pluginId
@@ -1355,16 +1373,17 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
         return () => { discoverRequestIdRef.current += 1; };
     }, [desiredDiscoverQuery, discoverDemanded, discoverAccountKey, discoverDataKey, discoverExecution.execute, discoverExecution.isCurrent,
         registryBrowse.items, registryBrowse.pages, registryBrowse.loading, registryBrowse.stale, registryBrowse.error,
-        marketplaceSourceRegistryAdministration.sources]);
+        marketplaceSourceRegistryAdministration.sources, sourceListPending, sourceListUnavailable]);
 
     const requestDiscoverQuery = React.useCallback((query: DiscoverQueryIntent, refresh = false) => {
+        if (refresh && sourceListUnavailable) marketplaceSourceRegistryAdministration.refresh();
         if (desiredDiscoverQuery?.text === query.text && desiredDiscoverQuery.pluginId === query.pluginId) {
-            if (refresh) void registryBrowse.refresh();
+            if (refresh && !sourceListUnavailable) void registryBrowse.refresh();
             return;
         }
         setDiscoverNextCursor(null);
         setDesiredDiscoverQuery(query);
-    }, [desiredDiscoverQuery, registryBrowse.refresh]);
+    }, [desiredDiscoverQuery, registryBrowse.refresh, marketplaceSourceRegistryAdministration.refresh, sourceListUnavailable]);
     const refreshDiscover = React.useCallback(() => {
         requestDiscoverQuery({ text: discoverSearchText }, true);
     }, [discoverSearchText, requestDiscoverQuery]);
@@ -1414,18 +1433,19 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
         discoverFilterLifetime,
         discoverFilterDraft,
         submitDiscoverSearch,
-        discoverEntries: discoverExecution.ready && discoverAuthorityKey === discoverDataKey ? discoverEntries : EMPTY_DISCOVER_VALUES,
-        discoverNextCursor: discoverExecution.ready && discoverAuthorityKey === discoverDataKey ? discoverNextCursor : null,
+        discoverEntries: discoverRowsCurrent ? discoverEntries : EMPTY_DISCOVER_VALUES,
+        discoverNextCursor: discoverRowsCurrent ? discoverNextCursor : null,
         discoverSources,
-        discoverSourceStatuses: discoverExecution.ready && discoverAuthorityKey === discoverDataKey ? discoverSourceStatuses : EMPTY_DISCOVER_VALUES,
-        discoverDiagnostics: discoverExecution.ready && discoverAuthorityKey === discoverDataKey ? discoverDiagnostics : EMPTY_DISCOVER_VALUES,
-        discoverNonInstallable: discoverExecution.ready && discoverAuthorityKey === discoverDataKey ? discoverNonInstallable : EMPTY_DISCOVER_VALUES,
+        discoverSourceStatuses: discoverRowsCurrent ? discoverSourceStatuses : EMPTY_DISCOVER_VALUES,
+        discoverDiagnostics: discoverRowsCurrent ? discoverDiagnostics : EMPTY_DISCOVER_VALUES,
+        discoverNonInstallable: discoverRowsCurrent ? discoverNonInstallable : EMPTY_DISCOVER_VALUES,
         discoverStale,
         selectedDiscoverSourceId,
         loadingMoreDiscover,
         discoverError,
         discoverSearchText,
-        discoverResultsSearchText: acquiredDiscoverQuery,
+        discoverResultsSearchText: discoverRowsCurrent ? acquiredDiscoverQuery?.text ?? null : null,
+        discoverCoverage,
         clearDiscoverSearch,
         canRefreshDiscover,
         canRunDiscoverActions,
@@ -1446,7 +1466,7 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
         refreshDiscover,
         loadMoreDiscover,
         openDiscoverListing,
-        loadingDiscover: loadingDiscover || registryBrowse.loading,
+        loadingDiscover: loadingDiscover || registryBrowse.loading || sourceListPending,
         marketplaceSourceRegistry,
         marketplaceSourceRegistryAvailable: marketplaceSourceRegistryAdministration.available,
         marketplaceSourceRegistryScopeKey: discoverAccountKey,

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { defineSettingsCollectionAdapter } from '@/components/settings/shell/settingsCollectionAdapter';
-import { useSettingsColumnFilter } from '@/components/settings/shell/useSettingsColumnFilter';
+import { useSettingsColumnFilter, useSettingsColumnSearch } from '@/components/settings/shell/useSettingsColumnFilter';
 import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ProviderDiscoveryCandidateV1 } from '@happier-dev/protocol/providers/detection/v1';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -130,7 +130,7 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
     }, [refresh]);
     const mutation = useProviderConnectionMutation({ resolveTarget: resolveCurrentTarget, serverId,
         initiatingLifetime: accountAddressAvailable ? undefined : null, refresh: refreshConnections });
-    const [searchQuery, setSearchQuery] = React.useState('');
+    const [searchQuery, setSearchQuery] = useSettingsColumnSearch(lifetime);
     const [discoverySelectionError, setDiscoverySelectionError] = React.useState<ProviderErrorV1 | null>(null);
     const queried = React.useMemo(() => buildProviderCollection({
         data, query: searchQuery, localDiscoveryEnabled, catalogCounts, declarationContext,

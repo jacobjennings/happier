@@ -209,7 +209,7 @@ it('settles the latest selected source while an earlier catalog response is stil
 it('filters the mounted Settings column over Store Browse demand and preserves its submitted search', async () => {
     route.pathname = '/plugins';
     onTestFinished(() => { route.pathname = '/'; });
-    const { sourceId, requests } = await setup('store-actions');
+    const { sourceId, requests, hold } = await setup('store-actions');
     const { storage } = await import('@/sync/domains/state/storage');
     const scope = storage.getState().profileScope;
     if (!scope) throw new Error('Expected the Browse Account scope');
@@ -222,7 +222,12 @@ it('filters the mounted Settings column over Store Browse demand and preserves i
     await waitForHomeGovernance(async () => expect(await actions.get()).toMatchObject({ filters: {}, coverage: 'complete', matchedCount: 1 }));
     requests.length = 0;
     const source = { include: [sourceId], exclude: [] };
+    let releaseSearch!: () => void;
+    hold(new Promise<void>(resolve => { releaseSearch = resolve; }));
+    onTestFinished(() => { releaseSearch(); });
     await actions.set({ source }, 'Sample');
+    expect(await actions.get()).toMatchObject({ searchQuery: 'Sample', coverage: 'partial' });
+    releaseSearch();
     await waitForHomeGovernance(async () => expect(await actions.get()).toMatchObject({
         filters: { source }, searchQuery: 'Sample', coverage: 'complete', matchedCount: 1,
     }));
@@ -263,7 +268,7 @@ it('renders current registry listings and a single polite status region through 
     await waitForHomeGovernance(() => expect(screen.findByTestId(`settings.plugins.marketplace.entry.${sourceId}.sample.plugin`)).not.toBeNull());
 });
 
-it('reads a source-qualified listing page without installing or writing Account state', async () => {
+it('reads a source-qualified listing independently of the mounted Settings column', async () => {
     const { fixture, sourceId } = await setup('listing');
     const screen = await renderSettingsView(<AppPaneProvider><PluginListingScreen sourceId={sourceId} pluginId="sample.plugin" /></AppPaneProvider>);
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Sample Plugin'));
