@@ -2040,6 +2040,8 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
           actionId, input, ...(signal ? { signal } : {}),
           transport: async request => await actionMachineRpc({
             ...request,
+            ...(actionId === 'action.operations.task.respond' && accountContext
+              ? { accountId: accountContext.accountId, preferScoped: true } : {}),
             ...(actionId === 'action.operations.get' && 'waitForTerminal' in input && input.waitForTerminal
               ? { operationTimeoutMs: null } : {}),
           }),

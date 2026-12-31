@@ -257,6 +257,10 @@ export const ActionOperationDomainRefV1Schema = lazyZodSchema(() => z.discrimina
     serverId: ActionOperationIdentifierV1Schema,
     machineId: ActionOperationIdentifierV1Schema,
     installationId: ActionOperationIdentifierV1Schema,
+    task: z.optional(z.strictObject({
+      id: ActionOperationIdentifierV1Schema, taskKind: z.literal('machine.reboot.v1'),
+      prompt: MachineSudoPasswordPromptV1Schema,
+    })),
     basis: z.optional(z.strictObject({
       bootedAt: z.number().check(z.nonnegative()),
       dispatchStarted: z.literal(true),
@@ -404,6 +408,14 @@ export const ActionOperationSnapshotV1Schema = lazyZodSchema(() => z.strictObjec
   }
 })));
 export type ActionOperationSnapshotV1 = Readonly<z.infer<typeof ActionOperationSnapshotV1Schema>>;
+
+/** The live nonsecret question published by the reboot operation owner. */
+export function readActionOperationRebootQuestionV1(snapshot: ActionOperationSnapshotV1) {
+  const target = snapshot.domainRef;
+  return snapshot.actionId === 'machines.reboot' && snapshot.state === 'running'
+    && target?.kind === 'machineReboot' && target.machineId === snapshot.scope.machineId && target.task
+    ? { serverId: target.serverId, machineId: target.machineId, installationId: target.installationId, task: target.task } : null;
+}
 
 /** The closed ../0.2 reader at 37a6541578749067b49d4579be8c752c9591b8c8
  * predates current domain and review facts. Project only the V1 outward seam;

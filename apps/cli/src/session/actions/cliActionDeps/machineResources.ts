@@ -328,6 +328,7 @@ export function createCliMachineResourceActionDeps(
         return callMachineAction({ machineId: input.machineId, serverId: input.serverId,
           method: RPC_METHODS.MACHINES_REBOOT, request: input, authority: context.authority,
           context, effectActionId: 'machines.reboot', exactMachine: true, requireCurrentMachine: true,
+          ...(input.attendInApp ? { timeoutMs: null } : {}),
           ...(context.actionRequestId ? { requestId: context.actionRequestId } : {}),
           ...(signal ? { signal } : {}), ...options });
       } }));
