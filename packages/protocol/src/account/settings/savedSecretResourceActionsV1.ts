@@ -270,6 +270,8 @@ export const SharedSavedSecretUpdateInputV1Schema = lazyZodSchema(() => z.strict
   keyEnvelopes: z.optional(z.array(SavedSecretResourceRecipientEnvelopeInputV1Schema)),
 }));
 
+export type SharedSavedSecretUpdateInputV1 = z.infer<typeof SharedSavedSecretUpdateInputV1Schema>;
+
 export const SharedSavedSecretDeleteInputV1Schema = lazyZodSchema(() => z.strictObject({
   // Deletion is also the recovery path for retained corrupt rows, whose opaque
   // database identity must not be reinterpreted as a canonical resource id.

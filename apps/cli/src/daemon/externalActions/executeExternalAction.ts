@@ -295,8 +295,7 @@ export async function executeExternalAction(input: Readonly<{
   const managedCreationCodec = envelope.data.v === 2 ? envelope.data.managedCreationCodec : undefined;
   const foreignPolicyChild = executionAuthorization?.success
     && isForeignEncryptedManagedCreationPolicyChildV1(executionAuthorization.data.binding);
-  // Home's signed acquisition continuation requires the carrier. Legacy
-  // Retry children may still enter through their existing requester custody.
+  // Only a Home-authorized foreign policy child may present the installation carrier.
   if (managedCreationCodec && !foreignPolicyChild) return { kind: 'invalid_request',
     errorCode: 'invalid_encrypted_envelope', requestId: envelope.data.requestId };
   if ((managedControllerCodec || managedCreationCodec) && executionAuthorization?.success) {

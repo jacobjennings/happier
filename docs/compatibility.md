@@ -32,6 +32,24 @@ not a release certification.
 
 Apply this policy when a change affects a cross-component wire shape or semantic, persisted/session/settings data, schema or migration, feature/capability negotiation, installer or service state, upgrade/coexistence, or rollback. Routine internal refactors that leave these seams unchanged do not need a compatibility matrix or shim.
 
+## Project Source ownership and Account erasure (0.3 development)
+
+PostgreSQL, SQLite and MySQL move Source ownership from the stored JSON
+union to separate Account and Team references. The upgrade keeps Source IDs,
+revisions and explicit owners. Rows without an explicit owner keep the
+original creator as their Account owner. The Account owner relation cascades
+to the Source and its defaults. The creator relation and deployment
+creator/requester relations clear their attribution at Account deletion.
+References to deployment Machines and content Artifacts continue to protect
+their custody.
+
+Current closed read schemas accept both retained string IDs and null
+attribution after erasure. Older 0.3 development readers that require string
+attribution need a matching client update to read affected records. Earlier
+development servers depend on the JSON owner column and require their
+matching database schema. The inspected immutable `server-v0.2.30` schema
+at `c239aa84` has no Project Source or Deployment persistence seam.
+
 ## Runtime failure transcript metadata (0.3 development)
 
 Host failure messages carry the existing typed `SessionRuntimeIssueV1` in optional
@@ -4314,8 +4332,12 @@ retains its existing wait-only contract.
 
 Current managed bootstrap observations capture the native resource and controller
 installation on the V2 managed operation reference independently of an installer
-task. An actual installer task supplies only its task id and kind. Already-enrolled
-native boot recovery uses the same correlation without inventing a task or replaying
+task. An installer task contributes its id and kind and can project its open
+question. In 0.3 development, the SSH trust and host-key replacement variants
+add the reviewed host, key type and fingerprints. The current reader accepts
+the earlier label-only snapshot, which carries too little evidence for the
+mounted trust controls. Already-enrolled native boot recovery uses the same
+correlation without inventing a task or replaying
 installation and pairing. Detail shows observed progress and Retry only when that
 operation's captured facts match the retained managed row; a later successful retry
 clears the failed diagnostic. Missing capture is unavailable evidence, not permission
@@ -4833,6 +4855,20 @@ refresh already share `buildSessionListRenderableFromCacheEntry` in 0.3. This po
 uses that owner rather than recreating the predecessor's split metadata projection.
 These changes are development-only. Runtime coexistence and native persistence
 checks have not been executed for this increment.
+
+## Project Source ownership (0.3 fork development)
+
+The [ownership migration](#project-source-ownership-and-account-erasure-03-development)
+backfills the Account or Team owner before current readers admit access.
+Source V1 retains its optional owner field so legacy wire results remain
+readable. An answering client requires that field and complete Home inventory
+before it can prepare a Move review. A Home that
+cannot establish the destination's resource continuity refuses the Source
+revision update. For a live E2EE Environment, Home requires an explicit empty
+stored Saved Secret capture and the exact Artifact revision. A missing,
+malformed, or nonempty capture holds the Move. Recipient readiness is still
+required for every referenced Artifact. Plain Environment content can still
+prove an empty binding inventory when its stored capture is absent.
 
 ## Automated sender attribution (0.3 development)
 

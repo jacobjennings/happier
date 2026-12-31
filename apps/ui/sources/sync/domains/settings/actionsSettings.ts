@@ -1,5 +1,5 @@
 import type { ActionId, ActionSettingsActionId } from '@happier-dev/protocol';
-import { isActionEnabledByActionsSettings, normalizeActionsSettingsV1, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { isActionEnabledByActionsSettings, normalizeActionsSettingsV1, type ActionApprovalScopeV1, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 
 import { isExecutionRunsFeatureAction } from '@/sync/domains/actions/isExecutionRunsFeatureAction';
@@ -66,11 +66,12 @@ export function isActionApprovalRequiredByAccountSettings(
     actionId: ActionSettingsActionId,
     accountSettings: Readonly<{ scmRemoteConfirmPolicy?: unknown; actionsSettingsV1?: unknown }> | null | undefined,
     ctx: ApprovalContext,
-    options?: Readonly<{ defaultSafety?: Parameters<typeof isApprovalRequiredByActionsSettings>[3]; defaultUiConfirmation?: boolean; contributedApprovalDefault?: boolean; input?: unknown }>,
+    options?: Readonly<{ defaultSafety?: Parameters<typeof isApprovalRequiredByActionsSettings>[3]; defaultUiConfirmation?: boolean; contributedApprovalDefault?: boolean; input?: unknown; approvalScope?: ActionApprovalScopeV1 }>,
 ): boolean {
     return isApprovalRequiredByActionsSettings(
         actionId, resolveActionsSettingsV1FromState({ settings: accountSettings }), ctx,
         options?.defaultSafety, options?.contributedApprovalDefault, options?.input, options?.defaultUiConfirmation,
+        undefined, undefined, options?.approvalScope,
     ) || scmRemotePreferenceAsks(actionId, accountSettings, ctx);
 }
 

@@ -470,6 +470,11 @@ async function runEnrollSubcommand(argsRaw: string[], deps: MachineCommandDeps):
 }
 
 export async function handleMachineCommand(args: string[], deps: Partial<MachineCommandDeps> = {}): Promise<void> {
+  if (args[0] === 'effect-internal') {
+    const { runMachineSetupEffectInternal } = await import('@/machines/setup/effectInternal');
+    process.exitCode = await runMachineSetupEffectInternal(args.slice(1));
+    return;
+  }
   const testRelaySelection = deps.readRelaySelection?.();
   const effectiveDeps: MachineCommandDeps = {
     ...DEFAULT_DEPS,

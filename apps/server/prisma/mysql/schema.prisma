@@ -30,7 +30,8 @@ model Account {
     deploymentDomains DeploymentDomain[]
     managedMachines ManagedMachine[]
     managedMachinePresets ManagedMachinePreset[]
-    projectSources ProjectSource[]
+    createdProjectSources ProjectSource[] @relation("ProjectSourceCreator")
+    ownedProjectSources ProjectSource[] @relation("ProjectSourceAccountOwner")
     machineAccountGrants MachineAccountGrant[] @relation("MachineAccountGrantRecipient")
     createdMachineAccountGrants MachineAccountGrant[] @relation("MachineAccountGrantCreator")
     createdMachineTeamGrants MachineTeamGrant[] @relation("MachineTeamGrantCreator")
@@ -3494,19 +3495,23 @@ model ProjectSource {
     deploymentEnvironments DeploymentEnvironment[]
     deploymentDefaults ProjectDeploymentDefaults?
     id String @id @default(cuid())
-    createdByAccountId String
-    createdByAccount Account @relation(fields: [createdByAccountId], references: [id], onDelete: Cascade)
+    createdByAccountId String?
+    createdByAccount Account? @relation("ProjectSourceCreator", fields: [createdByAccountId], references: [id], onDelete: SetNull)
     revision Int @default(1)
     name String @db.Text
     repository Json
     defaultRef String? @db.Text
     subdir String? @db.Text
+    ownerAccountId String?
+    ownerAccount Account? @relation("ProjectSourceAccountOwner", fields: [ownerAccountId], references: [id], onDelete: Cascade)
+    ownerTeamId String?
     audience Json
     attachments Json
     createdAt DateTime @default(now())
     updatedAt DateTime @updatedAt
 
     @@index([createdByAccountId, id])
+    @@index([ownerAccountId, id])
 }
 
 model Artifact {
@@ -4596,8 +4601,8 @@ model DeploymentEnvironment {
     id String @id @default(cuid())
     projectSourceId String
     projectSource ProjectSource @relation(fields: [projectSourceId], references: [id], onDelete: Restrict)
-    createdByAccountId String
-    createdByAccount Account @relation(fields: [createdByAccountId], references: [id], onDelete: Restrict)
+    createdByAccountId String?
+    createdByAccount Account? @relation(fields: [createdByAccountId], references: [id], onDelete: SetNull)
     revision Int @default(1)
     protection String
     purpose String
@@ -4642,8 +4647,8 @@ model DeploymentEnvironmentDeployer {
     environment DeploymentEnvironment @relation(fields: [environmentId], references: [id], onDelete: Restrict)
     principalKind String
     principalId String
-    createdByAccountId String
-    createdByAccount Account @relation(fields: [createdByAccountId], references: [id], onDelete: Restrict)
+    createdByAccountId String?
+    createdByAccount Account? @relation(fields: [createdByAccountId], references: [id], onDelete: SetNull)
     createdAt DateTime @default(now())
 
     @@id([environmentId, principalKind, principalId])
@@ -4677,8 +4682,8 @@ model DeploymentTargetLink {
     contentArtifact Artifact @relation(fields: [contentArtifactId], references: [id], onDelete: Restrict)
     contentHeaderVersion Int
     contentBodyVersion Int
-    createdByAccountId String
-    createdByAccount Account @relation(fields: [createdByAccountId], references: [id], onDelete: Restrict)
+    createdByAccountId String?
+    createdByAccount Account? @relation(fields: [createdByAccountId], references: [id], onDelete: SetNull)
     createdAt DateTime @default(now())
     updatedAt DateTime @updatedAt
     deletedAt DateTime?
@@ -4704,8 +4709,8 @@ model DeploymentDomain {
     contentArtifact Artifact @relation(fields: [contentArtifactId], references: [id], onDelete: Restrict)
     contentHeaderVersion Int
     contentBodyVersion Int
-    createdByAccountId String
-    createdByAccount Account @relation(fields: [createdByAccountId], references: [id], onDelete: Restrict)
+    createdByAccountId String?
+    createdByAccount Account? @relation(fields: [createdByAccountId], references: [id], onDelete: SetNull)
     observedAt DateTime?
     createdAt DateTime @default(now())
     updatedAt DateTime @updatedAt
@@ -4740,8 +4745,8 @@ model Deployment {
     operation String
     state String
     requestKey String
-    requestedByAccountId String
-    requestedByAccount Account @relation(fields: [requestedByAccountId], references: [id], onDelete: Restrict)
+    requestedByAccountId String?
+    requestedByAccount Account? @relation(fields: [requestedByAccountId], references: [id], onDelete: SetNull)
     actionOperationId String
     acceptedRequestEnvelopeDigest String?
     acceptedControllerMachineId String?

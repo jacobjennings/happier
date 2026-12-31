@@ -1,4 +1,4 @@
-import { isForeignEncryptedManagedAcquisitionV1, sealManagedCreationActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isForeignEncryptedManagedCreationPolicyRootV1, matchesManagedCreationPolicyRootV1, sealManagedCreationActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { isManagedCreationPolicyChildActionV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedControllerContextOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { createDeploymentChildExecutionProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -1138,10 +1138,10 @@ async function dispatchManagedChild(params: Omit<ManagedChildDispatchParams, 'in
   const fail = (code: string): ActionExecuteResult => ({ ok: false, errorCode: code, error: code });
   const root = params.authorization.binding;
   const policyChild = isManagedCreationPolicyChildActionV1(params.actionId) ? params.actionId : undefined;
-  const retryPolicy = policyChild && root.managedAdmission?.actionId === 'machines.managed.bootstrap.retry';
-  const recipientPolicyAction = isForeignEncryptedManagedAcquisitionV1(root) ? policyChild : undefined;
+  const recipientPolicyAction = isForeignEncryptedManagedCreationPolicyRootV1(root) ? policyChild : undefined;
   if (root.installationId !== params.installationId || (!recipientPolicyAction && !hasManagedChildTransport(params))
-    || (!retryPolicy && (root.actionId !== 'machines.managed.acquire' || root.requestId !== params.continuation.creationRequestId))) {
+    || (policyChild ? !matchesManagedCreationPolicyRootV1(root, params.continuation)
+      : root.actionId !== 'machines.managed.acquire' || root.requestId !== params.continuation.creationRequestId)) {
     return fail('admission_unavailable');
   }
   if (params.signal?.aborted) return fail('cancelled');
@@ -1202,10 +1202,11 @@ async function dispatchManagedChild(params: Omit<ManagedChildDispatchParams, 'in
         });
         if (params.signal?.aborted) return fail('cancelled');
         const context = ManagedControllerContextOutputV1Schema.safeParse(response.data);
-        if (response.status !== 200 || !context.success || context.data.requestId !== requestId
+        if (response.status !== 200 || !context.success || context.data.requestId !== params.continuation.creationRequestId
           || context.data.enrollmentInstallation?.machineId !== target.machineId) return fail('admission_unavailable');
         envelope = sealManagedCreationActionCodecV1({ authorization: params.authorization, actionId: recipientPolicyAction,
-          continuation: params.continuation, envelope: base, recipient: context.data.enrollmentInstallation, material, randomBytes });
+          continuation: params.continuation, acquireRequestEnvelopeDigest: context.data.acquireRequestEnvelopeDigest,
+          envelope: base, recipient: context.data.enrollmentInstallation, material, randomBytes });
       }
     } else {
       envelope = { v: 1, requestId, target, input };

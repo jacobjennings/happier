@@ -1038,7 +1038,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         placement: ctx.placement ?? null,
       },
     ),
-    isActionApprovalRequired: (id, ctx) => isApprovalRequiredByActionsSettings(
+    isActionApprovalRequired: (id, ctx, _input, _defaultUiConfirmation, _approvedOperation, approvalScope) => isApprovalRequiredByActionsSettings(
       id,
       actionsSettingsProvider.getActionsSettings(),
       {
@@ -1046,6 +1046,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         authority: ctx.authority,
         presentUserConfirmation: ctx.presentUserConfirmation,
       },
+      undefined, undefined, undefined, undefined, undefined, undefined, approvalScope,
     ),
   };
   return actionDeps;
