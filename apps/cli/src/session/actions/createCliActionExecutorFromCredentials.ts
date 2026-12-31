@@ -1437,8 +1437,13 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       // admitted Session/Run origins retain their existing credentialed owner.
       const originalCliCaller = isOriginalCliActionContext(context);
       const personWorkflowStart = originalCliCaller && actionId === 'workflow.run.start';
-      if (personWorkflowStart && !hasStoredSessionCredentialProvenance(credentials)) {
-        return { context, invocation: createOneShotPatInvocation(async () => actionFailure('approval_requester_unavailable')) };
+      if (personWorkflowStart) {
+        if (!hasStoredSessionCredentialProvenance(credentials)) {
+          return { context, invocation: createOneShotPatInvocation(async () => actionFailure('approval_requester_unavailable')) };
+        }
+        if (context.externalActionTarget?.kind !== 'machine' || !context.externalActionTarget.project) {
+          return { context, invocation: createOneShotPatInvocation(async () => actionFailure('target_required')) };
+        }
       }
       // Archive state belongs to Home. The archive service requests Stop only
       // when Home reports an active Session; an inactive record must remain
@@ -1654,7 +1659,6 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                 ...(signal ? { signal } : {}) });
             } catch { return actionFailure(signal?.aborted ? 'cancelled' : 'target_unavailable'); }
           }
-          if (personWorkflowStart && (target?.kind !== 'machine' || !target.project)) return actionFailure('target_required');
           if (target?.kind === 'machine') {
             // Home's API URL need not be the daemon's control URL. Preserve
             // the fixed-Home publication's own Account/Machine offline dispatcher.
