@@ -14,6 +14,11 @@ import {
 } from "fastify-type-provider-zod";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
+import { createActionExecutor } from "@happier-dev/protocol/actions";
+import { executeConnectedServiceConfigurationActionV1 } from "@happier-dev/protocol/connect/execute-configuration-action";
+import { PluginConnectedAccountAuthenticationModeV2Schema } from "@happier-dev/protocol/connect/plugin-connected-account-authentication-v2";
+import { parseQualifiedConnectedAccountCredentialPlaintextV1 } from "@happier-dev/protocol/connect/legacyConnectedServiceCompatibility";
+import { sealQualifiedConnectedAccountContentEnvelope } from "@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope";
 import type { Fastify as HappierFastify } from "../../../types";
 import { resolveConnectedServicesFeature } from "@/app/features/connectedServicesFeature";
 import {
@@ -92,6 +97,79 @@ describe("qualified Connected Account V4 credential routes", () => {
     });
     afterAll(async () => {
         await harness.close();
+    });
+
+    it("saves an admitted Account-direct credential and reads back the acknowledged revision", async () => {
+        const app = createTestApp();
+        apps.push(app);
+        registerQualifiedConnectedAccountCredentialRoutesV4(app);
+        const mode = PluginConnectedAccountAuthenticationModeV2Schema.parse({
+            kind: "manual", id: "token", outcomeReconciliation: "none",
+            accountDirectSave: { fieldKeys: { token: "apiKey" } },
+            fields: [{ id: "token", title: "Token", secret: true, schema: { type: "string", minLength: 1 } }],
+        });
+        let modeAvailable = false;
+        const executor = createActionExecutor({
+            isActionApprovalRequired: () => false,
+            connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1({
+                assertCurrent() {},
+                credentialSave: {
+                    resolveMode: async () => modeAvailable ? mode : null,
+                    seal: async (payload) => sealQualifiedConnectedAccountContentEnvelope({
+                        kind: "credential", accountMode: "plain", payload, randomBytes: () => { throw new Error("unexpected_sealing"); },
+                    }),
+                },
+                async request({ method, path, body }) {
+                    const response = await app.inject({ method, url: path, ...(body === undefined ? {} : {
+                        headers: { "content-type": "application/json" }, payload: JSON.stringify(body),
+                    }) });
+                    const result: unknown = response.json();
+                    if (response.statusCode >= 400) {
+                        const code = (result as { error: string }).error;
+                        throw Object.assign(new Error(code), { code });
+                    }
+                    return result;
+                },
+                async mutatePurposeBindings() { throw new Error("unexpected_settings_write"); },
+                async resolveAgent() { throw new Error("unexpected_machine_lookup"); },
+                async resetQuota() { throw new Error("unexpected_quota_reset"); },
+            }, actionId, input),
+        });
+        const syntheticValue = "synthetic-action-save-fixture";
+        const save = (expectedCredentialRevision?: string, token = syntheticValue) => executor.execute(
+            "connectedServices.accounts.credentials.save",
+            { account: ref, modeId: "token", fields: { token }, ...(expectedCredentialRevision ? { expectedCredentialRevision } : {}) },
+            { surface: "cli", authority: "present_user" },
+        );
+        const query = encodeURIComponent(encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountRefSchema, ref));
+        const read = () => app.inject({ method: "GET", url: `/v4/connect/qualified/credential?ref=${query}` });
+
+        expect(await save()).toMatchObject({ ok: false, errorCode: "connected_account_configuration_target_unavailable" });
+        expect((await read()).statusCode).toBe(404);
+        modeAvailable = true;
+
+        const created = await save();
+        expect(created.ok).toBe(true);
+        const stored = await read();
+        expect(stored.statusCode).toBe(200);
+        const snapshot = stored.json();
+        expect(created).toEqual({ ok: true, result: {
+            applied: true, account: ref, credentialRevision: snapshot.credentialRevision,
+        } });
+        const payload = parseQualifiedConnectedAccountCredentialPlaintextV1({
+            ref, authenticationModeId: "token", plaintext: snapshot.content.v,
+        });
+        // Compare fixture material without printing it if the comparison fails.
+        expect(payload.values.apiKey === syntheticValue && !Object.hasOwn(payload.values, "token")).toBe(true);
+
+        const replaced = await save(snapshot.credentialRevision, "synthetic-replacement-fixture");
+        const next = (await read()).json();
+        expect(next.credentialRevision).not.toBe(snapshot.credentialRevision);
+        expect(replaced).toEqual({ ok: true, result: {
+            applied: true, account: ref, credentialRevision: next.credentialRevision,
+        } });
+        expect(await save(snapshot.credentialRevision)).toMatchObject({ ok: false, errorCode: "connect_credential_mutation_superseded" });
+        expect((await read()).json().credentialRevision).toBe(next.credentialRevision);
     });
 
     it("registers the complete atomic V4 route family before capability advertisement", async () => {

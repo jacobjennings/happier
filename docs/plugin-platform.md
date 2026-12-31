@@ -5478,9 +5478,15 @@ transformation code. No daemon verification or configuration may be required
 to save these values. The optional Account
 `connectedServices.accounts.credentials.save` Action uses the existing credential
 writer, legacy-compatible plaintext projection and Account-mode crypto without selecting a Machine or creating an
-authentication attempt. Its applied receipt acknowledges storage, not provider
-authentication. Machine-backed submission keeps the existing attempt contract;
-Team `directExport` does not grant this Account-save eligibility.
+authentication attempt. Its receipt returns the qualified account and the
+credential revision acknowledged by the V4 writer. Creation expects an absent
+credential. Replacement supplies the last observed credential revision and
+requires the credential to have no Account-specific configuration. A stale
+revision returns the writer's typed conflict. The receipt confirms storage only.
+This fork's V4 writer takes live field values and cannot atomically verify
+Saved Secret selection revisions, so this Action refuses those selections.
+Machine-backed submission keeps the existing attempt contract. Team
+`directExport` does not grant this Account-save eligibility.
 
 The Codex and Claude token-exchange owners classify HTTP 429 and unsuccessful
 server responses as `outcomeUnknown`, preserving the host's retryable health
