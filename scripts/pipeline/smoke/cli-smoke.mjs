@@ -370,10 +370,16 @@ function main() {
   run(opts, binPath, ['--help'], { cwd: repoRoot, env: baseEnv, stdio: opts.dryRun ? 'inherit' : ['ignore', 'inherit', 'inherit'], timeoutMs: 30_000 });
   run(opts, binPath, ['--version'], { cwd: repoRoot, env: baseEnv, stdio: opts.dryRun ? 'inherit' : ['ignore', 'inherit', 'inherit'], timeoutMs: 10_000 });
 
-  const doctor = run(opts, binPath, ['doctor', '--help'], { cwd: repoRoot, env: baseEnv, stdio: ['ignore', 'pipe', 'inherit'], timeoutMs: 10_000 });
-  if (!opts.dryRun && doctor) {
-    process.stdout.write(doctor);
-    if (!doctor.endsWith('\n')) process.stdout.write('\n');
+  const doctorHelp = run(opts, binPath, ['doctor', '--help'], { cwd: repoRoot, env: baseEnv, stdio: ['ignore', 'pipe', 'inherit'], timeoutMs: 10_000 });
+  if (!opts.dryRun) {
+    process.stdout.write(doctorHelp);
+    if (!doctorHelp.endsWith('\n')) process.stdout.write('\n');
+    if (!doctorHelp.includes('Usage:') || !doctorHelp.includes('happier doctor [--json]')) {
+      fail('Expected `happier doctor --help` to print doctor usage');
+    }
+    if (doctorHelp.includes('Happier CLI doctor')) {
+      fail('Expected `happier doctor --help` to exit without running diagnostics');
+    }
   }
 
   const daemonHelp = run(opts, binPath, ['daemon', '--help'], { cwd: repoRoot, env: baseEnv, stdio: ['ignore', 'pipe', 'inherit'], timeoutMs: 10_000 });

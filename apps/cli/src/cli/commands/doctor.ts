@@ -4,10 +4,22 @@ import { buildDoctorSnapshot } from '@/ui/doctorSnapshot';
 import { handleServiceRepairCliCommand } from './serviceRepair/handleServiceRepairCliCommand';
 
 import type { CommandContext } from '@/cli/commandRegistry';
+import { argvBeforeOptionTerminator } from '@/cli/commands/shared/argvFlags';
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
 
 export async function handleDoctorCliCommand(context: CommandContext): Promise<void> {
   const args = context.args;
+  const optionArgs = argvBeforeOptionTerminator(args);
+
+  if (optionArgs.includes('--help') || optionArgs.includes('-h')) {
+    console.log(`happier doctor - Diagnose and troubleshoot this computer
+
+Usage:
+  happier doctor [--json]  Show diagnostics as text or JSON
+  happier doctor repair    Inspect and repair automatic startup
+  happier doctor clean     Clean up runaway Happier processes`);
+    return;
+  }
 
   if (args[1] === 'repair') {
     await handleServiceRepairCliCommand({
