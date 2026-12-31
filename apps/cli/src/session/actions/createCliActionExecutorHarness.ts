@@ -95,7 +95,7 @@ export function createCliActionExecutorHarness(
   const isActionEnabled: NonNullable<ActionExecutorDeps['isActionEnabled']> = (id, ctx) =>
     // These restored declarations have no executable owner on this fork.
     // Decide before approval, operation creation, RPC or reverse client dispatch.
-    id !== 'machines.reboot' && id !== 'providers.usage.refresh'
+    id !== 'machines.reboot'
     && id !== 'machines.managed.bootstrap.respond' && id !== 'machines.add.local.start'
     && isActionEnabledWithSessionMemory(id, params.sessionMemoryEnabled)
     && (!hasAcceptedReservationPolicy(id, ctx) || isActionEnabledByActionsSettings(id, ctx.actionsSettings!, {

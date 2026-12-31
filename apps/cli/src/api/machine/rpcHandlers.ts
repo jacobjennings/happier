@@ -67,6 +67,7 @@ import { registerMachineSpawnSessionNonceRpcHandlers } from './rpcHandlers.spawn
 import { registerMachineTerminalRpcHandlers, type MachineTerminalRpcRegistration, type MachineTerminalRpcHandlerDeps, type ProjectTerminalRuntime } from './rpcHandlers.terminal';
 import { registerMachineAgentSignInRpcHandlers } from './rpcHandlers.agentSignIn';
 import { registerMachineMcpServersRpcHandlers } from './rpcHandlers.mcpServers';
+import { registerMachineProviderUsageRpcHandler, type MachineProviderUsageRefresh } from './rpcHandlers.providerUsage';
 import {
   registerMachineProviderRpcHandlers,
   type MachineProviderRpcServices,
@@ -358,6 +359,7 @@ export type MachineRpcHandlerDeps = Readonly<{
   providerRpc?: Readonly<{
     machineId: string;
     services: MachineProviderRpcServices;
+    usage: MachineProviderUsageRefresh;
     featureGate: Readonly<{ isEnabled(featureId: 'providers'): boolean }>;
   }>;
   agentCatalogObservation?: AgentProviderCatalogObservationService;
@@ -821,6 +823,11 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
       machineId: params.deps.providerRpc.machineId,
       services: params.deps.providerRpc.services,
       featureGate: params.deps.providerRpc.featureGate,
+    });
+    const { providerRpc } = params.deps;
+    registerMachineProviderUsageRpcHandler({
+      rpcHandlerManager, machineId: providerRpc.machineId, usage: providerRpc.usage,
+      isEnabled: () => providerRpc.featureGate.isEnabled('providers'),
     });
   }
   if (params.deps?.npmRegistryProfiles) {
