@@ -423,7 +423,7 @@ export async function reconcileManagedAcquisitionIdentity(params: ManagedMachine
         : await params.client.row('report', { ...params.client.correlation(machine), result }, null);
 }
 
-export async function reconcileManagedMachine(params: ManagedMachineReconciliationInput): Promise<JsonValue | null> {
+export async function reconcileManagedMachine(params: ManagedMachineReconciliationInput): Promise<{ machine: ManagedMachineV1 } | null> {
     let machine = params.machine;
     let bootstrapCredentialRevision: number | undefined;
     params.client.assertConnection(machine);
@@ -605,7 +605,7 @@ export async function reconcileManagedMachine(params: ManagedMachineReconciliati
         });
         machine = await params.client.row('current', params.client.correlation(machine));
         if (machine.enrolledMachineId !== enrollment.machineId) throw new ManagedMachineControllerError('enrollment_retired');
-        return null;
+        return { machine };
     } catch (error) {
         // A guest may have committed enrollment while Home cannot be read.
         // Unavailable confirmation never proves that the guest effect failed.

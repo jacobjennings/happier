@@ -1348,6 +1348,31 @@ describe('ordinary Account managed Action origination', () => {
                 computeInput, continuation: { requestEnvelopeDigest: root.binding.requestEnvelopeDigest },
                 environmentSetup: { requestEnvelopeDigest: root.binding.requestEnvelopeDigest },
             } } });
+            const retryAction = 'machines.managed.bootstrap.retry' as const;
+            const retryRequestId = crypto.randomUUID();
+            const retryTarget = root.binding.target;
+            const mintRetry = async (managedId: string, expectedIntentRevision: number) => {
+                const input = { homeId, managedId, expectedIntentRevision };
+                const envelope = mode === 'plain' ? { v: 1 as const, requestId: retryRequestId, target: retryTarget, input }
+                    : sealExternalActionRequestV2({ binding: { serverIdentityId: homeId, accountId: selected.account.id,
+                        authentication: { kind: 'account', tokenEpoch: selected.account.tokenEpoch }, actionId: retryAction,
+                        requestId: retryRequestId, target: retryTarget }, input,
+                        material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) },
+                        randomBytes: length => new Uint8Array(length).fill(5) });
+                return instance.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(retryAction),
+                    headers: { authorization: `Bearer ${selected.token}` },
+                    payload: { v: 1, machineId: selected.controller.machineId, envelope } });
+            };
+            const retryResponse = await mintRetry(row.id, 0);
+            expect(retryResponse.statusCode, retryResponse.body).toBe(200);
+            const retryRoot = ExternalActionExecutionAuthorizationV1Schema.parse(retryResponse.json());
+            const otherRetryResponse = await mintRetry(crypto.randomUUID(), 0);
+            expect(otherRetryResponse.statusCode, otherRetryResponse.body).toBe(200);
+            const otherRetryRoot = ExternalActionExecutionAuthorizationV1Schema.parse(otherRetryResponse.json());
+            const staleRetryResponse = await mintRetry(row.id, 1);
+            expect(staleRetryResponse.statusCode, staleRetryResponse.body).toBe(200);
+            const staleRetryRoot = ExternalActionExecutionAuthorizationV1Schema.parse(staleRetryResponse.json());
+            const retryPolicyRequests: Array<() => Promise<{ statusCode: number }>> = [];
             const policyBindings: Array<ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>['binding']> = [];
             const policyRequest = { serverId: homeId, machineId: guest.id, expectedMetadataVersion: 0, comparison: 'field',
                 expectedAdminAccess: { version: 1, mode: 'none' },
@@ -1362,24 +1387,24 @@ describe('ordinary Account managed Action origination', () => {
             ] as const) {
                 const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
                 const dispatchPath = `/v1/actions/${actionId}`;
-                const sendPolicy = (path: string, operand: unknown, machineId = guest.id) => {
+                const sendPolicy = (path: string, operand: unknown, machineId = guest.id, origin = root) => {
                     const target = { kind: 'machine' as const, machineId };
                     const binding = { serverIdentityId: homeId, accountId: selected.account.id,
                         authentication: { kind: 'account' as const, tokenEpoch: selected.account.tokenEpoch },
-                        actionId, requestId: selected.requestId, target };
-                    const envelope = mode === 'plain' ? { v: 1 as const, requestId: selected.requestId, target, input: operand }
+                        actionId, requestId: origin.binding.requestId, target };
+                    const envelope = mode === 'plain' ? { v: 1 as const, requestId: origin.binding.requestId, target, input: operand }
                         : sealExternalActionRequestV2({ binding, input: operand,
                             material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) },
                             randomBytes: length => new Uint8Array(length).fill(4) });
                     const body = { v: 1, machineId, envelope, managedContinuation: { managedId: row.id,
                         creationRequestId: selected.requestId, expectedIntentRevision: 0 } };
                     return instance.inject({ method: 'POST', url: path, payload: body, headers: {
-                        [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
-                        [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: root.binding.actionId,
-                        [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(root.binding.target),
-                        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
-                            effectActionId: root.binding.actionId, target: root.binding.target, installationId: root.binding.installationId,
-                            requestId: root.binding.requestId, method: 'POST', path, body, privateKey: selected.keys.secretKey }),
+                        [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: origin.token,
+                        [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: origin.binding.actionId,
+                        [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(origin.binding.target),
+                        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: origin.token,
+                            effectActionId: origin.binding.actionId, target: origin.binding.target, installationId: origin.binding.installationId,
+                            requestId: origin.binding.requestId, method: 'POST', path, body, privateKey: selected.keys.secretKey }),
                     } });
                 };
                 const minted = await sendPolicy(mintPath, input);
@@ -1399,7 +1424,21 @@ describe('ordinary Account managed Action origination', () => {
                 }
                 expect(delivered).toHaveLength(before);
                 await sendPolicy(dispatchPath, input);
-                expect(delivered.slice(before)).toMatchObject([{ actionId, executionAuthorization: {
+                expect(delivered).toHaveLength(before + 1);
+                const retryMint = await sendPolicy(mintPath, input, guest.id, retryRoot);
+                expect(retryMint.statusCode, retryMint.body).toBe(200);
+                const retryChild = ExternalActionExecutionAuthorizationV1Schema.parse(retryMint.json());
+                expect(retryChild.binding).toMatchObject({ requestId: retryRequestId, machineId: guest.id,
+                    managedContinuation: { creationRequestId: selected.requestId, acquireRequestEnvelopeDigest: root.binding.requestEnvelopeDigest,
+                        enrollmentIdentity } });
+                expect(await verifyCurrentExternalActionPrincipal(retryChild.binding)).not.toBeNull();
+                policyBindings.push(retryChild.binding);
+                expect((await sendPolicy(mintPath, input, guest.id, otherRetryRoot)).statusCode).not.toBe(200);
+                expect((await sendPolicy(mintPath, input, guest.id, staleRetryRoot)).statusCode).not.toBe(200);
+                if (mode === 'plain') expect((await sendPolicy(mintPath, changed, guest.id, retryRoot)).statusCode).not.toBe(200);
+                retryPolicyRequests.push(() => sendPolicy(mintPath, input, guest.id, retryRoot));
+                await sendPolicy(dispatchPath, input, guest.id, retryRoot);
+                expect(delivered.slice(before + 1)).toMatchObject([{ actionId, executionAuthorization: {
                     binding: { machineId: guest.id, installationId: guest.installationId, managedContinuation: { enrollmentIdentity } },
                 } }]);
             }
@@ -1465,6 +1504,8 @@ describe('ordinary Account managed Action origination', () => {
             await db.managedMachine.update({ where: { id: row.id }, data: { environmentSetup: { environment, state: 'succeeded' } } });
             const released = await mintSession();
             expect(released.statusCode, released.body).toBe(200);
+            await db.managedMachine.update({ where: { id: row.id }, data: { creationState: 'canceled' } });
+            for (const send of retryPolicyRequests) expect((await send()).statusCode).not.toBe(200);
             await db.managedMachine.update({ where: { id: row.id }, data: { desired: 'delete', intentRevision: 1 } });
             expect(await verifyCurrentExternalActionPrincipal(child.binding)).toBeNull();
             for (const binding of policyBindings) expect(await verifyCurrentExternalActionPrincipal(binding)).toBeNull();
