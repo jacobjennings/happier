@@ -110,9 +110,6 @@ describe('runtime Actions policy binding', () => {
   it.each([
     ['machines.reboot', { serverId: 'home', machineId: 'machine', expectedInstallationId: 'installation' }, 'cli'],
     ['providers.usage.refresh', { machineId: 'machine', connectionId: 'connection' }, 'cli'],
-    ['machines.managed.bootstrap.respond', { serverId: 'home', homeId: 'home', managedId: 'managed',
-      operationId: 'operation', taskId: 'task', purpose: 'establish', promptId: 'prompt', password: 'fixture' }, 'mcp'],
-    ['machines.add.local.start', { serverId: 'home' }, 'mcp'],
   ] as const)('reports %s unavailable before approval or effects', async (actionId, input, surface) => {
     const { executor } = createCliActionExecutorHarness({
       token: 'runtime-token', sessionId: '', mode: 'plain', ctx: null,

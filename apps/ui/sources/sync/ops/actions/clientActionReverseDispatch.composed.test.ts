@@ -78,6 +78,7 @@ const { createUiClientActionReverseHandler } = await import('./clientActionRever
 const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
 const { clearMachineRequestReachabilityForTest } = await import('@/sync/domains/machines/reachability/machineReachability');
 const releases: (() => void)[] = [];
+const fixtureHomeId = 'srv_reverse';
 let serverId: string;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 beforeEach(async () => {
@@ -86,7 +87,7 @@ beforeEach(async () => {
   clientSockets.length = 0;
   answerDaemonRpc = () => { throw Object.assign(new Error('RPC method not available'), { code: 'RPC_METHOD_NOT_AVAILABLE' }); };
   await homes.reset();
-  serverId = await homes.addHome({ name: 'Home', serverUrl: 'https://relay.test', accountId: 'relay-account' });
+  serverId = await homes.addHome({ name: 'Home', serverUrl: 'https://relay.test', serverIdentityId: fixtureHomeId, accountId: 'relay-account' });
   // Let the real Sync bootstrap settle against the same external Session facts
   // used by the tests; an unclaimed active census is not an older Home here.
   const sessions = createSessionMetadataHttpBoundary(() => Object.fromEntries(
@@ -103,7 +104,8 @@ beforeEach(async () => {
     if (!response) throw new Error('Missing metadata-upgrade bootstrap fixture');
     return { body: await response.json() };
   } });
-  connection = await restoreServerAccountForTest({ serverUrl: 'https://relay.test', accountId: 'relay-account', request: homes.request });
+  connection = await restoreServerAccountForTest({ serverUrl: 'https://relay.test', serverIdentityId: fixtureHomeId,
+    accountId: 'relay-account', request: homes.request });
   installHomeGovernanceBoundaries(homes);
   const features = createRootLayoutFeaturesResponse();
   if (!tryWriteServerEnabledBitInPlace(features, 'sessions.following', true)) throw new Error('Following feature is undeclared');
@@ -122,6 +124,92 @@ afterEach(async () => {
 });
 
 describe('admitted app Actions and daemon-to-app continuations', () => {
+  it('delivers the admitted Machine setup Actions to the Account App and returns typed refusals', async () => {
+    const { createCliActionExecutorHarness } = await import('../../../../../cli/src/session/actions/createCliActionExecutorHarness');
+    const { createManualSystemTaskRunner } = await import('@/dev/testkit/harness/manualSystemTaskRunner');
+    const runnerRuntime = await import('@/components/systemTasks/systemTasksRuntime');
+    const { publishLocalDaemonStatus } = await import('@/components/settings/machines/localControl/localDaemonSharedState');
+    const { readLocalDaemonStatusData } = await import('@/components/settings/machines/localControl/useLocalDaemonControl');
+    const { discardMachineAddFlowDraft, readMachineAddFlowDraft } = await import('@/components/machines/add/machineAddFlowStore');
+    const { ManagedMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
+    const { managedMachineActionEndpointPathV1 } = await import('@happier-dev/protocol/machines/managed/actionsV1');
+    const { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');
+    const controllerRpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+
+    const accountId = 'relay-account';
+    const homeId = fixtureHomeId;
+    const controller = { machineId: 'controller', installationId: 'installation' };
+    const provider = { pluginId: 'custom.provisioner', localId: 'native' };
+    const resource = { contributionRef: provider, schemaVersion: 1, value: { resourceId: 'guest' } };
+    const machine = ManagedMachineV1Schema.parse({ id: 'managed', homeId, custodianAccountId: accountId, controller, resource,
+      launch: { provider, schemaVersion: 1, name: 'Guest', choices: {} }, allocation: 'bound', creationState: 'active',
+      desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+    homes.answer(serverId, `POST ${managedMachineActionEndpointPathV1('machines.managed.get')}`, { body: machine });
+    const prompt = { kind: 'auth.approveRemoteProvisioning', message: 'Approve sign-in?' } as const;
+    const snapshot = ActionOperationSnapshotV1Schema.parse({ version: 1, operationId: 'operation', revision: 1,
+      actionId: 'machines.managed.bootstrap.retry', state: 'running', title: 'Install guest', createdAt: 1,
+      scope: { accountId, machineId: controller.machineId }, cancellation: 'supported',
+      domainRef: { kind: 'managedMachine', id: machine.id, controller, resource,
+        bootstrapTask: { id: 'task', taskKind: 'remote.ssh.bootstrapMachine.v1', prompt } } });
+    const rpc = vi.spyOn(controllerRpc, 'machineRpcWithServerScope').mockImplementation(async params => {
+      if (params.method === ACTION_OPERATION_RPC_METHODS_V2.get) return { kind: 'found', operation: snapshot } as never;
+      if (params.method === RPC_METHODS.CAPABILITIES_INVOKE) return { ok: true, result: { ok: true } } as never;
+      throw new Error(`Unexpected controller RPC ${params.method}`);
+    });
+    const manual = createManualSystemTaskRunner();
+    const unavailable = createManualSystemTaskRunner('unavailable');
+    const runner = vi.spyOn(runnerRuntime, 'getSystemTasksRunner').mockReturnValue(unavailable.runner);
+    releases.push(() => { rpc.mockRestore(); runner.mockRestore(); discardMachineAddFlowDraft(); });
+    discardMachineAddFlowDraft();
+    const status = readLocalDaemonStatusData({ protocolVersion: 1, taskId: 'status', ok: true, data: { serviceInstalled: false } });
+    if (!status) throw new Error('Missing native status fixture');
+    publishLocalDaemonStatus(manual.runner, status);
+
+    const receive = createUiClientActionReverseHandler({ serverId, accountId, isCurrent: () => true });
+    let connected = false;
+    const reverse = createClientActionReverseDispatcher(() => ({
+      hasConnectedClientRpcHandler: () => connected,
+      callConnectedClientRpc: async (method, payload, options) => {
+        expect(method).toBe(RPC_METHODS.UI_ACTION_EXECUTE);
+        expect(options.answeringClient).toEqual({ requireSingle: true });
+        if (!connected) return { ok: false, errorCode: 'RPC_CLIENT_NOT_AVAILABLE' };
+        options.onIssued();
+        return { ok: true, result: await receive(JSON.parse(JSON.stringify(payload)),
+          { signal: options.signal ?? new AbortController().signal }) };
+      },
+    }));
+    const { executor } = createCliActionExecutorHarness({ token: 'fixture', sessionId: '', mode: 'plain', ctx: null },
+      { clientActionExecute: reverse });
+    const context = { surface: 'mcp', authority: 'account_automation', defaultSessionId: 'background-agent-session',
+      bypassApprovals: true } as const;
+    const answer = { serverId, homeId, managedId: machine.id, operationId: snapshot.operationId, taskId: 'task',
+      purpose: 'approve', prompt, approved: false } as const;
+
+    await expect(executor.execute('machines.managed.bootstrap.respond', answer, context))
+      .resolves.toMatchObject({ ok: false, errorCode: 'unavailable', error: 'noClient' });
+    await expect(executor.execute('machines.add.local.start', { serverId }, context))
+      .resolves.toMatchObject({ ok: false, errorCode: 'unavailable', error: 'noClient' });
+    connected = true;
+    await expect(executor.execute('machines.add.local.start', { serverId }, context))
+      .resolves.toMatchObject({ ok: false, errorCode: 'machine_enroll_unavailable' });
+    await expect(executor.execute('machines.managed.bootstrap.respond', { ...answer, prompt: { ...prompt, message: 'Earlier question' } }, context))
+      .resolves.toMatchObject({ ok: false, errorCode: 'no_prompt' });
+    expect(rpc.mock.calls.some(([request]) => request.method === RPC_METHODS.CAPABILITIES_INVOKE)).toBe(false);
+    await expect(executor.execute('machines.managed.bootstrap.respond', answer, context))
+      .resolves.toEqual({ ok: true, result: { taskId: 'task' } });
+    expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ machineId: controller.machineId, method: RPC_METHODS.CAPABILITIES_INVOKE,
+      payload: { id: 'tool.systemTasks', method: 'respond', params: { taskId: 'task', expectedPromptKind: prompt.kind, answer: { approved: false } } } }));
+
+    runner.mockReturnValue(manual.runner);
+    await expect(executor.execute('machines.add.local.start', { serverId }, context))
+      .resolves.toEqual({ ok: true, result: { taskId: 'personal-home-task-1' } });
+    expect(readMachineAddFlowDraft().thisComputerTask?.taskId).toBe('personal-home-task-1');
+    expect(manual.bridge.start).toHaveBeenCalledWith(expect.objectContaining({ kind: 'setup.thisComputer.v1',
+      params: expect.objectContaining({ activeAccountId: accountId, activeRelayUrl: 'https://relay.test' }) }));
+    manual.emitResult('personal-home-task-1', { protocolVersion: 1, taskId: 'personal-home-task-1', ok: false,
+      error: { code: 'fixture', message: 'Fixture settled' } });
+  });
+
   it.each(['cli', 'agent'] as const)('changes the answering device Administration target through the %s reverse-dispatch path', async surface => {
     const target = { serverIdentityId: 'srv_administration_destination', machineId: 'chosen-machine' };
     const sibling = { serverIdentityId: 'srv_other_destination', machineId: 'other-machine' };
