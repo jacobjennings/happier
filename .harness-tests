@@ -252,6 +252,18 @@
       "host": "wb1",
       "setup": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" node scripts/ci/run-with-pinned-node.mjs --label packaged-app-home:setup -- sh -ec 'npm_config_prefix=\"$PWD/.harness-toolchain\" node scripts/ci/setup-pnpm.mjs; CI=1 HAPPIER_INSTALL_SCOPE=cli,ui SHARP_IGNORE_GLOBAL_LIBVIPS=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip REDISMS_DISABLE_POSTINSTALL=1 pnpm install --frozen-lockfile --prefer-offline; node packages/protocol/scripts/generate-embedded-feature-policies.mjs; node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir=\"$PWD\"'",
       "command": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" CI=1 HAPPIER_TEST_PACKAGED_APP_HOME_DB_CONTRACT=1 HAPPIER_FEATURE_POLICY_ENV= node scripts/ci/run-with-pinned-node.mjs --label packaged-app-home:pglite -- sh -ec 'fixture=$(mktemp -d); cleanup() { rm -rf -- \"${fixture:?}\"; }; trap cleanup EXIT; export HAPPIER_DB_PROVIDER=pglite HAPPY_DB_PROVIDER=pglite HAPPIER_SERVER_LIGHT_DATA_DIR=\"$fixture\" HAPPIER_SERVER_LIGHT_DB_DIR=\"$fixture/pglite\" HAPPY_SERVER_LIGHT_DB_DIR=\"$fixture/pglite\" HAPPIER_TEST_PGLITE_DATABASE_DIR=\"$fixture/pglite\"; pnpm --dir apps/server run migrate:light:deploy; ./apps/stack/bin/hstack-exec --cwd=apps/server --local --script=test:db-contract:local -- sources/app/api/routes/artifacts/packagedAppHome.composed.integration.spec.ts'"
+    },
+    {
+      "name": "artifact-approval-query-hints",
+      "host": "wb1",
+      "setup": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" node scripts/ci/run-with-pinned-node.mjs --label artifact-approval-query-hints:setup -- sh -ec 'npm_config_prefix=\"$PWD/.harness-toolchain\" node scripts/ci/setup-pnpm.mjs; CI=1 HAPPIER_INSTALL_SCOPE=cli,ui,server SHARP_IGNORE_GLOBAL_LIBVIPS=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip REDISMS_DISABLE_POSTINSTALL=1 pnpm install --frozen-lockfile --prefer-offline; node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir=\"$PWD\"; node packages/protocol/scripts/generate-embedded-feature-policies.mjs'",
+      "command": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" CI=1 HAPPIER_FEATURE_POLICY_ENV= node scripts/ci/run-with-pinned-node.mjs --label artifact-approval-query-hints:suite -- ./apps/stack/bin/hstack-exec --cwd=apps/server --local --script=vitest:local -- run --config=vitest.integration.config.ts sources/app/artifacts/artifactAccessService.sqlite.integration.spec.ts --testNamePattern \"wakes the exact owned Session approval inventory|derives Plain approval selectors|keeps opaque approval hints\""
+    },
+    {
+      "name": "artifact-approval-query-hints-postgres",
+      "host": "compute",
+      "setup": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" node scripts/ci/run-with-pinned-node.mjs --label artifact-approval-query-hints-postgres:setup -- sh -ec 'npm_config_prefix=\"$PWD/.harness-toolchain\" node scripts/ci/setup-pnpm.mjs; CI=1 HAPPIER_INSTALL_SCOPE=cli,ui,server SHARP_IGNORE_GLOBAL_LIBVIPS=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip REDISMS_DISABLE_POSTINSTALL=1 pnpm install --frozen-lockfile --prefer-offline; node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir=\"$PWD\"; node packages/protocol/scripts/generate-embedded-feature-policies.mjs'",
+      "command": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" CI=1 HAPPIER_FEATURE_POLICY_ENV= node scripts/ci/run-with-pinned-node.mjs --label artifact-approval-query-hints-postgres:suite -- ./apps/stack/bin/hstack-exec --local -- node packages/tests/scripts/run-extended-db-docker.mjs --db postgres --mode contract --contract-file sources/app/artifacts/artifactBrowserInventory.dbcontract.spec.ts"
     }
   ]
 }
