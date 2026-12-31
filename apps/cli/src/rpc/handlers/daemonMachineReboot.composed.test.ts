@@ -1,4 +1,4 @@
-import { PassThrough } from 'node:stream';
+import { PassThrough, Writable } from 'node:stream';
 import { expect, it } from 'vitest';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { createActionExecutor, MachineRebootResultV1Schema } from '@happier-dev/protocol/actions';
@@ -16,7 +16,7 @@ import type { MachineElevationSpawn } from '@/machines/adminAccess/runElevatedEf
 import { createCliMachineResourceActionDeps } from '@/session/actions/cliActionDeps/machineResources';
 import { registerDaemonMachineRebootRpcHandler } from './daemonMachineReboot';
 
-it('dispatches one reviewed reboot for the exact installation and settles its Action operation', async () => {
+it.each(['acknowledged', 'acknowledgement lost'] as const)('dispatches one reviewed reboot when %s', async acknowledgement => {
   const target = { serverId: 'home', machineId: 'machine', installationId: 'installation', custodianAccountId: 'owner' };
   const request = { serverId: target.serverId, machineId: target.machineId, expectedInstallationId: target.installationId };
   const scope = { accountId: 'owner', machineId: target.machineId };
@@ -31,13 +31,27 @@ it('dispatches one reviewed reboot for the exact installation and settles its Ac
   }] });
   const drain = createDaemonAdmissionDrain();
   const commands: string[][] = [];
+  let droppedAcknowledgements = 0;
   const spawn: MachineElevationSpawn = launch => {
     // No child process exists. The ordinary elevation framing and privileged
     // interpreter run in memory with a closed native-command boundary.
     const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
     const args = launch.args.slice(launch.args.indexOf('effect-internal') + 1);
+    const effectOutput = new Writable({
+      write(chunk: Buffer, _encoding, callback) {
+        // The interpreter writes one JSON record per write. Lose only the
+        // terminal reply after the recording OS boundary reports success.
+        const record = JSON.parse(chunk.toString('utf8'));
+        if (acknowledgement === 'acknowledgement lost' && record.type === 'result' && record.result.status === 'applied') {
+          droppedAcknowledgements++;
+          callback();
+        } else {
+          stdout.write(chunk, callback);
+        }
+      },
+    });
     const settled = runMachineSetupEffectInternal(args, {
-      stdin, stdout, platform: 'linux', readUid: () => 0,
+      stdin, stdout: effectOutput, platform: 'linux', readUid: () => 0,
       readNativeInit: async () => 'systemd\n',
       runNative: async command => { commands.push([command.executable, ...command.args]); return { code: 0, stdout: '', stderr: '' }; },
     }).then(code => ({ code, signal: null })).finally(() => { stdout.end(); stderr.end(); });
@@ -125,6 +139,24 @@ it('dispatches one reviewed reboot for the exact installation and settles its Ac
     expect(drain.isQuiescing()).toBe(false);
 
     const receipt = await invoke();
+    if (acknowledgement === 'acknowledgement lost') {
+      expect(droppedAcknowledgements).toBe(1);
+      expect(receipt).toMatchObject({ ok: false, errorCode: 'action_outcome_unknown' });
+      const retained = operations.store.findByRequestIdentity(scope, 'machines.reboot', 'reboot-request');
+      if (!retained) throw new Error('Missing retained reboot operation');
+      await expect(operations.handlers.get({ operationId: retained.operationId }, ingress, 2)).resolves.toMatchObject({
+        kind: 'found', operation: { state: 'running', cancellation: 'unsupported',
+          domainRef: { kind: 'machineReboot', basis: { bootedAt: 1000, dispatchStarted: true } },
+          observation: { kind: 'outcome_uncertain', code: 'action_outcome_unknown' },
+        },
+      });
+      expect(drain.isQuiescing()).toBe(true);
+      await expect(invoke()).resolves.toMatchObject({ ok: false });
+      expect(operations.store.findByRequestIdentity(scope, 'machines.reboot', 'reboot-request')?.operationId)
+        .toBe(retained.operationId);
+      expect(commands).toEqual([['systemctl', '--no-block', 'reboot']]);
+      return;
+    }
     expect(receipt).toMatchObject({ kind: 'accepted', operation: { operationId: expect.any(String) }, bootedAt: 1000 });
     const result = MachineRebootResultV1Schema.parse(receipt);
     if (result.kind !== 'accepted') throw new Error('Missing accepted reboot receipt');
