@@ -3274,7 +3274,10 @@ export async function updatePendingMessageV2(params: {
                 && (mediaEdit ? mediaEdit.needsPreparation.length > 0 : (input.composerAttachments?.length ?? 0) > 0))
         );
         if (replacementLocalId !== undefined) assertValidPendingMessageId(replacementLocalId);
-        const prepareInput = mediaEdit ? { ...input, composerAttachments: mediaEdit.needsPreparation } : input;
+        const { composerAttachments: _selected, ...otherInput } = input;
+        const prepareInput = mediaEdit
+            ? { ...otherInput, ...(mediaEdit.needsPreparation.length > 0 ? { composerAttachments: mediaEdit.needsPreparation } : {}) }
+            : input;
         const prepareMeta = { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: prepareInput };
         if (hasRawComposerAttachmentSelectionV1(prepareMeta) || hasRawSessionAttachmentSelectionV1(prepareMeta)) {
             const prepared = await composerEdit.prepare({
@@ -3296,7 +3299,10 @@ export async function updatePendingMessageV2(params: {
                 if (!attachment) throw missingPendingComposerMediaCustody();
                 return attachment;
             });
-            structuredInput = HappierStructuredInputV1Schema.parse({ ...structuredInput, composerAttachments: attachments });
+            structuredInput = HappierStructuredInputV1Schema.parse({
+                ...(preparedComposerAdmission ? structuredInput : { v: 1, mentions: input.mentions }),
+                composerAttachments: attachments,
+            });
         }
     }
     let rawRecord: RawRecord = replacePendingEditStructuredInput((() => {
