@@ -4022,11 +4022,12 @@ Machine operation-capability stored reads validate the projection through
 independently. Unknown properties and unsupported or malformed leaves are
 omitted. The remaining leaves keep the revision of the accepted publication.
 Authenticated complete-projection publication and event admission stay strict.
-For rollback from Pending V6 to the pre-epoch-3 Pending V5 Home at
-`c9299d957ccd59ef58d77e7f04164355d7c5a41e`, use a rebuild of that Home with
-the stored-reader repair applied. Its Pending V5 write schema still rejects
-epoch 3, while stored epoch-3 rows retain independently valid capabilities.
-The original Pending V5 binary rejects the whole stored projection on read.
+Scheduled rollback validation targets a rebuild of the pre-epoch-3 Pending V5
+Home at `c9299d957ccd59ef58d77e7f04164355d7c5a41e` with the stored-reader
+repair applied. Both V5 source builds use the same type-only service export
+correction to start. The V5 publication schema rejects epoch 3. The original
+V5 reader rejects the whole stored projection and the repaired reader can
+retain valid sibling capabilities.
 Home Pending V3 through V5 receives admission epochs 1 and 2. The immutable
 `server-v0.2.17` and `server-v0.2.17-preview.1` source advertises Pending V2,
 which receives primary-only admission. Epoch 3 requires Pending V6.

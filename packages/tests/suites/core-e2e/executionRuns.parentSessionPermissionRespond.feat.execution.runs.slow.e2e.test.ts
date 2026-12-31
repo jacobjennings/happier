@@ -616,6 +616,7 @@ if (historicalSourceRoot) {
     let daemon: StartedDaemon | undefined;
 
     try {
+      expect(await readHomePendingInputVersion(home.baseUrl)).toBe(6);
       const auth = await createTestAuth(home.baseUrl);
       const bootCurrentDaemon = async (label: string) => {
         const cliHome = resolve(testDir, label);
@@ -661,8 +662,7 @@ if (historicalSourceRoot) {
       expect(readRetainedCapabilityRow(home, retainedId)).toEqual(retained);
 
       const rolledBack = await fetchMachineIdentity({ baseUrl: home.baseUrl, token: auth.token, machineId: retainedId });
-      // This binary is the immutable pre-epoch-3 baseline. Capture its actual
-      // reader failure while the original writer remains offline.
+      // The unmodified pre-epoch-3 reader sees the row with its writer offline.
       expect(rolledBack.operationProtocolCapabilities).toBeNull();
       expect(rolledBack.operationProtocolCapabilitiesRevision).toBeNull();
       console.info('version-skew: predecessor Home hid a valid webhook-claim leaf on the retained epoch-3 projection');
@@ -697,7 +697,7 @@ if (historicalSourceRoot) {
         await waitFor(() => socket.isConnected(), { timeoutMs: 20_000 });
         const result = await socket.emitWithAck(MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, {
           machineId: retainedId,
-          capabilities: original.operationProtocolCapabilities,
+          capabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3] } },
         });
         expect(result).toEqual({ v: 1, result: 'error', code: 'invalid_request' });
       } finally {

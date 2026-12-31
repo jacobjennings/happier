@@ -5,21 +5,26 @@ set -euo pipefail
 predecessor=c9299d957ccd59ef58d77e7f04164355d7c5a41e
 predecessor_root="$PWD/.harness-recovery-predecessor"
 corrected_root="$PWD/.harness-recovery-corrected-rollback"
+startup_repair=809e36d8f5e4e6aab8a678c41413b6ed1f229122
+startup_path=packages/protocol/src/local/services/index.ts
 reader_repair=d1f4935e0b0d70066b920fc246b696280f283cb3
 reader_path=packages/protocol/src/machines/operationProtocolCapabilitiesV1.ts
 current_revision=$(git rev-parse HEAD)
 git merge-base --is-ancestor "$predecessor" "$current_revision"
+git merge-base --is-ancestor "$startup_repair" "$current_revision"
 git merge-base --is-ancestor "$reader_repair" "$current_revision"
 
 record_identity() {
   local role=$1 revision=$2 root=$3
-  node --input-type=module - "$role" "$revision" "$root" "${4:-}" <<'JS'
+  node --input-type=module - "$role" "$revision" "$root" "${4:-}" "${5:-}" <<'JS'
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-const [role, revision, root, readerRepair] = process.argv.slice(2);
+const [role, revision, root, startupRepair, readerRepair] = process.argv.slice(2);
 const version = (app) => JSON.parse(readFileSync(join(root, 'apps', app, 'package.json'), 'utf8')).version;
-console.log(JSON.stringify({ role, revision, ...(readerRepair ? { readerRepair } : {}),
-  cli: version('cli'), home: version('server'), node: process.version }));
+console.log(JSON.stringify({
+  role, revision, ...(startupRepair ? { startupRepair } : {}), ...(readerRepair ? { readerRepair } : {}),
+  cli: version('cli'), home: version('server'), node: process.version,
+}));
 JS
 }
 
@@ -35,11 +40,16 @@ record_identity current "$current_revision" "$PWD"
 mkdir "$predecessor_root" "$corrected_root"
 git archive "$predecessor" | tar -xf - -C "$predecessor_root"
 git archive "$predecessor" | tar -xf - -C "$corrected_root"
-# Rebuild the Pending V5 Home with the reader repair alone. In particular, its
-# admission schema must still reject epoch 3 so the test exercises rollback.
+# Both V5 source launches need the same type-only export correction. Keep the
+# original capability reader in the failure witness.
+for root in "$predecessor_root" "$corrected_root"; do
+  git diff --unified=0 "$startup_repair^" "$startup_repair" -- "$startup_path" \
+    | patch --batch --forward --fuzz=0 --strip=1 --directory="$root"
+done
+# The corrected Home adds only the reader repair. Its admission schema stays V5.
 git diff --unified=0 "$reader_repair^" "$reader_repair" -- "$reader_path" \
   | patch --batch --forward --fuzz=0 --strip=1 --directory="$corrected_root"
-record_identity predecessor "$predecessor" "$predecessor_root"
-record_identity corrected-rollback "$predecessor" "$corrected_root" "$reader_repair"
+record_identity predecessor "$predecessor" "$predecessor_root" "$startup_repair"
+record_identity corrected-rollback "$predecessor" "$corrected_root" "$startup_repair" "$reader_repair"
 prepare_source "$predecessor_root"
 prepare_source "$corrected_root"
