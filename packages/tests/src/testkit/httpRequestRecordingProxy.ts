@@ -2,6 +2,7 @@ import { once } from 'node:events';
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { connect, type Socket } from 'node:net';
+import type { Duplex } from 'node:stream';
 
 export const RECORDED_HTTP_PROXY_REQUEST_BODY_MAX_BYTES = 256 * 1024;
 
@@ -139,7 +140,7 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
   let nextId = 1;
   const entries: MutableRecordedHttpProxyRequest[] = [];
   const sockets = new Set<Socket>();
-  const upgradeSockets = new Set<Socket>();
+  const upgradeSockets = new Set<Duplex>();
   let webSocketAvailable = true;
   const trackSocket = (socket: Socket): Socket => {
     sockets.add(socket);

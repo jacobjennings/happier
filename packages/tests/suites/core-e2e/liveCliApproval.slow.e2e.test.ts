@@ -225,8 +225,9 @@ it('preserves one live execution across origin read failures and disconnects bef
         await waitFor(async () => {
             const listed = await read('approval.request.list', { actionId: 'secrets.create', status: 'open' });
             const { items } = z.object({ items: z.array(z.object({ artifactId: z.string() })) }).parse(listed.data);
-            if (items.length !== 1) return false;
-            liveArtifactPath = `/v1/artifacts/${encodeURIComponent(items[0].artifactId)}`;
+            const [item] = items;
+            if (items.length !== 1 || !item) return false;
+            liveArtifactPath = `/v1/artifacts/${encodeURIComponent(item.artifactId)}`;
             return completedOriginReads() >= 2;
         }, { timeoutMs: 60_000, context: 'the receipt-outage origin has connected' });
         const receiptArtifactId = decodeURIComponent(liveArtifactPath.slice('/v1/artifacts/'.length));
