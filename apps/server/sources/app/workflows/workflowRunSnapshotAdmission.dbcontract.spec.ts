@@ -160,6 +160,8 @@ describe.skipIf(provider !== "postgres" && provider !== "mysql" && !usesDisposab
             expect(await sourceSummary(f.viewer.id)).toMatchObject({ needsYouCount: 0,
                 lastRun: { runId, failureUnseen: false, invocationAttentionRequired: false } });
             expect(await automationSummary(f.owner.id)).toMatchObject({ lastRun: { id: runId, failureUnseen: true } });
+            expect(await automationSummary(f.viewer.id)).toMatchObject({ lastRun: { id: runId,
+                failureUnseen: false, invocationAttentionRequired: false } });
 
             const invocation = await db.workflowRunInvocation.create({ data: { runId, sequence: 0n, memberOrdinal: 0n,
                 lifecycle: "waiting_for_review", contentEnvelope: "unopened-private-progress" } });
@@ -189,6 +191,8 @@ describe.skipIf(provider !== "postgres" && provider !== "mysql" && !usesDisposab
             expect(await attention(f.viewer.id)).toMatchObject([{ ...held, attentionSeenFailureAt: null }]);
             expect(await sourceSummary(f.owner.id)).toMatchObject({ needsYouCount: 1, needsYouRunId: runId,
                 lastRun: { runId, failureUnseen: false, invocationAttentionRequired: true } });
+            expect(await automationSummary(f.owner.id)).toMatchObject({ lastRun: { id: runId,
+                failureUnseen: false, invocationAttentionRequired: true } });
             expect(await automationSummary(f.viewer.id)).toMatchObject({ lastRun: { id: runId,
                 failureUnseen: false, invocationAttentionRequired: true } });
             expect(await db.workflowRunInvocation.findUniqueOrThrow({ where: { id: invocation.id } })).toEqual(invocation);

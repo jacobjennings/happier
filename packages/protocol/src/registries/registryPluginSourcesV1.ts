@@ -19,9 +19,18 @@ export function createPluginRegistrySourceDescriptorV1(input: Readonly<{
   pluginId: string;
   definition: PluginRegistrySourceContributionV1;
   suppliers: readonly string[];
+  packageIdentity?: Readonly<{ pluginVersion: string; occurrenceId: string }>;
 }>): RegistrySourceDescriptorV1 {
   const { id: localId, ...definition } = input.definition;
-  return { ...definition, id: buildQualifiedPluginContributionKey(createPluginContributionIdentity({ pluginId: input.pluginId, localId })),
-    enabled: true, addedAt: 0, removable: false,
-    origin: { kind: 'plugin', pluginId: input.pluginId, localId, suppliers: [...new Set(input.suppliers)] } };
+  const descriptor = {
+    id: buildQualifiedPluginContributionKey(createPluginContributionIdentity({ pluginId: input.pluginId, localId })),
+    enabled: true, addedAt: 0, removable: false as const,
+    origin: { kind: 'plugin' as const, pluginId: input.pluginId, localId, suppliers: [...new Set(input.suppliers)] },
+  };
+  if ('packageContent' in definition) {
+    if (!input.packageIdentity) throw new Error('Missing admitted registry package identity');
+    return { ...definition, ...descriptor,
+      packageContent: { ...input.packageIdentity, pluginId: input.pluginId, path: definition.packageContent.path } };
+  }
+  return { ...definition, ...descriptor };
 }

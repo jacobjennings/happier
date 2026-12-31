@@ -10,12 +10,14 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSa
 import { runWithServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCliRegistryHostV1 } from '../createCliRegistryHost';
 import { createRegistryUpdateCheck } from './registryUpdateTracker';
+import type { RegistryAppUpdateEnvironmentV1 } from './trackers/appRegistryUpdateTracker';
 import { createSkillsUpdateTracker } from './trackers/skillsUpdateTracker';
 
 /** One composition for manual Actions and the daemon's existing update gate. */
 export function createCliRegistryUpdateCheck(input: Readonly<{
   credentials: StoredCredentials; serverId?: string; serverHttpBaseUrl?: string; signal?: AbortSignal;
   operationContext?: SavedSecretOperationContextV1;
+  readEnvironment?: (id: string) => Promise<RegistryAppUpdateEnvironmentV1>;
 }>) {
   const baseUrl = input.operationContext?.serverHttpBaseUrl ?? input.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
   return runWithServerHttpBaseUrl(baseUrl, () => {
@@ -34,7 +36,7 @@ export function createCliRegistryUpdateCheck(input: Readonly<{
     const checker = createRegistryUpdateCheck({ trackers: [createSkillsUpdateTracker({ execute: skills, signal: input.signal }),
       createMcpRegistryUpdateTracker({ store: mcpStore }),
       createAgentRegistryUpdateTracker({ store: createCliAcpCatalogStore(input) })],
-      ctx: registry.fetchContext, readSources: registry.readSources });
+      ctx: registry.fetchContext, readSources: registry.readSources, readEnvironment: input.readEnvironment });
     return {
       checkNow: (filter?: Parameters<typeof checker.checkNow>[0]) => runWithServerHttpBaseUrl(baseUrl, () => checker.checkNow(filter)),
       runBackgroundAutoUpdateCheck: () => runWithServerHttpBaseUrl(baseUrl, () => checker.runBackgroundAutoUpdateCheck()),

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
-import type { ExecutionRunController, ExecutionRunVoiceAgentController } from '@/agent/executionRuns/controllers/types';
+import type { ExecutionRunBackendController, ExecutionRunController, ExecutionRunVoiceAgentController } from '@/agent/executionRuns/controllers/types';
 import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
 import type { AttachRetainedRunSessionInput, ExecutionRunState } from './executionRunTypes';
 import type { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
@@ -40,6 +41,10 @@ export async function ensureExecutionRun(args: Readonly<{
     signal?: AbortSignal;
     /** Host-only: the caller will couple bounded recovery to an admitted input. */
     inputFollowsResume?: boolean;
+    pendingRecovery?: Readonly<{
+      failedRun: ExecutionRunState;
+      acceptance: ExecutionRunBackendController['pendingInputAcceptance'];
+    }>;
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
   }>;
@@ -92,6 +97,10 @@ export async function ensureExecutionRun(args: Readonly<{
     ctrl = args.controllers.get(args.runId) ?? null;
   }
   let lifecycle = resolveExecutionRunLifecycle(run, ctrl);
+  if (args.params.pendingRecovery && (!isDeepStrictEqual(run, args.params.pendingRecovery.failedRun)
+    || lifecycle.projection.state !== 'recoverable_with_input')) {
+    return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Failed Run occurrence changed', resumeFailureKind: 'indeterminate' };
+  }
   if (lifecycle.projection.state === 'current') return { ok: true };
   if (lifecycle.projection.state === 'recovering') return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Resume already in progress', resumeFailureKind: 'indeterminate' };
 
@@ -336,6 +345,7 @@ export async function ensureExecutionRun(args: Readonly<{
     ...(args.params.actionRequestAttributionV1 ? { actionRequestAttributionV1: args.params.actionRequestAttributionV1 } : {}),
     ...(args.onPublicStateUpdated ? { onPublicStateUpdated: args.onPublicStateUpdated } : {}),
     requireReplayCapture: run.runClass === 'long_lived',
+    pendingInputAcceptance: args.params.pendingRecovery?.acceptance,
     onModelOutput: () => {
       void args.writeActivityMarker(args.runId, args.getNowMs());
     },

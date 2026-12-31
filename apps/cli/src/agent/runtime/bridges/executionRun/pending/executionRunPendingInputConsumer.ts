@@ -58,6 +58,7 @@ export type ExecutionRunRuntimeActivity = Readonly<{
 export type ExecutionRunPendingInputConsumerOptions = Readonly<{
     recipient: Readonly<{ kind: 'execution_run'; runId: string }>;
     sidechainId: string;
+    recoveryLocalId?: string;
     /** Bind through the exact parent Session client custody owner. */
     bindPendingInput: (binding: ExecutionRunPendingInputBinding) => ExecutionRunPendingInputPortLike;
     readRuntimeActivity: () => ExecutionRunRuntimeActivity;
@@ -145,6 +146,7 @@ export function createExecutionRunPendingInputConsumer(
     const port = options.bindPendingInput(Object.freeze({
         recipient: options.recipient,
         sidechainId: options.sidechainId,
+        ...(options.recoveryLocalId ? { recoveryLocalId: options.recoveryLocalId } : {}),
         isCurrent: () => !disposed && options.isCurrent(),
         foregroundState: () => resolveForegroundState(options.readRuntimeActivity()),
         getMetadataSnapshot: options.getMetadataSnapshot ?? (() => null),

@@ -807,6 +807,12 @@ async function enqueuePendingMessageWithAdmission(
         return { ok: false, error: "invalid-params" };
     }
     const requestedAction = requestedActionResult.data;
+    const isRunRecovery = requestedAction.kind === 'recover_execution_run';
+    if (isRunRecovery && (targetExecutionRunId === null
+        || params.resumeWhenAvailable === true || params.followDeliveryV1 !== undefined
+        || (params.messageRole != null && params.messageRole !== 'user'))) {
+        return { ok: false, error: 'invalid-params' };
+    }
     if (params.nextTurnNote !== undefined && (params.nextTurnNote !== 'file_review_note.v1'
         || requestedAction.kind !== 'enqueue' || targetExecutionRunId !== null
         || deliveryMode !== undefined || admissionMode !== undefined || params.resumeWhenAvailable === true
@@ -1015,7 +1021,7 @@ async function enqueuePendingMessageWithAdmission(
                     || targetAccess.machine.operationProtocolCapabilitiesRevision < 1
                     || !supportsMachineSessionInputAdmissionProtocolVersion(
                         targetAccess.machine.operationProtocolCapabilities,
-                        targetExecutionRunId === null ? 1 : 2,
+                        isRunRecovery ? 3 : targetExecutionRunId === null ? 1 : 2,
                     ))
                 ) {
                     return {
@@ -1100,14 +1106,14 @@ async function enqueuePendingMessageWithAdmission(
             const sessionEncryptionMode: "e2ee" | "plain" = session.encryptionMode === "plain" ? "plain" : "e2ee";
             const messageRole = resolveSessionMessageRole({
                 content,
-                suppliedRole: directTokenInput ? (content.t === "encrypted" ? "user" : undefined) : params.messageRole,
+                suppliedRole: directTokenInput || isRunRecovery ? (content.t === "encrypted" ? "user" : undefined) : params.messageRole,
                 telemetry: {
                     sessionId,
                     storageMode: sessionEncryptionMode,
                     source: "pending-message",
                 },
             }).messageRole;
-            if (directTokenInput && messageRole !== "user") return { ok: false, error: "invalid-params" } as const;
+            if ((directTokenInput || isRunRecovery) && messageRole !== "user") return { ok: false, error: "invalid-params" } as const;
             if (requestedAction.kind === 'reset_start' && !await readCurrentPendingResetStartTargetInTx(tx, sessionId, {
                 messageRole, authorAccountId: actorUserId, inputAdmissionReceipt,
             }, actorUserId)) return { ok: false, error: 'invalid-params',
@@ -2778,6 +2784,7 @@ export async function updatePendingRequestedAction(params: Readonly<{
         return { ok: false, error: "invalid-params" };
     }
     if (expectedActionResult && !expectedActionResult.success) return { ok: false, error: "invalid-params" };
+    if (requestedActionResult.data.kind === "recover_execution_run") return { ok: false, error: "invalid-params" };
     if (requestedActionResult.data.kind === "reset_start"
         && (targetExecutionRunId !== null || params.resumeWhenAvailable !== undefined)) {
         return { ok: false, error: "invalid-params" };
@@ -2834,6 +2841,7 @@ export async function updatePendingRequestedAction(params: Readonly<{
         );
         if (!currentActionResult.success) return { ok: false, error: "invalid-params" } as const;
         const currentAction = currentActionResult.data;
+        if (currentAction.kind === "recover_execution_run") return { ok: false, error: "action-conflict" };
         if (expectedActionResult?.success && !isDeepStrictEqual(expectedActionResult.data, currentAction)) {
             return { ok: false, error: "action-conflict" } as const;
         }
@@ -4281,7 +4289,10 @@ export async function sendPendingDeliveryAsNew(params: {
                 },
             });
             if (!existing) return { ok: false, error: "not-found" } as const;
-            if (!projectPendingDeliveryRecovery(existing).canSendAsNew) return { ok: false, error: 'delivery-settlement-conflict' } as const;
+            const originalAction = PendingRequestedActionV1StoredSchema.safeParse(existing.requestedAction);
+            if (!projectPendingDeliveryRecovery(existing.replyProgress, originalAction.data).canSendAsNew) {
+                return { ok: false, error: 'delivery-settlement-conflict' } as const;
+            }
             const existingStatus = readPendingDeliveryStatus(existing);
 
             const replacement = await tx.sessionPendingMessage.findUnique({

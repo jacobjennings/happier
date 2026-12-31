@@ -59,6 +59,7 @@ const executionRunTargetFields = {
 };
 export const SessionPendingExecutionRunMaterializeNextRequestV2Schema = lazyZodSchema(() => z.strictObject({
   ...executionRunTargetFields,
+  recoveryLocalId: z.optional(PendingLocalIdSchema),
   deliveryTiming: z.enum(['after_foreground_ready', 'after_runtime_idle']),
   foregroundState: z.enum(['ready', 'active_steerable', 'active_unsteerable']),
 }));
