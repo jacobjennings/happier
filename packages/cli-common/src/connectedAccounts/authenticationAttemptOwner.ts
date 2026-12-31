@@ -15,7 +15,7 @@ import type {
 } from './authenticationTypes.js';
 import type { ConnectedAccountConfigurationOwner } from './configurationOwner.js';
 import type { ConnectedAccountAttemptTransactionRecord } from './attemptTransactionApi.js';
-import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, listConnectedAccountSecretCredentialKeysV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { type CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, listConnectedAccountSecretCredentialKeysV1, readConnectedAccountDirectExportContractV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { QualifiedConnectedAccountIdSchema, sameQualifiedConnectedAccountRef,
     connectedAccountSourceCustodyV1Equal, type ConnectedAccountSourceCustodyV1 } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { PluginConnectedAccountAuthenticationModeV2, QualifiedConnectedAccountCredentialSnapshotV4 } from '@happier-dev/protocol';
@@ -2036,10 +2036,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
             service: attempt.admission.service,
             accountId,
             authenticationModeId: attempt.admission.modeId,
-            directExportContract:
-                attempt.admission.descriptor.kind === 'manual'
-                    ? attempt.admission.descriptor.directExport?.contractVersion ?? null
-                    : null,
+            directExportContract: readConnectedAccountDirectExportContractV1(attempt.admission.descriptor),
             expectedCredentialRevision: attempt.expectedCredentialRevision,
             expectedCredentialConfigurationRevision:
                 attempt.expectedCredentialConfigurationRevision,
