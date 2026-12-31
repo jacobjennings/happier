@@ -1,6 +1,6 @@
-import { readFile, rename } from 'node:fs/promises';
+import { mkdir, readFile, rename } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { basename } from 'node:path';
+import { basename, dirname } from 'node:path';
 import { Server } from 'socket.io';
 import { expect, it, vi } from 'vitest';
 
@@ -16,7 +16,7 @@ import { createSessionSocketTransport } from './createSessionSocketTransport';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
     const fs = await importOriginal<typeof import('node:fs/promises')>();
-    return { ...fs, readFile: vi.fn(fs.readFile), rename: vi.fn(fs.rename) };
+    return { ...fs, mkdir: vi.fn(fs.mkdir), readFile: vi.fn(fs.readFile), rename: vi.fn(fs.rename) };
 });
 
 it('recovers the publisher stop fence on the same socket after one local write failure', async () => {
@@ -73,7 +73,15 @@ it('recovers the publisher stop fence on the same socket after one local write f
             vi.mocked(rename).mockImplementation(async (source, target) => {
                 if (failPublication && typeof target === 'string' && basename(target) === 'binding.json') {
                     failPublication = false;
-                    pendingStop.resolve(stop(2));
+                    const stopWhilePending = stop(2);
+                    const bindingDirectory = dirname(target);
+                    // Stop has entered the filesystem. Hold later attempts outside the lock
+                    // until it reads the pending record, even if the retry timer fires first.
+                    vi.mocked(mkdir).mockImplementation(async (path, options) => {
+                        if (path === bindingDirectory) await stopWhilePending;
+                        return fs.mkdir(path, options);
+                    });
+                    pendingStop.resolve(stopWhilePending);
                     throw Object.assign(new Error('Injected binding publication failure'), { code: 'EIO' });
                 }
                 await fs.rename(source, target);
@@ -96,6 +104,7 @@ it('recovers the publisher stop fence on the same socket after one local write f
                 await transport.destroy();
             }
             await relay.close();
+            vi.mocked(mkdir).mockReset();
             vi.mocked(rename).mockReset();
             vi.unstubAllEnvs();
             reloadConfiguration();

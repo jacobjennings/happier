@@ -36,7 +36,7 @@ async function attestPublisherBinding(
             return;
         } catch (error) {
             if (signal.aborted) return;
-            logger.warn('[API] Failed to attest local session publisher binding', error);
+            logger.warnFile('[API] Failed to attest local session publisher binding', error);
         }
         await delayUnrefAbortable(computeManagedConnectionBackoffMs({
             attempt, minMs: backoffMinMs, maxMs: backoffMaxMs, jitterRatio,
