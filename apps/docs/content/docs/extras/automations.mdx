@@ -494,14 +494,14 @@ The development CLI projects the canonical Actions directly:
 
 ```bash
 hdev workflow validate --definition-json @workflow.json --json
-hdev actions invoke workflow.run.start --input-json "$(cat run-request.json)" --machine-id <machine-id> --project-directory /path/on/that/machine --json
+hdev workflow run start --input-json "$(cat run-request.json)" --machine-id <machine-id> --project-directory /path/on/that/machine --json
 hdev workflow run get --run-id <uuid> --json
 hdev workflow run wait --run-id <uuid> --timeout-seconds 60 --json
 hdev workflow run invocations list --run-id <uuid> --cursor <opaque> --json
 ```
 
 Put `runId` and `source` in `run-request.json`. The project directory is a path
-on the selected Machine. Keep the caller-generated `runId` when admission is
+on the selected Machine, which can be the one running the CLI. Keep the caller-generated `runId` when admission is
 uncertain. Repeating it with
 the same normalized request rejoins the Run; changing the definition, inputs,
 saved revision, or target conflicts. A new ID intentionally starts a new Run.

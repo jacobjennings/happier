@@ -10,6 +10,7 @@ import type { PromptLibraryStackActionPortV1 } from '@happier-dev/protocol/promp
 import { reloadConfiguration } from '@/configuration';
 import { registerMachineRegistriesRpcHandlers } from '@/api/machine/rpcHandlers.registries';
 import type { RpcHandler } from '@/api/rpc/types';
+import { createPluginRegistryStateStore } from '@/plugins/store/registry/currentState';
 import { writeCommittedLocalPathPluginFixture } from '@/plugins/store/state.testkit';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -53,6 +54,9 @@ it('lists and reads installed package apps through the Machine host and checks o
             };
             await writeFile(join(root, 'apps.json'), JSON.stringify({ schemaVersion: 1, apps: [] }));
             await installCatalog(['steady', 'changed', 'removed'].map(itemId => ({ itemId, app })));
+            const { materializations } = await createPluginRegistryStateStore({ happyHomeDir: home }).readAvailabilityInventory();
+            const installation = materializations.find(entry => entry.pluginId === pluginId);
+            if (!installation) throw new Error('Expected a committed package materialization');
 
             const port: PromptLibraryStackActionPortV1 = {
                 serverId: 'home', assertCurrent: () => {},
@@ -88,7 +92,9 @@ it('lists and reads installed package apps through the Machine host and checks o
                 if (response.op !== 'read') throw new Error('Expected a Machine item read');
                 const { item } = response;
                 if (item.payload.kind !== 'app' || item.payload.state !== 'ready' || !item.summary.version) throw new Error('Expected an admitted packaged app');
-                expect(item.payload.ref.kind).toBe('packageContent');
+                expect(item.payload.ref).toMatchObject({
+                    kind: 'packageContent', occurrenceId: installation.materializationId, pluginVersion: installation.version,
+                });
                 pins.set(itemId, { sourceId, itemId, version: item.summary.version, ref: item.payload.ref });
             }
 
@@ -129,8 +135,8 @@ it('lists and reads installed package apps through the Machine host and checks o
 
             await installCatalog([{ itemId: 'steady', app }, { itemId: 'changed', app: { ...app, title: 'New title' } }], '1.1.0', 'relocated.json');
             const demands = [...pins.keys()].map(environmentId => ({ environmentId, expectedRevision: 1 }));
-            const readEnvironment = vi.fn(async (environmentId: string) => ({
-                environment: { id: environmentId, revision: 1 }, content: { template: { templateRef: pins.get(environmentId)! } },
+            const readEnvironment = vi.fn(async ({ environmentId }: { environmentId: string }) => ({
+                content: { template: { templateRef: pins.get(environmentId)! } },
             }));
             const checker = createRegistryUpdateCheck({ trackers: [], readEnvironment,
                 ctx: host.fetchContext, readSources: host.readSources });
@@ -147,7 +153,7 @@ it('lists and reads installed package apps through the Machine host and checks o
                 ['app', 'steady', 'current'], ['app', 'changed', 'update_available'], ['app', 'removed', 'removed_from_source'],
             ]);
             expect(checked.results[1]?.upstream).toMatchObject({ latest: { path: 'relocated.json', pluginVersion: '1.1.0' } });
-            expect(readEnvironment.mock.calls).toEqual([['steady'], ['changed'], ['removed']]);
+            expect(readEnvironment.mock.calls).toEqual(demands.map(demand => [demand]));
             await checker.runBackgroundAutoUpdateCheck();
             expect(readEnvironment).toHaveBeenCalledTimes(3);
             const missingDemand = await executor.execute('registries.updates.check', { kind: 'app', keys: ['steady'] }, { surface: 'cli' });

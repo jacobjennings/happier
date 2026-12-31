@@ -1,3 +1,4 @@
+import { isForeignEncryptedManagedAcquisitionV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { FastifyRequest, FastifyReply } from "fastify";
 import { z } from 'zod/mini';
 import type { Fastify } from "@/app/api/types";
@@ -13,7 +14,7 @@ import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorContext";
 import { admitManagedAcquire } from "./managedAcquire";
 import { submitManagedAcquire, reportManagedAcquire, createManagedBootstrapCredential, requireManagedEnrollmentInTx, admitManagedControl, submitManagedIntent, reportManagedIntent, admitManagedPolicy, prepareManagedPolicy, requireManagedPolicyPurposeInTx } from "./managedMutations";
-import { ManagedMachineError, readManagedMachineInTx, requireCurrentManagedMachineInTx, projectManagedMachineInTx, projectManagedMachinesInTx, requireManagedControllerInTx, sameManagedInput, readManagedController, resolveManagedMachineRoleInTx, readManagedCurrentRequestId, readManagedAdmissionState } from "./managedRows";
+import { ManagedMachineError, readManagedMachineInTx, requireCurrentManagedMachineInTx, projectManagedMachineInTx, projectManagedMachinesInTx, requireManagedControllerInTx, sameManagedInput, readManagedController, resolveManagedMachineRoleInTx, readManagedCurrentRequestId, readManagedAdmissionState, readManagedEnrollmentPolicy, requireManagedEnrollmentInstallationInTx } from "./managedRows";
 import { getManagedMachine, listManagedMachines, cancelManagedCreation } from "./managedRead";
 import { readManagedWakeTargets } from './managedWake';
 import { markPendingActivationFailed } from '@/app/session/pending/pendingMessageService';
@@ -296,7 +297,15 @@ export function registerManagedMachineRoutes(app: Fastify): void {
             const requestAuthority = 'requestAuthority' in proof ? proof.requestAuthority : managedRequestAuthority(request);
             const requestId = requestAuthority === 'creation' ? row.admittedActionRequestId : readManagedCurrentRequestId(row);
             const current = await requireCurrentManagedMachineInTx(tx, { ...request.body, requestId }, { requestAuthority, allowInactiveCurrentIntent: requestAuthority === 'intent' });
-            return { machine: await projectManagedMachineInTx(tx, current), requestId };
+            if (!request.body.includeEnrollmentInstallation) return { machine: await projectManagedMachineInTx(tx, current), requestId };
+            const root = request.externalActionExecutionAuthorizationBinding;
+            const reviewed = readManagedEnrollmentPolicy(readManagedAdmissionState(current.admittedInput));
+            if (requestAuthority !== 'creation' || !root || !isForeignEncryptedManagedAcquisitionV1(root)
+                || root.requestId !== requestId || reviewed?.digest !== root.requestEnvelopeDigest) {
+                throw new ManagedMachineError('permission_denied');
+            }
+            const enrollmentInstallation = await requireManagedEnrollmentInstallationInTx(tx, current);
+            return { machine: await projectManagedMachineInTx(tx, current), requestId, enrollmentInstallation };
         });
     }));
     app.post("/v1/machines/managed/controller/current", { preHandler: app.authenticate, schema: { body: ManagedControllerCurrentInputV1Schema } }, async (request, reply) => respond(reply, async () => {

@@ -64,7 +64,7 @@ import { createApprovalReplay } from './executor/approvalReplay.js';
 import { createBlockingApprovalDecisionResolver } from './executor/blockingApprovalDecision.js';
 import { approvalReadFailure as approvalContextUnavailable } from './executor/approvalRead.js';
 import { readApprovalReplayResult } from './executor/approvalResults.js';
-import { liveCliApprovalUnavailable, requiresLiveCliApprovalOrigin } from '../approvals/liveCliOrigin.js';
+import { liveCliApprovalUnavailable, matchesLiveCliApprovalDecision, requiresLiveCliApprovalOrigin } from '../approvals/liveCliOrigin.js';
 import { readPluginPublicationApprovalSubject } from '../approvals/creation.js';
 import { ProjectOrganizationUpdateInputV1Schema, ProjectOrganizationUpdateOutputV1Schema } from '../projects/projectOrganizationV1.js';
 import { deriveWorkflowDiscussionReplyLocalIdV1, deriveWorkflowReplacementId } from '../workflows/workflowInvocationIdentityV1.js';
@@ -1377,12 +1377,14 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
       return updateFailure ? await persistenceFailure(updateFailure) : finishExecution(nextFailed, failure);
     };
 
+    const liveCliOrigin = requiresLiveCliApprovalOrigin(args.request);
     let latestRaw: unknown;
     try {
       latestRaw = deps.approvalsGet
         ? await deps.approvalsGet({ artifactId: args.artifactId, serverId: args.artifactServerId })
         : null;
     } catch {
+      if (liveCliOrigin) return approvalContextUnavailable();
       // An unreadable receipt cannot rule out another executor's claim.
       // The normal CAS writer either records that uncertainty or reports its
       // own persistence failure; it never publishes a false no-effect fact.
@@ -1399,6 +1401,14 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
         if (args.replayOutcomeUnknown) return await persistExecutionFailure(latestRequest, args.replayOutcomeUnknown, true);
         return executionOutcomeUnknown();
       }
+    }
+    // Missing or different storage cannot establish an unclaimed invocation.
+    if (liveCliOrigin && (!latestRequest
+      || !sameStrictJsonValue(latestRequest, args.request, { omitUndefinedObjectMembers: true }))) {
+      return approvalContextUnavailable();
+    }
+    if (liveCliOrigin && args.liveOnlyActionArgs === undefined && !args.preExecutionFailure) {
+      return approvalContextUnavailable();
     }
     if (args.preExecutionFailure) {
       return await persistExecutionFailure(args.request, args.preExecutionFailure);
@@ -1522,6 +1532,7 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
             // A returned HTTP failure and a thrown/lost acknowledgement have
             // the same pre-effect recovery only when the exact approved input
             // is still unclaimed. A different receipt cannot invite replay.
+            if (liveCliOrigin) return claimThrew ? approvalContextUnavailable() : claimFailure;
             return await persistExecutionFailure(persisted, claimThrew ? approvalContextUnavailable() : claimFailure);
           }
         }
@@ -3271,7 +3282,39 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
             // another authenticated surface. A Session-turn Action cannot: once
             // its admitted source lifetime ends, no originating tool invocation
             // remains to receive or execute the decision, so settle that request.
-            if (ctx.signal?.aborted && !retainHostOperationApproval) {
+            if (ctx.signal?.aborted && requiresLiveCliApprovalOrigin(request)) {
+              // The original invocation has stopped before the claim. Reuse
+              // the Artifact transition owner for withdrawal or a no-effect refusal.
+              const withdrawn: ApprovalRequest = { ...settleApprovalRequestReplayInputs(request), status: 'canceled',
+                updatedAtMs: Math.max(Date.now(), request.updatedAtMs) };
+              try {
+                const updated = await deps.approvalsUpdate({ artifactId, request: withdrawn,
+                  serverId: effectiveServerId, expectedStatus: 'open' });
+                if (!readActionFailureEnvelope(updated)) {
+                  return { ok: false, errorCode: 'approval_canceled', error: 'approval_canceled', effectAttempted: false };
+                }
+              } catch {
+                // The write acknowledgement may be unavailable. Read the
+                // current Artifact before attempting another transition.
+              }
+              let current: unknown;
+              try {
+                current = await deps.approvalsGet?.({ artifactId, serverId: effectiveServerId });
+              } catch {
+                return approvalContextUnavailable();
+              }
+              const parsed = StoredApprovalRequestSchema.safeParse(current);
+              if (!parsed.success) return approvalContextUnavailable();
+              if (matchesLiveCliApprovalDecision(request, parsed.data)) {
+                const retired = await executeApprovedActionForRequest({ artifactId, request: parsed.data,
+                  artifactServerId: effectiveServerId, ctx, preExecutionFailure: liveCliApprovalUnavailable() });
+                return retired.ok ? retired.exec : retired;
+              }
+              if (parsed.data.status === 'canceled') {
+                return { ok: false, errorCode: 'approval_canceled', error: 'approval_canceled', effectAttempted: false };
+              }
+              return buildActionExecuteResultFromRecordedApprovalExecution(parsed.data) ?? approvalContextUnavailable();
+            } else if (ctx.signal?.aborted && !retainHostOperationApproval) {
               if (ctx.sessionInputSource === undefined) {
                 return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
               }
@@ -3319,7 +3362,10 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
           }
 
           const recordedExecutionResult = buildActionExecuteResultFromRecordedApprovalExecution(decision.request);
-          if (recordedExecutionResult) return recordedExecutionResult;
+          if (recordedExecutionResult) {
+            await decision.releaseLiveOrigin?.();
+            return recordedExecutionResult;
+          }
 
           const approvedRequest = decision.request.status === 'approved'
             ? decision.request
@@ -3352,48 +3398,39 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
               ...(decision.requesterApprovalDecision ? { requesterApprovalDecision: decision.requesterApprovalDecision } : {}) }
             : ctx;
 
+          const releaseApproval = async () => {
+            try {
+              await tokenExecution?.dispose();
+            } finally {
+              await decision.releaseLiveOrigin?.();
+            }
+          };
+          const runApproved = async () => {
+            const executed = await executeApprovedActionForRequest({
+              artifactId,
+              request: approvedRequest,
+              artifactServerId: effectiveServerId,
+              ctx: continuationContext,
+              retainedPluginPublication,
+              ...liveOnlyCustody,
+              ...(ctx.widgetAreaContext ? { retainedWidgetAreaContext: ctx.widgetAreaContext } : {}),
+              ...(ctx.publicProfilePreparedAction ? { retainedPublicProfileAction: ctx.publicProfilePreparedAction } : {}),
+              ...(ctx.publicProfilePreviewResult ? { retainedPublicProfilePreview: ctx.publicProfilePreviewResult } : {}),
+              ...(tokenExecution ? { tokenExecution } : {}),
+              ...retainedFieldIntent,
+            }).finally(releaseApproval);
+            return executed.ok ? executed.exec : executed;
+          };
           if (options?.prepareOnly) {
             const approvedInput = resolveApprovalRequestExecutionInput(approvedRequest);
-            if (!approvedInput.ok) { await tokenExecution?.dispose(); return approvedInput; }
-            const approvedAdmission: PreparedCoreAdmission = {
+            if (!approvedInput.ok) { await releaseApproval(); return approvedInput; }
+            return ready({
               actionId,
-              input: spec.approvalInputCustody === 'live_only'
-                ? admittedInput
-                : approvedInput.input,
+              input: spec.approvalInputCustody === 'live_only' ? admittedInput : approvedInput.input,
               context: {},
-            };
-            return ready(approvedAdmission, async () => {
-              const executed = await executeApprovedActionForRequest({
-                artifactId,
-                request: approvedRequest,
-                artifactServerId: effectiveServerId,
-                ctx: continuationContext,
-                retainedPluginPublication,
-                ...liveOnlyCustody,
-                ...(ctx.widgetAreaContext ? { retainedWidgetAreaContext: ctx.widgetAreaContext } : {}),
-                ...(ctx.publicProfilePreparedAction ? { retainedPublicProfileAction: ctx.publicProfilePreparedAction } : {}),
-                ...(ctx.publicProfilePreviewResult ? { retainedPublicProfilePreview: ctx.publicProfilePreviewResult } : {}),
-                ...(tokenExecution ? { tokenExecution } : {}),
-                ...retainedFieldIntent,
-              }).finally(() => tokenExecution?.dispose());
-              return executed.ok ? executed.exec : executed;
-            });
+            }, runApproved);
           }
-
-          const executed = await executeApprovedActionForRequest({
-            artifactId,
-            request: approvedRequest,
-            artifactServerId: effectiveServerId,
-            ctx: continuationContext,
-            retainedPluginPublication,
-            ...liveOnlyCustody,
-            ...(ctx.widgetAreaContext ? { retainedWidgetAreaContext: ctx.widgetAreaContext } : {}),
-            ...(ctx.publicProfilePreparedAction ? { retainedPublicProfileAction: ctx.publicProfilePreparedAction } : {}),
-            ...(ctx.publicProfilePreviewResult ? { retainedPublicProfilePreview: ctx.publicProfilePreviewResult } : {}),
-            ...(tokenExecution ? { tokenExecution } : {}),
-            ...retainedFieldIntent,
-          }).finally(() => tokenExecution?.dispose());
-          return executed.ok ? executed.exec : executed;
+          return await runApproved();
         }
         return {
           ok: true,
@@ -6358,8 +6395,8 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
           settleDiscussionReview = async () => {
             const response = await settleOriginal({ context: ctx, sessionId, requestLocalId: returned.requestLocalId,
               serverId: executionOrigin.serverIdentityId ?? executionOrigin.serverId, reviewDecision, ...(ctx.signal ? { signal: ctx.signal } : {}) });
-            const failure = readActionFailureEnvelope(response);
-            if (failure) return failure;
+            const responseFailure = readActionFailureEnvelope(response);
+            if (responseFailure) return responseFailure;
             const settled = SessionMessageReplyMutationResultV1Schema.safeParse(response);
             if (!settled.success) return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
             if (!settled.data.ok) {
@@ -6386,6 +6423,9 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
 
         if (decision === 'approve' && existing.v === 2 && existing.status === 'executing') {
           return { ok: false, errorCode: 'approval_execution_outcome_unknown', error: 'approval_execution_outcome_unknown' };
+        }
+        if (decision === 'approve' && existing.status === 'canceled' && requiresLiveCliApprovalOrigin(existing)) {
+          return { ok: false, errorCode: 'approval_canceled', error: 'approval_canceled', effectAttempted: false };
         }
 
         if (decision === 'reject' && existing.status === 'rejected' && existing.decision?.kind === 'reject') {
@@ -6561,12 +6601,25 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
           }
         }
 
+        const liveCliOrigin = requiresLiveCliApprovalOrigin(approvedRequest);
         let approvalEffectMayHaveStarted = false;
         const settleApprovedFailure = async (failure: ActionExecuteFailure, outcomeUnknown = false): Promise<ActionExecuteResult> => {
           const settledFailure = outcomeUnknown && !isActionOutcomeUnknownErrorCodeV1(failure.errorCode)
             ? { ok: false as const, errorCode: 'approval_execution_outcome_unknown', error: 'approval_execution_outcome_unknown',
                 details: { reasonCode: failure.errorCode } }
             : failure;
+          if (liveCliOrigin) {
+            // Only the original invocation can attest retirement. Older origins
+            // can report a stale invocation when their socket changed during delivery.
+            if (settledFailure.errorCode === 'approval_context_unavailable'
+              || settledFailure.errorCode === 'approval_stale'
+                && readRecord(settledFailure.details).reason === 'live_invocation_unavailable') {
+              const observed = await executeApprovedActionForRequest({ artifactId, request: approvedRequest,
+                artifactServerId: effectiveServerId, ctx });
+              return observed.ok ? buildApprovalDecisionResult(observed.request) : observed;
+            }
+            return settledFailure;
+          }
           const settled = await executeApprovedActionForRequest({ artifactId, request: approvedRequest,
             artifactServerId: effectiveServerId, ctx,
             ...(outcomeUnknown ? { replayOutcomeUnknown: settledFailure } : { preExecutionFailure: settledFailure }) });
@@ -6607,7 +6660,6 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
 
         // Authenticated live delivery has reached the process holding private
         // input. A durable approved label never takes this branch on its own.
-        const liveCliOrigin = requiresLiveCliApprovalOrigin(approvedRequest);
         if (liveCliOrigin && resolveHostStampedAuthority(ctx) === 'present_user') {
           const claimed = await resolveBlockingDecisionIfClaimed({ artifactId, decision: 'approve',
             decisionAuthority: 'present_user', request: approvedRequest, serverId: effectiveServerId });
@@ -6656,7 +6708,7 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
         }
 
         if (liveCliOrigin) {
-          return await settleApprovedFailure(liveCliApprovalUnavailable());
+          return approvalContextUnavailable();
         }
 
         if (isBlockingApprovalRequest(approvedRequest)) {

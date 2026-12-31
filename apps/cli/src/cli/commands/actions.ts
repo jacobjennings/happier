@@ -47,7 +47,7 @@ import {
   stripCliOwnedFlags,
 } from '@/cli/actions/parseCommandInput';
 import type { CommandContext } from '@/cli/commandRegistry';
-import { assertCommandArguments, argvBeforeOptionTerminator, readFlagValue, readRawFlagValue } from '@/cli/commands/shared/argvFlags';
+import { assertCommandArguments, argvBeforeOptionTerminator, readRawFlagValue } from '@/cli/commands/shared/argvFlags';
 import { mapUnknownErrorToControlError } from '@/cli/control/controlErrorMapping';
 import { printJsonEnvelope, wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { readStoredCredentials, readStoredCredentialsForServerId } from '@/persistence';
@@ -59,8 +59,7 @@ import {
   resolveActionCliCredentialTarget,
 } from '@/cli/actions/actionServerTarget';
 
-const ACTION_CLI_PROJECT_DIRECTORY_FLAG = '--project-directory' as const;
-const ACTION_CLI_WORKSPACE_REF_ID_FLAG = '--workspace-ref-id' as const;
+import { ACTION_CLI_PROJECT_TARGET_FLAGS, readActionCliMachineId, readActionCliMachineTarget } from '@/cli/actions/actionMachineTarget';
 const ACTION_CLI_SOURCE_PATH_FLAG = '--source-path' as const;
 const ACTION_CLI_DESTINATION_PATH_FLAG = '--destination-path' as const;
 const INVOKE_USAGE = 'Usage: happier actions invoke <action-id> [--<field> <value>...] [--input-json <json>] [--request-id <id>] [--server-id <id>] [--machine-id <id>] [--project-directory <path>] [--workspace-ref-id <id>] [--wait] [--json]';
@@ -71,8 +70,7 @@ const INVOKE_TRANSPORT_VALUE_FLAGS = [
   ACTION_CLI_MACHINE_ID_FLAG,
   ACTION_CLI_REQUEST_ID_FLAG,
   ACTION_CLI_SERVER_ID_FLAG,
-  ACTION_CLI_PROJECT_DIRECTORY_FLAG,
-  ACTION_CLI_WORKSPACE_REF_ID_FLAG,
+  ...ACTION_CLI_PROJECT_TARGET_FLAGS,
   ACTION_CLI_SOURCE_PATH_FLAG,
   ACTION_CLI_DESTINATION_PATH_FLAG,
 ] as const;
@@ -363,7 +361,9 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal):
   if (destinationPath !== null && !isDownload) invalidInvokeArguments(`${ACTION_CLI_DESTINATION_PATH_FLAG} is only valid for filesystem download.`);
   if (isUpload && !sourcePath) invalidInvokeArguments(`${ACTION_CLI_SOURCE_PATH_FLAG} is required for filesystem upload.`);
   if (isDownload && !destinationPath) invalidInvokeArguments(`${ACTION_CLI_DESTINATION_PATH_FLAG} is required for filesystem download.`);
-  if ((isUpload || isDownload) && !readFlagValue(args, ACTION_CLI_MACHINE_ID_FLAG)) invalidInvokeArguments(`${ACTION_CLI_MACHINE_ID_FLAG} is required for filesystem transfer.`);
+  const machineTarget = readActionCliMachineTarget(args, readActionCliMachineId(args), true);
+  const machineId = machineTarget?.machineId;
+  if ((isUpload || isDownload) && !machineId) invalidInvokeArguments(`${ACTION_CLI_MACHINE_ID_FLAG} is required for filesystem transfer.`);
 
   const requestedServerId = readActionCliServerId(args, true);
   if ((isUpload || isDownload) && requestedServerId === null) invalidInvokeArguments(`${ACTION_CLI_SERVER_ID_FLAG} is required for filesystem transfer.`);
@@ -380,15 +380,6 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal):
   });
   if ((isUpload || isDownload) && !fixedServer) invalidInvokeArguments(`${ACTION_CLI_SERVER_ID_FLAG} is required for filesystem transfer.`);
   if (!credentials) throw Object.assign(new Error('Not authenticated. Run "happier auth login" first.'), { code: 'not_authenticated' });
-  const machineId = readFlagValue(args, ACTION_CLI_MACHINE_ID_FLAG) ?? undefined;
-  const projectDirectory = readFlagValue(args, ACTION_CLI_PROJECT_DIRECTORY_FLAG) ?? undefined;
-  const workspaceRefId = readFlagValue(args, ACTION_CLI_WORKSPACE_REF_ID_FLAG) ?? undefined;
-  if ((projectDirectory || workspaceRefId) && !machineId) {
-    invalidInvokeArguments(`${ACTION_CLI_MACHINE_ID_FLAG} is required for a Workflow project target.`);
-  }
-  if (workspaceRefId && !projectDirectory) {
-    invalidInvokeArguments(`${ACTION_CLI_PROJECT_DIRECTORY_FLAG} is required with ${ACTION_CLI_WORKSPACE_REF_ID_FLAG}.`);
-  }
   const executorOptions = {
     credentials,
     ...(serverIdentityId ? { serverIdentityId } : {}),
@@ -491,19 +482,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal):
     ...context,
     actionRequestId: invocation.requestId,
     ...(defaultSessionId ? { defaultSessionId } : {}),
-    ...(machineId ? {
-      externalActionTarget: {
-        kind: 'machine' as const,
-        machineId,
-        ...(projectDirectory ? {
-          project: {
-            machineId,
-            directory: projectDirectory,
-            ...(workspaceRefId ? { workspaceRefId } : {}),
-          },
-        } : {}),
-      },
-    } : {}),
+    ...(machineTarget ? { externalActionTarget: machineTarget } : {}),
   };
   let data: unknown;
   if ((isUpload || isDownload) && machineId && fixedServer) {

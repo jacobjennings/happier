@@ -597,6 +597,36 @@ describe('MCP servers collection and tools', () => {
         expect(screen.findByTestId('mcp.home.paste')).not.toBeNull();
     });
 
+    it('filters the mounted MCP collection through the client Action and clears it', async () => {
+        const screen = await renderSettingsView(React.createElement(McpServerCollection, { variant: 'rail' }));
+        await vi.waitFor(() => expect(screen.findByTestId('mcp.server.card.server-1')).not.toBeNull());
+        const { storage } = await import('@/sync/domains/state/storage');
+        const account = storage.getState().profileScope;
+        if (!account) throw new Error('Expected the mounted Account scope');
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const executor = createDefaultActionExecutor();
+        const target = { ...account, column: 'mcp' as const };
+        const context = { surface: 'ui' as const, serverId: account.serverId };
+        await act(async () => {
+            expect(await executor.execute('settings.column.filter.set', {
+                ...target, filters: { status: { include: ['off'], exclude: [] } }, searchQuery: 'playwright',
+            }, context)).toEqual({ ok: true, result: { ok: true } });
+        });
+        expect(screen.findByTestId('mcp.server.card.server-1')).toBeNull();
+        expect(await executor.execute('settings.column.filter.get', target, context))
+            .toMatchObject({ ok: true, result: { ...target, filters: { status: { include: ['off'], exclude: [] } }, searchQuery: 'playwright', matchedCount: 0 } });
+        await act(async () => {
+            expect(await executor.execute('settings.column.filter.clear', target, context))
+                .toEqual({ ok: true, result: { ok: true } });
+        });
+        expect(screen.findByTestId('mcp.server.card.server-1')).not.toBeNull();
+        expect(await executor.execute('settings.column.filter.get', target, context))
+            .toMatchObject({ ok: true, result: { filters: {}, searchQuery: 'playwright', matchedCount: 1 } });
+        await screen.unmount();
+        expect(await executor.execute('settings.column.filter.get', target, context))
+            .toMatchObject({ ok: false, errorCode: 'client_surface_unavailable' });
+    });
+
     it('lists each server with where it applies, flags one that applies nowhere, and adds in the collection', async () => {
         settingsState.value = {
             v: 1,

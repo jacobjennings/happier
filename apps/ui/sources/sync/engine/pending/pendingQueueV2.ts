@@ -54,14 +54,24 @@ import { PendingRequestedActionV1Schema, PendingRequestedActionV1StoredSchema, P
 import { AutonomousExchangeRootV1Schema } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
 import { SessionFollowReceiptDeliveryV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, SessionPendingMessageComposerAdmissionAcceptedRequestV1Schema, type SessionPendingMessageComposerAdmissionAcceptedRequestV1, type SessionPendingMessageComposerAdmissionPrepareResponseV1 } from '@happier-dev/protocol/sessions/userMessageRpc';
-import { hasRawComposerAttachmentSelectionV1, HappierStructuredInputV1Schema, HappierStructuredInputV1StoredSchema, RawIngressStructuredInputV1Schema, RawIngressStructuredInputV1StoredSchema, readIngressComposerAttachmentSelectionV1, type RawIngressStructuredInputV1, type HappierStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, SessionPendingMessageComposerAdmissionAcceptedRequestV1Schema, type SessionPendingMessageComposerAdmissionAcceptedRequestV1, type SessionPendingMessageComposerAdmissionPrepareRequestV1, type SessionPendingMessageComposerAdmissionPrepareResponseV1 } from '@happier-dev/protocol/sessions/userMessageRpc';
+import { hasRawComposerAttachmentSelectionV1, hasRawSessionAttachmentSelectionV1, HappierStructuredInputV1Schema, HappierStructuredInputV1StoredSchema, RawIngressStructuredInputV1Schema, RawIngressStructuredInputV1StoredSchema, readIngressComposerAttachmentSelectionV1, type RawIngressStructuredInputV1, type HappierStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { PendingMessageMutationFingerprintV1Schema } from '@happier-dev/protocol/sessions/pending/pendingMessageMutationFingerprintV1';
-import { SessionMediaMessageMetaV1Schema, type SessionMediaMessageMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { ComposerAttachmentInputV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { readComposerSessionMediaReferencesV1, SessionMediaMessageMetaV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 import { SessionStoredMessageContentSchema, StrictSessionStoredMessageContentEnvelopeSchema, type SessionStoredMessageContent, type StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { SessionInputAdmissionRejectionCodeV1Schema, type SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
-import type { ComposerContentHandleV1 } from '@happier-dev/protocol/runtime/input/composerContentV1';
+import {
+    buildTrustedHostSessionInputAdmissionV1,
+    readSessionInputRequest,
+    requiresAuthenticatedMachineAdmissionForSessionInput,
+    SESSION_MESSAGE_PROVENANCE_META_KEY,
+    withSessionInputRequest,
+} from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readSessionAttachmentDescriptorsV1, SessionAttachmentsMessageMetaV1Schema } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
+import { SESSION_ATTACHMENT_UPLOAD_STRUCTURED_INPUT_PROVENANCE_KIND } from '@happier-dev/protocol/runtime/input/imageInputV1';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
 import {
     admitMentionRefsV1ForText,
@@ -85,6 +95,7 @@ import {
     abandonPendingMessageComposerAdmission,
 } from '@/sync/ops/pendingMessageComposerAdmission';
 import { log } from '@/log';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import {
     isPendingOutboxProjectionForIdentity,
@@ -113,14 +124,64 @@ type PendingStatus = 'queued' | 'delivering' | 'external_handoff' | 'blocked' | 
 export type PendingMessageComposerAdmissionAcceptedFactV1 =
     SessionPendingMessageComposerAdmissionAcceptedRequestV1;
 
-type PreparedPendingComposerAdmission = Readonly<{
-    stagedMediaHandles: readonly ComposerContentHandleV1[];
-    stagedMediaReleaseIntents?: SessionPendingMessageComposerAdmissionAcceptedRequestV1['stagedMediaReleaseIntents'];
-    sessionMediaMetadata?: Readonly<{
-        key: 'happier' | 'happierMedia';
-        envelope: SessionMediaMessageMetaV1;
-    }>;
+export type PendingMessageEditAcceptedFactV1 = PendingMessageComposerAdmissionAcceptedFactV1
+    | Readonly<{ localId: string; structuredInput: HappierStructuredInputV1 }>;
+
+function readPendingComposerStructuredInput(meta: unknown): HappierStructuredInputV1 {
+    const admitted = readAdmittedHappierStructuredInputV1FromMeta(meta);
+    if (admitted.status === 'admitted') return admitted.structuredInput;
+    if (admitted.status === 'absent') return { v: 1 };
+    throw new Error('Pending Composer admission is not canonical');
+}
+
+type PreparedPendingComposerAdmission = Pick<Extract<SessionPendingMessageComposerAdmissionPrepareResponseV1, { ok: true }>,
+    'stagedMediaHandles' | 'stagedMediaReleaseIntents' | 'sessionMediaMetadata' | 'sessionAttachmentMetadata'>;
+
+type SuccessfulComposerPreparation = Extract<SessionPendingMessageComposerAdmissionPrepareResponseV1, { ok: true }>;
+
+export type PendingComposerEdit = Readonly<{
+    structuredInput: RawIngressStructuredInputV1;
+    prepare: (input: SessionPendingMessageComposerAdmissionPrepareRequestV1) => Promise<SuccessfulComposerPreparation>;
+    resolveReplacementLocalId: (requiresReplacement: boolean) => string | undefined;
+    isCurrent?: () => boolean;
+    patchOutcomeMayBeUnknown: (mayHaveAccepted: boolean) => void;
 }>;
+
+function missingPendingComposerMediaCustody(): HappyError {
+    return new HappyError('Pending Composer media custody is unavailable', false, {
+        code: 'composer_attachment_admission_failed',
+    });
+}
+
+function readPendingComposerMediaEdit(meta: unknown, input: RawIngressStructuredInputV1) {
+    const record = isPlainObject(meta) ? meta : {};
+    const incumbent = readAdmittedHappierStructuredInputV1FromMeta(record);
+    const attachments = incumbent.status === 'admitted' ? incumbent.structuredInput.composerAttachments ?? [] : [];
+    const custody = readComposerSessionMediaReferencesV1({ meta: record, prepared: attachments });
+    if (custody.status === 'absent') return undefined;
+    if (custody.status === 'invalid') throw missingPendingComposerMediaCustody();
+    const incumbentById = new Map(attachments.flatMap(attachment => (
+        attachment.content?.kind === 'sessionMedia'
+            ? [[attachment.instanceId, { attachment, mediaId: attachment.content.mediaId }] as const]
+            : []
+    )));
+    const retained = new Map<string, ComposerAttachmentInputV1>();
+    const retainedMedia = new Set<string>();
+    const needsPreparation = (input.composerAttachments ?? []).filter(draft => {
+        const previous = incumbentById.get(draft.instanceId);
+        if (!previous) return true;
+        const { content: _content, ...portable } = previous.attachment;
+        if (!sameStrictJsonValue(portable, draft)) return true;
+        retained.set(draft.instanceId, previous.attachment);
+        retainedMedia.add(previous.mediaId);
+        return false;
+    });
+    return {
+        key: custody.key, envelope: custody.envelope, retained, needsPreparation,
+        removedMedia: retainedMedia.size !== custody.media.length,
+        media: custody.envelope.payload.media.filter(item => retainedMedia.has(item.id)),
+    };
+}
 
 function buildPreparedPendingComposerRecord<T extends RawRecord>(
     rawRecord: T,
@@ -129,9 +190,18 @@ function buildPreparedPendingComposerRecord<T extends RawRecord>(
     prepared: PreparedPendingComposerAdmission,
 ): Readonly<{ rawRecord: T; accepted: PendingMessageComposerAdmissionAcceptedFactV1 }> {
     const meta = isPlainObject(rawRecord.meta) ? { ...rawRecord.meta } : {};
+    if (prepared.sessionAttachmentMetadata) {
+        // The target already resolved the selection. Retain its descriptors,
+        // preserving an unrelated primary envelope in the same way as SessionMedia.
+        const primary = isPlainObject(meta.happier) ? meta.happier : null;
+        const key = meta.happier === undefined || primary?.kind === 'attachments.v1' ? 'happier' : 'happierAttachments';
+        meta[key] = prepared.sessionAttachmentMetadata.envelope;
+    }
     for (const key of ['happier', 'happierMedia'] as const) {
         if (SessionMediaMessageMetaV1Schema.safeParse(meta[key]).success) {
-            throw new Error('Pending Composer admission cannot replace existing SessionMedia metadata');
+            throw new HappyError('Pending Composer admission cannot replace existing SessionMedia metadata', false, {
+                code: 'composer_attachment_admission_failed',
+            });
         }
     }
     if (prepared.stagedMediaHandles.length > 0 && !prepared.sessionMediaMetadata) {
@@ -148,12 +218,7 @@ function buildPreparedPendingComposerRecord<T extends RawRecord>(
         sessionMediaMetadata = { key, envelope };
         meta[key] = envelope;
     }
-    const admitted = readAdmittedHappierStructuredInputV1FromMeta(meta);
-    const structuredInput = admitted.status === 'admitted'
-        ? admitted.structuredInput
-        : admitted.status === 'absent'
-            ? HappierStructuredInputV1Schema.parse({ v: 1 })
-            : (() => { throw new Error('Pending Composer admission is not canonical'); })();
+    const structuredInput = readPendingComposerStructuredInput(meta);
     const accepted = SessionPendingMessageComposerAdmissionAcceptedRequestV1Schema.parse({
         sessionId, localId, structuredInput,
         stagedMediaHandles: prepared.stagedMediaHandles,
@@ -262,7 +327,7 @@ function isPendingOutboxQuarantineDiagnostic(message: PendingMessage): boolean {
         && message.sendState === undefined;
 }
 
-function findCanonicalPendingProjection(
+export function findCanonicalPendingProjection(
     sessionId: string,
     pendingId: string,
     outboxScope: ServerAccountScope,
@@ -554,6 +619,66 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /**
+ * A person editing their own queued direct UI Send authors new bytes, so the
+ * Account receipt for the replacement cannot attest the prior machine-only
+ * Action cause. Retain the direct-send semantics that Home can reconstruct;
+ * leave every other protected source-shaped request untouched and refused.
+ */
+function reauthorPendingEditDirectUiInput(
+    rawRecord: RawRecord,
+    params: Readonly<{ sessionId: string; localId: string; outboxScope: ServerAccountScope }>,
+): RawRecord {
+    const request = readSessionInputRequest(rawRecord.meta);
+    const actionCause = request?.actionRequestAttributionV1;
+    if (!actionCause) return rawRecord;
+
+    const serverIdentityId = resolvePortableServerIdentityForRoutingId(params.outboxScope.serverId);
+    if (
+        request.v !== 1
+        || request.producer !== 'happierApp'
+        || request.caller?.kind !== 'host'
+        || !serverIdentityId
+        || actionCause.requestRef !== params.localId
+        || actionCause.requester?.serverId !== serverIdentityId
+        || actionCause.requester.accountId !== params.outboxScope.accountId
+        || actionCause.persona.serverId !== serverIdentityId
+        || actionCause.persona.sessionId !== params.sessionId
+        || actionCause.origin !== null
+    ) {
+        throw new HappyError('Pending input assertion cannot be reauthored', false, {
+            code: 'session_input_untrusted_assertion',
+        });
+    }
+
+    const { actionRequestAttributionV1: _actionCause, ...withoutActionCause } = request;
+    if (requiresAuthenticatedMachineAdmissionForSessionInput(withoutActionCause)) {
+        throw new HappyError('Pending input assertion cannot be reauthored', false, {
+            code: 'session_input_untrusted_assertion',
+        });
+    }
+
+    const admission = buildTrustedHostSessionInputAdmissionV1('ui');
+    const reauthoredRequest = {
+        ...admission.request,
+        permission: request.permission,
+        ...(request.replyIntent ? { replyIntent: request.replyIntent } : {}),
+    };
+    if (requiresAuthenticatedMachineAdmissionForSessionInput(reauthoredRequest)) {
+        throw new HappyError('Pending input assertion cannot be reauthored', false, {
+            code: 'session_input_untrusted_assertion',
+        });
+    }
+
+    return {
+        ...rawRecord,
+        meta: {
+            ...withSessionInputRequest(isPlainObject(rawRecord.meta) ? rawRecord.meta : null, reauthoredRequest),
+            [SESSION_MESSAGE_PROVENANCE_META_KEY]: admission.provenance,
+        },
+    };
+}
+
+/**
  * Pending edits hand their complete current Composer structured input to this
  * raw-record owner. `undefined` preserves an ordinary text-only edit; an
  * empty envelope removes the editable Composer fields. Existing non-Composer
@@ -564,6 +689,8 @@ function replacePendingEditStructuredInput(
     rawRecord: RawRecord,
     structuredInput: RawIngressStructuredInputV1 | HappierStructuredInputV1 | undefined,
     text: string,
+    replacesSessionAttachments: boolean,
+    targetPrepared: boolean,
 ): RawRecord {
     if (structuredInput === undefined) return rawRecord;
 
@@ -608,6 +735,20 @@ function replacePendingEditStructuredInput(
     }
 
     const { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: _existing, ...nextMeta } = existingMeta;
+    if (replacesSessionAttachments) {
+        // The Action owns the complete selection. Preserve other metadata and
+        // accept new image inputs only as part of a target-prepared selection.
+        for (const key of ['happier', 'happierAttachments'] as const) {
+            if (SessionAttachmentsMessageMetaV1Schema.safeParse(nextMeta[key]).success) delete nextMeta[key];
+        }
+        delete nextStructuredInput.sessionAttachments;
+        const retainedImages = parsedExisting?.success ? parsedExisting.data.imageInputs?.filter(image =>
+            !isPlainObject(image.provenance) || image.provenance.kind !== SESSION_ATTACHMENT_UPLOAD_STRUCTURED_INPUT_PROVENANCE_KIND) : undefined;
+        const preparedImages = targetPrepared && admittedReplacement.success ? admittedReplacement.data.imageInputs : undefined;
+        const images = [...(retainedImages ?? []), ...(preparedImages ?? [])];
+        if (images.length > 0) nextStructuredInput.imageInputs = images;
+        else delete nextStructuredInput.imageInputs;
+    }
     if (Object.keys(nextStructuredInput).some((key) => key !== 'v')) {
         return {
             ...rawRecord,
@@ -3040,8 +3181,11 @@ export async function updatePendingMessageV2(params: {
     replacementLocalId?: string;
     /** The complete current editable Composer semantic input; an empty envelope removes it. */
     structuredInput?: RawIngressStructuredInputV1 | HappierStructuredInputV1;
+    /** The semantic Action replaces the issued selection, including an empty selection. */
+    replacesSessionAttachments?: boolean;
     /** Opaque daemon-produced staged-media handles; the canonical writer returns them only after PATCH acceptance. */
     preparedComposerAdmission?: PreparedPendingComposerAdmission;
+    composerEdit?: PendingComposerEdit;
     encryption: PendingQueueUpdateEncryption | null;
     fetchArtifactWithBody?: (artifactId: string) => Promise<DecryptedArtifact | null>;
     updateArtifact?: (artifact: DecryptedArtifact) => void;
@@ -3051,13 +3195,18 @@ export async function updatePendingMessageV2(params: {
     session?: Session;
     /** Captured owner currentness, checked across every asynchronous mutation boundary. */
     isCurrent?: () => boolean | Promise<boolean>;
-}): Promise<PendingMessageComposerAdmissionAcceptedFactV1 | undefined> {
-    const { sessionId, pendingId, text, encryption, request } = params;
+}): Promise<PendingMessageEditAcceptedFactV1 | undefined> {
+    const { sessionId, pendingId, encryption, request } = params;
+    let { text, replacementLocalId, structuredInput, preparedComposerAdmission } = params;
+    const staleEdit = () => new HappyError('Pending edit is no longer current', false, {
+        code: 'pending_message_edit_stale',
+    });
     const isOwnerCurrent = async (): Promise<boolean> => (
         !params.isCurrent || await params.isCurrent()
     );
     const assertCurrent = async (): Promise<void> => {
         if (!await isOwnerCurrent()) {
+            if (params.composerEdit) throw staleEdit();
             throw new Error('Pending owner server-account scope changed');
         }
     };
@@ -3093,6 +3242,9 @@ export async function updatePendingMessageV2(params: {
     if (!existing) {
         throw new Error('Pending message not found');
     }
+    if (params.composerEdit && (existing.pendingDecryption || existing.pendingDecryptFailure)) {
+        throw missingPendingComposerMediaCustody();
+    }
     if (params.session && !isPendingOutboxProjectionInScope(existing, params.outboxScope)) {
         throw new Error('Exact pending projection is unavailable for its server-account scope');
     }
@@ -3103,6 +3255,58 @@ export async function updatePendingMessageV2(params: {
     }
     if (params.preparedComposerAdmission && params.structuredInput === undefined) {
         throw new Error('Pending Composer admission requires a canonical structured input');
+    }
+    const composerEdit = params.composerEdit;
+    if (composerEdit?.isCurrent?.() === false) throw staleEdit();
+    const mediaEdit = composerEdit && readPendingComposerMediaEdit(existing.rawRecord?.meta, composerEdit.structuredInput);
+    if (composerEdit) {
+        const input = composerEdit.structuredInput;
+        const selected = input.sessionAttachments ?? [];
+        const issued = selected.length > 0 && params.replacesSessionAttachments
+            ? readSessionAttachmentDescriptorsV1(existing.rawRecord?.meta)
+            : [];
+        const changesIssuedSelection = selected.length > 0 && (selected.length !== issued.length || selected.some((handle, index) => {
+            const previous = issued[index]?.attachmentHandle;
+            return previous?.v !== handle.v || previous.sessionId !== handle.sessionId || previous.id !== handle.id;
+        }));
+        replacementLocalId = composerEdit.resolveReplacementLocalId(
+            mediaEdit?.removedMedia === true
+            || changesIssuedSelection
+            || (input.composerAttachments ?? []).some(attachment => attachment.content?.kind === 'stagedMedia')
+            || (params.replacesSessionAttachments === true
+                && (mediaEdit ? mediaEdit.needsPreparation.length > 0 : (input.composerAttachments?.length ?? 0) > 0))
+        );
+        if (replacementLocalId !== undefined) assertValidPendingMessageId(replacementLocalId);
+        const { composerAttachments: _selected, ...otherInput } = input;
+        const prepareInput = mediaEdit
+            ? { ...otherInput, ...(mediaEdit.needsPreparation.length > 0 ? { composerAttachments: mediaEdit.needsPreparation } : {}) }
+            : input;
+        const prepareMeta = { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: prepareInput };
+        if (hasRawComposerAttachmentSelectionV1(prepareMeta) || hasRawSessionAttachmentSelectionV1(prepareMeta)) {
+            const prepared = await composerEdit.prepare({
+                localId: replacementLocalId ?? localId, text, structuredInput: prepareInput,
+                sourceComposerRef: { kind: 'pendingMessage', sessionId, localId },
+            });
+            await assertCurrent();
+            text = prepared.text;
+            structuredInput = prepared.structuredInput;
+            preparedComposerAdmission = prepared;
+        } else {
+            structuredInput = input;
+        }
+        if (mediaEdit) {
+            const preparedAttachments = new Map((preparedComposerAdmission ? structuredInput.composerAttachments ?? [] : [])
+                .map(attachment => [attachment.instanceId, attachment]));
+            const attachments = (input.composerAttachments ?? []).map(draft => {
+                const attachment = mediaEdit.retained.get(draft.instanceId) ?? preparedAttachments.get(draft.instanceId);
+                if (!attachment) throw missingPendingComposerMediaCustody();
+                return attachment;
+            });
+            structuredInput = HappierStructuredInputV1Schema.parse({
+                ...(preparedComposerAdmission ? structuredInput : { v: 1, mentions: input.mentions }),
+                composerAttachments: attachments,
+            });
+        }
     }
     let rawRecord: RawRecord = replacePendingEditStructuredInput((() => {
         if (existing.rawRecord) {
@@ -3137,20 +3341,52 @@ export async function updatePendingMessageV2(params: {
             settings: storage.getState().settings,
             session,
         });
-    })(), params.structuredInput, text);
+    })(), structuredInput, text, params.replacesSessionAttachments === true, preparedComposerAdmission !== undefined);
+
+    if (params.session) {
+        rawRecord = reauthorPendingEditDirectUiInput(rawRecord, { sessionId, localId, outboxScope: params.outboxScope });
+    }
 
     let acceptedComposerAdmissionTemplate: PendingMessageComposerAdmissionAcceptedFactV1 | undefined;
-    if (params.preparedComposerAdmission) {
-        const admitted = buildPreparedPendingComposerRecord(rawRecord, sessionId, params.replacementLocalId ?? localId, params.preparedComposerAdmission);
+    if (mediaEdit) {
+        const meta = isPlainObject(rawRecord.meta) ? { ...rawRecord.meta } : {};
+        delete meta[mediaEdit.key];
+        rawRecord = { ...rawRecord, meta };
+        const incoming = preparedComposerAdmission?.sessionMediaMetadata?.envelope;
+        const media = [...mediaEdit.media, ...(incoming?.payload.media ?? [])];
+        if (new Set(media.map(item => item.id)).size !== media.length) throw missingPendingComposerMediaCustody();
+        if (mediaEdit.retained.size > 0 && preparedComposerAdmission?.stagedMediaHandles.length
+            && !preparedComposerAdmission.stagedMediaReleaseIntents) throw missingPendingComposerMediaCustody();
+        const reconciledMedia = media.length === 0 ? undefined : {
+            key: mediaEdit.key,
+            envelope: { ...mediaEdit.envelope, payload: { ...mediaEdit.envelope.payload, media } },
+        };
+        if (preparedComposerAdmission) {
+            preparedComposerAdmission = { ...preparedComposerAdmission, sessionMediaMetadata: reconciledMedia };
+        } else if (reconciledMedia) {
+            meta[reconciledMedia.key] = reconciledMedia.envelope;
+        }
+    }
+    if (preparedComposerAdmission) {
+        const admitted = buildPreparedPendingComposerRecord(rawRecord, sessionId, replacementLocalId ?? localId, preparedComposerAdmission);
         rawRecord = admitted.rawRecord;
         acceptedComposerAdmissionTemplate = admitted.accepted;
     }
 
-    const replacementMutationFingerprint = params.replacementLocalId
+    if (composerEdit && readComposerSessionMediaReferencesV1({
+        meta: isPlainObject(rawRecord.meta) ? rawRecord.meta : null,
+        prepared: readPendingComposerStructuredInput(rawRecord.meta).composerAttachments ?? [],
+    }).status === 'invalid') throw missingPendingComposerMediaCustody();
+
+    const homeStructuredInput = !acceptedComposerAdmissionTemplate && structuredInput !== undefined
+        ? readPendingComposerStructuredInput(rawRecord.meta)
+        : undefined;
+
+    const replacementMutationFingerprint = replacementLocalId
         ? derivePendingMessageMutationFingerprintV1({
             sessionId,
             predecessorLocalId: localId,
-            replacementLocalId: params.replacementLocalId,
+            replacementLocalId,
             rawRecord,
             sessionEncryptionMode,
             sessionEncryption: sessionEncryption ?? null,
@@ -3164,9 +3400,9 @@ export async function updatePendingMessageV2(params: {
             ? { content: { t: 'plain', v: rawRecord }, messageRole: 'user' }
             : { ciphertext: await sessionEncryption!.encryptRawRecord(rawRecord), messageRole: 'user' }
         ),
-        ...(params.replacementLocalId
+        ...(replacementLocalId
             ? {
-                replacementLocalId: params.replacementLocalId,
+                replacementLocalId,
                 replacementMutationFingerprint,
             }
             : {}),
@@ -3179,12 +3415,21 @@ export async function updatePendingMessageV2(params: {
         const beforePatch = (await findPendingOutboxMessage(sessionId, localId, params.outboxScope));
         await assertCurrent();
         if (beforePatch?.operation === 'cancel') throw new Error('Pending cancellation is outstanding');
+        if (composerEdit?.isCurrent?.() === false) throw staleEdit();
+        if (mediaEdit && !sameStrictJsonValue(
+            revalidateResolvedPendingMutationTarget(sessionId, resolvedTarget, localId, params.outboxScope)?.rawRecord?.meta,
+            existing.rawRecord?.meta,
+        )) throw staleEdit();
+        composerEdit?.patchOutcomeMayBeUnknown(true);
         const response = await request(pendingMessagePath(sessionId, localId, recipient), {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(writeBody),
         });
         if (!response.ok) {
+            if (response.status >= 400 && response.status < 500 && response.status !== 408) {
+                composerEdit?.patchOutcomeMayBeUnknown(false);
+            }
             await assertPendingResponseOk(response, 'Failed to update pending message');
         }
         const recordAcceptance = capturePendingSnapshotAcceptance(params.outboxScope, sessionId, recipient);
@@ -3194,22 +3439,22 @@ export async function updatePendingMessageV2(params: {
         // an older server that strips the new field must leave the editor
         // recoverable instead of silently splitting the row identity.
         let confirmedLocalId = localId;
-        if (params.replacementLocalId) {
+        if (replacementLocalId) {
             const payload = await response.json().catch(() => null) as unknown;
             const responseLocalId = isPlainObject(payload)
                 ? readPendingLocalId(payload.localId)
                 : null;
-            if (responseLocalId !== params.replacementLocalId) {
+            if (responseLocalId !== replacementLocalId) {
                 throw new PendingMessageMutationProtocolUnsupportedError();
             }
             confirmedLocalId = responseLocalId;
         }
-        const acceptedComposerAdmission = acceptedComposerAdmissionTemplate
+        const acceptedEdit = acceptedComposerAdmissionTemplate
             ? SessionPendingMessageComposerAdmissionAcceptedRequestV1Schema.parse({
                 ...acceptedComposerAdmissionTemplate,
                 localId: confirmedLocalId,
             })
-            : undefined;
+            : homeStructuredInput && { localId: confirmedLocalId, structuredInput: homeStructuredInput };
         // The PATCH is ITSELF an acknowledgement: a 2xx proves the server holds a pending row for
         // this localId, so a snapshot read issued BEFORE it cannot list that row and must not be
         // applied over it. BOTH facts are recorded here — at the RESPONSE — because both are facts
@@ -3221,13 +3466,13 @@ export async function updatePendingMessageV2(params: {
         // Past that acceptance boundary a retired owner scope may only stop the
         // LOCAL projection — the write is already durable, and rejecting here
         // loses the Composer's one post-accept settlement and its prepared media.
-        if (!await isOwnerCurrent()) return acceptedComposerAdmission;
+        if (!await isOwnerCurrent()) return acceptedEdit;
         const afterPatch = (await findPendingOutboxMessage(sessionId, localId, params.outboxScope));
         // A 2xx is the durable acceptance boundary. A cancellation that began
         // while this PATCH was in flight still owns projection removal, but it
         // must not turn an accepted write into a rejection: callers need the
         // resolved outcome to run Composer post-accept settlement exactly once.
-        if (afterPatch?.operation === 'cancel') return acceptedComposerAdmission;
+        if (afterPatch?.operation === 'cancel') return acceptedEdit;
         const currentProjection = revalidateResolvedPendingMutationTarget(
             sessionId,
             resolvedTarget,
@@ -3238,12 +3483,12 @@ export async function updatePendingMessageV2(params: {
             !currentProjection
             || currentProjection.pendingOutboxOperation === 'cancel'
             || isPendingCancellationRequested(params.outboxScope, sessionId, localId)
-        ) return acceptedComposerAdmission;
+        ) return acceptedEdit;
 
         if (afterPatch?.operation === 'enqueue') {
             (await removePendingOutboxMessage(sessionId, localId, params.outboxScope, 'enqueue'));
         }
-        if (!await isOwnerCurrent()) return acceptedComposerAdmission;
+        if (!await isOwnerCurrent()) return acceptedEdit;
         storage.getState().upsertPendingMessage(sessionId, {
             ...currentProjection,
             ...(afterPatch?.operation === 'enqueue'
@@ -3261,7 +3506,7 @@ export async function updatePendingMessageV2(params: {
             rawRecord,
             displayText: currentProjection.pendingDecryptFailure || currentProjection.pendingDecryption ? undefined : currentProjection.displayText,
         });
-        return acceptedComposerAdmission;
+        return acceptedEdit;
     });
 }
 

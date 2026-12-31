@@ -122,7 +122,7 @@ import { readSessionOwnerMetadataView } from "@/sync/domains/session/readSession
 import { getSessionStorageKind } from "@/sync/domains/session/sessionStorageKind";
 import { readSessionPresentationAgentId } from "@/sync/domains/session/presentation/readSessionPresentationAgentId";
 import { sync } from "@/sync/sync";
-import { acceptPendingMessageComposerAdmission, abandonPendingMessageComposerAdmission, preparePendingMessageComposerAdmission } from "@/sync/ops/pendingMessageComposerAdmission";
+import { editPendingMessageWithComposerAdmission } from "@/sync/ops/actions/pendingEdit";
 import { filterReviewCommentDraftsIncludedInPrompt } from "@/sync/domains/input/reviewComments/reviewCommentPrompt";
 import { buildReviewCommentsOutboundMessage } from "@/sync/domains/input/reviewComments/buildReviewCommentsOutboundMessage";
 import { buildReviewCommentsV1MetaPayload } from "@happier-dev/protocol/messages/structured/reviewCommentsInput";
@@ -254,7 +254,6 @@ import { captureSessionComposerMessageAttachments, readSessionComposerMessageInt
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from "@happier-dev/protocol/runtime/input/structuredInputV1";
 import { sanitizeSessionUserMessageSendMeta } from "@happier-dev/protocol/sessions/userMessageRpc";
 import type { ComposerAttachmentDraftV1, ComposerAttachmentInputV1 } from "@happier-dev/protocol/runtime/input/composerAttachmentV1";
-import type { SessionPendingMessageComposerAdmissionAbandonedRequestV1 } from "@happier-dev/protocol/sessions/userMessageRpc";
 import type { ComposerRefV1 } from "@happier-dev/protocol/plugins/ui/composerRef";
 import type { ComposerSnapshotV1, ComposerTransactionResultV1 } from "@happier-dev/protocol/plugins/ui/composer";
 import { SESSION_RUNNER_RUNTIME_METADATA_KEY, SessionRunnerRuntimeStateV1Schema } from "@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1";
@@ -3847,6 +3846,7 @@ export function useSessionComposerController({
         const attachmentHydration = hydratePendingMessageComposerAttachmentDrafts(
             readObjectRecord(request.message.rawRecord)?.meta,
             editText,
+            { retainAdmittedMedia: request.mode !== 'withdraw' },
         );
         if (attachmentHydration.status !== 'ready') {
             Modal.alert(
@@ -3992,20 +3992,21 @@ export function useSessionComposerController({
         if (!edit) return;
         clearPendingMessageEditDrainHold(edit);
     }, [clearPendingMessageEditDrainHold]);
-    const preparePendingComposerAdmissionCandidate = React.useCallback((
+    const resolvePendingComposerEditReplacement = React.useCallback((
         edit: PendingMessageComposerEditState,
         snapshot: ComposerSubmissionSnapshot,
-    ): Readonly<{
-        attachments: readonly ComposerAttachmentDraftV1[];
-        localId: string;
-        replacementLocalId?: string;
-    }> => {
-        const attachments = snapshot.attachments.map(composerAttachmentViewToDraft);
+        attachments: readonly ComposerAttachmentDraftV1[],
+        requiresReplacement: boolean,
+    ): string | undefined => {
         const admittedByInstanceId = new Map(
             edit.admittedDocument.attachments.map((attachment) => [attachment.instanceId, attachment]),
         );
         const requiresPreparation = attachments.some((attachment) => {
             const admitted = admittedByInstanceId.get(attachment.instanceId);
+            if (admitted?.content?.kind === 'sessionMedia' && !attachment.content) {
+                const { content: _content, ...portable } = admitted;
+                if (sameStrictJsonValue(portable, attachment)) return false;
+            }
             if (sameStrictJsonValue(admitted, attachment)) return false;
             const entry = resolveCurrentComposerAttachmentCatalogEntry(
                 attachment,
@@ -4024,7 +4025,7 @@ export function useSessionComposerController({
         const rotation = decidePendingMessageComposerRotation({
             pendingId: edit.pendingId,
             fingerprint,
-            requiresPreparation,
+            requiresPreparation: requiresReplacement || requiresPreparation,
             exposed: pendingComposerEditExposedSuccessorRef.current,
             allocateLocalId: () => randomUUID(),
         });
@@ -4032,11 +4033,7 @@ export function useSessionComposerController({
         // snapshots keep it, while a changed payload gets a new candidate rather
         // than reusing a potentially admitted one.
         pendingComposerEditExposedSuccessorRef.current = rotation.exposed;
-        return {
-            localId: rotation.replacementLocalId ?? edit.pendingId,
-            ...(rotation.replacementLocalId ? { replacementLocalId: rotation.replacementLocalId } : {}),
-            attachments,
-        };
+        return rotation.replacementLocalId;
     }, [
         composerAttachmentAvailabilityEntriesById,
     ]);
@@ -6364,114 +6361,30 @@ export function useSessionComposerController({
                                             if (snapshot.ref.kind !== 'pendingMessage' || !isStructuredInputCurrent()) {
                                                 return { status: 'rejected' };
                                             }
-                                            const candidate = preparePendingComposerAdmissionCandidate(
-                                                activePendingEdit,
-                                                snapshot,
-                                            );
-                                            if (!isStructuredInputCurrent()) {
-                                                return { status: 'rejected' };
-                                            }
-                                            const rawStructuredInput = RawIngressStructuredInputV1Schema.parse({
-                                                v: 1,
-                                                mentions: snapshot.references,
-                                                composerAttachments: candidate.attachments,
+                                            const attachments = snapshot.attachments.map(composerAttachmentViewToDraft);
+                                            const { admission, settlement, settlementError } = await editPendingMessageWithComposerAdmission({
+                                                sessionId,
+                                                pendingId: activePendingEdit.pendingId,
+                                                text: snapshot.text,
+                                                structuredInput: RawIngressStructuredInputV1Schema.parse({
+                                                    v: 1,
+                                                    mentions: snapshot.references,
+                                                    composerAttachments: attachments,
+                                                }),
+                                                resolveReplacementLocalId: required => resolvePendingComposerEditReplacement(
+                                                    activePendingEdit, snapshot, attachments, required,
+                                                ),
+                                                serverId: sessionRouteServerId,
+                                                signal: composerPluginActionScopeSignal,
+                                                isCurrent: isStructuredInputCurrent,
+                                                ...(pendingAccountLifetime ? { accountLifetime: pendingAccountLifetime, session } : {}),
                                             });
-                                            let preparedForAbandon: Extract<
-                                                import('@happier-dev/protocol').SessionPendingMessageComposerAdmissionPrepareResponseV1,
-                                                { ok: true }
-                                            > | null = null;
-                                            let pendingPatchAccepted = false;
-                                            let preparedAbandoned = false;
-                                            const abandonPrepared = async (): Promise<void> => {
-                                                if (preparedAbandoned || !preparedForAbandon?.sessionMediaCleanup) return;
-                                                if (pendingAccountLifetime && !pendingAccountLifetime.isCurrent()) return;
-                                                const abandonment: SessionPendingMessageComposerAdmissionAbandonedRequestV1 = {
-                                                    sessionId,
-                                                    localId: candidate.localId,
-                                                    structuredInput: preparedForAbandon.structuredInput,
-                                                    stagedMediaHandles: preparedForAbandon.stagedMediaHandles ?? [],
-                                                    ...(preparedForAbandon.stagedMediaReleaseIntents
-                                                        ? { stagedMediaReleaseIntents: preparedForAbandon.stagedMediaReleaseIntents }
-                                                        : {}),
-                                                    sessionMediaCleanup: preparedForAbandon.sessionMediaCleanup,
-                                                };
-                                                await abandonPendingMessageComposerAdmission(sessionId, abandonment, {
-                                                    serverId: sessionRouteServerId,
-                                                    ...(pendingAccountLifetime ? { accountLifetime: pendingAccountLifetime } : {}),
-                                                });
-                                                preparedAbandoned = true;
-                                            };
-                                            try {
-                                                const prepared = await preparePendingMessageComposerAdmission(sessionId, {
-                                                    localId: candidate.localId,
-                                                    text: snapshot.text,
-                                                    structuredInput: rawStructuredInput,
-                                                    sourceComposerRef: snapshot.ref,
-                                                }, {
-                                                    serverId: sessionRouteServerId,
-                                                    signal: composerPluginActionScopeSignal,
-                                                    ...(pendingAccountLifetime ? { accountLifetime: pendingAccountLifetime } : {}),
-                                                });
-                                                if (prepared.ok) preparedForAbandon = prepared;
-                                                if (!prepared.ok || !isStructuredInputCurrent()) {
-                                                    await abandonPrepared();
-                                                    return { status: 'rejected' };
-                                                }
-                                                const acceptedComposerAdmission = await sync.updatePendingMessage(
-                                                    sessionId,
-                                                    activePendingEdit.pendingId,
-                                                    prepared.text,
-                                                    prepared.structuredInput,
-                                                    {
-                                                        ...(candidate.replacementLocalId
-                                                            ? { replacementLocalId: candidate.replacementLocalId }
-                                                            : {}),
-                                                        preparedComposerAdmission: {
-                                                            stagedMediaHandles: prepared.stagedMediaHandles ?? [],
-                                                            ...(prepared.stagedMediaReleaseIntents
-                                                                ? { stagedMediaReleaseIntents: prepared.stagedMediaReleaseIntents }
-                                                                : {}),
-                                                            ...(prepared.sessionMediaMetadata
-                                                                ? { sessionMediaMetadata: prepared.sessionMediaMetadata }
-                                                                : {}),
-                                                        },
-                                                        serverId: sessionRouteServerId,
-                                                        ...(pendingAccountLifetime ? {
-                                                            accountLifetime: pendingAccountLifetime,
-                                                            session,
-                                                        } : {}),
-                                                    },
-                                                );
-                                                if (!acceptedComposerAdmission) {
-                                                    await abandonPrepared();
-                                                    throw new Error('Pending Composer PATCH accepted without its canonical admission fact');
-                                                }
-                                                pendingPatchAccepted = true;
-                                                acceptedReplacementLocalId = acceptedComposerAdmission.localId === activePendingEdit.localId
-                                                    ? null
-                                                    : acceptedComposerAdmission.localId;
-                                                acceptedPreparedAttachments = acceptedComposerAdmission.structuredInput.composerAttachments ?? [];
-                                                try {
-                                                    if (pendingAccountLifetime && !pendingAccountLifetime.isCurrent()) {
-                                                        return { status: 'accepted' };
-                                                    }
-                                                    await acceptPendingMessageComposerAdmission(sessionId, acceptedComposerAdmission, {
-                                                        serverId: sessionRouteServerId,
-                                                        ...(pendingAccountLifetime ? { accountLifetime: pendingAccountLifetime } : {}),
-                                                    });
-                                                } catch (error) {
-                                                    // The Pending PATCH is already authoritative. Keep
-                                                    // the accepted outcome while surfacing settlement/
-                                                    // notification failure to the user below.
-                                                    postAcceptanceError = error;
-                                                }
-                                                return { status: 'accepted' };
-                                            } catch (error) {
-                                                if (!pendingPatchAccepted) {
-                                                    await abandonPrepared().catch(() => undefined);
-                                                }
-                                                throw error;
-                                            }
+                                            acceptedReplacementLocalId = admission.localId === activePendingEdit.localId
+                                                ? null
+                                                : admission.localId;
+                                            acceptedPreparedAttachments = admission.structuredInput.composerAttachments ?? [];
+                                            if (settlement === 'failed') postAcceptanceError = settlementError;
+                                            return { status: 'accepted' };
                                         },
                                     },
                                     clearAcceptedSnapshot: (snapshot) => {

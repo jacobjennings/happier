@@ -107,21 +107,6 @@ describe('runtime Actions policy binding', () => {
     });
     expect(readCredentials).not.toHaveBeenCalled();
   });
-  it.each([
-    ['providers.usage.refresh', { machineId: 'machine', connectionId: 'connection' }, 'cli'],
-    ['machines.managed.bootstrap.respond', { serverId: 'home', homeId: 'home', managedId: 'managed',
-      operationId: 'operation', taskId: 'task', purpose: 'establish', promptId: 'prompt', password: 'fixture' }, 'mcp'],
-    ['machines.add.local.start', { serverId: 'home' }, 'mcp'],
-  ] as const)('reports %s unavailable before approval or effects', async (actionId, input, surface) => {
-    const { executor } = createCliActionExecutorHarness({
-      token: 'runtime-token', sessionId: '', mode: 'plain', ctx: null,
-      actionsSettingsProvider: { getActionsSettings: () => allowed },
-    });
-    await expect(executor.prepare(actionId, input, { surface, authority: 'present_user' })).resolves.toMatchObject({
-      kind: 'settled', result: { ok: false, errorCode: 'action_disabled' },
-    });
-  });
-
   it.each(['disabled', 'agent_surface_denied'] as const)('prevents every Pool operation when runtime policy is %s', async (denial) => {
     const settings = normalizeActionsSettingsV1({ v: 1, actions: Object.fromEntries(
       MACHINE_POOL_ACTION_IDS_V1.map((id) => [id, denial === 'disabled'

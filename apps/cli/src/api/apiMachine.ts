@@ -9,6 +9,7 @@ import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
  */
 
 import axios from 'axios';
+import { join } from 'node:path';
 import type { AutomationEventSourcesInvalidatedHostEventV1 } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
 import { readConnectedServicesAccountChangeV1, readProviderAccountUsageRefreshRecordIdV1 } from '@happier-dev/protocol/changes';
 import type { QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -361,6 +362,7 @@ import { resolveInstalledMachineEffectCli } from '@/machines/adminAccess/runElev
 import { registerDaemonMachineRebootRpcHandler } from '@/rpc/handlers/daemonMachineReboot';
 import { registerDaemonMachineAdminAccessRpcHandlers, type DaemonMachineAdminAccessRoutes } from '@/rpc/handlers/daemonMachineAdminAccess';
 import { registerDaemonMachineAgentIsolationRpcHandlers } from '@/rpc/handlers/daemonMachineAgentIsolation';
+import type { AgentIsolationEffectDependencies } from '@/daemon/agentIsolation/agentIsolationProvisioner';
 import type { MachineElevationDependencies } from '@/machines/adminAccess/runElevatedEffect';
 import { getMachineSetupDesiredV1, mutateMachineSetupDesiredV1, getMachineAdminAccessV1 } from '@happier-dev/protocol';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -837,7 +839,7 @@ export class ApiMachineClient {
         return this.resolveInstalledMachineAccountRuntime(ingress);
     }
 
-    private async resolveInstalledMachineAccountRuntime(ingress: Pick<RpcHandlerContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent'> & Readonly<{ signal?: AbortSignal }>): Promise<(MachineTerminalAccountReadRuntime & Readonly<{ isCustodyCurrent(): Promise<boolean> }>) | null> {
+    async resolveInstalledMachineAccountRuntime(ingress: Pick<RpcHandlerContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent'> & Readonly<{ signal?: AbortSignal }>): Promise<(MachineTerminalAccountReadRuntime & Readonly<{ isCustodyCurrent(): Promise<boolean> }>) | null> {
         const admission = ingress.machineAdmission;
         if (!admission || !ingress.verifyMachineAdmissionCurrent
             || admission.machineId !== this.machine.id
@@ -1499,6 +1501,8 @@ export class ApiMachineClient {
         });
         registerDaemonMachineAgentIsolationRpcHandlers(this.rpcHandlerManager, {
             read: () => this.getAgentIsolationSnapshot(),
+            readEffects: () => this.agentIsolationEffects,
+            captureMetadataPort: () => this.captureMachineMetadataFieldPort(),
             readCanonicalHomeServerIdentityId: () => this.lifecycleDependencies.resolveCurrentServerIdentityId?.() ?? null,
             target: () => {
                 const custodianAccountId = readAccountIdFromToken(this.token);
@@ -1526,6 +1530,7 @@ export class ApiMachineClient {
         this.actionOperationRuntime = createHostActionOperationRuntime({
             serverId: configuration.activeServerId,
             machineId: this.machine.id,
+            rebootCustodyDirectory: join(configuration.happyHomeDir, 'machine-reboot-dispatches'),
             ...(operationInstallation ? { custodyBinding: {
                 serverId: machineRuntimeServerId, installationId: operationInstallation.installationId,
             } } : {}),
@@ -6107,10 +6112,24 @@ getAgentIsolationSnapshot(): AgentIsolationSnapshot {
             publicationFailed: this.agentIsolationPublicationFailed });
     }
 
-
-
 private agentIsolationPublicationFailed = false;
+private agentIsolationEffects?: AgentIsolationEffectDependencies;
 
+    registerMachineAgentIsolationRoutes(effects: Omit<AgentIsolationEffectDependencies, 'publishStatus'>): void {
+        this.agentIsolationEffects = { ...effects, publishStatus: async status => {
+            try {
+                const outcome = await this.updateDaemonState(state => {
+                    if (!state) throw new Error('machine_agent_isolation_publication_unavailable');
+                    return { ...state, agentIsolation: status };
+                });
+                if (outcome === 'suppressed') throw new Error('machine_agent_isolation_publication_unavailable');
+                this.agentIsolationPublicationFailed = false;
+            } catch (error) {
+                this.agentIsolationPublicationFailed = true;
+                throw error;
+            }
+        } };
+    }
 
 
 getMachineSetupDesiredSnapshot(): ReturnType<typeof getMachineSetupDesiredV1> {
