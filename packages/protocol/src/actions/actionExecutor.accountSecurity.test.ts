@@ -89,6 +89,29 @@ describe('createActionExecutor (Account Security)', () => {
     },
   );
 
+  it('dispatches reveal only to the mounted person port and observes only the receipt', async () => {
+    const savedSecretRevealAction = vi.fn(async () => ({ status: 'displayed' as const }));
+    const observeActionExecution = vi.fn();
+    const executor = createActionExecutor(createDeps({ savedSecretRevealAction, observeActionExecution }));
+    const id = 'secrets.shared.reveal';
+    const input = { ref: 'happier:shared-secret:v1:secret-1', expectedRevision: 2 };
+    const context = {
+      surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const },
+      presentUserConfirmation: { actionId: id },
+    } as const;
+
+    await expect(executor.execute(id, input, { ...context, authority: 'account_automation' }))
+      .resolves.toMatchObject({ ok: false });
+    await expect(executor.execute(id, input, { ...context, surface: 'agent' }))
+      .resolves.toMatchObject({ ok: false });
+    expect(savedSecretRevealAction).not.toHaveBeenCalled();
+
+    const result = { ok: true, result: { status: 'displayed' } };
+    await expect(executor.execute(id, input, context)).resolves.toEqual(result);
+    expect(savedSecretRevealAction).toHaveBeenCalledWith(expect.objectContaining({ input }));
+    expect(observeActionExecution).toHaveBeenCalledWith(expect.objectContaining({ actionId: id, input, result }));
+  });
+
   it('dispatches only present-user input and removes password material from execution history', async () => {
     const accountPasswordChangeAction = vi.fn(async () => ({ v: 1 as const, status: 'updated' as const }));
     const observeActionExecution = vi.fn();

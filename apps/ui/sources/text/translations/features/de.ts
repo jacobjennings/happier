@@ -9371,7 +9371,7 @@ const de: SecretsSettingsCopy = {
     revealValue: "Wert anzeigen",
     hideValue: "Wert ausblenden",
     revealConfirmTitle: ({ name }: { name: string }) => `„${name}“ anzeigen?`,
-    revealConfirmBody: "Der Wert bleibt auf diesem Gerät sichtbar, bis du ihn ausblendest oder die Seite verlässt. Anzeigen und Kopieren werden im Verlauf festgehalten.",
+    revealConfirmBody: "Der Wert bleibt auf diesem Gerät sichtbar, bis du ihn ausblendest oder die Seite verlässt.",
     revealConfirm: "Anzeigen",
     valueUnavailable: "Gespeichert. Kann auf diesem Gerät gerade nicht angezeigt werden.",
     valueRefused: "Der Wert konnte nicht angezeigt werden, es wurde nichts gezeigt.",

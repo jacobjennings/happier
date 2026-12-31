@@ -9388,7 +9388,7 @@ const es: SecretsSettingsCopy = {
     revealValue: "Mostrar valor",
     hideValue: "Ocultar valor",
     revealConfirmTitle: ({ name }: { name: string }) => `¿Mostrar «${name}»?`,
-    revealConfirmBody: "El valor se muestra en este dispositivo hasta que lo ocultes o salgas. Las revelaciones y copias quedan registradas en su historial.",
+    revealConfirmBody: "El valor se muestra en este dispositivo hasta que lo ocultes o salgas.",
     revealConfirm: "Mostrar",
     valueUnavailable: "Guardado. Ahora no se puede mostrar en este dispositivo.",
     valueRefused: "No se pudo mostrar el valor, así que no se mostró nada.",

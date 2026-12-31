@@ -4,7 +4,6 @@ import { createUsageSourceActionPort } from '@happier-dev/protocol/actions/execu
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { CliActionDepsParams } from './types';
 import type { CliMachineActionCall, CliMachineActionServerScopeCurrent } from './machineTransport';
-import { verifyManagedCreationAdminAccessInput, verifyManagedCreationAgentIsolationInput } from '@/api/externalActionExecutionAuthorization';
 import { executeCapturedMachineAction } from '@/api/machine/capturedMachineAction';
 import { MACHINE_VITALS_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineVitals';
 import { MACHINE_RESOURCES_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineResources';
@@ -22,8 +21,17 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { CliProjectAdmission, CliProjectAdmissionFailure } from './projectAdmission';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { createMachineServiceControlAction } from './machineServiceControl';
+
+function unsupportedManagedCreationPolicy(context: ActionExecutorContext): CliProjectAdmissionFailure | null {
+  // The v0.3 Home admits managed creation continuations only for Session
+  // start and environment apply. Policy changes need the retained review owner.
+  return context.externalActionExecutionAuthorization?.binding.managedContinuation
+    ? { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' }
+    : null;
+}
+
 export function createCliMachineResourceActionDeps(
-  params: Pick<CliActionDepsParams, 'credentials' | 'isCredentialCurrent' | 'token' | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey' | 'serverIdentityId' | 'machineActionDirectTargetTransport' | 'machineGuardAction' | 'savedSecretOperationContext' | 'serverHttpBaseUrl'>,
+  params: Pick<CliActionDepsParams, 'credentials' | 'isCredentialCurrent' | 'token' | 'machineActionDirectTargetTransport' | 'machineGuardAction' | 'savedSecretOperationContext' | 'serverHttpBaseUrl'>,
   { projectHomeAdmission, callMachineAction, assertProjectRequesterCurrent, projectAccountAdmission, withProjectHome, projectHomeId, deploymentStorage, executionRunActionFailure }: Readonly<{
     projectHomeAdmission: CliProjectAdmission['projectHomeAdmission'];
     callMachineAction: CliMachineActionCall;
@@ -34,7 +42,7 @@ export function createCliMachineResourceActionDeps(
     deploymentStorage: NonNullable<ActionExecutorDeps['deploymentAction']>;
     executionRunActionFailure: (code: string, message?: string, details?: unknown) => CliProjectAdmissionFailure;
   }>,
-): Pick<ActionExecutorDeps, 'machineReachabilityAction' | 'machineStorageAction' | 'machineProcessesAction' | 'machineVitalsAction' | 'machineAgentIsolationAction' | 'machineServiceAction' | 'machineServiceScope' | 'machineServiceControl' | 'machineServiceLogsRead' | 'machineAdminAccessAction' | 'machineReboot' | 'machineResourcesPolicyAction' | 'machineGuardAction' | 'usageSourceAction'> {
+): Pick<ActionExecutorDeps, 'machineReachabilityAction' | 'machineStorageAction' | 'machineProcessesAction' | 'machineVitalsAction' | 'machineAgentIsolationAction' | 'machineServiceAction' | 'machineServiceScope' | 'machineServiceControl' | 'machineServiceLogsRead' | 'machineAdminAccessAction' | 'machineResourcesPolicyAction' | 'machineGuardAction' | 'usageSourceAction'> {
   // The incumbent log reader and inventory projection consume one captured Account read.
   // Keep log refusal codes unchanged; inventory receives only the resulting read fact.
   const canReadServiceEnvironment = async (serverId: string, environmentId: string,
@@ -49,29 +57,6 @@ export function createCliMachineResourceActionDeps(
     return true;
   };
   return {
-    machineReboot: async ({ input, context, signal }) => {
-      const denied = await projectAccountAdmission(input.serverId, context);
-      if (denied) return denied;
-      return withProjectHome(() => executeCapturedMachineAction({ actionId: 'machines.reboot', assertCurrent: async () => {
-        signal?.throwIfAborted();
-        if (params.isCredentialCurrent && !await params.isCredentialCurrent())
-          throw Object.assign(new Error('scope-retired'), { code: 'scope-retired' });
-        await assertProjectRequesterCurrent(context);
-        signal?.throwIfAborted();
-      }, invoke: options => {
-        const direct = params.machineActionDirectTargetTransport;
-        // Only the receiving factory installs this private callback, with its
-        // genuine stamped ingress. Other local callers still traverse Home.
-        if (direct?.machineId === input.machineId && direct.machineReboot) return direct.machineReboot({ input, context,
-          canReadEnvironment: async environmentId => await canReadServiceEnvironment(input.serverId, environmentId, context) === true,
-          ...(signal ? { signal } : {}) });
-        return callMachineAction({ machineId: input.machineId, serverId: input.serverId,
-          method: RPC_METHODS.MACHINES_REBOOT, request: input, authority: context.authority,
-          context, effectActionId: 'machines.reboot', exactMachine: true, requireCurrentMachine: true,
-          ...(context.actionRequestId ? { requestId: context.actionRequestId } : {}),
-          ...(signal ? { signal } : {}), ...options });
-      } }));
-    },
     machineServiceControl: createMachineServiceControlAction({
       ...(params.machineActionDirectTargetTransport ? { directMachineId: params.machineActionDirectTargetTransport.machineId } : {}),
       serverId: projectHomeId, callMachineAction, admit: projectAccountAdmission,
@@ -212,15 +197,10 @@ export function createCliMachineResourceActionDeps(
     },
     machineAgentIsolationAction: async ({ actionId, input, context, signal }) => {
       const serverId = input.serverId ?? context.serverId ?? projectHomeId;
-      const denied = await projectAccountAdmission(serverId, context);
+      const denied = unsupportedManagedCreationPolicy(context) ?? await projectAccountAdmission(serverId, context);
       if (denied) return denied;
       return withProjectHome(async () => {
         const request = MACHINE_AGENT_ISOLATION_ACTION_INPUT_SCHEMAS[actionId].parse(input);
-        if (!await verifyManagedCreationAgentIsolationInput({ actionId, request, context,
-          serverHttpBaseUrl: resolveServerHttpBaseUrl(), daemonToken: params.token, serverIdentityId: params.serverIdentityId,
-          privateKey: params.externalActionMachineRequestPrivateKey, installationId: params.externalActionMachineInstallationId })) {
-          return { ok: false as const, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
-        }
         const assertCurrent = async () => {
           signal?.throwIfAborted();
           if (params.isCredentialCurrent && !await params.isCredentialCurrent()) throw Object.assign(new Error('scope-retired'), { code: 'scope-retired' });
@@ -320,16 +300,10 @@ export function createCliMachineResourceActionDeps(
     },
     machineAdminAccessAction: async ({ actionId, input, context, signal }) => {
       const serverId = input.serverId ?? context.serverId ?? projectHomeId;
-      const denied = await projectAccountAdmission(serverId, context);
+      const denied = (actionId === 'machines.setup.adminAccess.set' ? unsupportedManagedCreationPolicy(context) : null)
+        ?? await projectAccountAdmission(serverId, context);
       if (denied) return denied;
       return withProjectHome(async () => {
-        if (actionId === 'machines.setup.adminAccess.set') {
-          if (!await verifyManagedCreationAdminAccessInput({ request: input, context,
-            serverHttpBaseUrl: resolveServerHttpBaseUrl(), daemonToken: params.token, serverIdentityId: params.serverIdentityId,
-            privateKey: params.externalActionMachineRequestPrivateKey, installationId: params.externalActionMachineInstallationId })) {
-            return { ok: false as const, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
-          }
-        }
         return executeCapturedMachineAction({ actionId, assertCurrent: async () => {
           signal?.throwIfAborted();
           if (params.isCredentialCurrent && !await params.isCredentialCurrent()) {

@@ -9385,7 +9385,7 @@ const fr: SecretsSettingsCopy = {
     revealValue: "Afficher la valeur",
     hideValue: "Masquer la valeur",
     revealConfirmTitle: ({ name }: { name: string }) => `Afficher « ${name} » ?`,
-    revealConfirmBody: "La valeur reste affichée sur cet appareil jusqu'à ce que vous la masquiez ou quittiez la page. Les affichages et copies sont enregistrés dans son historique.",
+    revealConfirmBody: "La valeur reste affichée sur cet appareil jusqu'à ce que vous la masquiez ou quittiez la page.",
     revealConfirm: "Afficher",
     valueUnavailable: "Enregistré. Impossible de l'afficher sur cet appareil pour le moment.",
     valueRefused: "Impossible d'afficher la valeur ; rien n'a été montré.",
