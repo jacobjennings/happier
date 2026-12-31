@@ -1,5 +1,5 @@
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, sanitizeSessionUserMessageSendMeta } from '@happier-dev/protocol/sessions/userMessageRpc';
-import { RawIngressStructuredInputV1Schema, type RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { HappierStructuredInputV1Schema, RawIngressStructuredInputV1Schema, type RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ComposerAttachmentDraftV1, ComposerAttachmentInputV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import type { ComposerSnapshotV1 } from '@happier-dev/protocol/plugins/ui/composer';
@@ -77,18 +77,12 @@ function readRecord(value: unknown): Record<string, unknown> | null {
         : null;
 }
 
-/**
- * A Pending row is Message *ingress*: the queue re-sends its stored metadata verbatim
- * through the send RPC, so its attachments are drafts and a media one still carries the
- * transfer-owned staged claim. Reading the row through the persisted envelope refused every
- * queued media message outright — the draft owner can hold that claim unchanged. A durable
- * SessionMedia id is the one shape that cannot come back: it is not reconstructible as a
- * staged handle, and the ingress envelope rejects it, so that edit stays unavailable rather
- * than losing the selected attachment.
- */
+/** Reopen a Pending edit using portable attachment drafts. The Pending writer owns
+ * the durable media references; withdrawing into a Session draft still needs a staged handle. */
 export function hydratePendingMessageComposerAttachmentDrafts(
     metadata: unknown,
     text?: string,
+    options?: Readonly<{ retainAdmittedMedia: boolean }>,
 ): PendingMessageComposerAttachmentHydration {
     if (!hasRawStructuredInputSemanticContentV1(metadata)) {
         return { status: 'ready', attachments: [] };
@@ -98,8 +92,12 @@ export function hydratePendingMessageComposerAttachmentDrafts(
     if (!rawEnvelope) {
         return { status: 'unavailable' };
     }
-    const envelope = RawIngressStructuredInputV1Schema.safeParse(rawEnvelope);
-    if (!envelope.success) return { status: 'unavailable' };
+    const raw = RawIngressStructuredInputV1Schema.safeParse(rawEnvelope);
+    const admitted = !raw.success && options?.retainAdmittedMedia
+        ? HappierStructuredInputV1Schema.safeParse(rawEnvelope)
+        : null;
+    const envelope = raw.success ? raw.data : admitted?.success ? admitted.data : null;
+    if (!envelope) return { status: 'unavailable' };
 
     for (const [key, value] of Object.entries(rawEnvelope)) {
         if (key === 'v' || key === 'mentions' || key === 'composerAttachments') continue;
@@ -108,8 +106,9 @@ export function hydratePendingMessageComposerAttachmentDrafts(
         }
     }
 
-    const attachments: readonly ComposerAttachmentDraftV1[] = envelope.data.composerAttachments ?? [];
-    const mentions = envelope.data.mentions ?? [];
+    const attachments: readonly ComposerAttachmentDraftV1[] = raw.success ? raw.data.composerAttachments ?? []
+        : (admitted?.success ? admitted.data.composerAttachments ?? [] : []).map(({ content: _content, ...draft }) => draft);
+    const mentions = envelope.mentions ?? [];
     if (mentions.length > 0 || (attachments.length > 0 && typeof text === 'string')) {
         if (typeof text !== 'string') return { status: 'unavailable' };
         const admittedMentions = admitMentionRefsV1ForText(text, mentions);

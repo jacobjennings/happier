@@ -3376,6 +3376,16 @@ final send to Channels while retaining `happier.triage/entry`; Channels remains
 the sender and delivery-custody owner. This is an unreleased host implementation
 rule, with no new SDK option, protocol field or grant.
 
+In 0.3 development, the mounted Pending editor and the reviewed
+`session.pending.edit` Action submit through the same Pending write and
+settlement path. A text edit carries forward an unchanged attachment's
+already admitted SessionMedia reference and descriptor. New staged media
+goes through Session admission, and the Home PATCH writes the selected
+references and descriptors together. The daemon settles newly prepared media
+after acceptance or abandons its preparation after a definitive refusal.
+A removed attachment's durable file follows the existing Session media
+lifecycle.
+
 ### Composer inline references and decorations (0.3 development)
 
 The host's composer document is the one owner of text, selection, typed
@@ -5383,6 +5393,11 @@ refresh lease, staging, CAS and distribution lifecycle; it neither rotates token
 nor provides positive authentication/quota evidence. A successful rotation without
 fresh attested context removes old organization metadata instead of preserving it.
 
+When an established refresh changes an inline credential field, its V4 write
+carries the retained Saved Secret references and their captured resource
+revisions. The credential writer checks that custody with the existing lease
+and revision fences. The Saved Secret records keep their values and revisions.
+
 Credential settlement removes old profile and pool usage aliases when context
 changes. The UI's canonical qualified quota store checks current public credential
 metadata before presenting quota, invalidates the exact binding after a changed
@@ -5508,7 +5523,10 @@ revision returns the writer's typed conflict. The receipt confirms storage only.
 A declared secret field stores a Saved Secret reference in the credential. The
 Action can reuse a selected resource at its captured revision, create an owned
 resource for an entered value, or rotate the resource already held by that
-credential. The V4 writer commits resource changes and the credential together.
+credential. When reusing a resource, the client opens the selected revision
+through its Saved Secret material reader and checks the value against the
+declared manual field schema before writing. The V4 writer checks that same
+revision and commits resource changes and the credential together.
 A stale resource or credential revision refuses the save and preserves both
 records. Resource creation and rotation require present-user authority. A
 Saved Secret stays in use while one of its owner's credentials references it.
