@@ -6358,8 +6358,8 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
           settleDiscussionReview = async () => {
             const response = await settleOriginal({ context: ctx, sessionId, requestLocalId: returned.requestLocalId,
               serverId: executionOrigin.serverIdentityId ?? executionOrigin.serverId, reviewDecision, ...(ctx.signal ? { signal: ctx.signal } : {}) });
-            const failure = readActionFailureEnvelope(response);
-            if (failure) return failure;
+            const responseFailure = readActionFailureEnvelope(response);
+            if (responseFailure) return responseFailure;
             const settled = SessionMessageReplyMutationResultV1Schema.safeParse(response);
             if (!settled.success) return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
             if (!settled.data.ok) {

@@ -1333,7 +1333,6 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
                     readCredentialsForServerIdFn: async id => id === serverId ? credentials : null,
                     getServerProfileFn: async id => ({ id, name: 'Test Home', serverUrl: origin, webappUrl: origin,
                         createdAt: 0, updatedAt: 0, lastUsedAt: 0 }),
-                    createExecutorFn: () => cli,
                 } });
                 expect(process.exitCode).toBe(0);
                 const envelope: unknown = JSON.parse(stdout.trim());
@@ -1376,6 +1375,14 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
             expect((await signedGet(stale, environmentPath(first.id), 'deployments.environments.get')).json())
                 .toMatchObject({ ok: false, error: 'deployment_conflict' });
             expect((await signedGet(stale, `/v1/artifacts/${first.contentArtifactId}`)).statusCode).toBe(404);
+
+            const mismatched = await db.deploymentEnvironment.update({ where: { id: unrelated.id }, data: {
+                revision: { increment: 1 }, contentBodyVersion: { increment: 1 },
+            } });
+            const currentEnvironment = await issue([{ environmentId: mismatched.id, expectedRevision: mismatched.revision }]);
+            expect((await signedGet(currentEnvironment, environmentPath(mismatched.id), 'deployments.environments.get')).statusCode).toBe(200);
+            expect((await app.inject({ method: 'GET', url: `/v1/artifacts/${mismatched.contentArtifactId}`, headers })).statusCode).toBe(200);
+            expect((await signedGet(currentEnvironment, `/v1/artifacts/${mismatched.contentArtifactId}`)).statusCode).toBe(404);
 
             const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
             await db.projectSource.update({ where: { id: project.id }, data: { createdByAccountId: outsider.id } });
