@@ -2940,6 +2940,11 @@
       "types": "./dist/plugins/contributions/ui/sessionHeaderActions.d.ts",
       "default": "./dist/plugins/contributions/ui/sessionHeaderActions.js"
     },
+    "./plugins/contributions/ui/sessionInbox": {
+      "happier-source": "./src/plugins/contributions/ui/sessionInbox.ts",
+      "types": "./dist/plugins/contributions/ui/sessionInbox.d.ts",
+      "default": "./dist/plugins/contributions/ui/sessionInbox.js"
+    },
     "./plugins/ui/semanticCommands": {
       "happier-source": "./src/plugins/ui/semanticCommands.ts",
       "types": "./dist/plugins/ui/semanticCommands.d.ts",

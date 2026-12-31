@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { expect, it, vi, onTestFailed, onTestFinished } from 'vitest';
 import { createMachineFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createPlainPromptLibraryCatalogHomeFixture, createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -538,7 +539,7 @@ it('reads same-Account offline declarations, routes only to suppliers, retries u
         ]);
         projected = unionPluginUiProjections([{ machineId: 'supplier-a', serverId: account.serverId, phase: 'retainedOffline',
             interactionEnabled: false, projection: publicModel }]).pluginUiProjection;
-        await act(async () => { screen.tree.update(content()); });
+        await screen.update(content());
         storage.setState({ machines: {}, machineListByServerId: { ...previousMachines, [account.serverId]: [] } });
         setRuntimeFetch(async (url, init) => String(url) === DEFAULT_CURATED_MARKETPLACE_SOURCE_URL
             ? new Response(null, { status: 503 }) : new URL(String(url)).origin === new URL(homes.homes.home!.serverUrl).origin
@@ -550,7 +551,7 @@ it('reads same-Account offline declarations, routes only to suppliers, retries u
         expect(transport.calls.length).toBe(callsBeforeDirect);
         projected = unionPluginUiProjections([]).pluginUiProjection;
         phase = 'supplier retirement and memo withdrawal';
-        await act(async () => { screen.tree.update(content()); });
+        await screen.update(content());
         expect(REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.list'].parse(await host.execute('registries.sources.list', { kind: 'skill' })).sources.some(source => source.id === entry.id)).toBe(false);
         expect(REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.list'].parse(await host.execute('registries.items.list', { kind: 'skill', sourceIds: [entry.id] })).pages).toEqual([]);
         await homes.switchAccount('home', 'another-account');
@@ -558,16 +559,23 @@ it('reads same-Account offline declarations, routes only to suppliers, retries u
         expect(readCurrentAppShellPluginUiProjection({ scope: account, declarationsOnly: true })).toBeNull();
         await expect(host.execute('registries.sources.list', {})).rejects.toThrow();
     } finally {
+        await screen.unmount();
         clearMachineRequestReachabilityForTest();
         storage.setState({ machines: previousActiveMachines, machineListByServerId: previousMachines });
-        await act(async () => { screen.tree.unmount(); });
     }
 });
 
 it('invalidates app list and read when the serving supplier replaces its package at the same version', async () => {
+    const mcpRequests: string[] = [];
+    let mcpResponseGate: Promise<void> | undefined;
     const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://registry-package-suppliers.test', {
         key: 'registry-sources', value: { v: 2, sources: [], disabledSourceIds: [] },
-    }, 'updated');
+    }, 'updated', { handleExternalRequest: async url => {
+        if (new URL(url).hostname !== 'registry.example') return null;
+        mcpRequests.push(url);
+        await mcpResponseGate;
+        return Response.json({ servers: [], metadata: { count: 0 } });
+    } });
     onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
     const account = await captureLazyActionAccountContext(fixture.home.id);
@@ -580,9 +588,12 @@ it('invalidates app list and read when the serving supplier replaces its package
     const definition = { id: 'apps', title: 'Packaged apps', format: 'happier-catalog', kinds: ['app'],
         packageContent: { path: 'apps.json' } } satisfies Parameters<typeof projectPluginRegistrySourceDeclarationV1>[0]['definition'];
     const app = projectPluginRegistrySourceDeclarationV1({ pluginId, pluginVersion, definition });
+    const otherPluginId = 'com.acme.other-apps';
+    const otherApp = projectPluginRegistrySourceDeclarationV1({ pluginId: otherPluginId, pluginVersion,
+        definition: { ...definition, title: 'Other packaged apps' } });
     const remoteDeclarations = [
         projectPluginRegistrySourceDeclarationV1({ pluginId, pluginVersion, definition: {
-            id: 'skills', title: 'Remote skills', format: 'git', kinds: ['skill'], url: 'https://github.com/acme/skills',
+            id: 'skills', title: 'Remote skills', format: 'git', kinds: ['skill'], url: 'https://git.example.test/acme/skills',
         } }),
         projectPluginRegistrySourceDeclarationV1({ pluginId, pluginVersion, definition: {
             id: 'mcp', title: 'Remote MCP', format: 'mcp-registry', kinds: ['mcpServer'], url: 'https://registry.example',
@@ -592,6 +603,8 @@ it('invalidates app list and read when the serving supplier replaces its package
         ['supplier-a', { materializationId: 'package-a', title: 'App on A' }],
         ['supplier-b', { materializationId: 'package-b', title: 'App on B' }],
     ]);
+    const [skill, mcp] = remoteDeclarations;
+    if (!skill || !mcp) throw new Error('Expected Skill and MCP declarations');
     const publication = createPluginUiProjectionUnionPublication();
     const serverIdentityId = 'srv_registry_packages';
     const installed = {
@@ -609,20 +622,43 @@ it('invalidates app list and read when the serving supplier replaces its package
         ['supplier-a', normalizePluginInstalledUiDeclarations({}, undefined, installed, [app, ...remoteDeclarations])],
         ['supplier-b', supplierBProjection('package-b', 'runtime-b')],
     ]);
-    const accountProjection = () => publication.publish([...packages].map(([machineId, { materializationId }]) => ({
-        machineId, serverId: account.serverId, serverIdentityId, phase: 'current' as const,
-        interactionEnabled: false, projection: models.get(machineId)!,
-        materializationsByPluginId: { [pluginId]: { serverIdentityId, machineId,
-            pluginId, materializationId, version: pluginVersion, sourceClass: 'localPath' as const, portableRelease: false,
-            enabled: true, trustState: 'trusted' as const, observedAt: 1, uiArtifacts: [] } },
-    })), new Map()).pluginUiProjection;
+    const otherModel = normalizePluginInstalledUiDeclarations({}, undefined, { ...installed, id: otherPluginId }, [otherApp]);
+    const materialization = (machineId: string, pluginId: string, materializationId: string) => ({
+        serverIdentityId, machineId, pluginId, materializationId, version: pluginVersion, sourceClass: 'localPath' as const,
+        portableRelease: false, enabled: true, trustState: 'trusted' as const, observedAt: 1, uiArtifacts: [],
+    });
+    const accountProjection = () => publication.publish([
+        ...Array.from(packages, ([machineId, { materializationId }]) => ({
+            machineId, serverId: account.serverId, serverIdentityId, phase: 'current' as const,
+            interactionEnabled: false, projection: models.get(machineId)!,
+            materializationsByPluginId: { [pluginId]: materialization(machineId, pluginId, materializationId) },
+        })),
+        {
+            machineId: 'other-machine', serverId: account.serverId, serverIdentityId, phase: 'current',
+            interactionEnabled: false, projection: otherModel,
+            materializationsByPluginId: { [otherPluginId]: materialization('other-machine', otherPluginId, 'other-package') },
+        },
+    ], new Map()).pluginUiProjection;
 
     let projected = accountProjection();
-    let revision: string | undefined;
-    const { useRegistrySourceRevision } = await import('./useRegistrySourceRevision');
-    function RevisionProbe() {
-        const current = useRegistrySourceRevision();
-        React.useLayoutEffect(() => { revision = current; }, [current]);
+    const { useRegistryItems } = await import('./useRegistryItems');
+    const { useRegistryItem } = await import('./useRegistryItem');
+    const appList = { kind: 'app', sourceIds: [app.id] } as const;
+    const appRead = { kind: 'app', sourceId: app.id, itemId: 'web' } as const;
+    const otherList = { kind: 'app', sourceIds: [otherApp.id] } as const;
+    const otherRead = { ...appRead, sourceId: otherApp.id };
+    const skillList = { kind: 'skill', sourceIds: [skill.id] } as const;
+    const mcpList = { kind: 'mcpServer', sourceIds: [mcp.id] } as const;
+    function useReads() {
+        return { app: useRegistryItems(appList), detail: useRegistryItem(appRead), other: useRegistryItems(otherList),
+            otherDetail: useRegistryItem(otherRead), skill: useRegistryItems(skillList), mcp: useRegistryItems(mcpList) };
+    }
+    let mounted: ReturnType<typeof useReads>;
+    let readMounts = 0;
+    function Reads() {
+        const reads = useReads();
+        React.useLayoutEffect(() => { readMounts += 1; }, []);
+        React.useLayoutEffect(() => { mounted = reads; });
         return null;
     }
     const content = () => React.createElement(AppShellPluginUiProjectionValueProvider, { value: {
@@ -631,8 +667,7 @@ it('invalidates app list and read when the serving supplier replaces its package
         accountLifetime: lifetime, reloadConnectedAccountProjection: () => {},
         connectedAccountProjectionState: createConnectedAccountDescriptorProjectionLoadingState('fixture'),
         clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {},
-    }, children: React.createElement(RevisionProbe) });
-    const screen = await renderScreen(content());
+    }, children: React.createElement(Reads) });
     const previousMachines = storage.getState().machineListByServerId;
     const previousActiveMachines = storage.getState().machines;
     const machines = ['supplier-a', 'supplier-b', 'other-machine'].map((id, index) =>
@@ -641,9 +676,12 @@ it('invalidates app list and read when the serving supplier replaces its package
         machineListByServerId: { ...previousMachines, [account.serverId]: machines } });
     transport.calls.length = 0;
     transport.fetchApp = (machineId, request) => {
-        const pkg = packages.get(machineId);
+        const other = 'sourceId' in request && request.sourceId === otherApp.id;
+        if (other) expect(machineId).toBe('other-machine');
+        const pkg = other ? { materializationId: 'other-package', title: 'Other app' } : packages.get(machineId);
         if (!pkg) throw new Error(`Unexpected package supplier ${machineId}`);
-        const source = createPluginRegistrySourceDescriptorV1({ pluginId, definition, suppliers: [],
+        const source = createPluginRegistrySourceDescriptorV1({ pluginId: other ? otherPluginId : pluginId,
+            definition: other ? otherApp.definition : definition, suppliers: [],
             packageIdentity: { pluginVersion, occurrenceId: pkg.materializationId } });
         return createRegistryHostV1({ host: 'node', readSources: async () => [source],
             http: createUiRegistryHttpV1(async () => { throw new Error('Packaged apps use no HTTP registry'); }),
@@ -654,6 +692,8 @@ it('invalidates app list and read when the serving supplier replaces its package
             }] }) }) },
         }).fetchRequest(request);
     };
+    const screen = await renderScreen(content());
+    const releaseMcpResponse = createDeferred<void>();
     try {
         const port = createUiPromptLibraryArtifactStore(account.workflowArtifacts, account).organization!;
         const host = await createUiRegistryHostV1(account, port, {});
@@ -662,46 +702,134 @@ it('invalidates app list and read when the serving supplier replaces its package
             expect.objectContaining({ id: app.id, origin: { kind: 'plugin', pluginId, localId: 'apps', suppliers: ['supplier-a', 'supplier-b'] } }),
             ...remoteDeclarations.map(entry => expect.objectContaining({ id: entry.id, url: 'url' in entry.definition ? entry.definition.url : undefined })),
         ]));
-        const list = () => host.execute('registries.items.list', { kind: 'app', sourceIds: [app.id] });
-        const read = () => host.execute('registries.items.read', { kind: 'app', sourceId: app.id, itemId: 'web' });
-        const expectCatalog = async (title: string, occurrenceId: string) => {
-            expect(await list()).toMatchObject({ pages: [{ machineId: 'supplier-b', items: [{ itemId: 'web', title }] }] });
-            expect(await read()).toMatchObject({ item: { summary: { itemId: 'web', title, version: pluginVersion },
-                payload: { kind: 'app', state: 'ready', ref: { kind: 'packageContent', occurrenceId, pluginVersion } } } });
-        };
+        const expectCatalog = (title: string, occurrenceId: string) => waitForHomeGovernance(() => {
+            expect(mounted.app.pages).toMatchObject([{ machineId: 'supplier-b', items: [{ itemId: 'web', title }] }]);
+            expect(mounted.detail.item).toMatchObject({ summary: { itemId: 'web', title, version: pluginVersion },
+                payload: { kind: 'app', state: 'ready', ref: { kind: 'packageContent', occurrenceId, pluginVersion } } });
+            expect(mounted.app.loading || mounted.detail.loading).toBe(false);
+        });
+        const requestsFor = (sourceId: string) => transport.calls.filter(({ payload }) =>
+            'sourceId' in payload && payload.sourceId === sourceId);
+        await waitForHomeGovernance(() => {
+            expect(mounted.app.sourceRevision).not.toBe('unavailable');
+            expect(mounted.other.items).toMatchObject([{ title: 'Other app' }]);
+            expect(mounted.otherDetail.item?.summary.title).toBe('Other app');
+            expect(mounted.other.loading || mounted.otherDetail.loading).toBe(false);
+            for (const read of [mounted.skill, mounted.mcp]) {
+                expect(read.pages).toMatchObject([{ status: { state: 'ok' } }]);
+                expect(read.loading).toBe(false);
+            }
+        });
         await expectCatalog('App on B', 'package-b');
-        await expectCatalog('App on B', 'package-b');
-        expect(transport.calls.map(call => call.machineId)).toEqual(['supplier-b', 'supplier-b']);
+        // A second cacheable MCP request stays in flight across the app publication.
+        const pendingMcpList = { ...mcpList, sourceIds: [mcp.id, app.id] };
+        const beforePending = mcpRequests.length;
+        mcpResponseGate = releaseMcpResponse.promise;
+        const pendingMcp = host.execute('registries.items.list', pendingMcpList);
+        await waitForHomeGovernance(() => expect(mcpRequests).toHaveLength(beforePending + 1));
 
-        const previousRevision = revision;
-        expect(previousRevision).toBeDefined();
+        const warm = { other: mounted.other.pages, otherDetail: mounted.otherDetail.item, skill: mounted.skill.pages, mcp: mounted.mcp.pages,
+            otherCalls: requestsFor(otherApp.id).length, skillCalls: requestsFor(skill.id).length, mcpCalls: mcpRequests.length };
+        const expectUnrelatedWarm = async () => {
+            expect(mounted.other.pages).toBe(warm.other);
+            expect(mounted.otherDetail.item).toBe(warm.otherDetail);
+            expect(mounted.skill.pages).toBe(warm.skill);
+            expect(mounted.mcp.pages).toBe(warm.mcp);
+            for (const input of [otherList, skillList, mcpList]) {
+                await host.execute('registries.items.list', input);
+            }
+            await host.execute('registries.items.read', otherRead);
+            expect(requestsFor(otherApp.id)).toHaveLength(warm.otherCalls);
+            expect(requestsFor(skill.id)).toHaveLength(warm.skillCalls);
+            expect(mcpRequests).toHaveLength(warm.mcpCalls);
+        };
+        const initialRequests = requestsFor(app.id).length;
+        const initialRevision = mounted.app.sourceRevision;
+        const initialMounts = readMounts;
+        expect(initialRequests).toBeGreaterThanOrEqual(2);
         packages.set('supplier-b', { materializationId: 'package-b-replacement', title: 'New app on B' });
         projected = accountProjection();
-        await act(async () => { screen.tree.update(content()); });
-        expect(revision).not.toBe(previousRevision);
+        await screen.update(content());
+        expect(readMounts).toBe(initialMounts);
+        expect(mounted.app.sourceRevision).not.toBe(initialRevision);
         await expectCatalog('New app on B', 'package-b-replacement');
-        expect(transport.calls.map(call => call.machineId)).toEqual(Array(4).fill('supplier-b'));
+        expect(requestsFor(app.id).slice(initialRequests).map(call => call.machineId)).toEqual(['supplier-b', 'supplier-b']);
+        const sameMcp = host.execute('registries.items.list', pendingMcpList);
+        releaseMcpResponse.resolve();
+        mcpResponseGate = undefined;
+        const [original, grouped] = await Promise.all([pendingMcp, sameMcp]);
+        expect(grouped).toBe(original);
+        await expectUnrelatedWarm();
 
-        // An install commit can also retain its materialization ID and
-        // replace only the runtime occurrence for the same version.
-        const replacementRevision = revision;
+        // Runtime catch-up alone leaves the serving package and occurrence unchanged.
         models.set('supplier-b', supplierBProjection('package-b-replacement', 'runtime-b'));
         projected = accountProjection();
-        await act(async () => { screen.tree.update(content()); });
-        expect(revision).toBe(replacementRevision);
+        await screen.update(content());
         await expectCatalog('New app on B', 'package-b-replacement');
-        expect(transport.calls.map(call => call.machineId)).toEqual(Array(4).fill('supplier-b'));
+        await host.execute('registries.items.list', appList);
+        await host.execute('registries.items.read', appRead);
+        expect(requestsFor(app.id)).toHaveLength(initialRequests + 2);
 
         packages.set('supplier-b', { materializationId: 'package-b-replacement', title: 'App on B after reinstall' });
         models.set('supplier-b', supplierBProjection('package-b-replacement', 'runtime-b-reinstall'));
         projected = accountProjection();
-        await act(async () => { screen.tree.update(content()); });
-        expect(revision).not.toBe(replacementRevision);
+        await screen.update(content());
         await expectCatalog('App on B after reinstall', 'package-b-replacement');
-        expect(transport.calls.map(call => call.machineId)).toEqual(Array(6).fill('supplier-b'));
+        expect(requestsFor(app.id)).toHaveLength(initialRequests + 4);
+        await expectUnrelatedWarm();
+
+        // The versioned detail has no mounted observer to read it while the source is disabled.
+        const versionedRead = { ...appRead, version: pluginVersion };
+        expect(await host.execute('registries.items.read', versionedRead)).toMatchObject({
+            item: { summary: { title: 'App on B after reinstall' } },
+        });
+        const requestsBeforeDisable = requestsFor(app.id).length;
+        await act(async () => {
+            await host.execute('registries.sources.update', { sourceId: app.id, enabled: false });
+        });
+        await waitForHomeGovernance(() => {
+            expect(mounted.app.pages).toEqual([]);
+            expect(mounted.app.loading).toBe(false);
+            expect(mounted.detail.item).toBeNull();
+            expect(mounted.detail.status).toEqual({ state: 'invalid_source' });
+        });
+        expect(requestsFor(app.id)).toHaveLength(requestsBeforeDisable);
+        await expectUnrelatedWarm();
+
+        packages.set('supplier-b', { materializationId: 'package-b-replacement', title: 'App after re-enabling' });
+        await act(async () => {
+            await host.execute('registries.sources.update', { sourceId: app.id, enabled: true });
+        });
+        await expectCatalog('App after re-enabling', 'package-b-replacement');
+        expect(await host.execute('registries.items.read', versionedRead)).toMatchObject({
+            item: { summary: { title: 'App after re-enabling' } },
+        });
+        expect(requestsFor(app.id)).toHaveLength(requestsBeforeDisable + 3);
+
+        packages.set('supplier-b', { materializationId: 'package-b-replacement', title: 'App explicitly refreshed' });
+        await act(async () => { await Promise.all([mounted.app.refresh(), mounted.detail.refresh()]); });
+        await expectCatalog('App explicitly refreshed', 'package-b-replacement');
+        expect(requestsFor(app.id)).toHaveLength(requestsBeforeDisable + 5);
+        await expectUnrelatedWarm();
+
+        for (const machineId of packages.keys()) {
+            models.set(machineId, normalizePluginInstalledUiDeclarations({}, undefined, installed, remoteDeclarations));
+        }
+        projected = accountProjection();
+        await screen.update(content());
+        await waitForHomeGovernance(() => {
+            expect(mounted.app.pages).toEqual([]);
+            expect(mounted.app.loading).toBe(false);
+            expect(mounted.detail.item).toBeNull();
+            expect(mounted.detail.status).toEqual({ state: 'invalid_source' });
+        });
+        expect(requestsFor(app.id)).toHaveLength(requestsBeforeDisable + 5);
+        await expectUnrelatedWarm();
+        expect(readMounts).toBe(initialMounts);
     } finally {
+        releaseMcpResponse.resolve();
+        await screen.unmount();
         transport.fetchApp = undefined;
         storage.setState({ machines: previousActiveMachines, machineListByServerId: previousMachines });
-        await act(async () => { screen.tree.unmount(); });
     }
 });

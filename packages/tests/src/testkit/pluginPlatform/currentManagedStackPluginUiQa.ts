@@ -1286,7 +1286,7 @@ export async function stageCurrentSourceNativePublicFixtureSource(params: Readon
   await writeFile(revisionPath, `export const QA_REVISION = ${JSON.stringify(params.revision)} as const;\n`, 'utf8');
 }
 
-async function buildCurrentManagedStackNativePublicSource(params: Readonly<{
+export async function buildCurrentManagedStackNativePublicSource(params: Readonly<{
   root: string;
   pluginId: string;
   revision: 'v1' | 'v2';

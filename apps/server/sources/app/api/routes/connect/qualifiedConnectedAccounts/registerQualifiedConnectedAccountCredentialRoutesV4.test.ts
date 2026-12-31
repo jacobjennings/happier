@@ -1,3 +1,4 @@
+import { formatSavedSecretCatalogFingerprintV1 } from "@happier-dev/protocol/account/settings/savedSecretCatalogV1";
 import { formatSharedSavedSecretRefV1 } from "@happier-dev/protocol/account/settings/savedSecretReferenceV1";
 import { deleteSavedSecretResourceInTx, listSavedSecretResourceMaterialsForAccountInTx, updateSavedSecretResourceInTx } from "@/app/account/savedSecrets/savedSecretResourceService";
 import Fastify, { type FastifyRequest } from "fastify";
@@ -265,12 +266,16 @@ describe("qualified Connected Account V4 credential routes", () => {
         if (resolvedSource.status !== "current" || resolvedSource.sourceVersion === null) {
             throw new Error("Expected Team direct source version");
         }
-        const runtimeSourceVersion = (occurrenceId: string) => computeTeamCredentialConnectedAccountSourceVersionV1({
+        const held = await db.savedSecretResource.findUniqueOrThrow({ where: { id: resourceId } });
+        const runtimeSourceVersion = (occurrenceId: string, credentialRevision = snapshot.credentialRevision, revision = held.revision) => computeTeamCredentialConnectedAccountSourceVersionV1({
             sourceAccountId: ref.accountId,
             credentialIncarnation: savedIdentity.incarnation,
             sourceMember,
-            credentialRevision: snapshot.credentialRevision,
+            credentialRevision,
             configurationRevision: null,
+            heldSavedSecretFingerprints: [formatSavedSecretCatalogFingerprintV1({
+                ref: secretRef, source: "shared_resource", revision,
+            })!],
             authenticationModeId: mode.id,
             contributionContractVersion: computeCanonicalDomainSeparatedDigest(
                 TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1,
@@ -288,7 +293,6 @@ describe("qualified Connected Account V4 credential routes", () => {
         });
         // Compare fixture material without printing it if the comparison fails.
         expect(payload.secretRefs?.apiKey === secretRef && Object.keys(payload.values).length === 0).toBe(true);
-        const held = await db.savedSecretResource.findUniqueOrThrow({ where: { id: resourceId } });
         const readSecretValueMatches = async (value: string) => {
             const rows = await inTx(tx => listSavedSecretResourceMaterialsForAccountInTx(tx, accountId));
             const row = rows.find(candidate => "resourceId" in candidate && candidate.resourceId === resourceId);
@@ -331,6 +335,10 @@ describe("qualified Connected Account V4 credential routes", () => {
         expect(retainedPayload.secretRefs?.apiKey === secretRef && Object.keys(retainedPayload.values).length === 0).toBe(true);
         const rotated = await db.savedSecretResource.findUniqueOrThrow({ where: { id: resourceId } });
         expect(rotated.revision).toBe(held.revision + 1);
+        const rotatedSource = await teamSource();
+        expect(rotatedSource.status === "current" && rotatedSource.sourceVersion === runtimeSourceVersion(
+            contribution.version, next.credentialRevision, rotated.revision,
+        )).toBe(true);
         expect(await readSecretValueMatches(replacementValue)).toBe(true);
         expect(await save(next.credentialRevision, undefined, held.revision)).toMatchObject({
             ok: false, errorCode: "connect_saved_secret_changed",

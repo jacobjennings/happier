@@ -42,6 +42,15 @@ import { resourceStoredContentContext } from '@/sync/encryption/resourceStoredCo
 import { sealSessionStoredContent } from '@happier-dev/sync-client';
 import { executeDiscussionActionInAccountContext } from '@/sync/api/discussions/discussionActions';
 import { createArtifactActionsClient } from '@/components/artifacts/artifactActionsClient';
+import { recordSavedSecretRevealInContext } from '@/sync/api/account/apiSavedSecretRevealHistory';
+import { fetchArtifactReadBatch } from '@/sync/api/artifacts/apiArtifacts';
+import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
+import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import {
+    SAVED_SECRET_REVEAL_ACTIVITY_PATH, SavedSecretRevealActivityReceiptV1Schema, SharedSavedSecretMutationOutputV1Schema,
+    type SavedSecretRevealActivityInputV1,
+} from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createDeferred } from '@/dev/testkit';
 import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse, projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -80,6 +89,118 @@ function installSessionBatchHttpFixture(accountId: string, route: (url: unknown,
 afterEach(() => { runtimeFetch.mockReset(); vi.restoreAllMocks(); });
 
 describe('scoped Account workflow Artifact operations', () => {
+    it('keeps Artifact reads joined across Saved Secret history writes and fences them after an access update', async () => {
+        const home = await upsertAndActivateServer({ serverUrl: 'https://artifact-reveal-activity.test', scope: 'tab' });
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
+        const account = await captureLazyActionAccountContext(home.id);
+        const artifactId = '11111111-1111-4111-8111-111111111111';
+        const resourceId = 'shared-secret';
+        const historyEntryId = 'history-entry';
+        const input = { ref: formatSharedSavedSecretRefV1(resourceId), expectedRevision: 1 };
+        const historySteps: SavedSecretRevealActivityInputV1[] = [
+            { ...input, outcome: 'requested' },
+            { ...input, outcome: 'displayed', historyEntryId },
+        ];
+        const mutation = bindHomeDomainActionHttpRequestV1('secrets.shared.grants.set', {
+            resourceId, expectedRevision: 1, accountGrants: [], teamGrants: ['team-1'], groupGrants: [],
+        });
+        const readStarted = createDeferred<void>();
+        const releaseReads = createDeferred<void>();
+        const historyWrites = historySteps.map(() => ({ issued: createDeferred<void>(), release: createDeferred<void>() }));
+        let artifactReads = 0;
+        let historyRequests = 0;
+        let changed = false;
+        runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/artifacts/read') {
+                artifactReads++;
+                const refusal = changed
+                    ? { error: 'artifact_access_forbidden', status: 403 }
+                    : { error: 'artifact_not_found', status: 404 };
+                readStarted.resolve();
+                await releaseReads.promise;
+                return json({ items: [{ artifactId, ok: false, ...refusal, retryable: false }] });
+            }
+            if (path === SAVED_SECRET_REVEAL_ACTIVITY_PATH) {
+                const step = historyRequests++;
+                const pending = historyWrites[step]!;
+                pending.issued.resolve();
+                await pending.release.promise;
+                expect(JSON.parse(String(init?.body))).toEqual(historySteps[step]);
+                return json({ historyEntryId });
+            }
+            if (path === mutation.path) {
+                changed = true;
+                return json({ resourceId, revision: 2 });
+            }
+            throw new Error(`Unexpected route ${path}`);
+        });
+        const readArtifact = () => fetchArtifactReadBatch(account.credentials, [artifactId], { readTransport: account.readTransport });
+        const reads = [readArtifact()];
+        try {
+            await readStarted.promise;
+            const signal = new AbortController().signal;
+            for (const [index, activity] of historySteps.entries()) {
+                const pending = historyWrites[index]!;
+                const write = recordSavedSecretRevealInContext(account, activity, signal);
+                await pending.issued.promise;
+                reads.push(readArtifact());
+                pending.release.resolve();
+                await expect(write).resolves.toEqual({ status: 'recorded', historyEntryId });
+                reads.push(readArtifact());
+            }
+            await expect(requestHomeDomain({
+                scope: account, requestAuthority: account, path: mutation.path, method: mutation.method,
+                input: mutation.body, effect: 'write', schema: SharedSavedSecretMutationOutputV1Schema,
+            })).resolves.toEqual({ ok: true, value: { resourceId, revision: 2 } });
+            const afterMutation = readArtifact();
+            releaseReads.resolve();
+            for (const result of await Promise.all(reads)) {
+                expect(result).toMatchObject([{ error: 'artifact_not_found' }]);
+            }
+            await expect(afterMutation).resolves.toMatchObject([{ error: 'artifact_access_forbidden' }]);
+            expect(artifactReads).toBe(2);
+        } finally {
+            for (const pending of historyWrites) pending.release.resolve();
+            releaseReads.resolve();
+            await Promise.allSettled(reads);
+            account.dispose();
+        }
+    });
+
+    it('preserves Saved Secret history write cancellation and unknown outcomes', async () => {
+        const home = await upsertAndActivateServer({ serverUrl: 'https://artifact-reveal-failure.test', scope: 'tab' });
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
+        const account = await captureLazyActionAccountContext(home.id);
+        const input = { ref: formatSharedSavedSecretRefV1('shared-secret'), expectedRevision: 1, outcome: 'requested' } as const;
+        const controller = new AbortController();
+        const lostResponse = new TypeError('Connection lost after dispatch');
+        const cancelled = new TypeError('Request stopped by caller');
+        let dispatched = 0;
+        let observedAbort = false;
+        runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
+            const path = new URL(String(url)).pathname;
+            if (path !== SAVED_SECRET_REVEAL_ACTIVITY_PATH) throw new Error(`Unexpected route ${path}`);
+            if (++dispatched === 1) throw lostResponse;
+            controller.abort();
+            observedAbort = init?.signal?.aborted === true;
+            throw cancelled;
+        });
+        try {
+            await expect(requestHomeDomain({
+                scope: account, requestAuthority: account, path: SAVED_SECRET_REVEAL_ACTIVITY_PATH,
+                effect: 'history-write', input, schema: SavedSecretRevealActivityReceiptV1Schema,
+            })).resolves.toEqual({ ok: false, failure: { kind: 'outcome_unknown', retryable: false, code: null } });
+            await expect(recordSavedSecretRevealInContext(account, input, controller.signal)).rejects.toBe(cancelled);
+            expect(observedAbort).toBe(true);
+            expect(dispatched).toBe(2);
+        } finally {
+            account.dispose();
+        }
+    });
+
     it('shares neutral Artifact acquisition across captured invocations without borrowing caller cancellation', async () => {
         const home = await upsertAndActivateServer({ serverUrl: 'https://artifact-shared-captured-read.test', scope: 'tab' });
         const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;

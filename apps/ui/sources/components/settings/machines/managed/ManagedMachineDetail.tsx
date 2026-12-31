@@ -15,6 +15,7 @@ import { useManagedMachineInventory } from './useManagedMachineInventory';
 import { ManagedMachineReadApprovalNotice } from './ManagedMachineReadApprovalNotice';
 import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
+import { managedMachineEnrolledDetailId } from './managedCreationPresentation';
 import { projectManagedMachineDetailRead } from './managedMachineDetailPresentation';
 
 const execute = createFrontDoorActionExecute();
@@ -56,7 +57,7 @@ function ManagedMachineDetailBody(props: ManagedMachineDetailProps) {
     const homeName = resolveHomeDisplayLabel(profile, serverId);
     const forbidden = entry?.status === 'denied' || actionError === 'permission_denied'
         || actionError === 'not_authenticated' || actionError === 'action_account_scope_changed';
-    const enrolledMachineId = forbidden || machine?.archivedAt !== undefined ? undefined : machine?.enrolledMachineId;
+    const enrolledMachineId = machine && !forbidden ? managedMachineEnrolledDetailId(machine) : undefined;
     if (enrolledMachineId) return <Redirect href={machinePageHref({ door,
         target: { machineId: enrolledMachineId, serverId: props.serverId } }) as never} />;
 

@@ -7,7 +7,7 @@ import { requiresPresentUserExecutionAuthorityForActionInputV1 } from '../action
 import { ExternalActionRequestIdV1Schema } from '../actions/externalActionApi.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
-import type { ApprovalRequest } from './approvalRequestV1.js';
+import { isApprovalAwaitingExecution, type ApprovalRequest } from './approvalRequestV1.js';
 
 export const LIVE_CLI_APPROVAL_DECIDE_METHOD = 'approval.origin.decide';
 export const LIVE_CLI_APPROVAL_ORIGIN_CLIENT_PURPOSE = 'approval-origin';
@@ -23,8 +23,7 @@ export function liveCliApprovalUnavailable(): ActionExecuteFailure {
 }
 
 export function matchesLiveCliApprovalDecision(original: ApprovalRequest, approved: ApprovalRequest): boolean {
-  return original.v === 2 && approved.v === 2 && approved.status === 'approved'
-    && approved.decision?.kind === 'approve' && !approved.execution
+  return original.v === 2 && approved.v === 2 && isApprovalAwaitingExecution(approved)
     && original.actionId === approved.actionId
     && original.requestInputDigest !== undefined && original.requestInputDigest === approved.requestInputDigest
     && sameStrictJsonValue(original.executionOriginV1, approved.executionOriginV1, { omitUndefinedObjectMembers: true });

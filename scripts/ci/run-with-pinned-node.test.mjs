@@ -21,7 +21,9 @@ async function fixture(t, mode, version = pin) {
   const manifest = JSON.stringify({ _npx: { packages: [`node@${pin}`] } });
   await writeFile(oldManifest, manifest);
 
-  const installedNode = join(cwd, 'node');
+  const runtimeRoot = join(npmCache, 'node-linux-x64');
+  const installedNode = join(runtimeRoot, 'bin', 'node');
+  await mkdir(join(runtimeRoot, 'bin'), { recursive: true });
   await writeFile(installedNode, '#!/bin/sh\nprintf "wrapped command: %s\\n" "$*"\n');
   await chmod(installedNode, 0o755);
 
@@ -41,8 +43,15 @@ async function fixture(t, mode, version = pin) {
     console.log('PINNED_NODE_PROBE=' + JSON.stringify({ version, execPath: ${JSON.stringify(installedNode)} }));
   `);
 
-  const env = { ...process.env, npm_execpath: npmCli, npm_config_cache: npmCache };
+  const env = {
+    ...process.env,
+    npm_execpath: npmCli,
+    npm_config_cache: npmCache,
+    npm_config_nodedir: '',
+    TAR_OPTIONS: '--warning=no-unknown-keyword',
+  };
   return {
+    runtimeRoot,
     run(label, command = ['node', '--example-argument']) {
       return spawnSync(process.execPath, [launcher, '--label', label, '--', ...command], {
         cwd, env, encoding: 'utf8',
@@ -57,16 +66,25 @@ async function fixture(t, mode, version = pin) {
 const linuxX64 = process.platform === 'linux' && process.arch === 'x64';
 
 test('setup and suite use the pinned Node without deleting the incomplete npm exec cache', { skip: !linuxX64 }, async (t) => {
-  const { run, oldCacheIsPreserved } = await fixture(t, 'installed');
-  const setup = run('release-web-capture:setup', ['sh', '-ec', 'node --setup']);
+  const { run, runtimeRoot, oldCacheIsPreserved } = await fixture(t, 'installed');
+  const inspectEnvironment = ['sh', '-ec', 'node --version; printf "%s\\n" "$npm_config_nodedir" "$TAR_OPTIONS"'];
+  const setup = run('release-web-capture:setup', inspectEnvironment);
   assert.equal(setup.status, 0, setup.stderr);
   assert.match(setup.stderr, /\[pinned-node:release-web-capture:setup\] Node v24\.99\.9/);
-  assert.equal(setup.stdout.trim(), 'wrapped command: --setup');
+  assert.deepEqual(setup.stdout.trimEnd().split('\n'), [
+    'wrapped command: --version',
+    runtimeRoot,
+    '--warning=no-unknown-keyword --no-same-owner',
+  ]);
 
-  const suite = run('release-web-capture:suite');
+  const suite = run('release-web-capture:suite', inspectEnvironment);
   assert.equal(suite.status, 0, suite.stderr);
   assert.match(suite.stderr, /\[pinned-node:release-web-capture:suite\] Node v24\.99\.9/);
-  assert.equal(suite.stdout.trim(), 'wrapped command: --example-argument');
+  assert.deepEqual(suite.stdout.trimEnd().split('\n'), [
+    'wrapped command: --version',
+    '',
+    '--warning=no-unknown-keyword',
+  ]);
   await oldCacheIsPreserved();
 });
 

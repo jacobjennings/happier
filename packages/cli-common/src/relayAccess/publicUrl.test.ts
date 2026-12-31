@@ -9,6 +9,7 @@ import {
     resolveRelayAccessConfiguredCanonicalPublicServerUrl,
     resolveRelayAccessConfiguredPublicAccess,
 } from './publicUrl.js';
+import { createBuiltinRelayAccessSelection } from './catalog.js';
 
 vi.mock('../tailscale/index.js', async () => {
     const actual = await vi.importActual<typeof import('../tailscale/index.js')>('../tailscale/index.js');
@@ -32,12 +33,21 @@ describe('relayAccess publicUrl', () => {
             await mkdir(join(homeDir, '.happier', 'relay', 'access'), { recursive: true });
             await writeFile(
                 join(homeDir, '.happier', 'relay', 'access', 'local.json'),
-                JSON.stringify({ providerId: 'cloudflareNamed', hostname: 'relay.example.test', token: 'secret' }),
+                JSON.stringify(createBuiltinRelayAccessSelection('cloudflareNamed', { hostname: 'relay.example.test' }, [{
+                    purpose: 'tunnel.manage',
+                    credentialRef: {
+                        kind: 'connectedAccount',
+                        account: { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'account-a' },
+                    },
+                }])),
                 'utf8',
             );
 
             await expect(
-                resolveRelayAccessConfiguredCanonicalPublicServerUrl({ HOME: homeDir }),
+                resolveRelayAccessConfiguredCanonicalPublicServerUrl(
+                    { HOME: homeDir },
+                    { upstreamUrl: 'http://127.0.0.1:3005' },
+                ),
             ).resolves.toBe('https://relay.example.test');
         } finally {
             await rm(homeDir, { recursive: true, force: true });
@@ -67,12 +77,12 @@ describe('relayAccess publicUrl', () => {
             await mkdir(join(homeDir, '.happier', 'relay', 'access'), { recursive: true });
             await writeFile(
                 join(homeDir, '.happier', 'relay', 'access', 'local.json'),
-                JSON.stringify({ providerId: 'tailscaleFunnel' }),
+                JSON.stringify(createBuiltinRelayAccessSelection('tailscaleFunnel')),
                 'utf8',
             );
 
             await expect(
-            resolveRelayAccessConfiguredCanonicalPublicServerUrl({ HOME: homeDir }),
+                resolveRelayAccessConfiguredCanonicalPublicServerUrl({ HOME: homeDir }),
             ).resolves.toBeNull();
             // The configured method and its public exposure are still known without a share URL.
             await expect(resolveRelayAccessConfiguredPublicAccess({ HOME: homeDir })).resolves.toEqual({
@@ -110,7 +120,7 @@ describe('relayAccess publicUrl', () => {
             await mkdir(join(homeDir, '.happier', 'relay', 'access'), { recursive: true });
             await writeFile(
                 join(homeDir, '.happier', 'relay', 'access', 'local.json'),
-                JSON.stringify({ providerId: 'tailscaleFunnel' }),
+                JSON.stringify(createBuiltinRelayAccessSelection('tailscaleFunnel')),
                 'utf8',
             );
 
