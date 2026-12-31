@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { link, mkdtemp, rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
@@ -41,7 +41,7 @@ import {
   runOpenSshRemoteCommand,
   transferOpenSshFile,
   withOpenSshLocalPortForward,
-  writeKnownHostsTextSyncWithFs,
+  writeKnownHostsTextSync as writeKnownHostsText,
   type OpenSshAuth,
 } from '@happier-dev/cli-common/ssh';
 
@@ -75,10 +75,6 @@ function resolveKnownHostsPath(
 
 function readKnownHostsText(knownHostsPath: string | undefined): string {
   return readKnownHostsTextSyncWithFs(knownHostsPath, { readFileSync });
-}
-
-function writeKnownHostsText(knownHostsPath: string | undefined, text: string): void {
-  writeKnownHostsTextSyncWithFs(knownHostsPath, text, { mkdirSync, writeFileSync, chmodSync });
 }
 
 function parseSshTarget(target: string): Readonly<{ host: string; port?: number }> {

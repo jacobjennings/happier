@@ -136,7 +136,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     const { beginMachineAddWatch } = await import('@/components/machines/add/machineAddTaskLifetime');
     const { ManagedMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
     const { managedMachineActionEndpointPathV1 } = await import('@happier-dev/protocol/machines/managed/actionsV1');
-    const { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');
+    const { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV1ResponseSchema, ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');
     const controllerRpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
 
     const accountId = 'relay-account';
@@ -144,22 +144,32 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     const controller = { machineId: 'controller', installationId: 'installation' };
     const provider = { pluginId: 'custom.provisioner', localId: 'native' };
     const resource = { contributionRef: provider, schemaVersion: 1, value: { resourceId: 'guest' } };
-    const machine = ManagedMachineV1Schema.parse({ id: 'managed', homeId, custodianAccountId: accountId, controller, resource,
+    const bootstrapCredentialRef = { kind: 'shared_resource', resourceId: 'ssh-fixture-key' } as const;
+    const machine = ManagedMachineV1Schema.parse({ bootstrapCredentialRef, id: 'managed', homeId, custodianAccountId: accountId, controller, resource,
       launch: { provider, schemaVersion: 1, name: 'Guest', choices: {} }, allocation: 'bound', creationState: 'active',
       desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
     homes.answer(serverId, `POST ${managedMachineActionEndpointPathV1('machines.managed.get')}`, { body: machine });
     const prompt = { kind: 'auth.approveRemoteProvisioning', message: 'Approve sign-in?' } as const;
-    const snapshot = ActionOperationSnapshotV1Schema.parse({ version: 1, operationId: 'operation', revision: 1,
+    let snapshot = ActionOperationSnapshotV1Schema.parse({ version: 1, operationId: 'operation', revision: 1,
       actionId: 'machines.managed.bootstrap.retry', state: 'running', title: 'Install guest', createdAt: 1,
       scope: { accountId, machineId: controller.machineId }, cancellation: 'supported',
       domainRef: { kind: 'managedMachine', id: machine.id, controller, resource,
         bootstrapTask: { id: 'task', taskKind: 'remote.ssh.bootstrapMachine.v1', prompt } } });
     let installerAvailable = false;
+    let sshInstaller: ReturnType<typeof import('../../../../../cli/src/capabilities/systemTasks/liveSystemTasksRunner').getLiveSystemTasksRunnerAdapter> | undefined;
+    let sshResponses = 0;
     const rpc = vi.spyOn(controllerRpc, 'machineRpcWithServerScope').mockImplementation(async params => {
       if (params.method === ACTION_OPERATION_RPC_METHODS_V2.get) {
         return (installerAvailable ? { kind: 'found', operation: snapshot } : { kind: 'not_found' }) as never;
       }
-      if (params.method === RPC_METHODS.CAPABILITIES_INVOKE) return { ok: true, result: { ok: true } } as never;
+      if (params.method === RPC_METHODS.CAPABILITIES_INVOKE) {
+        if (!sshInstaller) return { ok: true, result: { ok: true } } as never;
+        const request = params.payload as { method: 'poll' | 'respond'; params: Record<string, unknown> };
+        if (request.method === 'respond') sshResponses++;
+        if (request.method === 'poll') return { ok: true, result: await sshInstaller.poll(request.params) } as never;
+        await sshInstaller.respond(request.params);
+        return { ok: true, result: { ok: true } } as never;
+      }
       throw new Error(`Unexpected controller RPC ${params.method}`);
     });
     const manual = createManualSystemTaskRunner();
@@ -231,6 +241,101 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
         .resolves.toEqual({ ok: true, result: { taskId: 'task' } });
       expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ machineId: controller.machineId, method: RPC_METHODS.CAPABILITIES_INVOKE,
         payload: { id: 'tool.systemTasks', method: 'respond', params: { taskId: 'task', expectedPromptKind: prompt.kind, answer: { approved: false } } } }));
+
+      // The scheduled SSH fixture uses a POSIX executable for the keyscan boundary.
+      if (process.platform !== 'win32') {
+        // The only simulated SSH boundary is ssh-keyscan. The real managed
+        // enrollment opens each trust question and its task owns the answer.
+        const { mkdir, mkdtemp, readFile, writeFile, rm } = await import('node:fs/promises');
+        const { tmpdir } = await import('node:os');
+        const { delimiter, join } = await import('node:path');
+        const { computeSshHostKeyFingerprint } = await import('@happier-dev/protocol/ssh/hostTrust');
+        const { resolveHomeTargetFromDescriptor } = await import('@happier-dev/cli-common/homeTarget');
+        const { runManagedMachineEnrollment } = await import('../../../../../cli/src/machines/managed/enrollment');
+        const { getLiveSystemTasksRunnerAdapter } = await import('../../../../../cli/src/capabilities/systemTasks/liveSystemTasksRunner');
+        const { reloadConfiguration } = await import('../../../../../cli/src/configuration');
+        const root = await mkdtemp(join(tmpdir(), 'managed-ssh-review-'));
+        const previousPath = process.env.PATH;
+        const previousHome = process.env.HAPPIER_HOME_DIR;
+        sshInstaller = getLiveSystemTasksRunnerAdapter();
+        try {
+          process.env.PATH = [root, previousPath].join(delimiter);
+          process.env.HAPPIER_HOME_DIR = root;
+          reloadConfiguration();
+          const host = 'managed-guest.test';
+          const keyType = 'ssh-ed25519';
+          const key = 'AAAAC3NzaC1lZDI1NTE5AAAAIBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
+          const oldKey = 'AAAAC3NzaC1lZDI1NTE5AAAAICCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC';
+          const hostKey = `${host} ${keyType} ${key}`;
+          const fingerprint = computeSshHostKeyFingerprint(key);
+          const previousFingerprint = computeSshHostKeyFingerprint(oldKey);
+          await mkdir(join(root, 'ssh'));
+          await writeFile(join(root, 'ssh-keyscan'), `#!/bin/sh\nprintf '%s\\n' '${hostKey}'\n`, { mode: 0o700 });
+          const knownHosts = join(root, 'ssh', 'known_hosts');
+          const target = resolveHomeTargetFromDescriptor({ descriptor: { v: 1, homeServerIdentityId: homeId,
+            canonicalServerUrl: 'https://relay.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://relay.test' }] },
+            authority: 'trusted_enrollment' });
+          for (const kind of ['ssh.trustHost', 'ssh.replaceHostKey'] as const) {
+            const existingFingerprint = kind === 'ssh.replaceHostKey' ? previousFingerprint : null;
+            if (existingFingerprint) await writeFile(knownHosts, `${host} ${keyType} ${oldKey}\n`);
+            const abort = new AbortController();
+            let taskId = '';
+            let retireAfterReview = false;
+            const enrollment = runManagedMachineEnrollment({ target, channel: 'stable', signal: abort.signal,
+              correlation: { homeId, managedId: machine.id, requestId: 'ssh-review', expectedIntentRevision: 1, controller, resource },
+              carrier: { kind: 'ssh', address: host, user: 'guest', credentialRef: bootstrapCredentialRef, hostKeyEvidence: { hostKey, fingerprint } },
+              onTask: task => { taskId = task.taskId; },
+              onPrompt: question => {
+                snapshot = ActionOperationSnapshotV1Schema.parse({ ...snapshot, revision: snapshot.revision + 1,
+                  domainRef: { kind: 'managedMachine', id: machine.id, controller, resource,
+                    bootstrapTask: { id: taskId, taskKind: 'remote.ssh.bootstrapMachine.v1', ...(question ? { prompt: question } : {}) } } });
+              },
+            }, { readCurrentManagedRow: async () => retireAfterReview ? { ...machine, intentRevision: 2 } : machine,
+              materializeBootstrapCredential: async () => ({ path: join(root, 'unused-identity'), dispose: async () => {} }) });
+            void enrollment.catch(() => {});
+            try {
+              await vi.waitFor(() => expect(snapshot.domainRef).toMatchObject({ bootstrapTask: { id: taskId, prompt: { kind } } }));
+              const operationAddress = { serverId, machineId: controller.machineId, operationId: snapshot.operationId };
+              const observed = await createDefaultActionExecutor().execute('action.operations.get', operationAddress, { surface: 'ui' });
+              expect(observed).toMatchObject({ ok: true, result: { kind: 'found', operation: {
+                domainRef: { kind: 'managedMachine', bootstrapTask: { id: taskId, prompt: { kind, host, keyType, fingerprint, existingFingerprint } } },
+              } } });
+              const found = ActionOperationGetV1ResponseSchema.parse(observed.ok ? observed.result : null);
+              if (found.kind !== 'found' || found.operation.domainRef?.kind !== 'managedMachine') {
+                throw new Error('Managed installation operation is unavailable');
+              }
+              const current = found.operation.domainRef.bootstrapTask?.prompt;
+              const response = { ...answer, taskId, prompt: current, approved: true };
+              const delivered = sshResponses;
+              await expect(executor.execute('machines.managed.bootstrap.respond',
+                { ...response, prompt: { ...current, fingerprint: 'SHA256:stale' } }, context))
+                .resolves.toMatchObject({ ok: false, errorCode: 'no_prompt' });
+              expect(sshResponses).toBe(delivered);
+              await expect(sshInstaller.poll({ taskId, cursor: 0 })).resolves.toMatchObject({
+                pendingPrompt: { kind, data: { promptId: taskId, fingerprint } },
+              });
+              // The real trust write completes, then the admission check stops the fixture before any remote install.
+              retireAfterReview = true;
+              await expect(executor.execute('machines.managed.bootstrap.respond', response, context))
+                .resolves.toEqual({ ok: true, result: { taskId } });
+              expect(sshResponses).toBe(delivered + 1);
+              await expect(enrollment).rejects.toMatchObject({ code: 'enrollment_retired' });
+              expect(await readFile(knownHosts, 'utf8')).toBe(`${hostKey}\n`);
+              await expect(sshInstaller.poll({ taskId, cursor: 0 })).resolves.toMatchObject({ pendingPrompt: null });
+            } finally {
+              abort.abort();
+              await enrollment.catch(() => {});
+            }
+          }
+        } finally {
+          if (previousPath === undefined) delete process.env.PATH;
+          else process.env.PATH = previousPath;
+          if (previousHome === undefined) delete process.env.HAPPIER_HOME_DIR;
+          else process.env.HAPPIER_HOME_DIR = previousHome;
+          reloadConfiguration();
+          await rm(root, { recursive: true, force: true });
+        }
+      }
 
       runner.mockReturnValue(manual.runner);
       await expect(executor.execute('machines.add.local.start', { serverId }, context))
