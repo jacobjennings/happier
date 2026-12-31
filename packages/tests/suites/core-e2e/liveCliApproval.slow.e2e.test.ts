@@ -16,11 +16,15 @@ import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'live-cli-approval' });
 
-it('preserves one live execution across a read failure and overlapping approvals, and refuses a retired origin', async () => {
+it('preserves one live execution across origin read failures and disconnects before the claim, and refuses a retired origin', async () => {
     const testDir = run.testDir('account-action');
     const server = await startServerLight({ testDir, dbProvider: 'sqlite' });
     let liveArtifactPath: string | undefined;
     let failOriginReads = false;
+    let readsUntilReceiptOutage: number | undefined;
+    let heldOriginRead: Promise<void> | undefined;
+    let originReadReached = false;
+    let releaseOriginRead = () => {};
     let claimReached = false;
     let releaseClaim = () => {};
     const heldClaim = new Promise<void>(resolve => { releaseClaim = resolve; });
@@ -31,6 +35,13 @@ it('preserves one live execution across a read failure and overlapping approvals
             rewrite: () => { throw new Error('Injected approval Artifact read outage'); },
         },
         delayRequestMs: async request => {
+            if (request.method === 'GET' && request.path === liveArtifactPath && readsUntilReceiptOutage !== undefined) {
+                if (--readsUntilReceiptOutage === 0) throw new Error('Injected pre-claim receipt read outage');
+            }
+            if (request.method === 'GET' && request.path === liveArtifactPath && heldOriginRead) {
+                originReadReached = true;
+                await heldOriginRead;
+            }
             if (request.method === 'POST' && request.path === liveArtifactPath) {
                 claimReached = true;
                 await heldClaim;
@@ -54,7 +65,8 @@ it('preserves one live execution across a read failure and overlapping approvals
             } } },
         });
         const env = { ...process.env, CI: '1', HAPPIER_HOME_DIR: cliHome,
-            HAPPIER_SERVER_URL: server.baseUrl, HAPPIER_CLI_PRESENT_USER: 'allowed' };
+            HAPPIER_SERVER_URL: server.baseUrl, HAPPIER_CLI_PRESENT_USER: 'allowed',
+            HAPPIER_SOCKET_TRANSPORTS: 'websocket' };
         const launch = await resolveCliTestLaunchSpec({ testDir, env }, {
             snapshotDir: join(testDir, 'cli-source'), preferSourceEntrypoint: true,
         });
@@ -123,6 +135,13 @@ it('preserves one live execution across a read failure and overlapping approvals
             && request.path === liveArtifactPath && request.statusCode === 200) >= 2,
         { timeoutMs: 60_000, context: 'origin has connected and reopened the approval Artifact' });
         const liveDecision = { artifactId: liveArtifactId, decision: 'approve' };
+        const disconnectOrigin = async () => {
+            const rejectedUpgrades = () => originProxy.count(request => request.upgraded && request.statusCode === 503);
+            const beforeDisconnect = rejectedUpgrades();
+            originProxy.setWebSocketAvailable(false);
+            await waitFor(() => rejectedUpgrades() > beforeDisconnect,
+                { timeoutMs: 60_000, context: 'origin lost its WebSocket and attempted to reconnect' });
+        };
         expect(await read('approval.request.decide', liveDecision, 'disallowed'))
             .toMatchObject({ ok: false, error: { code: 'present_user_required' } });
         expect((await read('approval.request.get', { artifactId: liveArtifactId })).data)
@@ -137,14 +156,60 @@ it('preserves one live execution across a read failure and overlapping approvals
             .toMatchObject({ request: { status: 'approved' } });
         failOriginReads = false;
 
+        heldOriginRead = new Promise<void>(resolve => { releaseOriginRead = resolve; });
+        const interruptedDecision = read('approval.request.decide', liveDecision);
+        // Observe rejection immediately if a later assertion fails before the caller settles.
+        void interruptedDecision.catch(() => {});
+        await waitFor(() => originReadReached, { timeoutMs: 60_000, context: 'origin opened the approved Artifact for delivery' });
+        await disconnectOrigin();
+        releaseOriginRead();
+        heldOriginRead = undefined;
+        expect(await read('approval.request.decide', liveDecision))
+            .toMatchObject({ ok: false, error: { code: 'approval_context_unavailable' } });
+        expect(claimReached).toBe(false);
+        expect(live.child.exitCode).toBeNull();
+        expect(live.child.signalCode).toBeNull();
+        expect((await read('approval.request.get', { artifactId: liveArtifactId })).data)
+            .toMatchObject({ request: { status: 'approved' } });
+
+        const retiredArtifactId = ids.get('Retired secret');
+        if (!retiredArtifactId) throw new Error('Missing retirement approval');
+        const retiredDecision = { artifactId: retiredArtifactId, decision: 'approve' };
+        expect(await read('approval.request.decide', retiredDecision))
+            .toMatchObject({ ok: false, error: { code: 'approval_context_unavailable' } });
+        expect(retired.child.kill('SIGTERM')).toBe(true);
+        await retired.done;
+        expect(await read('approval.request.decide', retiredDecision)).toMatchObject({ ok: false, error: {
+            code: 'approval_stale', details: { reason: 'live_invocation_unavailable' },
+        } });
+        expect((await read('approval.request.get', { artifactId: retiredArtifactId })).data)
+            .toMatchObject({ request: { status: 'failed', execution: { effectAttempted: false } } });
+
+        const completedOriginReads = () => originProxy.count(request => request.method === 'GET'
+            && request.path === liveArtifactPath && request.endedAtMs !== null && request.statusCode === 200);
+        // Drain the disconnected handler's read before counting a fresh connect invalidation.
+        await waitFor(() => originProxy.entries().every(request => request.method !== 'GET'
+            || request.path !== liveArtifactPath || request.endedAtMs !== null),
+        { timeoutMs: 60_000, context: 'the old origin read has completed' });
+        const readsBeforeReconnect = completedOriginReads();
+        originProxy.setWebSocketAvailable(true);
+        await waitFor(() => completedOriginReads() > readsBeforeReconnect,
+            { timeoutMs: 60_000, context: 'origin reconnected and reopened the approval Artifact' });
+
         const firstDecision = read('approval.request.decide', liveDecision);
         try {
             await expect(firstDecision).resolves.toMatchObject({ ok: true, data: { status: 'approved' } });
             await waitFor(() => claimReached, { timeoutMs: 60_000, context: 'the original CLI reached the execution claim' });
             expect(await read('approval.request.decide', liveDecision))
                 .toMatchObject({ ok: true, data: { status: 'approved' } });
-            expect((await read('approval.request.get', { artifactId: liveArtifactId })).data)
-                .toMatchObject({ request: { status: 'approved' } });
+            await disconnectOrigin();
+            expect(await read('approval.request.decide', liveDecision))
+                .toMatchObject({ ok: false, error: { code: 'approval_context_unavailable' } });
+            const unclaimed = await read('approval.request.get', { artifactId: liveArtifactId });
+            expect(unclaimed.data).toMatchObject({ request: { status: 'approved' } });
+            expect(unclaimed.data).not.toHaveProperty('request.execution');
+            expect(live.child.exitCode).toBeNull();
+            expect(live.child.signalCode).toBeNull();
         } finally {
             releaseClaim();
         }
@@ -153,20 +218,47 @@ it('preserves one live execution across a read failure and overlapping approvals
         expect(completed.code).toBe(0);
         expect(await read('approval.request.decide', liveDecision))
             .toMatchObject({ ok: true, data: { status: 'executed', execution: { ok: true } } });
-        expect((await read('approval.request.get', { artifactId: ids.get('Retired secret') })).data)
-            .toMatchObject({ request: { status: 'open' } });
+        await expect(interruptedDecision).resolves.toMatchObject({ ok: false });
 
-        retired.child.kill();
-        await retired.done;
-        const refusal = await read('approval.request.decide', { artifactId: ids.get('Retired secret'), decision: 'approve' });
-        expect(refusal).toMatchObject({ ok: false, error: { code: 'approval_stale',
-            details: { reason: 'live_invocation_unavailable' } } });
-        const settled = await read('approval.request.get', { artifactId: ids.get('Retired secret') });
-        expect(settled.data).toMatchObject({ request: { status: 'failed', execution: { effectAttempted: false } } });
+        originProxy.setWebSocketAvailable(true);
+        const receiptOutage = invoke(['secrets', 'create', 'Unreadable receipt', '--kind', 'token'], cliHome, privateValue);
+        await waitFor(async () => {
+            const listed = await read('approval.request.list', { actionId: 'secrets.create', status: 'open' });
+            const { items } = z.object({ items: z.array(z.object({ artifactId: z.string() })) }).parse(listed.data);
+            const [item] = items;
+            if (items.length !== 1 || !item) return false;
+            liveArtifactPath = `/v1/artifacts/${encodeURIComponent(item.artifactId)}`;
+            return completedOriginReads() >= 2;
+        }, { timeoutMs: 60_000, context: 'the receipt-outage origin has connected' });
+        const receiptArtifactId = decodeURIComponent(liveArtifactPath.slice('/v1/artifacts/'.length));
+        const receiptDecision = { artifactId: receiptArtifactId, decision: 'approve' };
+        failOriginReads = true;
+        expect(await read('approval.request.decide', receiptDecision))
+            .toMatchObject({ ok: false, error: { code: 'approval_context_unavailable' } });
+        await waitFor(() => originProxy.entries().every(request => request.method !== 'GET'
+            || request.path !== liveArtifactPath || request.endedAtMs !== null),
+        { timeoutMs: 60_000, context: 'the approval invalidation read has drained' });
+        failOriginReads = false;
+        claimReached = false;
+        // A repeated Approve has no Artifact update. Its first GET is delivery
+        // validation, and the next is the continuation's read before the claim.
+        readsUntilReceiptOutage = 2;
+        expect(await read('approval.request.decide', receiptDecision))
+            .toMatchObject({ ok: true, data: { status: 'approved' } });
+        expect(JSON.parse((await receiptOutage.done).stdout))
+            .toMatchObject({ ok: false, error: { code: 'approval_context_unavailable' } });
+        expect(originProxy.entries()).toContainEqual(expect.objectContaining({
+            method: 'GET', path: liveArtifactPath, statusCode: 502, error: 'Injected pre-claim receipt read outage',
+        }));
+        expect(claimReached).toBe(false);
+        const unreadable = await read('approval.request.get', { artifactId: receiptArtifactId });
+        expect(unreadable.data).toMatchObject({ request: { status: 'approved' } });
+        expect(unreadable.data).not.toHaveProperty('request.execution');
         const inventory = await read('secrets.list', {});
         const { secrets } = z.object({ secrets: z.array(z.object({ name: z.string() })) }).parse(inventory.data);
         expect(secrets.map(secret => secret.name)).toEqual(['Live secret']);
     } finally {
+        releaseOriginRead();
         releaseClaim();
         await Promise.all([...children].map(child => new Promise<void>(resolve => {
             child.once('close', () => resolve());

@@ -110,7 +110,7 @@ describe("qualified Connected Account V4 credential routes", () => {
         await db.account.deleteMany();
     });
     afterAll(async () => {
-        await harness.close();
+        await harness?.close();
     });
 
     it("saves an admitted Account-direct credential with Saved Secret custody", async () => {
@@ -345,10 +345,18 @@ describe("qualified Connected Account V4 credential routes", () => {
             accountId, ...request, storedContent: storedContent("synthetic-independent-rotation"),
         }));
         expect(independent.ok).toBe(true);
-        const rotation = {
+        const write = {
             ref, authenticationModeId: "token", content: next.content, metadata: next.metadata,
             expectedCredentialRevision: next.credentialRevision, expectedConfigurationRevision: null,
             savedSecretResourceIds: [resourceId],
+        };
+        const staleSelection = await app.inject({ method: "POST", url: "/v4/connect/qualified/credential", payload: {
+            ...write, savedSecretCustody: { selected: [{ resourceId, expectedRevision: rotated.revision }] },
+        } });
+        expect(staleSelection.statusCode).toBe(409);
+        expect(staleSelection.json()).toEqual({ error: "connect_saved_secret_changed" });
+        const rotation = {
+            ...write,
             savedSecretCustody: { rotations: [{ ...request, storedContent: storedContent("synthetic-stale-rotation") }] },
         };
         const post = await app.inject({ method: "POST", url: "/v4/connect/qualified/credential", payload: rotation });
