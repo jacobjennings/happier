@@ -1098,8 +1098,9 @@ family. `definePlugin.registrySources` projects plugin-local declarations;
 the admitted lazy catalog supplies them without activation or a new runtime
 registry. The registry source owner merges these with built-ins and the
 Account `registry-sources` row, retaining supplier identity and read-only
-plugin ownership. Declarations contain credential-free HTTPS locations and
-format/item-kind facts, never tokens or npm profiles. Source enablement does
+plugin ownership. A declaration gives either a credential-free HTTPS location
+or a package-relative `happier-catalog` path for `app` items. The Machine that
+supplies the plugin reads its packaged catalog. Source enablement does
 not grant execution or credential authority.
 
 In 0.3 development source, `skills` is a descriptor-only declaration family

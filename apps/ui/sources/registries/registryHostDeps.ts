@@ -67,10 +67,14 @@ export async function createUiRegistryHostV1(account: LazyActionAccountContext, 
             requestId: context.actionRequestId ?? randomUUID(), authority: context.authority,
             actionCaller: context.actionCaller, signal: context.signal });
     };
-    const carrierForSource = (source?: RegistrySourceDescriptorV1 | null) => resolveUiAccountActionFallbackMachineId(account, {
-        candidateMachineIds: source?.origin.kind === 'plugin' ? source.origin.suppliers : undefined,
-        target: context.externalActionTarget, allowUnreachableFallback: options?.explicitRefresh,
-    });
+    const carrierForSource = (source?: RegistrySourceDescriptorV1 | null) => {
+        const machineId = resolveUiAccountActionFallbackMachineId(account, {
+            candidateMachineIds: source?.origin.kind === 'plugin' ? source.origin.suppliers : undefined,
+            target: context.externalActionTarget, allowUnreachableFallback: options?.explicitRefresh,
+        });
+        return source && 'packageContent' in source && (!machineId || !source.origin.suppliers.includes(machineId))
+            ? null : machineId;
+    };
     const executeActionForSource = async (sourceId: string, actionId: ActionId, input: unknown) => {
         const source = (await readSources()).find(source => source.id === sourceId);
         if (!source) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
@@ -109,7 +113,7 @@ export async function createUiRegistryHostV1(account: LazyActionAccountContext, 
             const source = 'sourceId' in request ? sources.find(source => source.id === request.sourceId) : null;
             const machineId = carrierForSource(source);
             if (!machineId) return { op: 'error', status: { state: 'needs_machine' } };
-            if (source?.token && (request.op === 'list' || request.op === 'read')) {
+            if (source && !('packageContent' in source) && source.token && (request.op === 'list' || request.op === 'read')) {
                 // A raw shared-Machine request has custodian custody. The
                 // incumbent Action carrier admits this exact requester's Home.
                 const actionId = request.op === 'list' ? 'registries.items.list' : 'registries.items.read';

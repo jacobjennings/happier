@@ -1,4 +1,4 @@
-import type { RegistryProvenanceV1 } from './registryItemsV1.js';
+import type { RegistryContentRefV1, RegistryProvenanceV1 } from './registryItemsV1.js';
 import { RegistryFetchErrorV1 } from './registryListV1.js';
 import { resolveLegacyRegistrySourceRefV1, type RegistrySourceDescriptorV1 } from './registrySourcesV1.js';
 import type { RegistryFetchContextV1, RegistryFormatAdapterV1, RegistryHttpV1 } from './formats/registryFormatAdapterV1.js';
@@ -8,9 +8,13 @@ import { readRegistryPackageAppCatalogV1 } from './registryPackageContentV1.js';
 import { latestHappierAppCatalogRefsV1 } from './formats/happierAppCatalog.js';
 export * from './registryUpstreamV1.js';
 
+type RegistryPackageUpdatePinV1 = Pick<RegistryProvenanceV1, 'sourceId' | 'format' | 'itemId'> & Readonly<{
+  ref: Extract<RegistryContentRefV1, { kind: 'packageContent' }>;
+}>;
+
 export async function checkRegistryUpstreamV1(ctx: RegistryFetchContextV1, input: Readonly<{
   sources: readonly RegistrySourceDescriptorV1[];
-  items: readonly Readonly<{ key: string; provenance: RegistryProvenanceV1 }>[];
+  items: readonly Readonly<{ key: string; provenance: RegistryProvenanceV1 | RegistryPackageUpdatePinV1 }>[];
 }>): Promise<ReadonlyMap<string, RegistryUpstreamCheckV1>> {
   ctx.signal?.throwIfAborted();
   const result = new Map<string, RegistryUpstreamCheckV1>();
@@ -20,7 +24,7 @@ export async function checkRegistryUpstreamV1(ctx: RegistryFetchContextV1, input
     const matchesSource = source?.enabled && source.format === item.provenance.format && ('packageContent' in source
       ? item.provenance.ref.kind === 'packageContent' && item.provenance.ref.pluginId === source.packageContent.pluginId
         && item.provenance.ref.path === source.packageContent.path
-      : source.url === item.provenance.sourceUrl);
+      : 'sourceUrl' in item.provenance && source.url === item.provenance.sourceUrl);
     if (!matchesSource) {
       result.set(item.key, { state: 'unchecked', reason: { state: 'invalid_source' } });
       continue;
@@ -51,7 +55,8 @@ export async function checkRegistryUpstreamV1(ctx: RegistryFetchContextV1, input
       } else {
         const adapter: RegistryFormatAdapterV1 | undefined = (REGISTRY_FORMAT_ADAPTERS_V1 as Partial<Record<string, RegistryFormatAdapterV1>>)[source.format];
         if (!adapter) throw new RegistryFetchErrorV1({ state: 'newer_format', found: source.format });
-        latest = await adapter.latest({ ...ctx, http }, items.map(item => item.provenance), { source });
+        const remote = items.flatMap(({ provenance }) => 'sourceUrl' in provenance ? [provenance] : []);
+        latest = await adapter.latest({ ...ctx, http }, remote, { source });
       }
       ctx.signal?.throwIfAborted();
       for (const { key, provenance } of items) {

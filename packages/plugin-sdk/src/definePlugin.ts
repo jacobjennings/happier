@@ -144,6 +144,7 @@ type DistributiveOmit<T, TKey extends PropertyKey> = T extends unknown
     : never;
 
 type PluginManifestContributes = NonNullable<PluginManifest['contributes']>;
+type RegistrySourceAuthorDescriptor<T> = T extends { id: string } ? Omit<T, 'id'> : never;
 export type PluginCaptureSourceDefinition = Readonly<{
     declaration: PluginCaptureSourceDeclaration;
     runtime: PluginCaptureSourceRuntime;
@@ -898,7 +899,7 @@ export type DefinePluginInput<
         >>;
         registrySources?: Readonly<Record<
             PluginContributionLocalId,
-            Omit<NonNullable<NonNullable<PluginManifest['contributes']>['registrySources']>[number], 'id'>
+            RegistrySourceAuthorDescriptor<NonNullable<PluginManifestContributes['registrySources']>[number]>
         >>;
         skills?: Readonly<Record<PluginContributionLocalId, Omit<PluginSkillContributionV1, 'id'>>>;
         dragSources?: Readonly<Record<PluginContributionLocalId, Omit<NonNullable<NonNullable<PluginManifest['contributes']>['dragSources']>[number], 'id'>>>;

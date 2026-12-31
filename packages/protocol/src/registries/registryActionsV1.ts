@@ -1,5 +1,6 @@
 import { z } from 'zod/mini';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { RegistryAppUpdateDemandV1Schema } from './registryAppUpdateAdmissionV1.js';
 import { RegistryKindV1Schema, RegistrySourceDescriptorV1Schema, RegistryFormatV1Schema, RegistrySourceTokenV1Schema } from './registrySourcesV1.js';
 import { RegistryItemV1Schema } from './registryItemsV1.js';
 import { RegistryListPageV1Schema } from './registryListV1.js';
@@ -26,7 +27,11 @@ export const REGISTRY_ACTION_INPUT_SCHEMAS_V1={
   'registries.sources.delete':lazyZodSchema(()=>z.strictObject({sourceId:id()})),
   'registries.items.list':lazyZodSchema(()=>z.strictObject({kind:RegistryKindV1Schema,sourceIds:z.optional(z.array(id())),query:z.optional(z.string()),cursor:z.optional(z.nullable(z.string())),refresh:z.optional(z.boolean())})),
   'registries.items.read':lazyZodSchema(()=>z.strictObject({kind:RegistryKindV1Schema,sourceId:id(),itemId:z.string(),version:z.optional(id())})),
-  'registries.updates.check':lazyZodSchema(()=>z.strictObject({kind:z.optional(RegistryKindV1Schema),keys:z.optional(z.array(id()))})),
+  'registries.updates.check':lazyZodSchema(()=>z.strictObject({
+    kind:z.optional(RegistryKindV1Schema),keys:z.optional(z.array(id())),
+    environments:z.optional(z.array(RegistryAppUpdateDemandV1Schema)),
+  }).check(z.refine(input => input.environments === undefined || input.kind === 'app',
+    'Environment demand is only available for app updates.'))),
 };
 export const RegistryDetectedSourceV1Schema=lazyZodSchema(()=>z.union([
   z.strictObject({format:RegistryFormatV1Schema,kinds:z.array(RegistryKindV1Schema).check(z.minLength(1)),title:id(),itemCount:z.optional(z.number().check(z.int(), z.nonnegative()))}),

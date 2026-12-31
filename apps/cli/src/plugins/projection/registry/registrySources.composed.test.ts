@@ -22,6 +22,7 @@ describe('declarative registry sources', () => {
   it('composes authored sources into strict daemon and Account projections, keeps all suppliers, and retires removed sources', async () => {
     const pluginId = 'com.acme.skills';
     const authored = definePlugin({ id: pluginId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' }, registrySources: {
+      apps: { title: 'Packaged apps', format: 'happier-catalog', kinds: ['app'], packageContent: { path: 'apps.json' } },
       team: { title: 'Team skills', format: 'git', kinds: ['skill'], url: 'https://github.com/acme/skills' },
     } });
     const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-registry-source-declarations-'));
@@ -63,7 +64,12 @@ describe('declarative registry sources', () => {
     const source = sources.find(source => source.id === `${pluginId}/team`);
     expect(RegistrySourceDescriptorV1Schema.parse(source)).toMatchObject({ removable: false,
       origin: { kind: 'plugin', pluginId, localId: 'team', suppliers: ['supplier-a', 'supplier-b'] } });
-    expect(registry.registrySources?.map(entry => createPluginRegistrySourceDescriptorV1({
+    expect(RegistrySourceDescriptorV1Schema.parse(sources.find(candidate => candidate.kinds.some(kind => kind === 'app')
+      && candidate.origin.kind === 'plugin'))).toMatchObject({
+      packageContent: { pluginId, pluginVersion: '1.0.0', path: 'apps.json' },
+      origin: { kind: 'plugin', suppliers: ['supplier-a', 'supplier-b'] },
+    });
+    expect(registry.registrySources?.filter(entry => entry.definition.id === 'team').map(entry => createPluginRegistrySourceDescriptorV1({
       pluginId: entry.pluginId, definition: entry.definition, suppliers: [],
     }))).toEqual([{ ...source, origin: { kind: 'plugin', pluginId, localId: 'team', suppliers: [] } }]);
     expect(PluginProjectionV2Schema.safeParse({ ...projection, familiesById: { ...projection.familiesById,
