@@ -5944,6 +5944,15 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
             detailsTitle: '机器详情',
             tabs: {
                 overview: "概览",
+                services: '服务',
+            },
+            serviceLogs: {
+                emptyServices: '此设备上没有可查看日志的服务',
+                servicesUnavailable: '无法加载服务',
+                emptyLogs: '暂无日志',
+                logsUnavailable: '无法读取服务日志',
+                followEnded: '实时更新已结束',
+                sourceChanged: '服务已更改。请重新打开日志以继续。',
             },
             thisMachineTitle: "此机器",
             connectionFollowsAccount: "跟随你的账户",

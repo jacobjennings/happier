@@ -187,6 +187,11 @@ export function createCliActionExecutorHarness(
               socket.on('connect', () => socket.emit(SOCKET_RPC_EVENTS.REGISTER, { method: originMethod }));
               socket.on(SOCKET_RPC_EVENTS.REQUEST, (incoming, reply) => {
                 if (incoming.method !== originMethod) return;
+                const { callerAuthority } = incoming;
+                if (callerAuthority !== 'present_user') {
+                  reply({ ok: false, errorCode: 'present_user_required', error: 'present_user_required', effectAttempted: false });
+                  return;
+                }
                 const decision = LiveCliApprovalDecisionSchema.safeParse(incoming.params);
                 if (!decision.success || decision.data.artifactId !== args.artifactId) {
                   reply(liveCliApprovalUnavailable());
@@ -199,7 +204,7 @@ export function createCliActionExecutorHarness(
                     || !await params.isCredentialCurrent?.() || args.signal?.aborted
                     || !socket.connected || socket.id !== socketId) return liveCliApprovalUnavailable();
                   const { resolved } = await coordinator.resolveBlockingDecision({
-                    artifactId: args.artifactId, request, decision: 'approve', decisionAuthority: 'present_user',
+                    artifactId: args.artifactId, request, decision: 'approve', decisionAuthority: callerAuthority,
                   });
                   return resolved ? { ok: true, result: { ok: true, status: 'approved' } } : liveCliApprovalUnavailable();
                 })().catch(() => liveCliApprovalUnavailable());

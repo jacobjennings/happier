@@ -1,3 +1,6 @@
+import { PluginUiMachineServiceLogsReadReferenceV1Schema, DAEMON_PLUGIN_UI_RESOURCE_WATCH_MIN_WAIT_MS,
+  DAEMON_PLUGIN_UI_RESOURCE_WATCH_MAX_WAIT_MS } from './machineServiceLogsResource.js';
+export { MachineServiceLogsResourceContinuationV1Schema, PluginUiMachineServiceLogsReadReferenceV1Schema } from './machineServiceLogsResource.js';
 import { DeploymentTargetContributionV1Schema } from '../plugins/contributions/deploymentTargets.js';
 import { HealthCheckKindContributionV1Schema } from '../plugins/contributions/healthCheckKinds.js';
 import { AccessProviderContributionV1Schema } from '../plugins/contributions/accessProviders.js';
@@ -1009,6 +1012,14 @@ export type DaemonPluginUiResourceReadRequest = z.infer<
   typeof DaemonPluginUiResourceReadRequestSchema
 >;
 
+export const DaemonMachineServiceLogsResourceReadResponseSchema = lazyZodSchema(() => z.strictObject({
+  ok: z.literal(true),
+  resource: PluginUiMachineServiceLogsReadReferenceV1Schema,
+  contentType: z.literal('application/json'),
+  digest: PluginUiArtifactDigestV1Schema,
+  bytesBase64: z.string().check(z.refine(isCanonicalBase64)),
+}));
+
 export const DaemonPluginUiResourceReadResponseSchema = lazyZodSchema(() => z.union([
   z.strictObject({
     ok: z.literal(true),
@@ -1095,9 +1106,8 @@ export type DaemonPluginUiResourceWatchOpenResponse = z.infer<
  * both ends so a client cannot pin a daemon handler open indefinitely and a
  * degenerate value cannot turn the poll into a busy loop.
  */
-export const DAEMON_PLUGIN_UI_RESOURCE_WATCH_MIN_WAIT_MS = 1_000;
-export const DAEMON_PLUGIN_UI_RESOURCE_WATCH_MAX_WAIT_MS = 60_000;
-export const DAEMON_PLUGIN_UI_RESOURCE_WATCH_DEFAULT_WAIT_MS = 25_000;
+export { DAEMON_PLUGIN_UI_RESOURCE_WATCH_MIN_WAIT_MS, DAEMON_PLUGIN_UI_RESOURCE_WATCH_MAX_WAIT_MS,
+  DAEMON_PLUGIN_UI_RESOURCE_WATCH_DEFAULT_WAIT_MS } from './machineServiceLogsResource.js';
 
 export const DaemonPluginUiResourceWatchNextRequestSchema = lazyZodSchema(() => z.strictObject({
   machineId: z.string().check(z.trim(), z.minLength(1)),

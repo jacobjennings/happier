@@ -5981,6 +5981,15 @@ const machineDetailPageTranslations = { ru: translated({
             detailsTitle: 'Сведения о машине',
             tabs: {
                 overview: "Обзор",
+                services: 'Службы',
+            },
+            serviceLogs: {
+                emptyServices: 'На этой машине нет служб с журналами',
+                servicesUnavailable: 'Не удалось загрузить список служб',
+                emptyLogs: 'В журнале пока нет записей',
+                logsUnavailable: 'Не удалось прочитать журнал службы',
+                followEnded: 'Обновление в реальном времени завершено',
+                sourceChanged: 'Служба изменилась. Откройте её журнал снова, чтобы продолжить.',
             },
             thisMachineTitle: "Эта машина",
             connectionFollowsAccount: "Как в аккаунте",

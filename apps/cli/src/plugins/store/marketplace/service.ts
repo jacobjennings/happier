@@ -1,7 +1,7 @@
 import { MarketplaceIndexQueryResultV1Schema } from '@happier-dev/protocol/marketplace/marketplaceIndexV1';
 import type { MarketplaceIndexQueryResultV1, MarketplaceIndexSourceKindV1 } from '@happier-dev/protocol';
 import { PUBLIC_NPM_REGISTRY_ORIGIN_V1 } from '@happier-dev/protocol/marketplace/communityNpmDiscoveryV1';
-import { registryMarketplaceSourceV1, type RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
+import { registryMarketplaceSourceV1, type RegistryRemoteSourceDescriptorV1, type RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { readStoredCredentials } from '@/persistence';
 import { createNpmRegistryProfileService } from '@/plugins/distribution/npm/profiles/service';
@@ -112,7 +112,8 @@ async function createAccountSourceReader(): Promise<MarketplaceRegistrySourcesRe
 
 export async function readMarketplaceInstallSources(input: Readonly<{ readRegistrySources?: MarketplaceRegistrySourcesReaderV1 }> = {}): Promise<readonly MarketplaceIndexSourceConfig[]> {
   const readSources = input.readRegistrySources ?? await createAccountSourceReader();
-  return (await readSources()).filter(source => (source.kinds.includes('plugin') || source.kinds.includes('agent'))
+  return (await readSources()).filter((source): source is RegistryRemoteSourceDescriptorV1 => !('packageContent' in source)
+    && (source.kinds.includes('plugin') || source.kinds.includes('agent'))
     && (source.format === 'happier-catalog' || source.format === 'happier-npm')).map(source => {
     const projected = registryMarketplaceSourceV1(source);
     return { id: source.id, title: source.title, sourceUrl: source.url, enabled: source.enabled, registrySource: source,

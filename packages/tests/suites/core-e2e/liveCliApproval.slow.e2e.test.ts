@@ -22,7 +22,9 @@ it('delivers approval to one live CLI and refuses an approval after its origin e
     try {
         const auth = await createTestAuth(server.baseUrl);
         const cliHome = join(testDir, 'cli-home');
+        const decidingCliHome = join(testDir, 'deciding-cli-home');
         await seedCliAuthForTestAccount({ cliHome, serverUrl: server.baseUrl, auth, mode: 'dataKey' });
+        await seedCliAuthForTestAccount({ cliHome: decidingCliHome, serverUrl: server.baseUrl, auth, mode: 'dataKey' });
         const cliAccessKey = await readCliAccessKey(cliHome);
         if (!cliAccessKey) throw new Error('Missing fixture CLI credentials');
         await upsertEncryptedAccountSettingsV2({
@@ -36,10 +38,11 @@ it('delivers approval to one live CLI and refuses an approval after its origin e
         const launch = await resolveCliTestLaunchSpec({ testDir, env }, {
             snapshotDir: join(testDir, 'cli-source'), preferSourceEntrypoint: true,
         });
-        function invoke(action: string, input: unknown, stdin?: string) {
-            const child = spawn(launch.command, [...launch.args, 'actions', 'invoke', action,
-                '--input-json', JSON.stringify(input), '--json'], {
-                cwd: launch.cwd, env: { ...env, ...launch.env }, stdio: 'pipe',
+        function invoke(args: string[], homeDir: string, stdin?: string, terminalPolicy: 'allowed' | 'disallowed' = 'allowed') {
+            const child = spawn(launch.command, [...launch.args, ...args, '--json'], {
+                cwd: launch.cwd,
+                env: { ...env, ...launch.env, HAPPIER_HOME_DIR: homeDir, HAPPIER_CLI_PRESENT_USER: terminalPolicy },
+                stdio: 'pipe',
             });
             children.add(child);
             let stdout = '';
@@ -56,15 +59,16 @@ it('delivers approval to one live CLI and refuses an approval after its origin e
             });
             return { child, done };
         }
-        async function read(action: string, input: unknown) {
-            const result = await invoke(action, input).done;
+        async function read(action: string, input: unknown, terminalPolicy?: 'disallowed') {
+            const result = await invoke(['actions', 'invoke', action, '--input-json', JSON.stringify(input)],
+                decidingCliHome, undefined, terminalPolicy).done;
             return z.object({ ok: z.boolean(), data: z.unknown().optional(), error: z.unknown().optional() })
                 .parse(JSON.parse(result.stdout));
         }
         const privateValue = 'private-value-for-the-live-origin';
         const retiredValue = 'private-value-for-the-retired-origin';
-        const live = invoke('secrets.create', { name: 'Live secret', kind: 'token' }, privateValue);
-        const retired = invoke('secrets.create', { name: 'Retired secret', kind: 'token' }, retiredValue);
+        const live = invoke(['secrets', 'create', 'Live secret', '--kind', 'token'], cliHome, privateValue);
+        const retired = invoke(['secrets', 'create', 'Retired secret', '--kind', 'token'], cliHome, retiredValue);
         const rows: string[] = [];
         await waitFor(async () => {
             const listed = await read('approval.request.list', { actionId: 'secrets.create', status: 'open' });
@@ -89,7 +93,13 @@ it('delivers approval to one live CLI and refuses an approval after its origin e
         }
         expect([...ids.keys()].sort()).toEqual(['Live secret', 'Retired secret']);
 
-        expect(await read('approval.request.decide', { artifactId: ids.get('Live secret'), decision: 'approve' })).toMatchObject({ ok: true });
+        const liveArtifactId = ids.get('Live secret');
+        const liveDecision = { artifactId: liveArtifactId, decision: 'approve' };
+        expect(await read('approval.request.decide', liveDecision, 'disallowed'))
+            .toMatchObject({ ok: false, error: { code: 'present_user_required' } });
+        expect((await read('approval.request.get', { artifactId: liveArtifactId })).data)
+            .toMatchObject({ request: { status: 'open' } });
+        expect(await read('approval.request.decide', liveDecision)).toMatchObject({ ok: true });
         const completed = await live.done;
         expect(JSON.parse(completed.stdout)).toMatchObject({ ok: true });
         expect(completed.code).toBe(0);

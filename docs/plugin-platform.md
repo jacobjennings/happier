@@ -1098,8 +1098,9 @@ family. `definePlugin.registrySources` projects plugin-local declarations;
 the admitted lazy catalog supplies them without activation or a new runtime
 registry. The registry source owner merges these with built-ins and the
 Account `registry-sources` row, retaining supplier identity and read-only
-plugin ownership. Declarations contain credential-free HTTPS locations and
-format/item-kind facts, never tokens or npm profiles. Source enablement does
+plugin ownership. A declaration gives either a credential-free HTTPS location
+or a package-relative `happier-catalog` path for `app` items. The Machine that
+supplies the plugin reads its packaged catalog. Source enablement does
 not grant execution or credential authority.
 
 In 0.3 development source, `skills` is a descriptor-only declaration family
@@ -3003,6 +3004,16 @@ a plugin contribution or an authority. The canonical Action preparation owner
 admits the current plugin caller, input, settings and captured Account before
 the mount can join the existing Resource store. A safe read still obeys an
 explicit plugin-caller policy. One-shot `executeAction` remains available.
+
+In 0.3 development, the Machine Services tab uses the signed
+`machines.services.logs.read` Action for the first page. The first request binds
+the selected native generation. Read and watch continuations also bind the
+source revision returned by that page. The installed daemon routes the admitted
+continuations through its Resource handlers. Watch events carry an invalidation
+digest, and the page read obtains redacted bytes through the same Action.
+A retired generation or source stops follow for that selection. The Machine
+page closes the watch when Services is hidden and checks the selected
+generation again when the tab is shown.
 
 Preparation must establish read admission, not merely prepare remote delivery.
 The current API-token preparation path defers server grant checks until

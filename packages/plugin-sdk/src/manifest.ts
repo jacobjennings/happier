@@ -66,10 +66,16 @@ export type PluginRegistrySourceContributionV1 = Readonly<{
   id: string;
   title: string;
   format: 'git' | 'claude-marketplace' | 'mcp-registry' | 'acp-registry' | 'happier-catalog';
-  kinds: readonly ('skill' | 'mcpServer' | 'agent' | 'plugin')[];
+  kinds: readonly ('skill' | 'mcpServer' | 'agent' | 'plugin' | 'app')[];
   url: string;
   path?: string;
   ref?: string;
+}> | Readonly<{
+  id: string;
+  title: string;
+  format: 'happier-catalog';
+  kinds: readonly ['app'];
+  packageContent: Readonly<{ path: string }>;
 }>;
 
 /** Static Machine-side server declaration; Protocol owns strict admission. */

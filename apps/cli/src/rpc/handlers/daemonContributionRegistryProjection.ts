@@ -1,3 +1,4 @@
+import { invokeDaemonMachineServiceLogsResource } from './daemonHostResourceRead';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -18,7 +19,8 @@ import { PluginSkillLibraryContentV1Schema } from '@happier-dev/protocol/prompts
 import { pluginSkillIdV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import { buildPluginProjectionFamilyV2 } from '@/plugins/projection/families';
 import { skillsProjectionFamily } from '@/plugins/projection/registry/skills';
-import { DaemonContributionRegistryProjectionDescribeRequestSchema, DaemonPluginUiTargetedContributionsReadRequestSchema, DaemonContributionRegistryProjectionAutomationEligibleEventsV1Schema, DaemonPluginUiTargetedSurfaceMountV1Schema, DaemonPluginSettingsGetRequestSchema, DaemonPluginSettingsGetResponseSchema, DaemonPluginSettingsSetRequestSchema, DaemonPluginSettingsSetResponseSchema, DAEMON_PLUGIN_UI_RESOURCE_WATCH_DEFAULT_WAIT_MS, DaemonPluginSecretStatusRequestSchema, DaemonPluginSecretStatusResponseSchema, DaemonPluginSecretSetRequestSchema, DaemonPluginSecretSetResponseSchema, DaemonPluginSecretDeleteRequestSchema, DaemonPluginSecretDeleteResponseSchema, DaemonPluginUiResourceReadRequestSchema, DaemonPluginUiResourceReadResponseSchema, DaemonPluginUiResourceWatchOpenRequestSchema, DaemonPluginUiResourceWatchOpenResponseSchema, DaemonPluginUiResourceWatchNextRequestSchema, DaemonPluginUiResourceWatchNextResponseSchema, DaemonPluginUiResourceWatchCloseRequestSchema, DaemonPluginUiResourceWatchCloseResponseSchema, DaemonPluginStructuredMessageActionExecuteResponseSchema, DaemonPluginActionFormConnectedAccountOptionsResolveRequestSchema, DaemonPluginActionSchemasReadRequestSchema, DaemonPluginActionSchemasReadResponseSchema, DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema, DaemonPluginComposerReferenceSearchRequestSchema, DaemonPluginComposerReferenceSearchResponseSchema, DaemonPluginUiArtifactBytesReadRequestSchema, DaemonPluginUiArtifactBytesReadResponseSchema, PluginUiResourceBindingCapabilityV1Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import {
+    MachineServiceLogsResourceContinuationV1Schema, DaemonContributionRegistryProjectionDescribeRequestSchema, DaemonPluginUiTargetedContributionsReadRequestSchema, DaemonContributionRegistryProjectionAutomationEligibleEventsV1Schema, DaemonPluginUiTargetedSurfaceMountV1Schema, DaemonPluginSettingsGetRequestSchema, DaemonPluginSettingsGetResponseSchema, DaemonPluginSettingsSetRequestSchema, DaemonPluginSettingsSetResponseSchema, DAEMON_PLUGIN_UI_RESOURCE_WATCH_DEFAULT_WAIT_MS, DaemonPluginSecretStatusRequestSchema, DaemonPluginSecretStatusResponseSchema, DaemonPluginSecretSetRequestSchema, DaemonPluginSecretSetResponseSchema, DaemonPluginSecretDeleteRequestSchema, DaemonPluginSecretDeleteResponseSchema, DaemonPluginUiResourceReadRequestSchema, DaemonPluginUiResourceReadResponseSchema, DaemonPluginUiResourceWatchOpenRequestSchema, DaemonPluginUiResourceWatchOpenResponseSchema, DaemonPluginUiResourceWatchNextRequestSchema, DaemonPluginUiResourceWatchNextResponseSchema, DaemonPluginUiResourceWatchCloseRequestSchema, DaemonPluginUiResourceWatchCloseResponseSchema, DaemonPluginStructuredMessageActionExecuteResponseSchema, DaemonPluginActionFormConnectedAccountOptionsResolveRequestSchema, DaemonPluginActionSchemasReadRequestSchema, DaemonPluginActionSchemasReadResponseSchema, DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema, DaemonPluginComposerReferenceSearchRequestSchema, DaemonPluginComposerReferenceSearchResponseSchema, DaemonPluginUiArtifactBytesReadRequestSchema, DaemonPluginUiArtifactBytesReadResponseSchema, PluginUiResourceBindingCapabilityV1Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { DaemonPluginStructuredMessageActionExecuteRequestSchema } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
 import type { DaemonPluginSettingsSnapshot, FeatureDecision, DaemonHostedWebFrameCapabilityV1, DaemonReactNativeHostRuntimeIdentityV1, ActionOperationDeclarationV1, DaemonContributionRegistryProjectionDescribeRequest, DaemonContributionRegistryProjectionDescribeResponse, DaemonPluginUiTargetedContributionsReadRequest, DaemonPluginUiTargetedContributionsReadResponse, PluginSettingFieldV2, DaemonPluginUiArtifactBytesReadResponse, DaemonPluginUiTargetedSurfaceMountV1, DaemonPluginStructuredMessageActionInvocationV1, MessageActionReferenceV1, MessageActionResolutionV1, PluginMachineExecutionOriginV1, PluginProjectionBrandAssetV2, PluginProjectionV2 } from '@happier-dev/protocol';
 import { resolvePluginMachineExecutionOrigin } from '@/plugins/runtime/resolvePluginMachineExecutionOrigin';
@@ -2462,6 +2464,10 @@ export function registerDaemonContributionRegistryProjectionHandler(
         }
     });
     rpc.registerHandler(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ, async (raw: unknown, context) => {
+        if (context?.machineServiceLogsActionContext) {
+            const continuation = MachineServiceLogsResourceContinuationV1Schema.parse({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ, params: raw });
+            return invokeDaemonMachineServiceLogsResource(continuation, context);
+        }
         const request = DaemonPluginUiResourceReadRequestSchema.safeParse(raw);
         if (!request.success) {
             return DaemonPluginUiResourceReadResponseSchema.parse({
@@ -2653,7 +2659,16 @@ export function registerDaemonContributionRegistryProjectionHandler(
             await lease.release();
         }
     });
-    rpc.registerHandler(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, async (raw: unknown) => {
+    rpc.registerHandler(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, async (raw: unknown, context) => {
+        if (context?.machineServiceLogsActionContext) {
+            const continuation = MachineServiceLogsResourceContinuationV1Schema.parse({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, params: raw });
+            const lease = await acquireProjectionRuntimeRegistryLease(opts);
+            try {
+                return await invokeDaemonMachineServiceLogsResource(continuation, context, lease.registry.hostResourceWatches);
+            } finally {
+                await lease.release();
+            }
+        }
         const request = DaemonPluginUiResourceWatchOpenRequestSchema.safeParse(raw);
         if (!request.success) {
             return DaemonPluginUiResourceWatchOpenResponseSchema.parse({
@@ -2720,6 +2735,15 @@ export function registerDaemonContributionRegistryProjectionHandler(
         }
     });
     rpc.registerHandler(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT, async (raw: unknown, context) => {
+        if (context?.machineServiceLogsActionContext) {
+            const continuation = MachineServiceLogsResourceContinuationV1Schema.parse({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT, params: raw });
+            const lease = await acquireProjectionRuntimeRegistryLease(opts);
+            try {
+                return await invokeDaemonMachineServiceLogsResource(continuation, context, lease.registry.hostResourceWatches);
+            } finally {
+                await lease.release();
+            }
+        }
         const request = DaemonPluginUiResourceWatchNextRequestSchema.safeParse(raw);
         if (!request.success) {
             return DaemonPluginUiResourceWatchNextResponseSchema.parse({
@@ -2779,7 +2803,16 @@ export function registerDaemonContributionRegistryProjectionHandler(
             await lease.release();
         }
     });
-    rpc.registerHandler(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_CLOSE, async (raw: unknown) => {
+    rpc.registerHandler(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_CLOSE, async (raw: unknown, context) => {
+        if (context?.machineServiceLogsActionContext) {
+            const continuation = MachineServiceLogsResourceContinuationV1Schema.parse({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_CLOSE, params: raw });
+            const lease = await acquireProjectionRuntimeRegistryLease(opts);
+            try {
+                return await invokeDaemonMachineServiceLogsResource(continuation, context, lease.registry.hostResourceWatches);
+            } finally {
+                await lease.release();
+            }
+        }
         const request = DaemonPluginUiResourceWatchCloseRequestSchema.safeParse(raw);
         if (!request.success) {
             return DaemonPluginUiResourceWatchCloseResponseSchema.parse({ ok: true, closed: false });
