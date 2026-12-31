@@ -235,8 +235,9 @@ the supplying installations and runtime occurrences. Replacing a package at
 the same version refreshes reads that include its catalog. Other reads keep
 their warm results. Memo entries belong to the captured Account. A failed
 refresh can preserve last-known items for the same Account, query, and source
-revision. Removal, disablement, or supplier retirement withdraws affected
-results and install authority.
+revision. An acknowledged source edit invalidates affected memo entries even
+when the reads are unmounted. Removal, disablement, or supplier retirement
+withdraws affected results and install authority.
 Acknowledged content/native exports survive a later failure as explicit partial
 receipts: callers must repair the unfinished step rather than repeat the write.
 

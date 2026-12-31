@@ -1,6 +1,6 @@
 import { createRegistryHostV1, RegistryFetchErrorV1,
     RegistryFetchRequestV1Schema, RegistryFetchResponseV1Schema, REGISTRY_ACTION_INPUT_SCHEMAS_V1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1,
-    type RegistrySourceDescriptorV1, type RegistryFetchRequestV1, type RegistryActionIdV1, type RegistryContentRefV1,
+    type RegistrySourceDescriptorV1, type RegistrySourcesRecordV1, type RegistryFetchRequestV1, type RegistryActionIdV1, type RegistryContentRefV1,
 } from '@happier-dev/protocol/registries';
 import { readPromptLibraryCatalogRecordV1, updatePromptLibraryRegistrySourcesV1,
     type PromptLibraryStackActionPortV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
@@ -31,6 +31,8 @@ export function resolveUiPackagedAppSupplier(scope: ServerAccountScope,
 }
 
 type RegistryReadMemo = {
+    actionId: 'registries.items.list' | 'registries.items.read';
+    input: Parameters<typeof registryReadSourceRevision>[2];
     sourceRevision: string;
     value?: unknown;
     pending?: Readonly<{ account: LazyActionAccountContext; signal?: AbortSignal; promise: Promise<unknown> }>;
@@ -72,14 +74,15 @@ export async function createUiRegistryHostV1(account: LazyActionAccountContext, 
     context: ActionExecutorContext, options?: Readonly<{ explicitRefresh?: boolean }>) {
     const [{ Platform }, { runtimeFetch }] = await Promise.all([import('react-native'), import('@/utils/system/runtimeFetch')]);
     const memo = memoFor(account);
+    const projectSources = (record: RegistrySourcesRecordV1) => projectRegistrySourceSnapshot(record,
+        readCurrentAppShellPluginUiProjection({ scope: account, declarationsOnly: true }));
     const readSourceSnapshot = async () => {
         account.assertCurrent(); context.signal?.throwIfAborted();
         const projection = await port.readCatalog(context.signal, 'registry-sources');
         account.assertCurrent(); context.signal?.throwIfAborted();
         const read = readPromptLibraryCatalogRecordV1({ ...projection, key: 'registry-sources' });
         if (read.status !== 'ready' || read.record.key !== 'registry-sources') throw new RegistryFetchErrorV1({ state: 'invalid_source' });
-        return projectRegistrySourceSnapshot(read.record.value,
-            readCurrentAppShellPluginUiProjection({ scope: account, declarationsOnly: true }));
+        return projectSources(read.record.value);
     };
     const readSources = async () => (await readSourceSnapshot()).sources;
     const executeOnMachine = async (machineId: string, actionId: ActionId, input: unknown) => {
@@ -109,7 +112,21 @@ export async function createUiRegistryHostV1(account: LazyActionAccountContext, 
     const http = createUiRegistryHttpV1(runtimeFetch, context.signal, Date.now, memo.rateLimitedUntil);
     const createHost = (readSources: () => Promise<readonly RegistrySourceDescriptorV1[]>) => createRegistryHostV1({
         host: Platform.OS === 'web' ? 'web' : 'native', signal: context.signal, http, readSources,
-        mutateSources: mutation => updatePromptLibraryRegistrySourcesV1(port, mutation, context.signal),
+        mutateSources: mutation => updatePromptLibraryRegistrySourcesV1({ ...port,
+            writeRecord: async (input, signal) => {
+                const result = await port.writeRecord(input, signal);
+                if (result.status === 'updated' && input.record.key === 'registry-sources' && memo.reads.size > 0) {
+                    // A disabled source can be re-enabled before its next read. Retire stale entries at the write.
+                    const snapshot = projectSources(input.record.value);
+                    for (const [key, entry] of memo.reads) {
+                        if (entry.sourceRevision !== registryReadSourceRevision(snapshot, entry.actionId, entry.input)) {
+                            memo.reads.delete(key);
+                        }
+                    }
+                }
+                return result;
+            },
+        }, mutation, context.signal),
         updates: async filter => {
             account.assertCurrent(); context.signal?.throwIfAborted();
             const machineId = carrierForSource();
@@ -201,7 +218,7 @@ export async function createUiRegistryHostV1(account: LazyActionAccountContext, 
                 account.assertCurrent(); context.signal?.throwIfAborted();
                 return result;
             }
-            entry = !refresh && matching ? matching : { sourceRevision, value: matching?.value };
+            entry = !refresh && matching ? matching : { actionId, input: admitted, sourceRevision, value: matching?.value };
             memo.reads.set(key, entry);
             // Execute against the same inventory that identified the memo entry.
             readHost = createHost(async () => snapshot.sources);

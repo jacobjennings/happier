@@ -771,6 +771,12 @@ it('invalidates app list and read when the serving supplier replaces its package
         expect(requestsFor(app.id)).toHaveLength(initialRequests + 4);
         await expectUnrelatedWarm();
 
+        // The versioned detail has no mounted observer to read it while the source is disabled.
+        const versionedRead = { ...appRead, version: pluginVersion };
+        expect(await host.execute('registries.items.read', versionedRead)).toMatchObject({
+            item: { summary: { title: 'App on B after reinstall' } },
+        });
+        const requestsBeforeDisable = requestsFor(app.id).length;
         await act(async () => {
             await host.execute('registries.sources.update', { sourceId: app.id, enabled: false });
         });
@@ -780,19 +786,23 @@ it('invalidates app list and read when the serving supplier replaces its package
             expect(mounted.detail.item).toBeNull();
             expect(mounted.detail.status).toEqual({ state: 'invalid_source' });
         });
-        expect(requestsFor(app.id)).toHaveLength(initialRequests + 4);
+        expect(requestsFor(app.id)).toHaveLength(requestsBeforeDisable);
         await expectUnrelatedWarm();
 
+        packages.set('supplier-b', { materializationId: 'package-b-replacement', title: 'App after re-enabling' });
         await act(async () => {
             await host.execute('registries.sources.update', { sourceId: app.id, enabled: true });
         });
-        await expectCatalog('App on B after reinstall', 'package-b-replacement');
-        expect(requestsFor(app.id)).toHaveLength(initialRequests + 6);
+        await expectCatalog('App after re-enabling', 'package-b-replacement');
+        expect(await host.execute('registries.items.read', versionedRead)).toMatchObject({
+            item: { summary: { title: 'App after re-enabling' } },
+        });
+        expect(requestsFor(app.id)).toHaveLength(requestsBeforeDisable + 3);
 
         packages.set('supplier-b', { materializationId: 'package-b-replacement', title: 'App explicitly refreshed' });
         await act(async () => { await Promise.all([mounted.app.refresh(), mounted.detail.refresh()]); });
         await expectCatalog('App explicitly refreshed', 'package-b-replacement');
-        expect(requestsFor(app.id)).toHaveLength(initialRequests + 8);
+        expect(requestsFor(app.id)).toHaveLength(requestsBeforeDisable + 5);
         await expectUnrelatedWarm();
 
         for (const machineId of packages.keys()) {
@@ -806,7 +816,7 @@ it('invalidates app list and read when the serving supplier replaces its package
             expect(mounted.detail.item).toBeNull();
             expect(mounted.detail.status).toEqual({ state: 'invalid_source' });
         });
-        expect(requestsFor(app.id)).toHaveLength(initialRequests + 8);
+        expect(requestsFor(app.id)).toHaveLength(requestsBeforeDisable + 5);
         await expectUnrelatedWarm();
     } finally {
         releaseMcpResponse.resolve();
