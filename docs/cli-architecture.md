@@ -3649,8 +3649,11 @@ After a dedicated daemon user enrolls, the controller uses the original
 creation authorization to send the reviewed administrator policy to the
 installed guest. It previews Agent isolation on that guest and uses the
 returned policy, metadata version and plan digest for the apply. The guest
-publishes any optional isolation prerequisite failure on its Machine, and
-creation can continue. Native readiness still governs isolated Agent launch.
+publishes typed isolation status in its Machine daemon state. An unavailable
+preview lets creation continue and records the prerequisite that was missing.
+Native readiness still governs isolated Agent launch. On the 0.3 development
+line, plain Machine publication requires a Home that recognizes this field.
+Stored-state readers accept records that predate it.
 
 In current 0.3 development, ordinary `auth wait` success returns authentication
 and Machine facts without the saved bearer. Default API-token creation output

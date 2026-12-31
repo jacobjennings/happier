@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
-import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
+import { isMachinePublishedContentSafeV1, MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { decodePlainMachineStoredContent, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createInstalledFilesystemMachineFixture } from '@/daemon/testkit/installedFilesystemMachineFixture';
 import { createInstalledMachineRpcDatabaseBoundary, createInstalledMachineRpcRelay } from '@/daemon/testkit/installedMachineRpcRelay.testkit';
@@ -62,20 +62,25 @@ async function installedPreview() {
 
 describe('installed Machine isolation preview admission', () => {
   it.each(['linux', 'darwin'] as const)('uses the installed isolation effects owner on %s', async platform => {
+    let metadata: unknown = { host: 'fixture', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/happier',
+      happyHomeDir: '/home/happier/.happier' };
     const f = await createInstalledFilesystemMachineFixture({ initialPublication: {
-      metadata: { host: 'fixture', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/happier',
-        happyHomeDir: '/home/happier/.happier' },
+      metadata: MachinePublishedMetadataV1Schema.parse(metadata),
       metadataVersion: 3, daemonState: { status: 'running' }, daemonStateVersion: 1,
     } });
     const published: unknown[] = [];
     const socket = createApiSessionSocketStub({ connected: true, emitWithAck: (event, payload) => {
       if (event === 'machine-update-metadata') {
         const write = MachineUpdateMetadataRequestSchema.parse(payload);
+        metadata = decodePlainMachineStoredContent(write.metadata);
         return { result: 'success', version: write.expectedVersion + 1, metadata: write.metadata };
       }
       if (event === 'machine-update-state') {
         const write = MachineUpdateStateRequestSchema.parse(payload);
-        published.push(decodePlainMachineStoredContent(write.daemonState));
+        const daemonState = decodePlainMachineStoredContent(write.daemonState);
+        if (!isMachinePublishedContentSafeV1({ metadata, daemonState }))
+          return { result: 'error', message: 'Invalid parameters' };
+        published.push(daemonState);
         return { result: 'success', version: write.expectedVersion + 1, daemonState: write.daemonState };
       }
       throw new Error(`Unexpected publication ${event}`);
@@ -138,6 +143,10 @@ describe('installed Machine isolation preview admission', () => {
     });
     expect(response).toMatchObject({ kind: 'accepted', operationId: 'creation', metadataVersion: 4,
       status: { kind: 'applying', phase: 'runtime_replacement' } });
+    expect(published).toEqual([
+      expect.objectContaining({ agentIsolation: { kind: 'applying', phase: 'account' } }),
+      expect.objectContaining({ agentIsolation: { kind: 'applying', phase: 'runtime_replacement' } }),
+    ]);
     expect(observedSteps.size).toBeGreaterThan(0);
     expect(f.machine.getMachineMetadataSnapshot()).toMatchObject({ metadata: { agentIsolation: {
       enabled: true, memberProvisioning: 'linuxUsersV1',
