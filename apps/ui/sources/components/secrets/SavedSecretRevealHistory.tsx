@@ -10,6 +10,7 @@ import { t, usePreferredLanguage } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 type Props = Readonly<{ scope: ServerAccountScope; secretRef: string; latestHistoryEntryId?: string }>;
+type PageRequest = Readonly<{ historyEntryId: string | undefined; cursor?: string }>;
 
 const outcomeTitle = {
     displayed: 'secretsSettings.historyRevealed',
@@ -24,16 +25,21 @@ export function SavedSecretRevealHistory(props: Props) {
             header={({ headerProps }) => <Item {...headerProps}
                 testID={`saved-secret:${props.secretRef}:history`}
                 title={t('secretsSettings.historyTitle')} showChevron={false} />}>
-            {open ? <HistoryEntries key={props.latestHistoryEntryId} {...props} /> : null}
+            {open ? <HistoryEntries {...props} /> : null}
         </ExpandableItem>
     );
 }
 
-function HistoryEntries({ scope: { serverId, accountId }, secretRef }: Props) {
+function HistoryEntries({ scope: { serverId, accountId }, secretRef, latestHistoryEntryId }: Props) {
     const language = usePreferredLanguage();
     const [page, setPage] = React.useState<SavedSecretRevealHistoryV1>({ items: [], nextCursor: null });
-    const [request, setRequest] = React.useState<{ cursor?: string }>({});
+    const [request, setRequest] = React.useState<PageRequest>({ historyEntryId: latestHistoryEntryId });
     const [status, setStatus] = React.useState<'loading' | 'ready' | 'unavailable'>('loading');
+
+    if (request.historyEntryId !== latestHistoryEntryId) {
+        setRequest({ historyEntryId: latestHistoryEntryId });
+        setStatus('loading');
+    }
 
     React.useEffect(() => {
         const controller = new AbortController();
@@ -51,10 +57,24 @@ function HistoryEntries({ scope: { serverId, accountId }, secretRef }: Props) {
                     }, signal);
                     if (signal.aborted) return;
                     if (result.ok) {
-                        setPage(previous => ({
-                            items: [...previous.items, ...result.value.items],
-                            nextCursor: result.value.nextCursor,
-                        }));
+                        setPage(previous => {
+                            if (request.cursor) return {
+                                items: [...previous.items, ...result.value.items],
+                                nextCursor: result.value.nextCursor,
+                            };
+
+                            // Join at the server page's last row so the retained cursor
+                            // still belongs to a contiguous list. Without overlap, start
+                            // paging from the fresh page instead of skipping the gap.
+                            const boundary = result.value.items.at(-1);
+                            if (result.value.nextCursor === null || !boundary) return result.value;
+                            const overlap = previous.items.findIndex(item => item.id === boundary.id);
+                            if (overlap === -1) return result.value;
+                            return {
+                                items: [...result.value.items, ...previous.items.slice(overlap + 1)],
+                                nextCursor: previous.nextCursor,
+                            };
+                        });
                         setStatus('ready');
                     } else setStatus('unavailable');
                 } finally {
@@ -70,7 +90,7 @@ function HistoryEntries({ scope: { serverId, accountId }, secretRef }: Props) {
 
     function loadPage(cursor?: string) {
         setStatus('loading');
-        setRequest(cursor === undefined ? {} : { cursor });
+        setRequest({ historyEntryId: latestHistoryEntryId, ...(cursor === undefined ? {} : { cursor }) });
     }
 
     const { nextCursor } = page;

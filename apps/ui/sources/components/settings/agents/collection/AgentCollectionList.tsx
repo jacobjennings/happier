@@ -1,4 +1,7 @@
 import * as React from 'react';
+import { defineSettingsCollectionAdapter } from '@/components/settings/shell/settingsCollectionAdapter';
+import { useSettingsColumnFilter, useSettingsColumnSearch } from '@/components/settings/shell/useSettingsColumnFilter';
+import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { View } from 'react-native';
 import { useGlobalSearchParams, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useUnistyles } from 'react-native-unistyles';
@@ -40,6 +43,8 @@ import { HappierCollectionListMark, useHappierCollectionLayout } from '@happier-
 
 /** The collection offers a search field only once it no longer fits at a glance. */
 const SEARCH_THRESHOLD = 8;
+
+const agentColumnAdapter = defineSettingsCollectionAdapter(['status', 'machine']);
 
 function readParam(value: string | string[] | undefined): string | null {
     const raw = Array.isArray(value) ? value[0] : value;
@@ -192,6 +197,7 @@ export function useAgentCollection(
     }), [agentEntries, definitions, inventory.agents, query]);
     return {
         collection,
+        inventoryStatus: inventory.status,
         detecting: executionTarget !== null && inventory.status === 'loading',
         refreshDetection: inventory.refresh,
     } as const;
@@ -215,12 +221,36 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
     const serverId = executionTarget?.serverId ?? null;
     const { backends: customBackends } = useAcpCatalogBackends();
 
-    const [query, setQuery] = React.useState('');
-    const { collection } = useAgentCollection(props.catalog, query);
+    const activeLifetime = useActiveServerAccountScopeLifetime();
+    const { projectionScope, targetSelection } = props.catalog;
+    const lifetime = targetSelection.selectedTarget && !targetSelection.selectedTargetServerMatchesActiveAccount ? null : activeLifetime;
+    const [query, setQuery] = useSettingsColumnSearch(lifetime);
+    const { collection: queried, inventoryStatus } = useAgentCollection(props.catalog, query);
     const normalizedQuery = query.trim().toLocaleLowerCase();
     const commandBackends = React.useMemo(() => customBackends.filter(isCommandAgentDefinition), [customBackends]);
-    const visibleCustomBackends = React.useMemo(() => commandBackends.filter((backend) => !normalizedQuery
-        || (backend.title || backend.name).toLocaleLowerCase().includes(normalizedQuery)), [commandBackends, normalizedQuery]);
+    const queriedBackends = React.useMemo(() => normalizedQuery
+        ? commandBackends.filter(backend => (backend.title || backend.name).toLocaleLowerCase().includes(normalizedQuery))
+        : commandBackends, [commandBackends, normalizedQuery]);
+    const machineId = projectionScope?.machineId;
+    const facts = React.useMemo(() => [
+        ...[...queried.onMachine, ...queried.available].map(row => ({
+            key: row.key, fields: { status: row.status === 'unknown' ? null : [row.status], machine: machineId ? [machineId] : null },
+        })),
+        ...queriedBackends.map(backend => ({ key: `definition:${backend.id}`, fields: {} })),
+    ], [machineId, queried, queriedBackends]);
+    const columnFilter = useSettingsColumnFilter({
+        column: 'agents', adapter: agentColumnAdapter, facts,
+        lifetime,
+        search: { value: query, set: setQuery },
+        coverage: machineId && (!projectionCurrent || inventoryStatus !== 'ready') ? 'partial' : 'complete',
+    });
+    const { matches } = columnFilter;
+    const collection = React.useMemo(() => !columnFilter.active ? queried : ({
+        ...queried, onMachine: queried.onMachine.filter(row => matches(row.key)),
+        available: queried.available.filter(row => matches(row.key)),
+    }), [columnFilter.active, matches, queried]);
+    const visibleCustomBackends = React.useMemo(() => queriedBackends.filter(backend => matches(`definition:${backend.id}`)),
+        [matches, queriedBackends]);
 
     const onDetailRoute = pathname.startsWith('/settings/agents/');
     const customAcpRoute = resolveCustomAcpAgentRoute(pathname);
@@ -344,7 +374,7 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
         ];
     const firstGroupKey = groups.find((group) => group.rows.length > 0)?.key ?? null;
     const total = collection.total + commandBackends.length;
-    const searchable = total > SEARCH_THRESHOLD;
+    const searchable = total > SEARCH_THRESHOLD || query.length > 0;
     const noMatches = total > 0
         && collection.onMachine.length === 0
         && collection.available.length === 0

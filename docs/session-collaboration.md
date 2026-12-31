@@ -988,9 +988,6 @@ the sealed result after approval. On resume or recovery, the Run rejoins the
 same approval Artifact and uses its confirmed reply receipt to finish delivery
 without another append. Open approvals and uncertain appends keep publication
 pending. Definitive refusals follow the Run's existing publication failure path.
-Current Discussion reply delivery requires Session-executed steps. A
-`detached_run` leaf has no consumed C2 Discussion-result producer and is refused
-before start effects; ordinary non-Discussion detached runs are unchanged.
 Existing participant Sessions must also be supported by the Run Account's
 current execution authority; a shared Home is not cross-Account delegation.
 

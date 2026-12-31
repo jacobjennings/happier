@@ -176,12 +176,14 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
     schema: StrictDomainSchema<TValue>;
     /** Additional bounded codes owned by the called domain family. */
     errorSchema?: StrictDomainSchema<TCode>;
-    /** The row/domain's side-effect class; required so response loss is never guessed. */
-    effect: 'read' | 'write';
+    /** History writes keep write semantics but leave shared Account read joins eligible. */
+    effect: 'read' | 'write' | 'history-write';
     signal?: AbortSignal;
     /** Borrows an already admitted Account lifetime; never captures another authority. */
     requestAuthority?: Readonly<{ request: ServerFetch; assertCurrent: () => void }>;
 }>): Promise<HomeDomainResult<TValue, TCode | HomeDomainErrorCode>> {
+    const isRead = params.effect === 'read';
+    const fencesAccountReads = params.effect === 'write';
     let issued = false;
     try {
         const carry = async (authority: Readonly<{ request: ServerFetch }>) => {
@@ -193,9 +195,9 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
                     body: JSON.stringify(params.input),
                 }),
                 ...(params.signal ? { signal: params.signal } : {}),
-            }, { recoveryRead: params.effect === 'read' ? 'unbounded' : false, onIssued: () => {
+            }, { recoveryRead: isRead ? 'unbounded' : false, onIssued: () => {
                 issued = true;
-                if (params.effect === 'write') invalidateHomeAccountReadJoins(params.scope.serverId);
+                if (fencesAccountReads) invalidateHomeAccountReadJoins(params.scope.serverId);
             } });
             const body = await readJsonBody(response);
             params.requestAuthority?.assertCurrent();
@@ -220,12 +222,12 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
         // accepted. After dispatch, a write may have committed even if its
         // response was lost; reads remain safe to repeat. The account-match
         // decision itself stays with the request-authority owner.
-        return params.effect === 'write' && classifyHttpMutationRequestFailure({ error, issued, signal: params.signal }) === 'outcome_unknown'
+        return !isRead && classifyHttpMutationRequestFailure({ error, issued, signal: params.signal }) === 'outcome_unknown'
             ? failure('outcome_unknown', false)
             : failure('unreachable', true);
     } finally {
-        // A read begun during an issued write cannot serve later demand, even
+        // A read begun during a resource write cannot serve later demand, even
         // when its acknowledgement was lost. This asserts no committed event.
-        if (issued && params.effect === 'write') invalidateHomeAccountReadJoins(params.scope.serverId);
+        if (issued && fencesAccountReads) invalidateHomeAccountReadJoins(params.scope.serverId);
     }
 }

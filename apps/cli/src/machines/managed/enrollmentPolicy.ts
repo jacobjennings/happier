@@ -1,3 +1,4 @@
+import { isForeignEncryptedManagedAcquisitionV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import {
     MachineAdminAccessFieldV1, MachineAdminAccessMutationResultV1Schema,
     MachineAgentIsolationPreviewResultV1Schema, MachineAgentIsolationSetResultV1Schema,
@@ -10,9 +11,9 @@ import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/re
 import type { ManagedMachineAcquisitionDriverInput, ManagedMachineExecutionOptions } from './acquire';
 import { ManagedMachineControllerError } from './controllerErrors';
 
-/** Each effect enters Home as a child of the original admitted creation. */
+/** Home authorizes each policy effect against the retained creation review. */
 export async function applyManagedEnrollmentPolicy(machine: ManagedMachineV1, input: ManagedMachineAcquisitionDriverInput,
-    options: ManagedMachineExecutionOptions, isCurrent: () => Promise<boolean>): Promise<void> {
+    options: ManagedMachineExecutionOptions, creationRequestId: string, isCurrent: () => Promise<boolean>): Promise<void> {
     const adminAccess = resolveManagedMachineEnrollmentAdminAccessV1(machine.enrollmentIdentity);
     const isolation = resolveManagedMachineEnrollmentAgentIsolationV1(machine.enrollmentIdentity);
     if (!adminAccess || !isolation || !machine.enrolledMachineId) return;
@@ -21,16 +22,16 @@ export async function applyManagedEnrollmentPolicy(machine: ManagedMachineV1, in
     const authorization = context?.externalActionExecutionAuthorization;
     const privateKey = input.externalActionMachineRequestPrivateKey;
     const root = authorization?.binding;
-    if (!authorization || !privateKey || root?.actionId !== 'machines.managed.acquire'
-        || root.requestId !== requestId || root.machineId !== machine.controller.machineId
+    if (!authorization || !privateKey || root?.requestId !== requestId || root.machineId !== machine.controller.machineId
         || root.installationId !== machine.controller.installationId || root.serverIdentityId !== machine.homeId) {
         throw new ManagedMachineControllerError('admission_unavailable');
     }
     const target = { serverId: machine.homeId, machineId: machine.enrolledMachineId };
     const requester = readRequesterAccountActionContext(authorization);
-    const encryption = root.accountEncryptionMode === 'e2ee'
+    const needsRequesterEncryption = root.accountEncryptionMode === 'e2ee' && !isForeignEncryptedManagedAcquisitionV1(root);
+    const encryption = needsRequesterEncryption
         ? await (requester?.resolveEncryption ?? input.resolveEnrollmentPolicyEncryption)?.(signal, authorization) : undefined;
-    if (root.accountEncryptionMode === 'e2ee' && encryption?.serverIdentityId !== machine.homeId)
+    if (needsRequesterEncryption && encryption?.serverIdentityId !== machine.homeId)
         throw new ManagedMachineControllerError('admission_unavailable');
 
     const observeApproval = input.observeEnrollmentPolicyApproval;
@@ -38,7 +39,7 @@ export async function applyManagedEnrollmentPolicy(machine: ManagedMachineV1, in
         context?.operationProgress?.update({ phase: child.actionId, label });
         const execution = await dispatchManagedCreationPolicy({ ...child, authorization, privateKey,
             installationId: machine.controller.installationId, homeTarget: input.homeTarget, serverHttpBaseUrl: input.serverUrl,
-            continuation: { managedId: machine.id, creationRequestId: requestId, expectedIntentRevision: machine.intentRevision },
+            continuation: { managedId: machine.id, creationRequestId, expectedIntentRevision: machine.intentRevision },
             authority: context?.authority, material: encryption?.material, signal });
         const settled = await observeManagedChildApprovalExecution({ execution, context, signal, isCurrent,
             expectedOrigin: { actionId: child.actionId, requestId, accountId: root.accountId,

@@ -148,7 +148,7 @@ export async function applyWorkspaceFileReplace(
   raw: unknown,
   workingDirectory: string,
   accessPolicy: FilesystemAccessPolicy,
-  context?: Pick<RpcHandlerContext, 'signal'>,
+  context?: Readonly<{ signal?: AbortSignal; assertCurrentAuthority?: () => Promise<void> }>,
 ): Promise<DaemonWorkspaceFileReplaceApplyResponse> {
     const parsed = DaemonWorkspaceFileReplaceApplyRequestSchema.safeParse(raw);
     if (!parsed.success) return { ok: false, code: 'invalid_request' };
@@ -169,7 +169,7 @@ export async function applyWorkspaceFileReplace(
       for (let index = 0; index < operation.files.length; index++) {
         const file = operation.files[index];
         if (!file.renameTo || file.renameTo === file.path) continue;
-        if (context?.signal.aborted) return { ok: true, results: [], cancelled: operation.files.map(file => file.path) };
+        if (context?.signal?.aborted) return { ok: true, results: [], cancelled: operation.files.map(file => file.path) };
         const destination = isSafeRelativeWorkspacePath(file.renameTo)
           ? authorizeFilesystemPathWithinRoot({ targetPath: file.renameTo, rootPath: root.resolvedPath, defaultDirectory: workingDirectory, accessPolicy })
           : { valid: false as const };
@@ -243,19 +243,28 @@ export async function applyWorkspaceFileReplace(
     };
     const publishFile = async (file: PreparedFile): Promise<FileResult> => {
       const { result, sourcePath, destinationPath, expectedHash, newBytes } = file;
+      const assertCurrentAuthority = context?.assertCurrentAuthority;
+      let admissionRefusal: FileResult | undefined;
+      const prepareCommit = assertCurrentAuthority && (async () => {
+        try { await assertCurrentAuthority(); }
+        catch (error) { admissionRefusal = failedFile(result.path, error); throw error; }
+      });
       try {
         if (result.renameTo) {
           const moved = await commitGuardedFileReplace({ destPath: destinationPath, expectation: null,
-            source: { kind: 'move', path: sourcePath, expectedHash } });
-          if (!moved.success) return { path: result.path, status: isFilesystemWriteGuardErrorCode(moved.errorCode) ? 'changed' : 'failed', reason: moved.errorCode };
+            source: { kind: 'move', path: sourcePath, expectedHash }, prepareCommit });
+          if (!moved.success) return admissionRefusal ?? { path: result.path,
+            status: isFilesystemWriteGuardErrorCode(moved.errorCode) ? 'changed' : 'failed', reason: moved.errorCode };
         }
-        const write = await commitGuardedFileReplace({ destPath: destinationPath, expectation: expectedHash, source: { kind: 'bytes', bytes: newBytes } });
+        const write = await commitGuardedFileReplace({ destPath: destinationPath, expectation: expectedHash,
+          source: { kind: 'bytes', bytes: newBytes }, prepareCommit: result.renameTo ? undefined : prepareCommit });
         if (write.success) return { ...result, hash: write.hash };
         // A rename is already observable even if its subsequent text write
         // fails. Preserve its real hash and inverse move instead of losing Undo.
         if (result.renameTo) return { path: result.path, status: result.status, renameTo: result.renameTo,
           hash: expectedHash, edits: [], reason: write.errorCode };
-        return { path: result.path, status: isFilesystemWriteGuardErrorCode(write.errorCode) ? 'changed' : 'failed', reason: write.errorCode ?? 'write_failed' };
+        return admissionRefusal ?? { path: result.path,
+          status: isFilesystemWriteGuardErrorCode(write.errorCode) ? 'changed' : 'failed', reason: write.errorCode ?? 'write_failed' };
       } catch (error) { return failedFile(result.path, error); }
     };
     if (operation.kind !== 'restore') {
@@ -265,7 +274,7 @@ export async function applyWorkspaceFileReplace(
       const admitted: FileResult[] = [];
       let refused = false;
       for (let index = 0; index < operation.files.length; index++) {
-        if (context?.signal.aborted) return { ok: true, results: [], cancelled: operation.files.map(file => file.path) };
+        if (context?.signal?.aborted) return { ok: true, results: [], cancelled: operation.files.map(file => file.path) };
         const file = await prepareFile(index, admitted);
         if (!('newBytes' in file)) refused = true;
         admitted.push('newBytes' in file ? file.result : file);
@@ -274,7 +283,7 @@ export async function applyWorkspaceFileReplace(
         file.status === 'replaced' ? { path: file.path, status: 'skipped', reason: 'edit_set_aborted' } : file) };
     }
     for (let index = 0; index < operation.files.length; index++) {
-      if (context?.signal.aborted) return { ok: true, results, cancelled: operation.files.slice(index).map(file => file.path) };
+      if (context?.signal?.aborted) return { ok: true, results, cancelled: operation.files.slice(index).map(file => file.path) };
       const previous = results.at(-1);
       if (dependentEditSet && previous && (!['replaced', 'restored'].includes(previous.status) || previous.reason !== undefined)) {
         return { ok: true, results: [...results, ...operation.files.slice(index).map(file => ({

@@ -1,15 +1,17 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { link, mkdtemp, rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
 import * as relayHost from '@happier-dev/cli-common/relayHost';
 import * as systemTasks from '@happier-dev/cli-common/systemTasks';
 import type {
+  InteractiveSystemTaskContext,
   RemoteFirstPartyCommandResult,
   RemoteHostTrustResolution,
   SystemTaskSshConnectionConfig,
 } from '@happier-dev/cli-common/systemTasks';
+import { resolveRemoteInstalledFirstPartyBinaryPath } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { sanitizeBugReportArtifactPath } from '@happier-dev/protocol/bugs/reports/sanitize';
 import type { SystemTaskJsonObject } from '@happier-dev/protocol';
@@ -37,11 +39,10 @@ import {
 } from './sshTransport';
 import {
   buildSshKeyscanInvocation,
-  readKnownHostsTextSyncWithFs,
+  readKnownHostsTextSync,
   runOpenSshRemoteCommand,
   transferOpenSshFile,
   withOpenSshLocalPortForward,
-  writeKnownHostsTextSyncWithFs,
   type OpenSshAuth,
 } from '@happier-dev/cli-common/ssh';
 
@@ -71,14 +72,6 @@ function resolveKnownHostsPath(
     return undefined;
   }
   return String(ssh.knownHostsPath ?? '').trim() || resolveAppKnownHostsPath();
-}
-
-function readKnownHostsText(knownHostsPath: string | undefined): string {
-  return readKnownHostsTextSyncWithFs(knownHostsPath, { readFileSync });
-}
-
-function writeKnownHostsText(knownHostsPath: string | undefined, text: string): void {
-  writeKnownHostsTextSyncWithFs(knownHostsPath, text, { mkdirSync, writeFileSync, chmodSync });
 }
 
 function parseSshTarget(target: string): Readonly<{ host: string; port?: number }> {
@@ -686,7 +679,7 @@ async function resolveLiveRemoteHostTrust(params: Readonly<{
   params.signal?.throwIfAborted();
   if (params.knownHostsMode === 'system' && !params.ssh.hostKeyEvidence) return { status: 'trusted' };
   const knownHostsPath = resolveKnownHostsPath(params.ssh, params.knownHostsMode);
-  const existingKnownHostsText = readKnownHostsText(knownHostsPath);
+  const existingKnownHostsText = readKnownHostsTextSync(knownHostsPath);
   const parsedTarget = resolveSshEndpoint({ ssh: params.ssh });
   const keyscanOutput = runCommandSync({
     ...buildSshKeyscanInvocation({ host: parsedTarget.host, port: parsedTarget.port, timeoutSec: 5, keyType: 'ed25519' }),
@@ -717,7 +710,9 @@ async function resolveLiveRemoteHostTrust(params: Readonly<{
     );
   }
   if (trust.status === 'trusted') {
-    if (trust.nextKnownHostsText !== existingKnownHostsText) writeKnownHostsText(knownHostsPath, trust.nextKnownHostsText);
+    if (trust.nextKnownHostsText !== existingKnownHostsText) {
+      systemTasks.persistSshKnownHostTrust({ knownHostsPath, trust, trustedHostKey: params.ssh.trustedHostKey });
+    }
     return { status: 'trusted' };
   }
   return {
@@ -730,7 +725,7 @@ async function resolveLiveRemoteHostTrust(params: Readonly<{
       fingerprint: trust.scanned.fingerprint,
       ...(trust.promptKind === 'ssh.replaceHostKey' ? { existingFingerprint: trust.existingFingerprint ?? null } : {}),
     },
-    accept: async () => writeKnownHostsText(knownHostsPath, trust.nextKnownHostsText),
+    accept: async () => systemTasks.persistSshKnownHostTrust({ knownHostsPath, trust }),
   };
 }
 
@@ -999,9 +994,23 @@ export function createLiveRemoteSshManageHostTaskKind() {
   });
 }
 
-export function createLiveRemoteSshBootstrapTaskKind(options: Pick<systemTasks.RemoteSshBootstrapMachineDeps, 'assertManagedEnrollmentCurrent' | 'onEnrollmentDeadline'> = {}) {
+export function createLiveRemoteSshBootstrapTaskKind(options: Pick<systemTasks.RemoteSshBootstrapMachineDeps,
+  'assertManagedEnrollmentCurrent' | 'onEnrollmentDeadline'> & Readonly<{
+  prepareInstalledGuest?(ctx: InteractiveSystemTaskContext, binaryPath: string,
+    run: (request: Readonly<{ command: string; input: string; signal?: AbortSignal }>) => Promise<RemoteCommandResult>): Promise<void>;
+}> = {}) {
+  const { prepareInstalledGuest, ...bootstrapOptions } = options;
   const baseKind = systemTasks.createRemoteSshBootstrapMachineTaskKind({
-    ...options,
+    ...bootstrapOptions,
+    ...(prepareInstalledGuest ? { prepareInstalledGuest: async ({ ctx, parsed, auth, knownHostsMode }) =>
+      await prepareInstalledGuest(ctx, resolveRemoteInstalledFirstPartyBinaryPath({
+        componentId: 'happier-cli', channel: parsed.channel,
+      }), async request => await runSshPosixCommandResult({
+        ssh: parsed.ssh, auth: auth as SshAuth, knownHostsMode,
+        knownHostsPath: resolveKnownHostsPath(parsed.ssh, knownHostsMode),
+        shellCommand: request.command, input: request.input, signal: request.signal,
+        includeStdoutInError: false,
+      })) } : {}),
     materializeIdentityPrivateKey: systemTasks.materializeSshIdentityPrivateKeyToTempFile,
     resolveHostTrust: resolveLiveRemoteHostTrust,
     installRemoteCli: async ({ parsed, auth, knownHostsMode, signal }) => await installLiveRemoteCli({

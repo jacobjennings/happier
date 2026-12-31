@@ -38,6 +38,7 @@ import { tryDeriveArtifactStoredKindV1, ArtifactKindCoverageV1Schema, ArtifactKi
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { deriveApprovalArtifactQueryHintsV1, isApprovalArtifactKindV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { projectTargetActionApprovalInvocationV1, TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -354,6 +355,8 @@ export function createAccountArtifactStore(params: Readonly<{
   };
   const writeKind = async (header: Readonly<Record<string, unknown>>) => await supportsQueryHints()
     ? tryDeriveArtifactStoredKindV1(header) : undefined;
+  const approvalWriteHints = (header: Readonly<Record<string, unknown>>) =>
+    isApprovalArtifactKindV1(header.kind) ? deriveApprovalArtifactQueryHintsV1(header) : {};
   // Account-mode conversion retains Artifact ids. A miss at the mode-private
   // digest therefore consults the incumbent private list, not a second index.
   async function findRetainedNotice(accountId: string, occurrence: string, signal?: AbortSignal): Promise<AccountArtifact | null> {
@@ -804,7 +807,7 @@ export function createAccountArtifactStore(params: Readonly<{
     const wire = { header, expectedHeaderVersion: input.expectedRevision.headerVersion,
 
       body, expectedBodyVersion: input.expectedRevision.bodyVersion,
-      ...provenance.wire, ...(kind === undefined ? {} : { kind,  }) };
+      ...provenance.wire, ...(kind === undefined ? {} : { kind, ...approvalWriteHints(nextHeader) }) };
     return { ok: true, stored, blob, header, body, kind, provenance, wire, afterCommit: async () => {
       await provenance.prepareRecipients?.();
       if (input.prepareRecipients) await prepare({ ...stored,
@@ -1201,7 +1204,7 @@ export function createAccountArtifactStore(params: Readonly<{
           ...(kind === undefined ? {} : { artifactKind: kind }),
         }, content.blob.content)) : {
         id: artifactId, header, body, dataEncryptionKey: codec.dataEncryptionKey, ...provenance,
-        ...(kind === undefined ? {} : { kind }),
+        ...(kind === undefined ? {} : { kind, ...approvalWriteHints(nextHeader) }),
         ...(input.memoryDecisionSource ? { memoryDecisionSource: input.memoryDecisionSource } : {}),
         ...(content.blob ? { blob: content.blob } : {}),
       };
@@ -1315,7 +1318,8 @@ export function createAccountArtifactStore(params: Readonly<{
         for (const item of items) {
           if (item.access !== 'owner' || item.ownerAccountId !== ownerAccountId) continue;
           const kind = tryDeriveArtifactStoredKindV1(item.header);
-          if (kind !== undefined) labels.push({ artifactId: item.artifactId, kind, expectedHeaderVersion: item.headerVersion });
+          if (kind !== undefined) labels.push({ artifactId: item.artifactId, kind, ...approvalWriteHints(item.header),
+            expectedHeaderVersion: item.headerVersion });
         }
         cursor = page.nextCursor;
       } while (cursor);
