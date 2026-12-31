@@ -46,6 +46,7 @@ export type SavedSecretResolutionV1 =
       value: string;
       fingerprint: string;
       source: 'personal' | 'shared_resource';
+      catalogFingerprint?: string | null;
     }>
   | Readonly<{
       status: 'missing'
@@ -336,6 +337,7 @@ export function createSavedSecretMaterializerV1(input: Readonly<{
       status: 'ready',
       value: content.value,
       fingerprint: inspected.fingerprint,
+      catalogFingerprint: inspected.catalogFingerprint,
       source: 'shared_resource',
     };
   };

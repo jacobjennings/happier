@@ -2186,6 +2186,12 @@ at admission. The guest checks opened operands against the same review before
 Action execution. The existing policy owners still apply field comparison and
 check the current Agent isolation plan before applying effects.
 
+When Retry first enrolls the guest, the controller sends the same administrator
+and isolation Actions. Home matches the Retry's signed resource and revision
+to the retained creation. The review digest and guest installation still come
+from that creation. The Agent isolation owner preserves an explicit disable.
+Retries on already enrolled guests leave the creation defaults alone.
+
 Managed installation questions use the development client-placed
 `machines.managed.bootstrap.respond` Action through that same answering-App
 placement. Its strict input identifies the Home profile and identity, managed
