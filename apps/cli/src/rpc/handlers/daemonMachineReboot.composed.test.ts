@@ -105,7 +105,7 @@ it.each(['acknowledged', 'acknowledgement lost'] as const)('dispatches one revie
     callMachineAction: async call => {
       expect(call).toMatchObject({ method, exactMachine: true, requireCurrentMachine: true, machineId: target.machineId });
       return await handlers.get(method)!(call.request, {
-        ...receivingIngress, transportRequestId: call.requestId ?? 'reboot-request',
+        ...receivingIngress, ...(call.requestId ? { transportRequestId: call.requestId } : {}),
       });
     },
   });
@@ -144,16 +144,16 @@ it.each(['acknowledged', 'acknowledgement lost'] as const)('dispatches one revie
       expect(receipt).toMatchObject({ ok: false, errorCode: 'action_outcome_unknown' });
       const retained = operations.store.findByRequestIdentity(scope, 'machines.reboot', 'reboot-request');
       if (!retained) throw new Error('Missing retained reboot operation');
+      expect(drain.isQuiescing()).toBe(true);
+      await expect(invoke()).resolves.toMatchObject({ ok: false });
+      expect(operations.store.findByRequestIdentity(scope, 'machines.reboot', 'reboot-request')?.operationId)
+        .toBe(retained.operationId);
       await expect(operations.handlers.get({ operationId: retained.operationId }, ingress, 2)).resolves.toMatchObject({
         kind: 'found', operation: { state: 'running', cancellation: 'unsupported',
           domainRef: { kind: 'machineReboot', basis: { bootedAt: 1000, dispatchStarted: true } },
           observation: { kind: 'outcome_uncertain', code: 'action_outcome_unknown' },
         },
       });
-      expect(drain.isQuiescing()).toBe(true);
-      await expect(invoke()).resolves.toMatchObject({ ok: false });
-      expect(operations.store.findByRequestIdentity(scope, 'machines.reboot', 'reboot-request')?.operationId)
-        .toBe(retained.operationId);
       expect(commands).toEqual([['systemctl', '--no-block', 'reboot']]);
       return;
     }
