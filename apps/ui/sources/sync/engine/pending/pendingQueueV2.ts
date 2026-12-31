@@ -3242,6 +3242,9 @@ export async function updatePendingMessageV2(params: {
     if (!existing) {
         throw new Error('Pending message not found');
     }
+    if (params.composerEdit && (existing.pendingDecryption || existing.pendingDecryptFailure)) {
+        throw missingPendingComposerMediaCustody();
+    }
     if (params.session && !isPendingOutboxProjectionInScope(existing, params.outboxScope)) {
         throw new Error('Exact pending projection is unavailable for its server-account scope');
     }

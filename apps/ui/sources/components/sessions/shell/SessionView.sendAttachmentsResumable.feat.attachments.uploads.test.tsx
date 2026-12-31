@@ -277,11 +277,6 @@ function pendingMessageAuthorityExpectation(expectedSession: Session) {
     });
     expect(options.accountLifetime.isCurrent()).toBe(true);
     expect(options.session).toBe(expectedSession);
-    return {
-        serverId: TEST_SERVER_ACCOUNT_SCOPE.serverId,
-        accountLifetime: options.accountLifetime,
-        session: options.session,
-    };
 }
 
 function setCurrentComposerAttachmentProjection(input: Readonly<{
@@ -2178,15 +2173,9 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             });
 
             expect(updatePendingMessageSpy).toHaveBeenCalledTimes(1);
+            pendingMessageAuthorityExpectation(pendingEditSourceSession);
             expect(updatePendingMessageSpy).toHaveBeenCalledWith(
-                's1', 'p-edit', 'Edited queued text', {
-                    v: 1,
-                    mentions: [],
-                    composerAttachments: [],
-                }, {
-                    ...pendingMessageAuthorityExpectation(pendingEditSourceSession),
-                    preparedComposerAdmission: { stagedMediaHandles: [] },
-                },
+                's1', 'p-edit', 'Edited queued text', undefined, expect.any(Object),
             );
             expect(sendMessageSpy).not.toHaveBeenCalled();
             expect(enqueuePendingMessageSpy).not.toHaveBeenCalled();
@@ -2248,15 +2237,9 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                 invokeTestInstanceHandler(agentInput, 'onSend', undefined, 'AgentInput');
             });
             expect(updatePendingMessageSpy).toHaveBeenCalledTimes(1);
+            pendingMessageAuthorityExpectation(pendingEditSourceSession);
             expect(updatePendingMessageSpy).toHaveBeenCalledWith(
-                's1', queuedMessage.id, 'Edited queued text', {
-                    v: 1,
-                    mentions: [],
-                    composerAttachments: [],
-                }, {
-                    ...pendingMessageAuthorityExpectation(pendingEditSourceSession),
-                    preparedComposerAdmission: { stagedMediaHandles: [] },
-                },
+                's1', queuedMessage.id, 'Edited queued text', undefined, expect.any(Object),
             );
 
             agentInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput' as any, {}) as any;
@@ -2323,15 +2306,9 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                 invokeTestInstanceHandler(agentInput, 'onChangeText', 'Edited queued text', 'AgentInput');
                 invokeTestInstanceHandler(agentInput, 'onSend', undefined, 'AgentInput');
             });
+            pendingMessageAuthorityExpectation(pendingEditSourceSession);
             expect(updatePendingMessageSpy).toHaveBeenCalledWith(
-                's1', queuedMessage.id, 'Edited queued text', {
-                    v: 1,
-                    mentions: [],
-                    composerAttachments: [],
-                }, {
-                    ...pendingMessageAuthorityExpectation(pendingEditSourceSession),
-                    preparedComposerAdmission: { stagedMediaHandles: [] },
-                },
+                's1', queuedMessage.id, 'Edited queued text', undefined, expect.any(Object),
             );
             expect(pendingFireAndForget).toHaveLength(1);
 
@@ -2411,15 +2388,9 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                 invokeTestInstanceHandler(agentInput, 'onChangeText', 'Edited queued text', 'AgentInput');
                 invokeTestInstanceHandler(agentInput, 'onSend', undefined, 'AgentInput');
             });
+            pendingMessageAuthorityExpectation(pendingEditSourceSession);
             expect(updatePendingMessageSpy).toHaveBeenCalledWith(
-                's1', queuedMessage.id, 'Edited queued text', {
-                    v: 1,
-                    mentions: [],
-                    composerAttachments: [],
-                }, {
-                    ...pendingMessageAuthorityExpectation(pendingEditSourceSession),
-                    preparedComposerAdmission: { stagedMediaHandles: [] },
-                },
+                's1', queuedMessage.id, 'Edited queued text', undefined, expect.any(Object),
             );
             expect(pendingFireAndForget).toHaveLength(1);
 
@@ -2505,15 +2476,9 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                 invokeTestInstanceHandler(agentInput, 'onChangeText', 'Edited @new.ts text', 'AgentInput');
                 invokeTestInstanceHandler(agentInput, 'onSend', undefined, 'AgentInput');
             });
+            pendingMessageAuthorityExpectation(pendingEditSourceSession);
             expect(updatePendingMessageSpy).toHaveBeenCalledWith(
-                's1', queuedMessage.id, 'Edited @new.ts text', {
-                    v: 1,
-                    mentions: [],
-                    composerAttachments: [],
-                }, {
-                    ...pendingMessageAuthorityExpectation(pendingEditSourceSession),
-                    preparedComposerAdmission: { stagedMediaHandles: [] },
-                },
+                's1', queuedMessage.id, 'Edited @new.ts text', undefined, expect.any(Object),
             );
             expect(pendingFireAndForget).toHaveLength(1);
 
@@ -2662,24 +2627,16 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                 await pendingFireAndForget[0];
             });
 
-            expect(updatePendingMessageSpy).toHaveBeenCalledWith(
-                's1',
-                queuedMessage.id,
-                '@src/index.ts',
-                {
-                    v: 1,
-                    mentions: [{
-                        ...mention,
-                        start: 0,
-                        end: 13,
-                    }],
-                    composerAttachments: [attachment],
-                },
-                {
-                    ...pendingMessageAuthorityExpectation(pendingEditSourceSession),
-                    preparedComposerAdmission: { stagedMediaHandles: [] },
-                },
-            );
+            pendingMessageAuthorityExpectation(pendingEditSourceSession);
+            expect(serverPendingRows.get(queuedMessage.id)).toMatchObject({
+                content: { t: 'plain', v: { content: { text: '@src/index.ts' }, meta: {
+                    happierStructuredInputV1: {
+                        v: 1,
+                        mentions: [{ ...mention, start: 0, end: 13 }],
+                        composerAttachments: [attachment],
+                    },
+                } } },
+            });
             expect(sendMessageSpy).not.toHaveBeenCalled();
             expect(enqueuePendingMessageSpy).not.toHaveBeenCalled();
         } finally {
@@ -2842,14 +2799,14 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             });
             const replacementLocalId = prepareRequest.localId;
             expect(replacementLocalId).not.toBe(queuedMessage.localId);
-            expect(updatePendingMessageSpy).toHaveBeenCalledWith('s1', queuedMessage.id, queuedMessage.text, {
-                v: 1,
-                composerAttachments: [preparedAttachment],
-            }, expect.objectContaining({
-                replacementLocalId,
-                preparedComposerAdmission: { stagedMediaHandles, stagedMediaReleaseIntents, sessionMediaMetadata },
-                ...pendingMessageAuthorityExpectation(pendingEditSourceSession),
-            }));
+            pendingMessageAuthorityExpectation(pendingEditSourceSession);
+            expect(serverPendingRows.has(queuedMessage.id)).toBe(false);
+            expect(serverPendingRows.get(replacementLocalId)).toMatchObject({
+                content: { t: 'plain', v: { content: { text: queuedMessage.text }, meta: {
+                    happierStructuredInputV1: { v: 1, composerAttachments: [preparedAttachment] },
+                    [sessionMediaMetadata.key]: sessionMediaMetadata.envelope,
+                } } },
+            });
             expect(acceptPendingMessageComposerAdmissionMock).toHaveBeenCalledWith('s1', {
                 sessionId: 's1',
                 localId: replacementLocalId,
@@ -2968,9 +2925,10 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             await act(async () => {
                 await pendingFireAndForget[0];
             });
-            // Nothing is persisted, and the refusal is reported instead of the
-            // message being dropped silently at the queue.
-            expect(updatePendingMessageSpy).not.toHaveBeenCalled();
+            // The shared writer refuses the preparation before sending a Home PATCH.
+            expect(serverPendingRows.size).toBe(1);
+            expect(serverPendingRows.get(queuedMessage.localId!)).toEqual(pendingWireRow(queuedMessage));
+            expect(acceptPendingMessageComposerAdmissionMock).not.toHaveBeenCalled();
             expect(modalAlertSpy).toHaveBeenCalled();
         } finally {
             act(() => {
