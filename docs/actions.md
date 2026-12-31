@@ -81,13 +81,19 @@ and surface inventory; this development contract does not imply release or
 completed surface validation.
 
 Unreleased 0.3 language intelligence also exposes symbol rename, file rename
-with importer edits, and code fixes through `code.rename.preview/apply`,
-`code.file.rename.preview/apply`, and `code.codeActions.list` /
-`code.codeAction.apply`. Preview/list are safe reads. Apply keeps danger's normal
+with importer edits, code fixes, formatting and import organization. Use
+`code.rename.preview/apply`, `code.file.rename.preview/apply`, or
+`code.codeActions.list` / `code.codeAction.apply` for rename and code fixes.
+`code.format.apply` and `code.imports.organize` take either a preview or a reviewed
+edit set. Preview and list are safe reads. Apply keeps danger's normal
 automated approval default and uses direct confirmation for a present user.
 All edits, including server-requested command edits, use the same guarded
 multi-file writer and inverse-restore owner as workspace replacement; no native
 language-server command payload is an agent-facing execution authority.
+
+The v0.3 fork returns `action_disabled` at CLI and daemon Action admission for
+Machine reboot, Provider usage refresh, managed installation prompt responses
+and local computer setup. Their execution owners are absent from this fork.
 
 The same unreleased review work extends `scm.diffSummary.reviewed.mark` and
 `scm.diffSummary.reviewed.unmark` with live source/content-key selectors; Keep
