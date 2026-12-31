@@ -108,7 +108,6 @@ describe('runtime Actions policy binding', () => {
     expect(readCredentials).not.toHaveBeenCalled();
   });
   it.each([
-    ['machines.reboot', { serverId: 'home', machineId: 'machine', expectedInstallationId: 'installation' }, 'cli'],
     ['providers.usage.refresh', { machineId: 'machine', connectionId: 'connection' }, 'cli'],
     ['machines.managed.bootstrap.respond', { serverId: 'home', homeId: 'home', managedId: 'managed',
       operationId: 'operation', taskId: 'task', purpose: 'establish', promptId: 'prompt', password: 'fixture' }, 'mcp'],

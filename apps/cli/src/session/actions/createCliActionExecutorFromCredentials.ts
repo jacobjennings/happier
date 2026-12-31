@@ -1513,7 +1513,10 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       }
       const clientAction = spec.cli !== undefined && (!settingsAction || settingsInput?.success)
         && resolveActionExecutionPlacementForInput(spec, admittedInput) === 'client';
-      const originalMachineAction = ((requireDaemonIngress || isPluginDevLoopActionIdV1(actionId))
+      // The original reboot review and the installation admission must reach
+      // the same receiving daemon. Its executor already has a private host port.
+      const requiresRebootIngress = actionId === 'machines.reboot' && !params.machineActionDirectTargetTransport;
+      const originalMachineAction = ((requireDaemonIngress || requiresRebootIngress || isPluginDevLoopActionIdV1(actionId))
         && resolveActionExecutionPlacementForInput(spec, admittedInput) === 'machine' || isMachineTerminalActionId(actionId)) && originalCliCaller
         ? spec.inputSchema.safeParse(admittedInput) : null;
       const selectedOriginalMachine = originalMachineAction?.success
