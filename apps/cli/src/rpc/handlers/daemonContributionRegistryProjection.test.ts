@@ -1448,14 +1448,21 @@ describe('daemon contribution registry projection rpc handler', () => {
         const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, scopedApprovalPreferences: [{
             actionId, scope: { kind: 'machine', machineId }, approvalRequiredSurfaces: [], approvalWaivedSurfaces: ['ui'],
         }] });
-        const disposed = vi.fn();
+        let finishDisposal!: () => void;
+        const disposal = new Promise<void>(resolve => { finishDisposal = resolve; });
+        const disposed = vi.fn().mockImplementationOnce(() => disposal);
         let observation: NonNullable<NonNullable<import('@happier-dev/protocol/actions').ActionExecutorContext['machineServiceLogsResource']>['observation']> | undefined;
+        let replaceSourceDuringOpen = false;
         const nativeRead = vi.fn(async ({ context }: Parameters<NonNullable<import('@happier-dev/protocol/actions/actionExecutor').ActionExecutorDeps['machineServiceLogsRead']>>[0]) => {
             if (context.machineServiceLogsResource?.expectedGeneration !== 'current') {
                 return { ok: false as const, errorCode: 'service_generation_changed', error: 'service_generation_changed' };
             }
             observation = context.machineServiceLogsResource.observation;
             observation?.accept({ dispose: disposed });
+            if (replaceSourceDuringOpen && observation) {
+                observation.emit({ kind: 'source-changed', sourceRevision: 'replacement' });
+                observation.signal.throwIfAborted();
+            }
             return page('redacted line');
         });
         const executor = createActionExecutor({
@@ -1515,10 +1522,21 @@ describe('daemon contribution registry projection rpc handler', () => {
                 params: { ...params, resource: { ...resource, expectedGeneration: 'other' } } }))
                 .resolves.toMatchObject({ ok: false, errorCode: 'plugin_resource_subscription_unknown' });
             observation?.retire();
+            const retiredPoll = watches.next({ hostAccountId: principal.accountId, subscriptionId, resource });
+            await expect(run({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, params }))
+                .resolves.toMatchObject({ ok: true, result: { ok: true, subscriptionId } });
+            finishDisposal();
+            await expect(retiredPoll)
+                .resolves.toMatchObject({ status: 'event', event: { kind: 'error', code: 'expired_resource' } });
+            observation?.retire();
             await expect(run({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT, params }))
                 .resolves.toMatchObject({ ok: true, result: { status: 'event', event: { kind: 'error', code: 'expired_resource' } } });
-            expect(disposed).toHaveBeenCalledOnce();
+            expect(disposed).toHaveBeenCalledTimes(2);
+            replaceSourceDuringOpen = true;
+            await expect(run({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, params }))
+                .resolves.toMatchObject({ ok: false, errorCode: 'expired_resource' });
         } finally {
+            finishDisposal();
             watches.retire();
         }
     });

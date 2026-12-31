@@ -84,7 +84,6 @@ it('resolves Machine Action adapters after the daemon startup executor is publis
       signal: new AbortController().signal,
     })).rejects.toBeInstanceOf(PluginError);
 
-
     const context = {
       surface: 'ui' as const,
       authority: 'present_user' as const,
@@ -109,6 +108,9 @@ it('resolves Machine Action adapters after the daemon startup executor is publis
       daemonState: null,
       daemonStateVersion: 0,
     });
+    await expect(owner.invokeResource?.(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ, {}, {
+      signal: new AbortController().signal,
+    })).resolves.toMatchObject({ ok: false, reason: 'invalid_payload' });
     const filesystemExecute = vi.fn(async () => ({
       success: true as const,
       content: Buffer.from('ready').toString('base64'),

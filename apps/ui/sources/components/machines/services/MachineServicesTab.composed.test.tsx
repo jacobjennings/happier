@@ -13,6 +13,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { MachinePageTabBodies } from '../page/MachinePageTabBodies';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -57,7 +58,9 @@ it('reads the selected generation and follows the exact native Resource from the
     const digest = computePluginUiArtifactSha256DigestV1(bytes);
     const firstDigest = computePluginUiArtifactSha256DigestV1(new TextEncoder().encode(JSON.stringify(first)));
     const methods: string[] = [];
+    let loseFirstPoll = true;
     let invalidate = true;
+    let generationChanged = false;
     let releaseNext!: () => void;
     const pendingNext = new Promise<void>(resolve => { releaseNext = resolve; });
     homes.answer(serverId, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: raw => {
@@ -76,6 +79,11 @@ it('reads the selected generation and follows the exact native Resource from the
         let result: unknown = first;
         if (!continuation) {
             expect(envelope.machineServiceLogsGeneration).toEqual({ expectedGeneration: 'native-worker' });
+            if (generationChanged) {
+                return { body: { v: 1, actionId, requestId: envelope.requestId, execution: {
+                    ok: false, errorCode: 'service_generation_changed', error: 'service_generation_changed',
+                } } };
+            }
         } else {
             const { method, params } = continuation;
             methods.push(method);
@@ -85,6 +93,12 @@ it('reads the selected generation and follows the exact native Resource from the
                     result = { ok: true, subscriptionId: continuation.params.subscriptionId, digest: firstDigest };
                     break;
                 case RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT:
+                    if (loseFirstPoll) {
+                        loseFirstPoll = false;
+                        return { body: { v: 1, actionId, requestId: envelope.requestId, execution: {
+                            ok: false, errorCode: 'outcome_uncertain', error: 'outcome_uncertain',
+                        } } };
+                    }
                     if (invalidate) {
                         invalidate = false;
                         result = { ok: true, status: 'event', event: { version: 1, subscriptionId: continuation.params.subscriptionId,
@@ -104,16 +118,38 @@ it('reads the selected generation and follows the exact native Resource from the
         }
         return { body: { v: 1, actionId, requestId: envelope.requestId, execution: { ok: true, result } } };
     } });
-    const { entry: { Body }, params } = resolveMachinePageTab({ tab: 'services' });
-    const screen = await renderScreen(<Body serverId={serverId} machineId={machineId} machineName="Machine" online
-        params={params} setParams={() => {}} />);
+    const services = resolveMachinePageTab({ tab: 'services' });
+    const otherTab = { ...resolveMachinePageTab({ tab: 'overview' }).entry, Body: () => null };
+    const other = { entry: otherTab, params: otherTab.parseParams({}) };
+    const pageFor = (active: typeof services) => <MachinePageTabBodies
+        tabs={[services.entry, otherTab]} active={active}
+        body={{ serverId, machineId, machineName: 'Machine', online: true, setParams: () => {} }}
+        barAccessoriesInBar={false} footer={null} footerShown={false} />;
+    const screen = await renderScreen(pageFor(services));
     try {
         await waitForHomeGovernance(() => expect(screen.findByTestId('machine-service-logs-open.worker')).toBeTruthy());
         await screen.pressByTestIdAsync('machine-service-logs-open.worker');
         await waitForHomeGovernance(() => expect(screen.findByTestId('machine-service-log-content')?.props.children).toBe('redacted changed line'));
-        await screen.pressByTestIdAsync('machine-service-logs-back');
+        expect(methods.filter(method => method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN)).toHaveLength(2);
+        await screen.update(pageFor(other));
         await waitForHomeGovernance(() => expect(methods).toContain(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_CLOSE));
-        expect(screen.findByTestId('machine-service-log-content')).toBeNull();
+        await screen.update(pageFor(services));
+        await waitForHomeGovernance(() => {
+            expect(methods.filter(method => method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN)).toHaveLength(3);
+        });
+        await screen.pressByTestIdAsync('machine-service-logs-back');
+        await waitForHomeGovernance(() => {
+            expect(methods.filter(method => method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_CLOSE)).toHaveLength(2);
+            expect(screen.findByTestId('machine-service-log-content')).toBeNull();
+        });
+        generationChanged = true;
+        await waitForHomeGovernance(() => expect(screen.findByTestId('machine-service-logs-open.worker')).toBeTruthy());
+        await screen.pressByTestIdAsync('machine-service-logs-open.worker');
+        await waitForHomeGovernance(() => {
+            expect(screen.getTextContent()).toContain('machineDetailPage.serviceLogs.sourceChanged');
+            expect(screen.findByTestId('machine-service-log-content')).toBeNull();
+            expect(methods.filter(method => method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN)).toHaveLength(3);
+        });
     } finally {
         releaseNext();
     }

@@ -309,8 +309,10 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
                 if (duringBind !== undefined) publish(duringBind);
                 return { subscriptionId, digest: producer.digest };
             } catch (error) {
+                const event = watch.terminal?.status === 'event' ? watch.terminal.event : undefined;
                 releaseWatch(watch, null);
                 if (watches.get(key) === watch) watches.delete(key);
+                if (event?.kind === 'error') throw new PluginError({ code: event.code });
                 throw error;
             }
         },
@@ -484,10 +486,11 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
                 return { status: 'idle' };
             }
             if (watch.terminal) {
-                if (watch.hostAccountId !== undefined) await watch.cleanup;
                 const terminal = watch.terminal;
                 watch.terminal = null;
                 watches.delete(watch.key);
+                // Claim this terminal before disposal can yield to another open.
+                if (watch.hostAccountId !== undefined) await watch.cleanup;
                 return terminal;
             }
             if (!isWatchCurrent(watch)) {

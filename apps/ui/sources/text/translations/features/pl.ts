@@ -5972,6 +5972,15 @@ const machineDetailPageTranslations = { pl: translated({
             detailsTitle: 'Szczegóły maszyny',
             tabs: {
                 overview: "Przegląd",
+                services: 'Usługi',
+            },
+            serviceLogs: {
+                emptyServices: 'Na tej maszynie nie ma usług z dziennikami',
+                servicesUnavailable: 'Nie udało się wczytać usług',
+                emptyLogs: 'Brak wpisów w dzienniku',
+                logsUnavailable: 'Nie udało się odczytać dziennika usługi',
+                followEnded: 'Aktualizacje na żywo zakończyły się',
+                sourceChanged: 'Usługa się zmieniła. Otwórz jej dziennik ponownie, aby kontynuować.',
             },
             thisMachineTitle: "Ta maszyna",
             connectionFollowsAccount: "Według ustawień konta",

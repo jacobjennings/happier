@@ -2,12 +2,12 @@ import { removeAgentConnectedAccountDefaultsForDeletedTarget, resolveAgentConnec
 import { buildQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
 import type { QualifiedConnectedAccountPurposeBindingsV1 } from './connectedAccountPurposeBindings.js';
 import { writeAgentDefaultChoice, type AgentDefaultChoiceAgent } from './agentDefaultChoices.js';
-import { sameQualifiedConnectedAccountRef } from './qualifiedConnectedAccountPersistence.js';
+import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from './qualifiedConnectedAccountPersistence.js';
 import type { ConnectedMetadataCleanupV1 } from './connectedMetadataCatalogV1.js';
 import type { QualifiedAcknowledgementSubject, QualifiedConnectedEntityRef, QualifiedConnectedDisclosureSubject } from './connectedAccountPresentationRowsV1.js';
 import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from './qualifiedConnectedAccountsV4QueryCodec.js';
 import { buildQualifiedConnectedAccountGroupMutationRequestV4 } from './qualifiedConnectedAccountGroupRequestsV4.js';
-import { QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountGroupResponseV4Schema, QualifiedConnectedAccountSuccessV4Schema, sameQualifiedConnectedAccountGroupRef, type QualifiedConnectedAccountGroupRef } from './qualifiedConnectedAccountsV4.js';
+import { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema, QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountGroupResponseV4Schema, QualifiedConnectedAccountSuccessV4Schema, sameQualifiedConnectedAccountGroupRef, type QualifiedConnectedAccountGroupRef } from './qualifiedConnectedAccountsV4.js';
 import { assertConnectedAccountOperationTransportV1, ConnectedAccountDaemonCommandSchema, ConnectedAccountAttemptResponseSchema, ConnectedAccountDaemonControlResponseSchema, ConnectedAccountRevokeResponseV1Schema, type ConnectedAccountDaemonCommand, type ConnectedAccountDaemonControlCommand } from './connectedAccountDaemonRpcV1.js';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION } from './configurationActionIdsV1.js';
 import { PluginJsonValueV2Schema } from '../plugins/contributions/jsonSchema.js';
@@ -26,9 +26,13 @@ import { normalizeConnectedAccountConfigurationV1, normalizeConnectedAccountConf
 export { normalizeConnectedAccountConfigurationV1, normalizeConnectedAccountConfiguredOrigin, replaceConnectedServiceConfigurationCatalogV1 } from './connectedServiceConfigurationCatalogV1.js';
 export type { ConnectedServiceConfigurationCatalogHostV1, ConnectedServiceConfigurationCatalogWriteV1 } from './connectedServiceConfigurationCatalogV1.js';
 
-import type { PluginConnectedAccountAuthenticationModeV2 } from './pluginConnectedAccountAuthenticationV2.js';
+import { isAccountDirectConnectedAccountModeV1, type PluginConnectedAccountAuthenticationModeV2 } from './pluginConnectedAccountAuthenticationV2.js';
 import type { SharedSavedSecretReferenceSelectionV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '../plugins/actions/jsonSchemaValidation.js';
+
+import { QualifiedConnectedAccountCredentialPayloadV1Schema } from './qualifiedConnectedAccountContentEnvelope.js';
+import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from './legacyConnectedServiceCompatibility.js';
+import type { StoredJsonContentEnvelope } from '../storage/storedJsonContentEnvelope.js';
 
 type QuotaResetInput = ReturnType<(typeof inputs)['connectedServices.quota.reset']['parse']>;
 /** One field admission for daemon authentication and declared Account-direct credentials. */
@@ -53,9 +57,13 @@ export type ConnectedServiceConfigurationActionHostV1 = Readonly<{
   /** Held, admitted descriptors only: never activate or probe a Machine to enumerate setup. */
   readSetupCatalog?(): Promise<ReturnType<(typeof outputs)['connectedServices.catalog.list']['parse']>>;
   configurationCatalog?: ConnectedServiceConfigurationCatalogHostV1;
+  credentialSave?: Readonly<{
+    resolveMode(target: Readonly<{ service: QualifiedConnectedAccountRef['service']; modeId: string }>): Promise<PluginConnectedAccountAuthenticationModeV2 | null>;
+    seal(payload: ReturnType<typeof projectQualifiedConnectedAccountCredentialPlaintextV1>): Promise<StoredJsonContentEnvelope>;
+  }>;
   /** Authenticated transport for the invocation's exact Home. */
   request(input: Readonly<{ method: 'GET' | 'POST' | 'PATCH' | 'DELETE'; path: string; body?: unknown;
-    expectedEffect?: 'qualified-connected-group-delete' }>): Promise<unknown>;
+    expectedEffect?: 'qualified-connected-group-delete' | 'qualified-connected-credential-write' }>): Promise<unknown>;
   /** One acknowledged catalog CAS, atomically retiring any changed predecessor default carriers. */
   mutatePurposeBindings(mutate: ConnectedAccountPurposeMutationIntentV1): Promise<void>;
   resolveAgent(agentId: string, machineId?: string): Promise<AgentDefaultChoiceAgent | null>;
@@ -155,6 +163,52 @@ export async function executeConnectedServiceConfigurationActionV1(
   }
   try {
   switch (actionId) {
+    case 'connectedServices.accounts.credentials.save': {
+      const args = inputs[actionId].parse(input);
+      const owner = host.credentialSave;
+      if (!owner) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+      const mode = await owner.resolveMode({ service: args.account.service, modeId: args.modeId });
+      host.assertCurrent();
+      if (!isAccountDirectConnectedAccountModeV1(mode) || mode.id !== args.modeId) {
+        const code = 'connected_account_configuration_target_unavailable';
+        return { ok: false, errorCode: code, error: code };
+      }
+      // This writer accepts live form values. The V4 route does not commit
+      // Saved Secret selection revisions together with the credential.
+      if (Object.keys(args.selectedSecrets ?? {}).length > 0) {
+        const code = 'connected_account_credential_secret_unavailable';
+        return { ok: false, errorCode: code, error: code };
+      }
+      const fieldKeys = mode.accountDirectSave === true ? null : mode.accountDirectSave.fieldKeys;
+      const payload = QualifiedConnectedAccountCredentialPayloadV1Schema.safeParse({ v: 1,
+        values: Object.fromEntries(Object.entries(args.fields).map(([id, value]) => [
+          fieldKeys && Object.hasOwn(fieldKeys, id) ? fieldKeys[id] ?? id : id, value,
+        ])),
+      });
+      if (!areConnectedAccountManualFieldsValidV1(mode, args.fields) || !payload.success) {
+        const code = 'connected_account_manual_fields_invalid';
+        return { ok: false, errorCode: code, error: code };
+      }
+      const content = await owner.seal(projectQualifiedConnectedAccountCredentialPlaintextV1({
+        ref: args.account, authenticationModeId: args.modeId, payload: payload.data, now: Date.now(),
+      }));
+      host.assertCurrent();
+      const mutation = QualifiedConnectedAccountCredentialMutationV4Schema.parse({
+        ref: args.account, authenticationModeId: args.modeId, content,
+        metadata: { scopes: [], ...(args.displayName ? { displayName: args.displayName } : {}) },
+        expectedCredentialRevision: args.expectedCredentialRevision ?? null,
+        ...(args.expectedCredentialRevision === undefined ? {} : { expectedConfigurationRevision: null }),
+      });
+      const receipt = QualifiedConnectedAccountCredentialMutationSuccessV4Schema.safeParse(await host.request({
+        method: 'POST', path: '/v4/connect/qualified/credential', body: mutation,
+        expectedEffect: 'qualified-connected-credential-write',
+      }));
+      // The mutation may have committed even if its acknowledgement is malformed.
+      if (!receipt.success || receipt.data.configurationRevision !== null) {
+        return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' };
+      }
+      return outputs[actionId].parse({ applied: true, account: args.account, credentialRevision: receipt.data.credentialRevision });
+    }
     case 'connectedServices.accounts.list': {
       const args = inputs[actionId].parse(input);
       const raw = await host.request({ method: 'GET', path: '/v1/account/profile' });
@@ -551,10 +605,16 @@ export async function executeConnectedServiceConfigurationActionV1(
       return { applied: true };
     }
   }
-  host.assertCurrent();
-  return { applied: true };
+  return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
   } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'qualified_connected_accounts_inconsistent_peer') {
+    if (error instanceof Error && 'code' in error && (
+      error.code === 'qualified_connected_accounts_inconsistent_peer'
+      || (actionId === 'connectedServices.accounts.credentials.save' && (
+        error.code === 'connect_credential_mutation_superseded'
+        || error.code === 'connect_authentication_mode_mismatch'
+        || error.code === 'connect_reconnect_provider_identity_mismatch'
+      ))
+    )) {
       return { ok: false, errorCode: error.code, error: error.code };
     }
     throw error;

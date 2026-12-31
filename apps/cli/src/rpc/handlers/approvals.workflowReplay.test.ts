@@ -248,6 +248,9 @@ async function createOpenWorkflowApproval(
       surface: 'agent',
       authority: 'account_automation',
       actionCaller: { kind: 'workflowRun', runId: 'workflow-run-1', authorization },
+      actionRequestAttributionV1: { requestRef: 'admitted-session-request',
+        requester: { serverId: 'srv_workflow_replay', accountId: ACCOUNT_ID },
+        persona: { serverId: 'srv_workflow_replay', sessionId: 'origin-session' }, origin: null },
       callerPermissionMode: authorization.admittedPermissionCeiling,
       // Every Workflow step stamps its own exact request identity
       // (`executionRunStepExecutor.ts`), which the durable origin requires.

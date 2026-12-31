@@ -5949,6 +5949,15 @@ const machineDetailPageTranslations = { ja: translated({
             detailsTitle: 'マシンの詳細',
             tabs: {
                 overview: "概要",
+                services: 'サービス',
+            },
+            serviceLogs: {
+                emptyServices: 'このマシンにはログを表示できるサービスがありません',
+                servicesUnavailable: 'サービスを読み込めませんでした',
+                emptyLogs: 'ログはまだありません',
+                logsUnavailable: 'サービスログを読み取れませんでした',
+                followEnded: 'リアルタイム更新が終了しました',
+                sourceChanged: 'サービスが変更されました。続けるにはログを開き直してください。',
             },
             thisMachineTitle: "このマシン",
             connectionFollowsAccount: "アカウントの設定に従う",

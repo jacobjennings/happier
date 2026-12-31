@@ -8,7 +8,7 @@ import { invalidateConnectedServiceGroupsRefreshSignal } from '@/sync/domains/co
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 import type { PreparedConnectedMetadataCleanup } from '@/sync/api/account/apiConnectedMetadataCatalog';
 import { BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
-import { getAccountConnectedServiceConfigurationMode } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import { getAccountConnectedServiceAuthenticationMode, getAccountConnectedServiceConfigurationMode } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import type { ProviderAccountUsageQuotaReadOptions } from '@/sync/api/account/apiProviderAccountUsage';
 import { listProviderGatewayContributionsV1 } from '@happier-dev/protocol/providers/gatewayContributionsV1';
 import { readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
@@ -56,6 +56,16 @@ export function createUiConnectedServiceAction(account: LazyActionAccountContext
                     const declaration = BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS[`${target.service.pluginId}/${target.service.localId}`];
                     return declaration?.descriptor.authentication.modes.find(mode => mode.id === target.modeId) ?? null;
                 }, signal),
+                credentialSave: {
+                    resolveMode: async target => getAccountConnectedServiceAuthenticationMode(target, account.accountLifetime.scope),
+                    seal: async payload => {
+                        const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
+                        const content = createUiConnectedAccountContent(account);
+                        const mode = await content.resolveAccountMode('fresh-authority');
+                        assertCurrent();
+                        return content.seal('credential', mode, payload);
+                    },
+                },
                 request: async ({ path, method, body, expectedEffect }) => {
                     const response = await account.request(path, {
                         method,
@@ -64,9 +74,9 @@ export function createUiConnectedServiceAction(account: LazyActionAccountContext
                         ...(signal ? { signal } : {}),
                     }, { includeAuth: false, onIssued: () => { if (method !== 'GET') mutationIssued = true; } });
                     if (!response.ok) await throwConnectedServiceApiError(response);
+                    // The credential executor validates its own content-free acknowledgement.
+                    if (expectedEffect === 'qualified-connected-credential-write') return await response.json().catch(() => null);
                     const result: unknown = await response.json();
-                    // Only the exact executor's validated, content-free DELETE
-                    // receipt survives retirement; reads and member replies do not.
                     const definiteGroupDelete = expectedEffect === 'qualified-connected-group-delete'
                         ? QualifiedConnectedAccountSuccessV4Schema.parse(result) : null;
                     if (!definiteGroupDelete) account.assertCurrent();

@@ -5954,6 +5954,15 @@ const machineDetailPageTranslations = { pt: translated({
             detailsTitle: 'Detalhes da máquina',
             tabs: {
                 overview: "Visão geral",
+                services: 'Serviços',
+            },
+            serviceLogs: {
+                emptyServices: 'Esta máquina não tem serviços com registos',
+                servicesUnavailable: 'Não foi possível carregar os serviços',
+                emptyLogs: 'Ainda não há linhas no registo',
+                logsUnavailable: 'Não foi possível ler o registo do serviço',
+                followEnded: 'As atualizações em direto terminaram',
+                sourceChanged: 'O serviço mudou. Volta a abrir o registo para continuar.',
             },
             thisMachineTitle: "Esta máquina",
             connectionFollowsAccount: "Segue a sua conta",

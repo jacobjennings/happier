@@ -5954,6 +5954,15 @@ const machineDetailPageTranslations = { ca: translated({
             detailsTitle: 'Detalls de la màquina',
             tabs: {
                 overview: "Resum",
+                services: 'Serveis',
+            },
+            serviceLogs: {
+                emptyServices: 'Aquesta màquina no té serveis amb registres',
+                servicesUnavailable: 'No s’han pogut carregar els serveis',
+                emptyLogs: 'Encara no hi ha línies al registre',
+                logsUnavailable: 'No s’ha pogut llegir el registre del servei',
+                followEnded: 'S’han acabat les actualitzacions en directe',
+                sourceChanged: 'El servei ha canviat. Torna a obrir el registre per continuar.',
             },
             thisMachineTitle: "Aquesta màquina",
             connectionFollowsAccount: "Segueix el teu compte",
