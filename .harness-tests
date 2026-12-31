@@ -255,6 +255,12 @@
       "command": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" CI=1 HAPPIER_FEATURE_POLICY_ENV= node scripts/ci/run-with-pinned-node.mjs --label pending-composer-media:browser -- ./apps/stack/bin/hstack-exec --local -- pnpm --dir packages/tests run test:ui:e2e suites/ui-e2e/session.composerDraftContinuity.spec.ts --grep 'keeps queued Composer media'"
     },
     {
+      "name": "pending-composer-media-live-browser",
+      "host": "wb1",
+      "setup": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" node scripts/ci/run-with-pinned-node.mjs --label pending-composer-media-live:setup -- sh -ec 'npm_config_prefix=\"$PWD/.harness-toolchain\" node scripts/ci/setup-pnpm.mjs; CI=1 HAPPIER_INSTALL_SCOPE=cli,ui,server SHARP_IGNORE_GLOBAL_LIBVIPS=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip REDISMS_DISABLE_POSTINSTALL=1 pnpm install --frozen-lockfile --prefer-offline; node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir=\"$PWD\"; node packages/protocol/scripts/generate-embedded-feature-policies.mjs; pnpm --dir packages/tests exec playwright install chromium'",
+      "command": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" CI=1 HAPPIER_FEATURE_POLICY_ENV= node scripts/ci/run-with-pinned-node.mjs --label pending-composer-media-live:browser -- ./apps/stack/bin/hstack-exec --local -- pnpm --dir packages/tests run test:ui:e2e suites/ui-e2e/session.composerDraftContinuity.spec.ts --grep 'preserves mounted Composer media custody'"
+    },
+    {
       "name": "ui-restored-client-actions",
       "host": "wb1",
       "setup": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" node scripts/ci/run-with-pinned-node.mjs --label ui-restored-client-actions:setup -- sh -ec 'npm_config_prefix=\"$PWD/.harness-toolchain\" node scripts/ci/setup-pnpm.mjs; CI=1 HAPPIER_INSTALL_SCOPE=ui SHARP_IGNORE_GLOBAL_LIBVIPS=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip REDISMS_DISABLE_POSTINSTALL=1 pnpm install --frozen-lockfile --prefer-offline; node packages/protocol/scripts/generate-embedded-feature-policies.mjs; node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir=\"$PWD\"'",

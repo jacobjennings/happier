@@ -29,8 +29,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'mysql')('Arti
 
     it('classifies a retained approval by header version and selects it by state and Session', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
-        // MySQL counts characters in VARCHAR(191), including multibyte characters.
-        const sessionId = `${randomUUID().padEnd(190, 's')}é`;
+        // The final character counts once in MySQL but occupies two UTF-16 code units.
+        const sessionId = `${randomUUID().padEnd(190, 's')}\u{1F642}`;
         const session = await db.session.create({ data: {
             id: sessionId, accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain',
         } });
