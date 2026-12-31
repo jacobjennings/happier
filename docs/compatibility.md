@@ -3112,7 +3112,8 @@ null, with byte-bounded `remainingAutomationIds`. Latest order is
 `createdAt DESC, id DESC`; inline sources and different Automations sharing a
 saved source retain distinct Automation identity. Requested ids filter access;
 they do not grant it. The Automation result contains public state, custody,
-attention and creation time, not accepted snapshots or private progress.
+creation time and separate failure-notice and invocation-hold facts. It exposes
+no accepted snapshots or private progress.
 Its capture is released before result materialization and exact byte paging;
 returned Run members undergo fresh admission before disclosure. Neither shape
 imposes a row-count cap. Remaining ids preserve input order and are unanswered,

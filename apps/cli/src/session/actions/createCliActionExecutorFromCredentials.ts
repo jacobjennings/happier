@@ -1647,7 +1647,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                 ...(signal ? { signal } : {}) });
             } catch { return actionFailure(signal?.aborted ? 'cancelled' : 'target_unavailable'); }
           }
-          if (personWorkflowStart && target?.kind !== 'machine') return actionFailure('target_required');
+          if (personWorkflowStart && (target?.kind !== 'machine' || !target.project)) return actionFailure('target_required');
           if (target?.kind === 'machine') {
             // Home's API URL need not be the daemon's control URL. Preserve
             // the fixed-Home publication's own Account/Machine offline dispatcher.

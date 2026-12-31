@@ -786,6 +786,12 @@ describe("workflowRunService (integration)", () => {
             sourceArtifactId: artifact.id,
             // Public status does not depend on opening even malformed/unavailable private content.
             workflowAcceptedSnapshotEnvelope: "unopened private content", workflowCheckpointEnvelope: "private checkpoint" })) });
+        const later = new Date("2026-10-22T00:00:00.000Z");
+        await db.automationRun.create({ data: {
+            id: randomUUID(), automationId: first.id, accountId: seeded.accountId, originKind: "automation",
+            causeKind: "manual", causeOccurredAt: later, scheduledAt: later, dueAt: later, createdAt: later,
+            startedAt: later, state: "running",
+        } });
         await db.automationRunAssignment.createMany({ data: [latestId, succeededId].map(runId => ({ runId, machineId: seeded.machineId, priority: 0 })) });
         const { app, headers } = await createReviewStorageApp(seeded.accountId);
         try {
@@ -800,8 +806,8 @@ describe("workflowRunService (integration)", () => {
             };
             const result = await read(requested);
             expect(result).toEqual({ automationSummaries: [
-                { automationId: second.id, lastRun: { id: succeededId, state: "succeeded", workflowCustodyState: "settled", attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, createdAt: createdAt.toISOString(), startedAt: createdAt.toISOString() } },
-                { automationId: first.id, lastRun: { id: latestId, state: "failed", workflowCustodyState: "pending", attentionRequired: true, failureUnseen: true, invocationAttentionRequired: false, createdAt: createdAt.toISOString(), startedAt: createdAt.toISOString() } },
+                { automationId: second.id, lastRun: { id: succeededId, state: "succeeded", workflowCustodyState: "settled", attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, createdAt: createdAt.toISOString() } },
+                { automationId: first.id, lastRun: { id: latestId, state: "failed", workflowCustodyState: "pending", attentionRequired: true, failureUnseen: true, invocationAttentionRequired: false, createdAt: createdAt.toISOString() } },
                 { automationId: empty.id, lastRun: null }, { automationId: "foreign-or-absent", lastRun: null },
             ], remainingAutomationIds: [] });
             const fullResponse = await app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage", headers,
@@ -809,10 +815,7 @@ describe("workflowRunService (integration)", () => {
             expect(fullResponse.statusCode, fullResponse.body).toBe(200);
             const full: Awaited<ReturnType<typeof listWorkflowRuns>> = fullResponse.json();
             for (const summary of result.automationSummaries) if (summary.lastRun) {
-                // The latest-start projection adds its intrinsic start time;
-                // the ordinary list's existing public summary is unchanged.
-                const { startedAt: _startedAt, ...publicSummary } = summary.lastRun;
-                expect(full.runs.find(run => run.id === summary.lastRun?.id)).toMatchObject(publicSummary);
+                expect(full.runs.find(run => run.id === summary.lastRun?.id)).toMatchObject(summary.lastRun);
             }
             console.info("PERF-S4-workflow-summary", JSON.stringify({ fullBytes: Buffer.byteLength(fullResponse.body),
                 statusBytes: Buffer.byteLength(JSON.stringify(result)), fullRuns: full.runs.length, statusRows: result.automationSummaries.length }));
@@ -852,6 +855,27 @@ describe("workflowRunService (integration)", () => {
             await app.close();
         }
         expect((await getWorkflowRun(seeded)).run.id).toBe(seeded.runId);
+    });
+
+    it("acknowledges a Workflow failure that occurred before snapshot acceptance", async () => {
+        const seeded = await seed();
+        const finishedAt = new Date("2026-10-21T00:00:00.000Z");
+        const automation = await db.automation.create({ data: { accountId: seeded.accountId,
+            name: "Workflow whose source disappeared", templateCiphertext: "{}" } });
+        const runId = randomUUID();
+        await db.automationRun.create({ data: { id: runId, automationId: automation.id, accountId: seeded.accountId,
+            originKind: "automation", causeKind: "manual", causeOccurredAt: finishedAt, scheduledAt: finishedAt,
+            dueAt: finishedAt, state: "failed", errorCode: "source_unavailable", workflowCustodyState: "settled",
+            finishedAt, revision: 1, assignments: { create: { machineId: seeded.machineId, priority: 0 } } } });
+        const { app, headers } = await createReviewStorageApp(seeded.accountId);
+        try {
+            const response = await app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage", headers,
+                payload: { operation: "read_state.set", runId, revision: 1, failedAt: finishedAt.toISOString() } });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toEqual({ runId, attentionSeenFailureAt: finishedAt.toISOString() });
+            const page = await listWorkflowRuns({ accountId: seeded.accountId, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES });
+            expect(page.runs).toContainEqual(expect.objectContaining({ id: runId, revision: 1, failureUnseen: false }));
+        } finally { await app.close(); }
     });
 
     it("rejects stale same-lifecycle content without changing the parent revision", async () => {

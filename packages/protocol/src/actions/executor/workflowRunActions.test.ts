@@ -2389,7 +2389,7 @@ describe('shared Account workflow run owner', () => {
     const result = { automationSummaries: [{ automationId: 'habit-a', lastRun: {
       id: runId, state: 'succeeded', workflowCustodyState: 'settled', attentionRequired: false,
       failureUnseen: false, invocationAttentionRequired: false,
-      createdAt: '2026-10-21T00:00:00.000Z', startedAt: '2026-10-21T00:00:00.000Z',
+      createdAt: '2026-10-21T00:00:00.000Z',
     } }], remainingAutomationIds: [] };
     let response: unknown = result;
     const deps = ownerDeps({ execute: async (operation, options) => {

@@ -825,7 +825,10 @@ export async function setWorkflowRunReadState(params: Readonly<{ accountId: stri
         const access = await resolveWorkflowRunAccessTx(tx, { actorAccountId: params.accountId, runId: params.runId });
         if (access.ownerAccountId !== params.accountId) throw new WorkflowRunServiceError('run_access_denied');
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, runIds: [params.runId] });
-        const row = await tx.automationRun.findFirst({ where: workflowRunIdentityWhere(params),
+        // A source can fail before a private snapshot exists. The public
+        // Workflow custody row still owns that failure and its acknowledgment.
+        const identity = { id: params.runId, accountId: params.accountId, workflowCustodyState: { not: null } };
+        const row = await tx.automationRun.findFirst({ where: identity,
             select: { state: true, revision: true, finishedAt: true, attentionSeenFailureAt: true, updatedAt: true } });
         if (!row) throw new WorkflowRunServiceError('run_not_found');
         if (row.state !== 'failed' || row.finishedAt === null || row.finishedAt.toISOString() !== params.failedAt) {
@@ -836,7 +839,7 @@ export async function setWorkflowRunReadState(params: Readonly<{ accountId: stri
         }
         if (row.revision !== params.revision) throw new WorkflowRunServiceError('currentness_conflict');
         const changed = await tx.automationRun.updateMany({
-            where: { ...workflowRunIdentityWhere(params), state: 'failed', revision: params.revision, finishedAt: row.finishedAt },
+            where: { ...identity, state: 'failed', revision: params.revision, finishedAt: row.finishedAt },
             data: { attentionSeenFailureAt: row.finishedAt, updatedAt: row.updatedAt },
         });
         if (changed.count !== 1) throw new WorkflowRunServiceError('currentness_conflict');
@@ -1253,8 +1256,8 @@ export async function summarizeWorkflowRuns(params: SummaryReadParams): Promise<
         sourceArtifactId: string; runId: string; state: WorkflowRunState;
         workflowCustodyState: WorkflowCustodyState;
         attentionRequired: bigint | number; failureUnseen: bigint | number; invocationAttentionRequired: bigint | number;
-        createdAt: Date | bigint | number; startedAt: Date | bigint | number | null; finishedAt: Date | bigint | number | null;
-        ordinal: bigint | number; startedOrdinal: bigint | number; needsYouCount: bigint | number; needsYouRunId: string;
+        createdAt: Date | bigint | number; finishedAt: Date | bigint | number | null;
+        needsYouCount: bigint | number; needsYouRunId: string;
     };
     const rows = await inTx(async (tx) => {
         // The SQL adapter consumes the canonical source visibility decision;
@@ -1264,7 +1267,7 @@ export async function summarizeWorkflowRuns(params: SummaryReadParams): Promise<
             WITH facts AS (
                 SELECT r.${id("sourceArtifactId")} AS ${id("sourceArtifactId")}, r.${id("id")} AS ${id("runId")},
                     r.${id("state")} AS ${id("state")}, r.${id("createdAt")} AS ${id("createdAt")},
-                    r.${id("startedAt")} AS ${id("startedAt")}, r.${id("finishedAt")} AS ${id("finishedAt")},
+                    r.${id("finishedAt")} AS ${id("finishedAt")},
                     r.${id("workflowCustodyState")} AS ${id("workflowCustodyState")},
                     CASE WHEN ${workflowRunAttentionSql(params.accountId)} THEN 1 ELSE 0 END AS ${id("attentionRequired")},
                     CASE WHEN ${workflowRunFailureUnseenSql(params.accountId)} THEN 1 ELSE 0 END AS ${id("failureUnseen")},
@@ -1275,13 +1278,10 @@ export async function summarizeWorkflowRuns(params: SummaryReadParams): Promise<
             ), ranked AS (
                 SELECT facts.*,
                     ROW_NUMBER() OVER (PARTITION BY ${id("sourceArtifactId")} ORDER BY ${id("createdAt")} DESC, ${id("runId")} DESC) AS ordinal,
-                    ROW_NUMBER() OVER (PARTITION BY ${id("sourceArtifactId")} ORDER BY CASE WHEN ${id("startedAt")} IS NULL THEN 1 ELSE 0 END, ${id("startedAt")} DESC, ${id("runId")} DESC) AS ${id("startedOrdinal")},
                     SUM(${id("attentionRequired")}) OVER (PARTITION BY ${id("sourceArtifactId")}) AS ${id("needsYouCount")},
                     FIRST_VALUE(${id("runId")}) OVER (PARTITION BY ${id("sourceArtifactId")} ORDER BY ${id("attentionRequired")} DESC, ${id("createdAt")} DESC, ${id("runId")} DESC) AS ${id("needsYouRunId")}
                 FROM facts
-            ) SELECT * FROM ranked WHERE ordinal <= ${params.recent}
-                OR (${id("startedOrdinal")} = 1 AND ${id("startedAt")} IS NOT NULL)
-                ORDER BY ${id("sourceArtifactId")}, ordinal`);
+            ) SELECT * FROM ranked WHERE ordinal <= ${params.recent} ORDER BY ${id("sourceArtifactId")}, ordinal`);
     }, { isolationLevel: "ReadCommitted", transactionClass: "workflow-summarize-runs" });
     const bySource = new Map<string, SummaryRow[]>();
     for (const row of rows) {
@@ -1297,22 +1297,20 @@ export async function summarizeWorkflowRuns(params: SummaryReadParams): Promise<
         summarize: (sourceArtifactId): WorkflowRunSourceSummariesResultV1["summaries"][number] => {
             const recent = bySource.get(sourceArtifactId) ?? [];
             const first = recent[0];
-            const lastStarted = recent.find(row => Number(row.startedOrdinal) === 1 && row.startedAt !== null);
             const needsYouCount = Number(first?.needsYouCount ?? 0);
             if (!Number.isSafeInteger(needsYouCount) || needsYouCount < 0) throw new WorkflowRunServiceError("content_unavailable");
             return {
                 sourceArtifactId,
-                lastRun: lastStarted && lastStarted.startedAt !== null ? { ...projectRecent(lastStarted),
-                    createdAt: timestamp(lastStarted.createdAt), startedAt: timestamp(lastStarted.startedAt),
-                    finishedAt: lastStarted.finishedAt === null ? null : timestamp(lastStarted.finishedAt) } : null,
-                recent: recent.filter(row => Number(row.ordinal) <= params.recent).map(projectRecent),
+                lastRun: first ? { ...projectRecent(first), createdAt: timestamp(first.createdAt),
+                    finishedAt: first.finishedAt === null ? null : timestamp(first.finishedAt) } : null,
+                recent: recent.map(projectRecent),
                 needsYouCount, needsYouRunId: needsYouCount > 0 && first ? first.needsYouRunId : null,
             };
         }, page: (summaries, remainingSourceArtifactIds) => ({ summaries, remainingSourceArtifactIds }),
     });
 }
 
-/** Latest actually started Run per Automation; ids filter visibility and never grant it. */
+/** Latest accepted Workflow Run per Automation; ids filter visibility and never grant it. */
 async function summarizeLatestAutomationRuns(params: AutomationSummaryReadParams): Promise<WorkflowRunAutomationSummariesResultV1> {
     const { accountId, pageByteLimit, ...request } = params;
     if (!WorkflowRunAutomationSummariesRequestV1Schema.safeParse(request).success
@@ -1321,7 +1319,7 @@ async function summarizeLatestAutomationRuns(params: AutomationSummaryReadParams
     const id = workflowRunSqlIdentifier;
     type StatusRow = {
         automationId: string; runId: string; state: WorkflowRunState; workflowCustodyState: WorkflowCustodyState;
-        createdAt: Date | bigint | number; startedAt: Date | bigint | number;
+        createdAt: Date | bigint | number;
         failureUnseen: bigint | number; invocationAttentionRequired: bigint | number;
     };
     const page = await readSnapshotWithCurrentAdmission({
@@ -1330,14 +1328,13 @@ async function summarizeLatestAutomationRuns(params: AutomationSummaryReadParams
             const rows = await tx.$queryRaw<StatusRow[]>(prismaRuntime.sql`
                 WITH ranked AS (
                     SELECT r.${id("automationId")} AS ${id("automationId")}, r.${id("id")} AS ${id("runId")},
-                        ROW_NUMBER() OVER (PARTITION BY r.${id("automationId")} ORDER BY r.${id("startedAt")} DESC, r.${id("id")} DESC) AS ordinal
+                        ROW_NUMBER() OVER (PARTITION BY r.${id("automationId")} ORDER BY r.${id("createdAt")} DESC, r.${id("id")} DESC) AS ordinal
                     FROM ${id("AutomationRun")} r
                     WHERE ${visibility} AND r.${id("automationId")} IN (${prismaRuntime.join([...params.automationIds])})
-                        AND r.${id("originKind")} = ${"automation"}
-                        AND r.${id("startedAt")} IS NOT NULL
+                        AND r.${id("originKind")} = ${"automation"} AND r.${id("workflowCustodyState")} IS NOT NULL
                 ) SELECT ranked.${id("automationId")} AS ${id("automationId")}, r.${id("id")} AS ${id("runId")},
                     r.${id("state")} AS ${id("state")}, r.${id("workflowCustodyState")} AS ${id("workflowCustodyState")},
-                    r.${id("createdAt")} AS ${id("createdAt")}, r.${id("startedAt")} AS ${id("startedAt")},
+                    r.${id("createdAt")} AS ${id("createdAt")},
                     CASE WHEN ${workflowRunFailureUnseenSql(params.accountId)} THEN 1 ELSE 0 END AS ${id("failureUnseen")},
                     CASE WHEN ${workflowRunInvocationAttentionSql()} THEN 1 ELSE 0 END AS ${id("invocationAttentionRequired")}
                 FROM ranked JOIN ${id("AutomationRun")} r ON r.${id("id")} = ranked.${id("runId")}
@@ -1355,8 +1352,7 @@ async function summarizeLatestAutomationRuns(params: AutomationSummaryReadParams
                     return { automationId, lastRun: row ? { id: row.runId, state: row.state,
                         workflowCustodyState: row.workflowCustodyState, attentionRequired: Number(row.failureUnseen) === 1 || Number(row.invocationAttentionRequired) === 1,
                         failureUnseen: Number(row.failureUnseen) === 1, invocationAttentionRequired: Number(row.invocationAttentionRequired) === 1,
-                        createdAt: (row.createdAt instanceof Date ? row.createdAt : new Date(Number(row.createdAt))).toISOString(),
-                        startedAt: (row.startedAt instanceof Date ? row.startedAt : new Date(Number(row.startedAt))).toISOString() } : null };
+                        createdAt: (row.createdAt instanceof Date ? row.createdAt : new Date(Number(row.createdAt))).toISOString() } : null };
                 }, page: (automationSummaries, remainingAutomationIds) => ({ automationSummaries, remainingAutomationIds }),
             });
             return { result, keys: captured.keys };

@@ -119,7 +119,6 @@ describe('workflow Action contracts', () => {
       id: 'run-a', state: 'succeeded', workflowCustodyState: 'settled', attentionRequired: false,
       failureUnseen: false, invocationAttentionRequired: false,
       createdAt: '2026-10-21T00:00:00.000Z',
-      startedAt: '2026-10-21T00:01:00.000Z',
     } }, { automationId: 'habit-b', lastRun: null }], remainingAutomationIds: [] };
     expect(WorkflowActionOutputSchemasV1['workflow.run.summaries'].parse(result)).toEqual(result);
     expect(WorkflowActionOutputSchemasV1['workflow.run.summaries'].safeParse({ ...result, remainingSourceArtifactIds: [] }).success).toBe(false);

@@ -47,6 +47,7 @@ import {
 } from './coordinator';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readWorkflowActionApprovalSettlement } from './actionApproval';
+import { projectWorkflowSessionInputAttribution } from './workflowSessionInputAttribution';
 import {
   classifyWorkflowSessionInputResult,
   enqueueWorkflowSessionInput,
@@ -945,10 +946,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     await params.beforeInputAdmission();
     assertWorkflowAdmissionSignal(params.signal);
     const discussionDestination = params.input.discussionReplyTo ?? params.origin?.discussion;
-    const starter = params.origin?.authenticatedStarterV1;
-    const requester = params.origin?.actionRequestAttributionV1 ?? (starter ? {
-      ...starter, persona: { serverId: starter.requester.serverId, sessionId: conversation.sessionId }, origin: null,
-    } : undefined);
+    const requester = projectWorkflowSessionInputAttribution(params.origin, conversation.sessionId);
     const admission = await sessionInput.enqueue({
       credentials: deps.credentials,
       sessionId: conversation.sessionId,
