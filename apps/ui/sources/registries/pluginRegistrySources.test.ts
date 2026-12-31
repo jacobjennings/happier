@@ -26,7 +26,7 @@ it.each([false, true])('keeps matching offline suppliers of the chosen source an
     const conflict = unionPluginUiProjections(members).pluginUiProjection;
     expect(() => projectPluginRegistrySources(conflict)).toThrow();
     const selected = unionPluginUiProjections(members, new Map([[pluginId, origin('second')]])).pluginUiProjection;
-    const sources = projectPluginRegistrySources(selected);
+    const { sources } = projectPluginRegistrySources(selected);
     expect(sources).toMatchObject([{ url: 'https://github.com/acme/second',
         origin: { kind: 'plugin', suppliers: expect.arrayContaining(['second', 'retained']) } }]);
     const source = sources[0];
@@ -40,7 +40,7 @@ it.each([false, true])('rebuilds only matching suppliers when an unselected reta
         phase: 'retainedOffline' as const, interactionEnabled: false };
     const project = (offline: typeof retained) => projectPluginRegistrySources(unionPluginUiProjections(
         reverse ? [offline, current] : [current, offline],
-    ).pluginUiProjection);
+    ).pluginUiProjection).sources;
     expect(project(retained)).toMatchObject([{ url: 'https://github.com/acme/current',
         origin: { kind: 'plugin', suppliers: expect.arrayContaining(['current', 'retained']) } }]);
     const refreshed = { ...retained, projection: member('retained', 'https://github.com/acme/other').projection };
