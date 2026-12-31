@@ -151,7 +151,9 @@ function buildPreparedPendingComposerRecord<T extends RawRecord>(
     }
     for (const key of ['happier', 'happierMedia'] as const) {
         if (SessionMediaMessageMetaV1Schema.safeParse(meta[key]).success) {
-            throw new Error('Pending Composer admission cannot replace existing SessionMedia metadata');
+            throw new HappyError('Pending Composer admission cannot replace existing SessionMedia metadata', false, {
+                code: 'composer_attachment_admission_failed',
+            });
         }
     }
     if (prepared.stagedMediaHandles.length > 0 && !prepared.sessionMediaMetadata) {
@@ -664,6 +666,16 @@ function replacePendingEditStructuredInput(
         })()
         : null;
     if (parsedExisting && !parsedExisting.success) throw new Error('Pending structured input is invalid');
+
+    // An empty Action selection bypasses prepare. It still cannot discard a
+    // Composer reference while leaving the daemon-owned media on the Pending row.
+    if (replacesSessionAttachments && !targetPrepared && parsedExisting?.data.composerAttachments?.some(
+        attachment => attachment.content?.kind === 'sessionMedia',
+    )) {
+        throw new HappyError('Pending Composer admission cannot replace existing SessionMedia metadata', false, {
+            code: 'composer_attachment_admission_failed',
+        });
+    }
 
     const nextStructuredInput: Record<string, unknown> & { v: 1 } = parsedExisting?.success
         ? { ...parsedExisting.data }
@@ -3120,7 +3132,7 @@ export async function retryPendingOutboxOperationV2(params: {
     }
 }
 
-export async function updatePendingMessageV2(params: {
+type UpdatePendingMessageV2Params = {
     sessionId: string;
     pendingId: string;
     text: string;
@@ -3144,7 +3156,15 @@ export async function updatePendingMessageV2(params: {
     session?: Session;
     /** Captured owner currentness, checked across every asynchronous mutation boundary. */
     isCurrent?: () => boolean | Promise<boolean>;
-}): Promise<PendingMessageEditAcceptedFactV1 | undefined> {
+};
+
+export function updatePendingMessageV2(
+    params: UpdatePendingMessageV2Params & { preparedComposerAdmission: PreparedPendingComposerAdmission },
+): Promise<PendingMessageComposerAdmissionAcceptedFactV1>;
+export function updatePendingMessageV2(
+    params: UpdatePendingMessageV2Params,
+): Promise<PendingMessageEditAcceptedFactV1 | undefined>;
+export async function updatePendingMessageV2(params: UpdatePendingMessageV2Params): Promise<PendingMessageEditAcceptedFactV1 | undefined> {
     const { sessionId, pendingId, text, encryption, request } = params;
     const isOwnerCurrent = async (): Promise<boolean> => (
         !params.isCurrent || await params.isCurrent()

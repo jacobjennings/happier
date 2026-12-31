@@ -57,5 +57,29 @@ describe('Pending content edit Action composition', () => {
             content: { t: 'plain', v: expect.objectContaining({ content: { type: 'text', text: 'After' }, meta: {} }) },
         })]);
         expect(storage.getState().sessionPending[session.id]?.messages?.[0]?.text).toBe('After');
+
+        const edited = storage.getState().sessionPending[session.id]?.messages?.[0];
+        if (!edited?.rawRecord) throw new Error('Expected the acknowledged Pending projection');
+        const admitted = {
+            v: 1,
+            composerAttachments: [{
+                v: 1, instanceId: 'issue-42', attachment: { pluginId: 'acme.issues', localId: 'issue' },
+                key: '42', value: { issueId: 42 }, presentation: { label: 'Issue #42', typeLabel: 'Issue' },
+                content: { kind: 'sessionMedia', mediaId: 'media-42' },
+            }],
+        };
+        const metadata = {
+            happierStructuredInputV1: admitted,
+            happier: { kind: 'session_media.v1', payload: { media: [{
+                id: 'media-42', role: 'input', category: 'attachment', mediaKind: 'image', mimeType: 'image/png',
+                name: 'issue.png', path: '.happier/uploads/issue.png', sizeBytes: 42, sha256: 'a'.repeat(64),
+                origin: { source: 'user-upload' },
+            }] } },
+        };
+        storage.getState().upsertPendingMessage(session.id, { ...edited, rawRecord: { ...edited.rawRecord, meta: metadata } });
+        expect(await executor.execute('session.pending.edit', input, context))
+            .toMatchObject({ ok: false, errorCode: 'composer_attachment_admission_failed' });
+        expect(writes).toHaveLength(1);
+        expect(storage.getState().sessionPending[session.id]?.messages?.[0]?.rawRecord?.meta).toEqual(metadata);
     });
 });
