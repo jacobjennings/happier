@@ -12,6 +12,7 @@ export type SetSessionConditionalArchivedIdleStateResult =
     archivedAt: number;
     expectedSeq: number;
     pendingVersion: number;
+    publisherGeneration: number;
     wasActive: false;
     alreadyArchived: boolean;
   }>
@@ -36,6 +37,7 @@ export async function setSessionConditionalArchivedIdleState(params: Readonly<{
   idOrPrefix: string;
   expectedSeq: number;
   expectedPendingVersion: number;
+  expectedPublisherGeneration: number;
 }>): Promise<SetSessionConditionalArchivedIdleStateResult> {
   const resolved = await resolveSessionIdOrPrefix({
     credentials: params.credentials,
@@ -54,6 +56,7 @@ export async function setSessionConditionalArchivedIdleState(params: Readonly<{
     sessionId: resolved.sessionId,
     expectedSeq: params.expectedSeq,
     expectedPendingVersion: params.expectedPendingVersion,
+    expectedPublisherGeneration: params.expectedPublisherGeneration,
   });
   if (!archiveResult.ok) {
     if (archiveResult.code === 'session_archive_precondition_failed') {
@@ -81,6 +84,7 @@ export async function setSessionConditionalArchivedIdleState(params: Readonly<{
     archivedAt: archiveResult.archivedAt,
     expectedSeq: archiveResult.expectedSeq,
     pendingVersion: archiveResult.pendingVersion,
+    publisherGeneration: archiveResult.publisherGeneration,
     wasActive: archiveResult.wasActive,
     alreadyArchived: archiveResult.alreadyArchived,
   };
