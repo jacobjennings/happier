@@ -34,8 +34,12 @@ describe('Answering client against fork Home Source receivers', () => {
     afterEach(async () => { await homes.reset(); standardCleanup(); });
     afterAll(async () => { if (harness) await harness.close(); });
 
-    it.each(['complete', 'missing', 'partial', 'unknownDomain', 'unknownTarget', 'stale', 'unavailable'] as const)(
+    it.each(['complete', 'transferredPredecessor', 'fleetTeardown', 'pluginTeardown', 'wrongTeardownSubject', 'staleTeardownProof',
+        'missing', 'partial', 'unknownDomain', 'unknownTarget', 'stale', 'unavailable'] as const)(
         'settles %s inventory and continuity through the fork Home', async scenario => {
+            const hasTeardown = scenario === 'fleetTeardown' || scenario === 'pluginTeardown' || scenario === 'wrongTeardownSubject' || scenario === 'staleTeardownProof';
+            const completes = scenario === 'complete' || scenario === 'transferredPredecessor'
+                || scenario === 'fleetTeardown' || scenario === 'pluginTeardown';
             const homeIdentity = await getOrCreateServerIdentityId();
             const account = await db.account.create({ data: { encryptionMode: 'plain' } });
             const member = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -117,13 +121,59 @@ describe('Answering client against fork Home Source receivers', () => {
                 ...environmentContent,
             } });
 
-            if (scenario === 'unknownTarget') {
+            const historicalMachine = scenario === 'transferredPredecessor' || hasTeardown ? await createMachine() : null;
+            const linkContent = { contentArtifactId: link.contentArtifactId, contentHeaderVersion: link.contentHeaderVersion,
+                contentBodyVersion: link.contentBodyVersion };
+            if (scenario === 'transferredPredecessor' && historicalMachine) {
+                // Deleting the Environment clears the selected runtime pointer. Its transferred predecessor keeps the tombstone.
                 await db.deploymentTargetLink.create({ data: {
-                    environmentId: retained.id, createdByAccountId: account.id, role: 'data', state: 'provisioned',
-                    sourceKind: 'plugin', pluginId: 'fixture-plugin', contributionLocalId: 'fixture-target',
-                    targetKind: 'fixture-storage', contentArtifactId: link.contentArtifactId,
-                    contentHeaderVersion: link.contentHeaderVersion, contentBodyVersion: link.contentBodyVersion,
+                    environmentId: retained.id, createdByAccountId: account.id, role: 'runtime', state: 'none',
+                    sourceKind: 'host', hostTargetId: 'ownServer', targetKind: 'ownServer', deletedAt: retained.deletedAt, revision: 2,
+                    machines: { create: { machineId: historicalMachine.id, installationId: historicalMachine.installationId!,
+                        position: 0, state: 'active' } },
+                    ...linkContent,
                 } });
+            }
+            if (scenario === 'unknownTarget' || hasTeardown) {
+                const fleet = scenario === 'fleetTeardown';
+                const targetEnvironment = fleet ? environment : retained;
+                const target = await db.deploymentTargetLink.create({ data: {
+                    environmentId: targetEnvironment.id, createdByAccountId: account.id,
+                    state: hasTeardown ? 'configured' : 'provisioned',
+                    ...(hasTeardown ? { deletedAt: new Date(), revision: 3 } : {}),
+                    ...(fleet ? {
+                        role: 'runtime', sourceKind: 'host', hostTargetId: 'ownServer', targetKind: 'ownServer',
+                        machines: { create: [machine, historicalMachine!].map((member, position) => ({
+                            machineId: member.id, installationId: member.installationId!, position, state: 'active',
+                        })) },
+                    } : {
+                        role: 'data', sourceKind: 'plugin', pluginId: 'fixture-plugin',
+                        contributionLocalId: 'fixture-target', targetKind: 'fixture-storage',
+                    }),
+                    ...linkContent,
+                } });
+                if (fleet) {
+                    await db.deploymentTargetLink.update({ where: { id: link.id }, data: { predecessorTargetLinkId: target.id } });
+                    await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link.id } });
+                }
+                if (historicalMachine) {
+                    const subject = scenario === 'wrongTeardownSubject' ? domainMachine : historicalMachine;
+                    await db.deployment.create({ data: {
+                        environmentId: targetEnvironment.id, targetLinkId: target.id, requestedByAccountId: account.id,
+                        requestKey: 'retained-teardown', actionOperationId: 'retained-teardown-operation', operation: 'teardown',
+                        state: 'succeeded', startedAt: new Date(), settledAt: new Date(),
+                        acceptedControllerMachineId: historicalMachine.id,
+                        acceptedControllerInstallationId: historicalMachine.installationId,
+                        teardownProof: {
+                            targetLinkRevision: scenario === 'staleTeardownProof' ? 2 : 1,
+                            machines: [{ machineId: subject.id, installationId: subject.installationId }],
+                            workloadAbsent: true, retainedProviderResource: false,
+                            steps: ['admit', 'settleDeploy', 'removeTarget', 'removeDomain', 'removeRelease', 'withdrawBindings', 'verify'],
+                        },
+                        contentArtifactId: receipt.contentArtifactId, contentHeaderVersion: receipt.contentHeaderVersion,
+                        contentBodyVersion: receipt.contentBodyVersion,
+                    } });
+                }
             }
 
             await withAuthenticatedTestApp(app => {
@@ -185,7 +235,7 @@ describe('Answering client against fork Home Source receivers', () => {
                     expect(result.json()).toEqual({ ok: false, error: 'source_backend_unavailable' });
                 } else {
                     const result = await createDefaultActionExecutor().executeConfirmed('projects.sources.moveToTeam', input, { serverId });
-                    if (scenario === 'complete') {
+                    if (completes) {
                         expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'completed',
                             source: { id: source.id, revision: 2, owner: teamOwner } } });
                         expect(homes.requests.some(request => request.path.startsWith(`${environmentsPath}/${retained.id}?`))).toBe(true);
@@ -197,6 +247,12 @@ describe('Answering client against fork Home Source receivers', () => {
                         expect(await db.artifactTeamGrant.findUnique({ where: { artifactId_teamId: {
                             artifactId: retainedDomainContent.contentArtifactId, teamId: team.id,
                         } } })).toMatchObject({ accessLevel: 'admin' });
+                        if (historicalMachine) {
+                            expect(homes.requests.some(request => request.path.startsWith(`/v1/machines/${historicalMachine.id}/access`))).toBe(false);
+                            expect(await db.machineTeamGrant.findUnique({ where: {
+                                machineId_teamId: { machineId: historicalMachine.id, teamId: team.id },
+                            } })).toBeNull();
+                        }
                         const stale = await app.inject({ method: 'PATCH', url: sourcePath, headers: { 'x-test-user-id': account.id },
                             payload: { serverId: homeIdentity, sourceId: source.id, expectedRevision: 1, patch: { owner: teamOwner } } });
                         expect(stale.statusCode).toBe(409);
@@ -216,7 +272,7 @@ describe('Answering client against fork Home Source receivers', () => {
                         expect(mutations).toEqual([]);
                     }
                 }
-                expect(await db.projectSource.findUniqueOrThrow({ where: { id: source.id } })).toMatchObject(scenario === 'complete'
+                expect(await db.projectSource.findUniqueOrThrow({ where: { id: source.id } })).toMatchObject(completes
                     ? { owner: teamOwner, revision: 2 } : { owner: accountOwner, revision: 1 });
             });
         },
