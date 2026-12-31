@@ -16,7 +16,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 
 import { createActionExecutor } from "@happier-dev/protocol/actions";
 import { executeConnectedServiceConfigurationActionV1 } from "@happier-dev/protocol/connect/execute-configuration-action";
-import { PluginConnectedAccountAuthenticationModeV2Schema } from "@happier-dev/protocol/connect/plugin-connected-account-authentication-v2";
+import { PluginConnectedAccountAuthenticationModeV2Schema, type PluginConnectedAccountAuthenticationModeV2 } from "@happier-dev/protocol/connect/plugin-connected-account-authentication-v2";
 import { TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1, computeTeamCredentialSourceMemberKeyV1 } from "@happier-dev/protocol/teams/credentials/directMaterialV1";
 import { parseQualifiedConnectedAccountCredentialPlaintextV1 } from "@happier-dev/protocol/connect/legacyConnectedServiceCompatibility";
 import { sealQualifiedConnectedAccountContentEnvelope } from "@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope";
@@ -117,9 +117,7 @@ describe("qualified Connected Account V4 credential routes", () => {
         const mode = PluginConnectedAccountAuthenticationModeV2Schema.parse({
             ...manualDeclaration, ...saveDeclaration, ...exportDeclaration,
         });
-        let selectedMode = PluginConnectedAccountAuthenticationModeV2Schema.parse({
-            ...manualDeclaration, ...exportDeclaration,
-        });
+        let selectedMode: PluginConnectedAccountAuthenticationModeV2 | null = null;
         let current = true;
         let retireDuringSeal = false;
         const contribution = {
@@ -132,7 +130,9 @@ describe("qualified Connected Account V4 credential routes", () => {
             connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1({
                 assertCurrent() {},
                 credentialSave: {
-                    resolveMode: async () => ({ mode: selectedMode, ...(provenance ? { contribution: provenance } : {}) }),
+                    resolveMode: async () => selectedMode
+                        ? { mode: selectedMode, ...(provenance ? { contribution: provenance } : {}) }
+                        : null,
                     seal: async (payload) => {
                         if (retireDuringSeal) current = false;
                         return sealQualifiedConnectedAccountContentEnvelope({
@@ -165,6 +165,9 @@ describe("qualified Connected Account V4 credential routes", () => {
         const query = encodeURIComponent(encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountRefSchema, ref));
         const read = () => app.inject({ method: "GET", url: `/v4/connect/qualified/credential?ref=${query}` });
 
+        expect(await save()).toMatchObject({ ok: false, errorCode: "connected_account_configuration_target_unavailable" });
+        expect((await read()).statusCode).toBe(404);
+        selectedMode = PluginConnectedAccountAuthenticationModeV2Schema.parse({ ...manualDeclaration, ...exportDeclaration });
         expect(await save()).toMatchObject({ ok: false, errorCode: "connected_account_configuration_target_unavailable" });
         expect((await read()).statusCode).toBe(404);
         selectedMode = mode;
