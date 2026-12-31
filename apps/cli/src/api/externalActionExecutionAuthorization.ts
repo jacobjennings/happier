@@ -3,15 +3,7 @@ import { readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/a
 import { type WorkspaceSyncSourceExecutionV1 } from '@happier-dev/protocol/socketRpc';
 import { isMachineSetupPlanRpcChildV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isDeploymentChildRootActionIdV1, deploymentChildEffectActionIdForRootV1, type DeploymentChildRoutingV1 } from '@happier-dev/protocol';
-import { type MachineAdminAccessActionInput } from '@happier-dev/protocol';
-import { type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import axios from '@/api/client/credentialAxios';
-import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { matchesManagedMachineEnrollmentAdminAccessV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { type MachineAgentIsolationPreviewInputV1 } from '@happier-dev/protocol';
-import { type MachineAgentIsolationSetInputV1 } from '@happier-dev/protocol';
-import { matchesManagedMachineEnrollmentAgentIsolationV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { readMachineSetupPlanChildInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isSessionStopChildRootV1 } from '@happier-dev/protocol/actions/sessionSections';
 import { isSessionStopChildV1 } from '@happier-dev/protocol/actions/sessionSections';
