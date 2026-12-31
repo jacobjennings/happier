@@ -92,13 +92,36 @@ multi-file writer and inverse-restore owner as workspace replacement; no native
 language-server command payload is an agent-facing execution authority.
 
 Administrator inspection uses Machine Use access. Policy updates use Machine
-Manage access and the installed daemon's policy writer. Managed creation
-continuations that change administrator access or Agent isolation are
-unavailable on this fork.
+Manage access and the installed daemon's policy writer. During managed Machine
+creation, Home binds administrator access and Agent isolation Actions to the
+retained enrollment review. The guest checks the reviewed policy before
+executing the Action.
 
-The v0.3 fork returns `action_disabled` at CLI and daemon Action admission for
-Machine reboot, Provider usage refresh, managed installation prompt responses
-and local computer setup. Their execution owners are absent from this fork.
+In 0.3 development, `machines reboot` uses the existing reviewed Machine
+Action. The daemon binds it to the current custodian and the requested Home,
+Machine and installation. Active work or incomplete maintenance observations
+can block the action. The installed Linux systemd effect uses the Machine's
+administrator policy and retains its dispatch in the existing Action operation
+store. For a Machine configured to ask, opt in with `attendInApp: true` on
+the reviewed `machines.reboot` Action. Open the reboot in the App's Activity
+to enter the named administrator's password or choose **Stop**. This requires
+an end-to-end encrypted Machine connection and a signed-in custodian. The
+password goes to the live question on the reviewed installation over the
+Machine RPC, outside the stored operation and approval. With no attendance
+opt-in or no encrypted connection, the daemon returns `needs_attendance`
+and reopens admission. Cancellation or an administrator refusal also
+reopens admission. An accepted receipt records acknowledgement from the
+native reboot scheduler. The daemon saves the dispatch under the original
+Action request ID before asking the scheduler to reboot. After reconnect or
+daemon replacement, replaying the same request with the same inputs returns
+the original receipt or the retained uncertain outcome. Replay sends no
+second request to the native scheduler. An acknowledgement confirms scheduling.
+Confirm a completed reboot separately from the Machine's boot identity after
+it reconnects.
+
+In 0.3 development, Provider usage refresh goes through the selected Machine's
+Provider runtime and uses the requester's connection. Managed installation
+prompt responses and local computer setup run in the answering client.
 
 The same unreleased review work extends `scm.diffSummary.reviewed.mark` and
 `scm.diffSummary.reviewed.unmark` with live source/content-key selectors; Keep
@@ -540,6 +563,15 @@ with `unavailable` / `noClient`; a rejected draft revision reports
 `outcome_uncertain`: inspect the exact draft before requesting another deletion.
 Homes without draft synchronization retain local-only deletion.
 
+In 0.3 development, another authenticated client can approve an Account Action
+whose private input is held by a standalone CLI. The original invocation keeps
+its decision route through settlement. Overlapping approvals can acknowledge the
+same delivery, and the Artifact's execution claim permits one effect. If the
+origin cannot read the Artifact while receiving the decision, or Home cannot
+reach the origin, approval returns `approval_context_unavailable`. The Artifact
+keeps the recorded consent so the Inbox approval detail and the deciding CLI can
+retry delivery after reconnect.
+
 Ordinary public sign-in link Copy, Share, QR and Open, route-only navigation,
 and local draft/result disclosure are client presentation. The public member
 sign-in URL is already readable through `teams.identity.connections.list`;
@@ -647,6 +679,21 @@ and plugin installation remain configurable; they do not declare this restrictio
 Default in-place UI confirmation and app-owned approval replay share the same
 present-user host predicate, excluding external credentials, external execution
 authorization and Session RPC authority.
+
+In 0.3 development, when Action admission resolves a Machine or Environment,
+an Account's saved preference for that exact Action, scope, and invoking
+surface takes precedence over the Account-wide preference. Ask first wins
+when both choices are saved for the same scope and surface. With no matching
+choice, the Account-wide preference and then the Action's confirmation default
+apply. Editing the Account-wide choice preserves scoped preferences. A saved
+Allowed choice is subject to non-waivable confirmation and normal execution
+authority.
+
+Opening a log watch for an adopted Machine service with UI Ask first creates
+an Action approval before attaching to native logs. Other Machines use their
+own matching preference or the Account-wide fallback. Services admitted as
+Environment services use their Environment scope. The receiving daemon applies
+this policy for both plain and end-to-end encrypted Accounts.
 
 Connected-account authentication declares the same direct present-user UI
 default for starting, continuing, submitting and cancelling an attempt. The
@@ -2121,13 +2168,15 @@ it as successful completion. Replacement and undo retain the existing Home
 enrollment endpoints and their HTTP refusal results.
 
 The development “This computer” Add flow uses `machines.add.local.start` on the
-answering desktop App. Its only public input is the focused `serverId`; the
-existing local setup owner captures the Home, signed-in Account and native
-setup prompts privately and retains its task in the ordinary Add draft. It
+answering desktop App. The public input names the focused `serverId` and can
+request that the App ask who manages the CLI again with `reconsiderCli`. The
+local setup owner captures the Home, signed-in Account and native setup prompts
+privately and retains the enrollment task in the ordinary Add draft. It
 uses dangerous-Action approval (Ask first by default), preserving the separate
 exact Account-move confirmation and native setup consent. UI and Agent/MCP
-consume that same client-placed Action; an absent answering App is unavailable,
-and standalone CLI, RPC and Voice execution are not advertised.
+consume that same client-placed Action. An absent answering App returns
+`unavailable` / `noClient`. An App without desktop setup support returns
+`machine_enroll_unavailable`.
 
 The development SSH add flow uses `machines.add.ssh.start/status/respond/cancel`
 at its existing client task owner. Start accepts a direct target or a saved-host
@@ -2145,20 +2194,35 @@ existing retained start-promise owner cancels a native id that arrives later.
 These client-placed Actions are available on UI and through an answering App for
 Agent/MCP; they do not promise headless CLI, RPC or Voice execution.
 
+In 0.3 development, Home can authorize administrator access and Agent
+isolation children from a retained managed creation. The signed child binds the
+reviewed enrollment identity to the original request, current intent revision,
+controller, and enrolled guest installation. Home checks plain policy operands
+at admission. The guest checks opened operands against the same review before
+Action execution. The existing policy owners still apply field comparison and
+check the current Agent isolation plan before applying effects.
+
+When Retry first enrolls the guest, the controller sends the same administrator
+and isolation Actions. Home matches the Retry's signed resource and revision
+to the retained creation. The review digest and guest installation still come
+from that creation. The Agent isolation owner preserves an explicit disable.
+Retries on already enrolled guests leave the creation defaults alone.
+
 Managed installation questions use the development client-placed
 `machines.managed.bootstrap.respond` Action through that same answering-App
 placement. Its strict input identifies the Home profile and identity, managed
-resource, creation operation, installer task, exact projected question and explicit approval or refusal.
+resource, creation operation, installer task, exact question and explicit approval or refusal.
 The client reads that exact resource and operation, checks the retained native
 resource/controller and current unanswered question, and answers the existing
 `tool.systemTasks` task. The managed prompt union covers SSH host trust, host-key
-replacement, Account sign-in and remote background-service replacement. Trust
-questions retain the host and current/new fingerprints for review. The response
-must match the current question, so a stale trust decision cannot approve a later
-sign-in question on the same task. Managed SSH uses its generated unencrypted
-keyfile; password entry remains with the ordinary SSH setup owner.
-The existing task response also carries the expected question kind, which the
-task owner checks synchronously when accepting the answer.
+replacement, Account sign-in and remote background-service replacement. While
+managed SSH enrollment waits for trust, the Machine detail and
+`action.operations.get` show the host, key type and new fingerprint. A
+replacement also shows the previous fingerprint when available. The Action
+rechecks the exact current key evidence before sending the decision. The task
+accepts the answer only for the expected question kind and, for current managed
+SSH prompts, the expected prompt ID. Managed SSH uses its generated unencrypted
+keyfile. Password entry remains with the ordinary SSH setup owner.
 The Action never accepts a caller-selected controller
 or arbitrary task answer. UI and Agent/MCP use the same executor and configurable
 dangerous-Action approval policy; automation defaults to Ask. Action approval
@@ -3428,6 +3492,13 @@ details remain `unavailable`. The app-shell host derives Account bindings from
 the existing credential owner and cancels uncommitted navigation on retirement.
 The keyboard reference is generated from the same command registry.
 
+`session.pending.edit` addresses one loaded queued input by Session and local
+id. The answering client uses the captured Account's Pending writer. An edit
+with an issued Session attachment goes through daemon preparation. An empty
+selection clears ordinary attachments. A queued input with existing Composer
+media refuses edits that would change that media's custody. The result carries
+the Home-acknowledged local id, admitted structured input and settlement status.
+
 ### Detached Run responses (development)
 
 `execution.run.permission.respond` answers an exact detached Run request with
@@ -4347,6 +4418,35 @@ default approval policy; user Action settings can still require approval. Arrang
 declared `appearance.paneArrangement` setting through `settings.get/set`, not another Action family.
 See [App shell panes](app-shell-panes.md) for visibility and layout ownership.
 
+`discussion.list.view.get/set/reset` reach the focused Discussion list for
+the addressed Home and Account. `settings.column.filter.get/set/clear` reach
+the presented Settings column for that scope. The development client accepts
+these condition fields and reuses the column's search draft.
+
+| Presented column | Condition fields |
+| --- | --- |
+| Connected Services rail | `service`, `status` |
+| Skills | `source`, `machine` |
+| MCP Servers | `status`, `runsOn` |
+| Agents | `status`, `machine` |
+| Providers | `status`, `source` |
+| Plugins Installed | `status` |
+| Store Browse | `kind`, `source`, `category`, `job`, `verified` |
+
+Store applies kind and source to registry demand. Its Plugin listings carry
+native categories where available. Coverage remains partial while retained
+listings are being refreshed for a new query or source selection. Editorial jobs
+and publisher verification are unknown in this view, so filtering on those
+fields can also return partial coverage. Clear resets conditions and keeps the search query. A missing,
+hidden, retired, wrong-Account or ambiguous owner returns
+`client_surface_unavailable`.
+
+`file.view.preference.set` writes through the answering Account's Settings
+owner. Its receipt includes the acknowledged settings version. An optional
+expected version makes a stale write fail with a typed conflict.
+`links.openExternal` uses the answering client's platform opener and reports
+`external_link_unavailable` if that opener refuses.
+
 Client-placed Actions operate on the answering client's current owners, not an
 arbitrary remote window. In 0.3 development, an admitted Agent, MCP or other
 daemon-hosted invocation reaches a connected app through the existing
@@ -4358,6 +4458,15 @@ already-satisfied approval step for that exact parent Action, and cannot grant
 additional authority. A client plugin Action's nested host Actions do not inherit
 that bypass: they enter ordinary plugin-surface policy with their own caller
 provenance, so defaults, explicit Ask-first settings and waivers apply separately.
+
+In 0.3 development, `projects.sources.moveToTeam` sends CLI, MCP and Agent
+proposals to the answering App before approval. The daemon consumes its ingress
+target and sends the Move operands for the App's signed-in Account. The App
+reads the Source and deployment inventory under that Account and returns the approval
+Artifact reference. When a person answers it, the existing approval executor
+compares the retained child plan with the current plan before admitting any
+child effect. The Move holds while bindings, CI tokens or trigger approvals
+need continuity work.
 
 The server selects eligible handlers in that Account's machine/method room,
 excluding the calling socket. Every client-routed UI Action uses the shared
@@ -6785,13 +6894,37 @@ copied from a transcript alone cannot supply that Machine proof.
 such as passwords. The artifact carries only the declared input projection from creation, and a
 replay without the live invocation fails closed. CLI rows with either live-only custody declaration
 retain their blocking invocation; Agent and MCP blocking callers are unchanged.
-In 0.3 development, deciding a request whose live input invocation has ended settles
-the Artifact as `failed`, with `approval_stale`, reason `live_invocation_unavailable`
-and `effectAttempted: false`. The Approve Action returns that typed refusal, including
-on repeat decisions; the requester and Inbox can read the same terminal receipt.
-Re-run the original Action to supply fresh live inputs. An attached caller instead
-executes once with its retained input and receives its terminal result. Approval
-history never acquires the omitted inputs, and durable-input replay is unchanged.
+Re-run the original Action to supply fresh live inputs after retirement. An
+attached caller executes once with its retained input and receives its terminal
+result. Approval history never acquires the omitted inputs.
+
+For an eligible standalone CLI Account Action, a person can approve from another
+client signed in to the same Account on the same Home. Home delivers the approval
+reference to the original CLI over its approval observation socket. The CLI opens
+the approved Artifact and matches it to its live invocation before resuming with
+its retained input. If Home cannot deliver the decision, consent stays recorded
+and the original invocation can receive it on a later retry. The Inbox approval
+detail offers Retry and Cancel for that exact request until the execution claim
+or a terminal receipt takes over.
+Retry calls `approval.request.decide` with `decision: 'approve'` to redeliver
+the recorded consent after reconnect. Cancel uses `decision: 'cancel'` to
+record a no-effect cancellation. The CLI exposes the same decisions. If the
+original CLI has exited without recording retirement, cancel the old approval
+and re-run the command to supply fresh input.
+
+If the original CLI receives the decision but its next Artifact read fails
+before the claim, it retires the invocation. Its settlement can record a
+no-effect refusal only after the Artifact writer verifies the same approval is
+still unclaimed and commits against that revision. Repeat Approve reads the
+refusal. If the outage also prevents settlement, the person can cancel the
+unclaimed approval and re-run the original command.
+
+A command interrupted while waiting withdraws an open request as `canceled`.
+If consent already won and execution has yet to be claimed, the originating CLI
+settles the Artifact as `failed` with `approval_stale`, reason
+`live_invocation_unavailable` and `effectAttempted: false`. Repeat Approve reads
+that same refusal. The Artifact transition and revision check arbitrate withdrawal
+and the execution claim.
 
 The development personal Saved Secret `secrets.create` and `secrets.update`
 Actions use this live-only input custody when carrying a value. Their observation
@@ -7368,9 +7501,11 @@ including its `discussion.invite`, the exact accepted starter is the approval
 subject. The host carries `authenticatedStarterV1` on its `workflowRun` caller;
 the shared approval owner binds confirmation to that person's Account and Home,
 through ordinary Account approval and exact-daemon replay. An origin Session is
-not required. The invitation's existing replay-currentness owner compares the
-retained starter with the accepted snapshot; a substituted or omitted subject
-cannot acquire consent. No Session or Run persona is fabricated.
+not required. The exact daemon compares an unsettled Workflow Action's retained starter or
+causal requester attribution with the accepted Run snapshot before effect
+execution. Invitation replay also checks the accepted reservation. Missing or
+different Run custody refuses replay. Settled receipts remain readable through
+the existing approval reader.
 A person starting another round or replay starts a new Run with that person's
 authenticated starter; the prior Run's requester and program remain unchanged.
 

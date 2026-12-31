@@ -28,6 +28,7 @@ export type Capability = {
         method: string;
         params?: Record<string, unknown>;
         signal?: AbortSignal;
+        machineSystemTaskResponse?: MachineSystemTaskResponseContext;
     }) => Promise<CapabilitiesInvokeResponse>;
 };
 
@@ -36,7 +37,7 @@ export type CapabilitiesService = {
     detect: (data: CapabilitiesDetectRequest, custody?: Readonly<{ accountId?: string }>) => Promise<CapabilitiesDetectResponse>;
     invoke: (
         data: CapabilitiesInvokeRequest,
-        context?: Readonly<{ signal?: AbortSignal }>,
+        context?: Readonly<{ signal?: AbortSignal; machineSystemTaskResponse?: MachineSystemTaskResponseContext }>,
     ) => Promise<CapabilitiesInvokeResponse>;
 };
 
@@ -129,7 +130,7 @@ export function createCapabilitiesService(opts: {
 
     const invoke = async (
         data: CapabilitiesInvokeRequest,
-        context: Readonly<{ signal?: AbortSignal }> = {},
+        context: Readonly<{ signal?: AbortSignal; machineSystemTaskResponse?: MachineSystemTaskResponseContext }> = {},
     ): Promise<CapabilitiesInvokeResponse> => {
         const id = data?.id as CapabilityId | undefined;
         const method = typeof data?.method === 'string' ? data.method.trim() : '';
@@ -149,11 +150,12 @@ export function createCapabilitiesService(opts: {
             return await cap.invoke({
                 method,
                 params: data?.params,
+                ...(context.machineSystemTaskResponse ? { machineSystemTaskResponse: context.machineSystemTaskResponse } : {}),
                 ...(context.signal ? { signal: context.signal } : {}),
             });
         } catch (e) {
             const message = e instanceof Error ? e.message : 'Invoke failed';
-            const code = e instanceof CapabilityError ? e.code : 'invoke-failed';
+            const code = e instanceof CapabilityError || e instanceof SystemTaskExecutionError ? e.code : 'invoke-failed';
             return { ok: false, error: { message, code } };
         }
     };

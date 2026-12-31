@@ -270,6 +270,8 @@ export const SharedSavedSecretUpdateInputV1Schema = lazyZodSchema(() => z.strict
   keyEnvelopes: z.optional(z.array(SavedSecretResourceRecipientEnvelopeInputV1Schema)),
 }));
 
+export type SharedSavedSecretUpdateInputV1 = z.infer<typeof SharedSavedSecretUpdateInputV1Schema>;
+
 export const SharedSavedSecretDeleteInputV1Schema = lazyZodSchema(() => z.strictObject({
   // Deletion is also the recovery path for retained corrupt rows, whose opaque
   // database identity must not be reinterpreted as a canonical resource id.
@@ -335,16 +337,45 @@ export const SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1 = {
 } as const satisfies Readonly<Record<SharedSavedSecretActionIdV1, z.ZodMiniType>>;
 
 /** Person disclosure is client-owned; neither its input nor result can carry material. */
-export const SharedSavedSecretRevealInputV1Schema = lazyZodSchema(() => z.strictObject({
+const RevealAttemptFields = {
   ref: SharedResourceReferenceSchema,
-  expectedRevision: z.number().check(z.int(), z.positive()),
-}));
+  expectedRevision: lazyZodSchema(() => z.number().check(z.int(), z.positive())),
+};
+const RevealHistoryIdSchema = lazyZodSchema(() => z.string().check(z.minLength(1)));
+export const SharedSavedSecretRevealInputV1Schema = lazyZodSchema(() => z.strictObject(RevealAttemptFields));
 export const SharedSavedSecretRevealOutputV1Schema = lazyZodSchema(() => z.strictObject({
   status: z.enum(['displayed', 'hidden', 'cancelled']),
-  historyEntryId: z.optional(z.string().check(z.minLength(1))),
+  historyEntryId: z.optional(RevealHistoryIdSchema),
 }));
 export type SharedSavedSecretRevealInputV1 = z.infer<typeof SharedSavedSecretRevealInputV1Schema>;
 export type SharedSavedSecretRevealOutputV1 = z.infer<typeof SharedSavedSecretRevealOutputV1Schema>;
+
+export const SAVED_SECRET_REVEAL_ACTIVITY_PATH = '/v1/account/saved-secrets/resources/activity';
+export const SAVED_SECRET_REVEAL_HISTORY_PATH = '/v1/account/saved-secrets/resources/activity/read';
+export const SavedSecretRevealOutcomeV1Schema = lazyZodSchema(() => z.enum(['requested', 'displayed', 'refused']));
+export const SavedSecretRevealActivityInputV1Schema = lazyZodSchema(() => z.discriminatedUnion('outcome', [
+  z.strictObject({ ...RevealAttemptFields, outcome: z.literal('requested') }),
+  z.strictObject({ ...RevealAttemptFields, outcome: z.literal('displayed'), historyEntryId: RevealHistoryIdSchema }),
+  z.strictObject({ ...RevealAttemptFields, outcome: z.literal('refused'), historyEntryId: RevealHistoryIdSchema }),
+]));
+export const SavedSecretRevealActivityReceiptV1Schema = lazyZodSchema(() => z.strictObject({
+  historyEntryId: RevealHistoryIdSchema,
+}));
+export const SavedSecretRevealHistoryInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ref: SharedResourceReferenceSchema,
+  cursor: z.optional(z.string().check(z.minLength(1))),
+}));
+export const SavedSecretRevealHistoryV1Schema = lazyZodSchema(() => z.strictObject({
+  items: z.array(z.strictObject({
+    id: RevealHistoryIdSchema,
+    resourceRevision: RevealAttemptFields.expectedRevision,
+    createdAt: z.iso.datetime(),
+    outcome: SavedSecretRevealOutcomeV1Schema,
+  })),
+  nextCursor: z.nullable(z.string()),
+}));
+export type SavedSecretRevealActivityInputV1 = z.infer<typeof SavedSecretRevealActivityInputV1Schema>;
+export type SavedSecretRevealHistoryV1 = z.infer<typeof SavedSecretRevealHistoryV1Schema>;
 
 export const SHARED_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 = {
   'secrets.shared.list': SharedSavedSecretListOutputV1Schema,

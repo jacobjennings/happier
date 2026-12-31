@@ -110,26 +110,32 @@ export const SessionMessageReplyObservationRequestV1Schema = lazyZodSchema(() =>
 }));
 export type SessionMessageReplyObservationRequestV1 = z.infer<typeof SessionMessageReplyObservationRequestV1Schema>;
 
+const discussionPublicationCorrelation = () => ({
+  kind: z.literal('discussion_publication'),
+  discussionId: DiscussionAddressingV1Schema.shape.discussionId,
+  messageId: DiscussionAddressingV1Schema.shape.messageId,
+  acceptedTurnId: z.optional(TurnIdSchema),
+});
+
 /** Account observations and non-publishing private review use the same original-input mutation. */
 export const SessionMessageReplyAccountMutationV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.enum(['inline', 'release']) }),
   z.strictObject({
-    kind: z.literal('discussion_publication'),
-    discussionId: DiscussionAddressingV1Schema.shape.discussionId,
-    messageId: DiscussionAddressingV1Schema.shape.messageId,
-    acceptedTurnId: z.optional(TurnIdSchema),
+    ...discussionPublicationCorrelation(),
     publication: SessionMessageReplyPublicationV1Schema,
     approvalArtifactId: z.optional(z.string().check(z.minLength(1))),
   }).check(z.refine(value => value.publication.kind === 'approval_pending'
     ? value.approvalArtifactId === undefined
-    : value.publication.failure.code !== 'approval_rejected' && value.publication.failure.code !== 'approval_canceled'
-      || value.approvalArtifactId !== undefined, 'A publication decision names its exact approval')),
+    : value.publication.approvalArtifactId === undefined
+      && (value.publication.failure.code !== 'approval_rejected' && value.publication.failure.code !== 'approval_canceled'
+        || value.approvalArtifactId !== undefined), 'A publication decision names its exact approval')),
   z.strictObject({
     kind: z.literal('discussion_review'),
     discussionId: DiscussionAddressingV1Schema.shape.discussionId,
     messageId: DiscussionAddressingV1Schema.shape.messageId,
     acceptedTurnId: z.optional(TurnIdSchema),
     decision: z.enum(['reject', 'cancel']),
+    approvalArtifactId: z.optional(z.string().check(z.minLength(1))),
   }),
 ]));
 export type SessionMessageReplyAccountMutationV1 = z.infer<typeof SessionMessageReplyAccountMutationV1Schema>;
@@ -157,11 +163,23 @@ export const SessionMessageReplyMutationV1Schema = lazyZodSchema(() => z.strictO
   operation: SessionMessageReplyOperationV1Schema,
 }));
 export type SessionMessageReplyMutationV1 = z.infer<typeof SessionMessageReplyMutationV1Schema>;
-/** Owning Machine recovery may acknowledge delivery, never author or consume an outcome. */
+const SessionMessageReplyMachineDiscussionPublicationV1Schema = lazyZodSchema(() => z.strictObject({
+  ...discussionPublicationCorrelation(),
+  publication: SessionMessageReplyPublicationV1Schema.check(z.refine(value => value.kind === 'approval_pending'
+    || !value.approvalArtifactId && !value.failure.retryable
+      && value.failure.code !== 'approval_rejected' && value.failure.code !== 'approval_canceled',
+  'Machine recovery reports an approval receipt or a definitive publisher refusal')),
+}));
+export type SessionMessageReplyMachineDiscussionPublicationV1 = z.infer<typeof SessionMessageReplyMachineDiscussionPublicationV1Schema>;
+
+/** Owning Machine recovery reports delivery facts for its original inputs. */
 export const SessionMessageReplyMachineMutationV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), machineId: z.string().check(z.minLength(1)),
   requestSessionId: asProtocolZod(SessionIdSchema), requestLocalId: PendingLocalIdSchema,
-  operation: z.strictObject({ kind: z.literal('returned'), returnedInputLocalId: PendingLocalIdSchema }),
+  operation: z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('returned'), returnedInputLocalId: PendingLocalIdSchema }),
+    SessionMessageReplyMachineDiscussionPublicationV1Schema,
+  ]),
 }));
 export type SessionMessageReplyMachineMutationV1 = z.infer<typeof SessionMessageReplyMachineMutationV1Schema>;
 export const SESSION_MESSAGE_REPLY_RELEASE_SOURCE_TURN_EVENT_V1 = 'session-message-reply-release-source-turn-v1' as const;

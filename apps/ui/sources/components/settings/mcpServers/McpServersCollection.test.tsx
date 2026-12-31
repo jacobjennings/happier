@@ -7,6 +7,7 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
+import { PluginProjectionV2Schema, type PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
@@ -31,6 +32,7 @@ import { renderInCollectionLayout } from '@/dev/testkit/render/renderInCollectio
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { renderSettingsView } from '@/dev/testkit/harness/settingsViewHarness';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE } from '@/dev/testkit/fixtures/pluginProviderDaemonProjection';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -136,6 +138,7 @@ const { McpServerCollection } = await import('./collection/McpServerCollection')
 const { McpDetectedServersScreen } = await import('./McpDetectedServersScreen');
 const { getMcpServerCatalogSnapshot, resetMcpServerCatalogSnapshotsForTests } = await import('@/sync/store/settings/mcpServerCatalogSnapshot');
 const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
 const { useMcpServerTools } = await import('./tools/useMcpServerTools');
 const { McpServerToolsSection } = await import('./tools/McpServerToolsSection');
 const { McpServerDetailPage } = await import('./detail/McpServerDetailPage');
@@ -161,6 +164,7 @@ let holdCatalogReadsAfterWrite = false;
 let testResponseGate: ReturnType<typeof createDeferred<void>> | null = null;
 let runtimeMissing = false;
 let registryOAuth = false;
+let daemonProjection: PluginProjectionV2 | undefined;
 const catalogWrites: unknown[] = [];
 const accountSettingsWrites: unknown[] = [];
 const rpcRequests: Array<Readonly<{ home: string | undefined; method: string; input: unknown }>> = [];
@@ -202,6 +206,8 @@ afterEach(async () => {
     await standardCleanup();
     await connection?.dispose();
     connection = null;
+    if (daemonProjection) clearDaemonMergedProjectionCacheForTests();
+    daemonProjection = undefined;
     resetMcpServerCatalogEngineForTests();
     resetMcpServerCatalogSnapshotsForTests();
     resetRuntimeFetch();
@@ -275,6 +281,10 @@ describe('MCP servers collection and tools', () => {
                 const content = { mode: 'plain' } as const;
                 const request = await socketRpcCodec.decodeRequestParams(content, Reflect.get(payload, 'params'), method);
                 rpcRequests.push({ home, method, input: request.params });
+                if (daemonProjection && method === `${machine.id}:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`) {
+                    const result = { protocolVersion: 1, projection: daemonProjection };
+                    return { ok: true, result: await socketRpcCodec.encodeResponse(content, result, request.callId) };
+                }
                 if (method.includes(RPC_METHODS.DAEMON_MCP_SERVERS_TEST)) {
                     await testResponseGate?.promise;
                     const result = runtimeMissing ? missingRuntimeTestReceipt : successfulTestReceipt;
@@ -595,6 +605,73 @@ describe('MCP servers collection and tools', () => {
             .toBe('capabilities.mcpHome.newTitle');
         expect(screen.findByTestId('mcp.home.browse')).not.toBeNull();
         expect(screen.findByTestId('mcp.home.paste')).not.toBeNull();
+    });
+
+    it('filters the mounted MCP collection through the client Action and clears it', async () => {
+        clearDaemonMergedProjectionCacheForTests();
+        daemonProjection = PluginProjectionV2Schema.parse({
+            ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE,
+            familiesById: { mcp: { family: 'mcp', entriesById: {
+                'server:acme.review/browser': { id: 'server:acme.review/browser', pluginId: 'acme.review',
+                    localId: 'browser', contributionKind: 'server', title: 'Playwright plugin', kind: 'dynamic' },
+            } } },
+        });
+        settingsState.value = { ...settingsState.value, servers: [...settingsState.value.servers,
+            { ...settingsState.value.servers[0]!, id: 'server-off', name: 'playwright-off' },
+            { ...settingsState.value.servers[0]!, id: 'server-other', name: 'other-tools' },
+        ] };
+        await refreshCatalogFixture();
+        const screen = await renderSettingsView(React.createElement(McpServerCollection, { variant: 'rail' }));
+        const managed = 'mcp.server.card.server-1';
+        const off = 'mcp.server.card.server-off';
+        const plugin = 'mcp.server.plugin.plugin:acme.review/browser';
+        await vi.waitFor(() => expect(screen.findByTestId(plugin)).not.toBeNull());
+        const { storage } = await import('@/sync/domains/state/storage');
+        const account = storage.getState().profileScope;
+        if (!account) throw new Error('Expected the mounted Account scope');
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const executor = createDefaultActionExecutor();
+        const target = { ...account, column: 'mcp' as const };
+        const context = { surface: 'ui' as const, serverId: account.serverId };
+        expect(await executor.execute('settings.column.filter.get', target, context))
+            .toMatchObject({ ok: true, result: { ...target, filters: {}, searchQuery: '', matchedCount: 4, coverage: 'complete' } });
+        const filters = { status: { include: [], exclude: ['off'] } };
+        await act(async () => {
+            expect(await executor.execute('settings.column.filter.set', {
+                ...target, filters, searchQuery: 'playwright',
+            }, context)).toEqual({ ok: true, result: { ok: true } });
+        });
+        expect(screen.findByTestId(managed)).not.toBeNull();
+        expect(screen.findByTestId(off)).toBeNull();
+        expect(screen.findByTestId(plugin)).toBeNull();
+        expect(await executor.execute('settings.column.filter.get', target, context))
+            .toMatchObject({ ok: true, result: { ...target, filters, searchQuery: 'playwright', matchedCount: 1, coverage: 'partial' } });
+        const wrongAccount = { ...target, accountId: 'machine-owner' };
+        expect(await executor.execute('settings.column.filter.clear', wrongAccount, context)).toMatchObject({ ok: false });
+        expect(await executor.execute('settings.column.filter.get', target, context))
+            .toMatchObject({ ok: true, result: { filters, searchQuery: 'playwright', matchedCount: 1 } });
+
+        const runsOn = { include: [machine.id], exclude: [] };
+        await act(async () => {
+            expect(await executor.execute('settings.column.filter.set', {
+                ...target, filters: { ...filters, runsOn },
+            }, context)).toEqual({ ok: true, result: { ok: true } });
+        });
+        expect(await executor.execute('settings.column.filter.get', target, context))
+            .toMatchObject({ ok: true, result: { filters: { ...filters, runsOn }, searchQuery: 'playwright', matchedCount: 1, coverage: 'complete' } });
+        await act(async () => {
+            expect(await executor.execute('settings.column.filter.clear', target, context))
+                .toEqual({ ok: true, result: { ok: true } });
+        });
+        expect(screen.findByTestId(managed)).not.toBeNull();
+        expect(screen.findByTestId(off)).not.toBeNull();
+        expect(screen.findByTestId(plugin)).not.toBeNull();
+        expect(screen.findByTestId('mcp.server.card.server-other')).toBeNull();
+        expect(await executor.execute('settings.column.filter.get', target, context))
+            .toMatchObject({ ok: true, result: { filters: {}, searchQuery: 'playwright', matchedCount: 3, coverage: 'complete' } });
+        await screen.unmount();
+        expect(await executor.execute('settings.column.filter.get', target, context))
+            .toMatchObject({ ok: false, errorCode: 'client_surface_unavailable' });
     });
 
     it('lists each server with where it applies, flags one that applies nowhere, and adds in the collection', async () => {

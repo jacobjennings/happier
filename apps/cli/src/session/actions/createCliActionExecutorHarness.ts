@@ -1,5 +1,7 @@
-import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { LIVE_CLI_APPROVAL_DECIDE_METHOD, LIVE_CLI_APPROVAL_ORIGIN_CLIENT_PURPOSE, LiveCliApprovalDecisionSchema,
+  readLiveCliApprovalOriginScope, StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildActionExecuteResultFromRecordedApprovalExecution, createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { isActionEnabledByActionsSettings, normalizeActionsSettingsV1, type ActionSettingsActionId } from '@happier-dev/protocol/actions/actionSettings';
 import { isActionEnabledWithSessionMemory } from '@happier-dev/protocol/actions/actionSurfaceAvailability';
 import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
@@ -22,6 +24,7 @@ import { createActionExecutionHookDeps } from './createActionExecutionHookDeps';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
+import { hasStoredSessionCredentialProvenance } from '@/persistence';
 
 type MutableActionExecutorDeps = {
   -readonly [Key in keyof ActionExecutorDeps]: ActionExecutorDeps[Key];
@@ -93,11 +96,7 @@ export function createCliActionExecutorHarness(
     id === 'discussion.invite' && ctx.actionCaller?.kind === 'workflowRun'
       && ctx.actionCaller.discussionModelReservation !== undefined && ctx.actionsSettings !== undefined;
   const isActionEnabled: NonNullable<ActionExecutorDeps['isActionEnabled']> = (id, ctx) =>
-    // These restored declarations have no executable owner on this fork.
-    // Decide before approval, operation creation, RPC or reverse client dispatch.
-    id !== 'machines.reboot' && id !== 'providers.usage.refresh'
-    && id !== 'machines.managed.bootstrap.respond' && id !== 'machines.add.local.start'
-    && isActionEnabledWithSessionMemory(id, params.sessionMemoryEnabled)
+    isActionEnabledWithSessionMemory(id, params.sessionMemoryEnabled)
     && (!hasAcceptedReservationPolicy(id, ctx) || isActionEnabledByActionsSettings(id, ctx.actionsSettings!, {
       surface: ctx.surface ?? 'cli', placement: ctx.placement ?? null,
     })) && isActionEnabledByActionsSettings(
@@ -116,12 +115,12 @@ export function createCliActionExecutorHarness(
       && (!params.actionsSettingsProvider || params.actionsSettingsProvider.getAccountSettings)
       && ctx.surface === 'cli' && !ctx.externalActionCredential && !ctx.externalActionExecutionAuthorization
       && !ctx.rpcSessionAuthorization && (!ctx.actionCaller || ctx.actionCaller.kind === 'host');
-  const readApprovalRequired: NonNullable<ActionExecutorDeps['isActionApprovalRequired']> = (id, ctx, input, defaultUiConfirmation?: boolean) =>
+  const readApprovalRequired: NonNullable<ActionExecutorDeps['isActionApprovalRequired']> = (id, ctx, input, defaultUiConfirmation, _approvedOperation, approvalScope) =>
     // A contained Workflow invitation retains its admitted restrictions; a
     // later provider waiver is not consent. Current restrictions still apply.
     (hasAcceptedReservationPolicy(id, ctx) && isApprovalRequiredByActionsSettings(id, ctx.actionsSettings!, {
       surface: ctx.surface ?? null, authority: ctx.authority, presentUserConfirmation: ctx.presentUserConfirmation,
-    }, undefined, undefined, input, defaultUiConfirmation)) || isApprovalRequiredByActionsSettings(
+    }, undefined, undefined, input, defaultUiConfirmation, undefined, undefined, approvalScope)) || isApprovalRequiredByActionsSettings(
       id,
       params.actionsSettingsProvider?.getActionsSettings()
         ?? ctx.actionsSettings
@@ -131,12 +130,12 @@ export function createCliActionExecutorHarness(
         authority: ctx.authority,
         presentUserConfirmation: ctx.presentUserConfirmation,
       },
-      undefined, undefined, input, defaultUiConfirmation,
+      undefined, undefined, input, defaultUiConfirmation, undefined, undefined, approvalScope,
     );
-  const isActionApprovalRequired: NonNullable<ActionExecutorDeps['isActionApprovalRequired']> = (id, ctx, input, defaultUiConfirmation) =>
+  const isActionApprovalRequired: NonNullable<ActionExecutorDeps['isActionApprovalRequired']> = (id, ctx, ...policyArgs) =>
     // projectAction refuses a policy that cannot survive admission before it
     // sends anything. The receiver persists Ask with the signed Machine root.
-    requiresOriginalCliFiniteAdmission(id, ctx) ? false : readApprovalRequired(id, ctx, input, defaultUiConfirmation);
+    requiresOriginalCliFiniteAdmission(id, ctx) ? false : readApprovalRequired(id, ctx, ...policyArgs);
   const rawDeps: MutableActionExecutorDeps = {
     ...baseDepsForRuntime,
     projectAction: async args => {
@@ -153,25 +152,85 @@ export function createCliActionExecutorHarness(
     approvalsWaitForDecision: async (args: ApprovalWaitForDecisionArgs) => {
       const serverUrl = params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
       const lifetime = rawDeps.hostActionApprovalLifetime;
+      const readRequest = async () => {
+        const getApproval = rawDeps.approvalsGet;
+        return getApproval ? await runWithServerHttpBaseUrl(serverUrl, () => getApproval({
+          artifactId: args.artifactId,
+          serverId: args.serverId ?? null,
+        })) : null;
+      };
+      const originScope = params.credentials && params.isCredentialCurrent && hasStoredSessionCredentialProvenance(params.credentials)
+        ? readLiveCliApprovalOriginScope(args.request) : null;
+      const originMethod = originScope ? `${originScope}:${LIVE_CLI_APPROVAL_DECIDE_METHOD}` : null;
+      let releaseLiveOrigin: (() => Promise<void>) | undefined;
+      const readUnavailable = { ok: false, errorCode: 'approval_context_unavailable',
+        error: 'approval_context_unavailable', effectAttempted: false } as const;
       const result = await timeWebLatencyPhase('approval.wait', () => coordinator.waitForDecision({
         artifactId: args.artifactId,
         request: args.request,
         serverId: args.serverId,
         signal: args.signal,
-        subscribeChanges: (onChange, onError) => observeAccountChanges({
-          // The Artifact store uses Account credentials; the Session transport
-          // bearer cannot subscribe to the Account's decision invalidations.
-          token: params.credentials?.token ?? params.token,
-          serverUrl,
-          entityId: args.artifactId,
-        }, { onChange, onError }),
-        readRequest: async () => {
-          const getApproval = rawDeps.approvalsGet;
-          return getApproval ? await runWithServerHttpBaseUrl(serverUrl, () => getApproval({
-            artifactId: args.artifactId,
-            serverId: args.serverId ?? null,
-          })) : null;
+        subscribeChanges: (onChange, onError) => {
+          let pendingDelivery: Promise<ActionExecuteResult> | undefined;
+          const observation = observeAccountChanges({
+            // The Artifact store uses Account credentials; the Session transport
+            // bearer cannot subscribe to the Account's decision invalidations.
+            token: params.credentials?.token ?? params.token,
+            serverUrl,
+            entityId: args.artifactId,
+            ...(originMethod ? { clientPurpose: LIVE_CLI_APPROVAL_ORIGIN_CLIENT_PURPOSE } : {}),
+          }, {
+            onChange, onError,
+            ...(originMethod ? { installSocketHandlers: socket => {
+              socket.on('connect', () => socket.emit(SOCKET_RPC_EVENTS.REGISTER, { method: originMethod }));
+              socket.on(SOCKET_RPC_EVENTS.REQUEST, (incoming, reply) => {
+                if (incoming.method !== originMethod) return;
+                const { callerAuthority } = incoming;
+                if (callerAuthority !== 'present_user') {
+                  reply({ ok: false, errorCode: 'present_user_required', error: 'present_user_required', effectAttempted: false });
+                  return;
+                }
+                const decision = LiveCliApprovalDecisionSchema.safeParse(incoming.params);
+                if (!decision.success || decision.data.artifactId !== args.artifactId) {
+                  reply(readUnavailable);
+                  return;
+                }
+                const socketId = socket.id;
+                const delivery = pendingDelivery ??= (async (): Promise<ActionExecuteResult> => {
+                  const request = await readRequest();
+                  if (!request) return readUnavailable;
+                  if ('kind' in request || readLiveCliApprovalOriginScope(request) !== originScope
+                    || !await params.isCredentialCurrent?.() || args.signal?.aborted
+                    || !socket.connected || socket.id !== socketId) return readUnavailable;
+                  const { resolved } = await coordinator.resolveBlockingDecision({
+                    artifactId: args.artifactId, request, decision: 'approve', decisionAuthority: callerAuthority,
+                  });
+                  return resolved ? { ok: true, result: { ok: true, status: 'approved' } } : readUnavailable;
+                })().catch(() => readUnavailable);
+                void delivery.then(result => {
+                  if (!result.ok && pendingDelivery === delivery) pendingDelivery = undefined;
+                  reply(result);
+                });
+              });
+            } } : {}),
+          });
+          const dispose = () => {
+            args.signal?.removeEventListener('abort', abort);
+            return observation.dispose();
+          };
+          const abort = () => { void dispose(); };
+          return { dispose: async () => {
+            if (!(await pendingDelivery)?.ok) return await dispose();
+            // The waiter owns delivery. The invocation keeps the same route
+            // available until its Artifact claim and receipt are settled.
+            releaseLiveOrigin = dispose;
+            args.signal?.addEventListener('abort', abort, { once: true });
+            if (args.signal?.aborted) abort();
+          } };
         },
+        // Live approval needs an authenticated delivery even after an
+        // invalidation. Keep the waiter available through an unavailable read.
+        readRequest: originMethod ? () => readRequest().catch(() => null) : readRequest,
       }), undefined, () => ({ artifactId: args.artifactId,
         ...(args.request.v === 2 ? { executionRequestId: args.request.executionOriginV1.requestId } : {}),
         ...(lifetime && 'operationId' in lifetime ? { operationId: lifetime.operationId } : {}),
@@ -181,6 +240,9 @@ export function createCliActionExecutorHarness(
         detachedWaiterCount: coordinator.getDetachedWaiterCount(args.artifactId),
       }));
       const decision = { ...result, request: StoredApprovalRequestSchema.parse(result.request) };
+      if (result.decision === 'approve' && releaseLiveOrigin) {
+        Object.defineProperty(decision, 'releaseLiveOrigin', { value: releaseLiveOrigin, enumerable: false });
+      }
       if (result.decision === 'approve' && result.tokenExecution) {
         Object.defineProperty(decision, 'tokenExecution', { value: result.tokenExecution, enumerable: false });
       }

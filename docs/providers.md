@@ -89,11 +89,21 @@ bodies, prompts, credentials and generated text are not logged by this path.
 - public, non-secret headers;
 - credential requirements and permitted transports;
 - static and/or probed model catalog declarations;
+- optional usage sources with declared endpoints, parsers, and billing slots
+  (DeepSeek balance, OpenRouter key usage and optional account credits, and
+  Z.AI Coding Plan quota in 0.3 development);
 - compatibility capabilities and explicit overrides;
 - safe local-process detection descriptors for local providers;
 - optional legacy-profile migration descriptors.
 
 The canonical schema is `packages/protocol/src/providers/contributions/v1.ts`. First-party contributions live in `packages/plugins/<providerId>/src/provider/contribution.ts` and are projected through the same plugin contribution registry used by third-party plugins. Built-in providers must not bypass this path.
+
+In 0.3 development, `providers.usage.refresh` reads usage from an external
+Provider connection on the selected Machine. The daemon admits the exact
+requester Account before it loads the connection or opens a Saved Secret.
+The contributing plugin supplies each declared source's parser. The response
+contains a typed outcome for each source. An unbound billing slot reports
+`not_configured` and makes no upstream request.
 
 ### Provider connections
 
@@ -630,6 +640,10 @@ Locality is derived by the endpoint-safety owner, not selected by the user. A ma
 Changing a local endpoint invalidates the previous grant. The daemon must refuse before secret resolution with an actionable error when the grant is absent or stale. A connection definition may sync across devices; authorization to use a local endpoint does not silently transfer to another machine.
 
 In 0.3 development, revoking a machine removes that machine's grants, endpoint overrides, and machine secret bindings from the private Provider catalog. Revocation can remove the last reachable machine, so the client captures the Home/Account before revoking it and performs cleanup through the catalog's revision-checked writer, without requiring that machine's daemon or rewriting Account Settings. Plain and E2EE Accounts use their own admitted catalog envelope. An incomplete catalog, stale revision, or unknown receipt leaves cleanup pending; retry reads the current catalog rather than blindly replaying the mutation. The recovering display projection never authorizes a rewrite, and cleanup does not erase default-model intent from its separate preference.
+
+Adding a usage endpoint changes the connection security fingerprint. Existing
+connections for these Providers may require grant confirmation before the next
+refresh.
 
 Health, detected processes, discovered model catalogs, and model load state are machine-local runtime observations. They are not synced as account truth.
 

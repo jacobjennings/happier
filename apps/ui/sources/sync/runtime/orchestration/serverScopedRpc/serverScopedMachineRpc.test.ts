@@ -1138,6 +1138,7 @@ describe('machineRpcWithServerScope', () => {
         getCredentialsSpy.mockResolvedValue({ token: TOKEN_B });
         mockScopedMachineFetch({
             id: 'machine-plain',
+            installationId: 'current-installation',
             dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
         }, 'plain');
         const emitWithAck = vi.fn(async () => ({
@@ -1172,6 +1173,16 @@ describe('machineRpcWithServerScope', () => {
             machineId: 'machine-plain', method: RPC_METHODS.SESSION_SPAWN_NEW,
             payload: { credential: 'must-not-be-emitted' }, serverId: 'server-b',
             requireEncryptedPayload: true,
+        })).rejects.toMatchObject({ rpcErrorCode: 'MACHINE_ENCRYPTION_UNAVAILABLE' });
+        await expect(machineRpcWithServerScope({
+            machineId: 'machine-plain', method: RPC_METHODS.CAPABILITIES_INVOKE, serverId: 'server-b',
+            payload: { id: 'tool.systemTasks', method: 'respond', params: { answer: { password: 'fixture' } } },
+            expectedInstallationId: 'reviewed-installation', requireEncryptedPayload: true,
+        })).rejects.toMatchObject({ rpcErrorCode: 'plan_changed' });
+        await expect(machineRpcWithServerScope({
+            machineId: 'machine-plain', method: RPC_METHODS.CAPABILITIES_INVOKE, serverId: 'server-b',
+            payload: { id: 'tool.systemTasks', method: 'respond', params: { answer: { password: 'fixture' } } },
+            expectedInstallationId: 'current-installation', requireEncryptedPayload: true,
         })).rejects.toMatchObject({ rpcErrorCode: 'MACHINE_ENCRYPTION_UNAVAILABLE' });
         expect(emitWithAck).toHaveBeenCalledTimes(1);
     });

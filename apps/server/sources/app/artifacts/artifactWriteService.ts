@@ -1,12 +1,14 @@
-import { inReadSnapshot, inTx, isTransactionAcquisitionUnavailableError, isTransactionConflictExhaustedError, type Tx } from "@/storage/inTx";
+import { afterTx, inReadSnapshot, inTx, isTransactionAcquisitionUnavailableError, isTransactionConflictExhaustedError, type Tx } from "@/storage/inTx";
 import * as privacyKit from 'privacy-kit';
 import { artifactConversionBlobKey, artifactConversionBlobCustody, type PreparedArtifactAccountEncryptionConversionBlob, type PreparedArtifactAccountEncryptionConversionBlobs } from './artifactEncryptionConversionBlobService';
-import { db } from '@/storage/db';
+import { db, getDbProviderFromEnv } from '@/storage/db';
 import { isPrismaErrorCode } from '@/storage/prisma';
 import { readArtifactStorageEnv } from '@/app/features/catalog/readFeatureEnv';
 import { deletePrivateFile } from '@/storage/blob/files';
 import type { ArtifactBlobWriteV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { tryDeriveArtifactStoredKindV1, ArtifactStoredKindV1Schema } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ApprovalArtifactQueryHintsV1Schema, deriveApprovalArtifactQueryHintsV1,
+    type ApprovalArtifactQueryHintsV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { prepareArtifactBlobWrite, admitArtifactBlobWriteInTx, completeArtifactBlobCandidateCustodyInTx, discardArtifactBlobCandidate, cleanupArtifactOrphanBlobs, cleanupArtifactOrphanBlobsAfterCommit, cleanupRejectedArtifactBlobUploads, artifactBlobRejectedUploadReuseKey, type PreparedArtifactBlobWrite } from './artifactBlobService';
 import { acquireAccountChangePublicationLocksInTx, markAccountChanged, markAccountsChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import {
@@ -46,16 +48,61 @@ import {
 } from "./artifactAccessService";
 import { admitArtifactMemoryDecisionInTx, type ArtifactMemoryDecisionWriteContext, type MemoryDecisionAdmissionError } from './artifactMemoryDecisionAdmission';
 import { artifactContextStorageAdapter, newArtifactContextStorageAdapter } from './artifactContextInjection';
+import { buildAccountChangeWakeUpdate, eventRouter } from '@/app/events/eventRouter';
+import { randomKeyNaked } from '@/utils/keys/randomKeyNaked';
 
 type Cursor = AccountChangePublication;
 
-/** Plain writers already expose the header; opaque writers supply their search hint. */
-function artifactWriteKind(header: Uint8Array, dataEncryptionKey: Uint8Array, kind?: string): { kind: string | null } | null {
-    if (kind !== undefined && !ArtifactStoredKindV1Schema.safeParse(kind).success) return null;
-    if (!isPlainArtifactDataKeyBytes(dataEncryptionKey)) return { kind: kind ?? null };
-    const value: unknown = decodePlainArtifactStoredContent(privacyKit.encodeBase64(new Uint8Array(header)));
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return { kind: kind ?? null };
-    return { kind: tryDeriveArtifactStoredKindV1(value as Record<string, unknown>) ?? null };
+type ArtifactWriteHints = Readonly<{ kind?: string } & Partial<ApprovalArtifactQueryHintsV1>>;
+
+function hasArtifactWriteHints(hints: ArtifactWriteHints): boolean {
+    return hints.kind !== undefined || hints.approvalState !== undefined || hints.approvalSessionId !== undefined;
+}
+
+/** Plain writers derive query hints from the header. Opaque writers supply index hints. */
+function resolveArtifactWriteHints(header: Uint8Array, dataEncryptionKey: Uint8Array,
+    input: ArtifactWriteHints): ({ kind: string | null } & ApprovalArtifactQueryHintsV1) | null {
+    if (input.kind !== undefined && !ArtifactStoredKindV1Schema.safeParse(input.kind).success) return null;
+    const hints = ApprovalArtifactQueryHintsV1Schema.safeParse({
+        approvalState: input.approvalState ?? null,
+        approvalSessionId: input.approvalSessionId ?? null,
+    });
+    if (!hints.success) return null;
+    let kind = input.kind ?? null;
+    let approval = hints.data;
+    if (isPlainArtifactDataKeyBytes(dataEncryptionKey)) {
+        const value: unknown = decodePlainArtifactStoredContent(privacyKit.encodeBase64(new Uint8Array(header)));
+        if (value && typeof value === 'object' && !Array.isArray(value)) {
+            const privateHeader = value as Record<string, unknown>;
+            kind = tryDeriveArtifactStoredKindV1(privateHeader) ?? null;
+            approval = deriveApprovalArtifactQueryHintsV1(privateHeader);
+        } else {
+            approval = { approvalState: null, approvalSessionId: null };
+        }
+    }
+    // A reference wider than MySQL's Session.id cannot match a Session there.
+    const approvalSessionId = approval.approvalSessionId !== null
+        && getDbProviderFromEnv(process.env, 'postgres') === 'mysql'
+        && Array.from(approval.approvalSessionId).length > 191 ? null : approval.approvalSessionId;
+    return { kind, approvalState: approval.approvalState, approvalSessionId };
+}
+
+/** Publish committed approval changes to the owning Account's affected Sessions. */
+async function markApprovalSessionsChangedInTx(tx: Tx, accountId: string, sessionIds: readonly (string | null)[]): Promise<void> {
+    const ids = [...new Set(sessionIds.filter((id): id is string => id !== null && id.length > 0))];
+    if (ids.length === 0) return;
+    const sessions = await tx.session.findMany({ where: { accountId, id: { in: ids } }, select: { id: true } });
+    for (const { id: sessionId } of sessions) {
+        const cursor = await markAccountChanged(tx, { accountId, kind: 'session', entityId: sessionId });
+        afterTx(tx, () => {
+            const wake = buildAccountChangeWakeUpdate(cursor.resolveCursor(), randomKeyNaked(12));
+            eventRouter.emitUpdate({
+                userId: accountId,
+                payload: { ...wake, body: { t: 'account-change', changeKinds: ['session'], entityIds: [sessionId] } },
+                recipientFilter: { type: 'all-interested-in-session', sessionId },
+            });
+        });
+    }
 }
 
 /** Metadata CAS opens the header only; content writes retain their complete conflict projection. */
@@ -666,14 +713,13 @@ type ArtifactRow = {
 export async function createArtifact(params: {
     actorUserId: string;
     artifactId: string;
-    kind?: string;
     header: Uint8Array;
     body: Uint8Array;
     dataEncryptionKey: Uint8Array;
     provenance?: Uint8Array;
     provenanceDataEncryptionKey?: Uint8Array;
     blob?: ArtifactBlobWriteV1;
-} & ArtifactMemoryDecisionWriteContext): Promise<CreateArtifactResult> {
+} & ArtifactWriteHints & ArtifactMemoryDecisionWriteContext): Promise<CreateArtifactResult> {
     const actorUserId = typeof params.actorUserId === "string" ? params.actorUserId : "";
     const artifactId = typeof params.artifactId === "string" ? params.artifactId : "";
     const header = params.header instanceof Uint8Array ? params.header : null;
@@ -696,6 +742,8 @@ export async function createArtifact(params: {
             actorUserId,
             artifactId,
             kind: params.kind,
+            approvalState: params.approvalState,
+            approvalSessionId: params.approvalSessionId,
             header,
             body,
             dataEncryptionKey,
@@ -733,7 +781,6 @@ export async function createArtifact(params: {
 type CreateArtifactTxParams = {
     actorUserId: string;
     artifactId: string;
-    kind?: string;
     header: Uint8Array;
     body: Uint8Array;
     dataEncryptionKey: Uint8Array;
@@ -746,7 +793,7 @@ type CreateArtifactTxParams = {
      * while composing its classification in this same transaction.
      */
     markChanged?: (artifactId: string) => Promise<Cursor>;
-} & ArtifactMemoryDecisionWriteContext;
+} & ArtifactWriteHints & ArtifactMemoryDecisionWriteContext;
 
 /** Creation and a rolled-back concurrent insert use one idempotent projection. */
 async function readArtifactCreateStateInTx(tx: Tx, params: CreateArtifactTxParams): Promise<CreateArtifactResult | { mode: "plain" | "e2ee" }> {
@@ -880,8 +927,8 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
     }
 
     const plain = isPlainArtifactDataKeyBytes(params.dataEncryptionKey);
-    const kind = artifactWriteKind(params.header, params.dataEncryptionKey, params.kind);
-    if (!kind) return { ok: false, error: 'invalid-params' };
+    const hints = resolveArtifactWriteHints(params.header, params.dataEncryptionKey, params);
+    if (!hints) return { ok: false, error: 'invalid-params' };
     if (params.provenanceDataEncryptionKey && !params.provenance) return { ok: false, error: 'invalid-params' };
     if (!artifactProvenanceMatchesAccountMode({ mode,
         artifactId: params.artifactId, bodyVersion: 1, provenance: params.provenance,
@@ -930,7 +977,7 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
             id: params.artifactId,
             accountId: params.actorUserId,
             header: Buffer.from(storedHeader),
-            kind: kind.kind,
+            ...hints,
             headerVersion: 1,
             body: Buffer.from(storedBody),
             bodyVersion: 1,
@@ -972,6 +1019,7 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
                 entityId: artifactId,
             }))
     )(params.artifactId);
+    await markApprovalSessionsChangedInTx(tx, params.actorUserId, [hints.approvalSessionId]);
     return {
         ok: true,
         didWrite: true,
@@ -1019,14 +1067,13 @@ export type UpdateArtifactResult =
 export async function updateArtifact(params: {
     actorUserId: string;
     artifactId: string;
-    kind?: string;
     expectedHeaderVersion?: number;
     header?: { bytes: Uint8Array; expectedVersion: number };
     body?: { bytes: Uint8Array; expectedVersion: number };
     provenance?: Uint8Array;
     provenanceDataEncryptionKey?: Uint8Array;
     blob?: ArtifactBlobWriteV1 | null;
-} & ArtifactMemoryDecisionWriteContext): Promise<UpdateArtifactResult> {
+} & ArtifactWriteHints & ArtifactMemoryDecisionWriteContext): Promise<UpdateArtifactResult> {
     const actorUserId = typeof params.actorUserId === "string" ? params.actorUserId : "";
     const artifactId = typeof params.artifactId === "string" ? params.artifactId : "";
     const header = params.header;
@@ -1035,7 +1082,7 @@ export async function updateArtifact(params: {
     if (!actorUserId || !artifactId) {
         return { ok: false, error: "invalid-params" };
     }
-    if (!header && !body && (params.kind === undefined || params.expectedHeaderVersion === undefined)) {
+    if (!header && !body && (!hasArtifactWriteHints(params) || params.expectedHeaderVersion === undefined)) {
         return { ok: false, error: "invalid-params" };
     }
     if (params.blob !== undefined && !body) return { ok: false, error: "invalid-params" };
@@ -1066,6 +1113,8 @@ export async function updateArtifact(params: {
             actorUserId,
             artifactId,
             kind: params.kind,
+            approvalState: params.approvalState,
+            approvalSessionId: params.approvalSessionId,
             expectedHeaderVersion: params.expectedHeaderVersion,
             header,
             body,
@@ -1090,7 +1139,6 @@ export async function updateArtifactTx(
     params: {
         actorUserId: string;
         artifactId: string;
-        kind?: string;
         expectedHeaderVersion?: number;
         header?: { bytes: Uint8Array; expectedVersion: number };
         body?: { bytes: Uint8Array; expectedVersion: number };
@@ -1100,11 +1148,12 @@ export async function updateArtifactTx(
         blob?: ArtifactBlobWriteV1 | null;
         preparedBlob?: PreparedArtifactBlobWrite;
         restoredBlobId?: string | null;
-    } & ArtifactMemoryDecisionWriteContext,
+    } & ArtifactWriteHints & ArtifactMemoryDecisionWriteContext,
 ): Promise<UpdateArtifactResult> {
-    const kindOnly = params.kind !== undefined && !params.header && !params.body;
+    const hasQueryHints = hasArtifactWriteHints(params);
+    const hintsOnly = hasQueryHints && !params.header && !params.body;
     // A hint without replacement header bytes must describe this exact header revision.
-    if (params.kind !== undefined && !params.header && params.expectedHeaderVersion === undefined && params.expectedRevision === undefined) {
+    if (hasQueryHints && !params.header && params.expectedHeaderVersion === undefined && params.expectedRevision === undefined) {
         return { ok: false, error: "invalid-params" };
     }
     await acquireArtifactPublicationLocksInTx(tx, params.artifactId);
@@ -1117,7 +1166,7 @@ export async function updateArtifactTx(
         const readable = await readArtifactForCallerInTx(tx, {
             actorAccountId: params.actorUserId,
             artifactId: params.artifactId,
-            ...(kindOnly ? { projection: 'headers' as const } : {}),
+            ...(hintsOnly ? { projection: 'headers' as const } : {}),
         });
         if (!readable.ok) return { ok: false, error: "not-found" };
     }
@@ -1148,9 +1197,11 @@ export async function updateArtifactTx(
             seq: true,
             updatedAt: true,
             kind: true,
+            approvalState: true,
+            approvalSessionId: true,
             header: true,
             headerVersion: true,
-            body: !kindOnly,
+            body: !hintsOnly,
             bodyVersion: true,
             dataEncryptionKey: true,
             currentBlobId: true,
@@ -1181,7 +1232,7 @@ export async function updateArtifactTx(
         mode: currentness.currentness.encryptionMode,
         dataEncryptionKey: current.dataEncryptionKey,
         header: current.header,
-        ...(kindOnly ? {} : { body: current.body }),
+        ...(hintsOnly ? {} : { body: current.body }),
     });
     if (!openedCurrent) {
         return { ok: false, error: "internal" };
@@ -1205,11 +1256,16 @@ export async function updateArtifactTx(
         };
     }
 
-    const nextKind = params.header
-        ? artifactWriteKind(params.header.bytes, current.dataEncryptionKey, params.kind)
-        : params.kind !== undefined ? artifactWriteKind(openedCurrent.header, current.dataEncryptionKey, params.kind) : undefined;
-    if (nextKind === null) return { ok: false, error: 'invalid-params' };
-    if (!params.header && !params.body && nextKind?.kind === current.kind) {
+    const nextHints = params.header
+        ? resolveArtifactWriteHints(params.header.bytes, current.dataEncryptionKey, params)
+        : hasQueryHints ? resolveArtifactWriteHints(openedCurrent.header, current.dataEncryptionKey, {
+            kind: params.kind ?? current.kind ?? undefined,
+            approvalState: params.approvalState === undefined ? current.approvalState : params.approvalState,
+            approvalSessionId: params.approvalSessionId === undefined ? current.approvalSessionId : params.approvalSessionId,
+        }) : undefined;
+    if (nextHints === null) return { ok: false, error: 'invalid-params' };
+    if (hintsOnly && nextHints && nextHints.kind === current.kind && nextHints.approvalState === current.approvalState
+        && nextHints.approvalSessionId === current.approvalSessionId) {
         return { ok: true, recipientUpdates: [] };
     }
 
@@ -1237,11 +1293,13 @@ export async function updateArtifactTx(
         provenance?: Uint8Array<ArrayBuffer> | null;
         provenanceDataEncryptionKey?: Uint8Array<ArrayBuffer>;
         kind?: string | null;
+        approvalState?: ApprovalArtifactQueryHintsV1['approvalState'];
+        approvalSessionId?: ApprovalArtifactQueryHintsV1['approvalSessionId'];
     } = {
         // Prisma's @updatedAt must be set explicitly for an index-only label.
-        updatedAt: kindOnly ? current.updatedAt : new Date(),
-        seq: kindOnly ? current.seq : current.seq + 1,
-        ...(nextKind !== undefined ? { kind: nextKind.kind } : {}),
+        updatedAt: hintsOnly ? current.updatedAt : new Date(),
+        seq: hintsOnly ? current.seq : current.seq + 1,
+        ...nextHints,
     };
 
     let headerUpdate: { bytes: Uint8Array; version: number } | undefined;
@@ -1290,7 +1348,7 @@ export async function updateArtifactTx(
     }
 
     // Classification changes no stored content bytes and does not consume storage quota.
-    const quota = kindOnly ? null : await checkArtifactStorageBudgetInTx(tx, { accountId: ownerAccountId, artifactId: current.id,
+    const quota = hintsOnly ? null : await checkArtifactStorageBudgetInTx(tx, { accountId: ownerAccountId, artifactId: current.id,
         nextHeaderBytes: (updateData.header ?? current.header).byteLength,
         nextBodyBytes: (updateData.body ?? current.body).byteLength,
         currentHeaderBytes: current.header.byteLength, currentBodyBytes: current.body.byteLength, retainCurrentBody: Boolean(params.body),
@@ -1325,7 +1383,7 @@ export async function updateArtifactTx(
                 id: true,
                 header: true,
                 headerVersion: true,
-                body: !kindOnly,
+                body: !hintsOnly,
                 bodyVersion: true,
                 dataEncryptionKey: true,
             },
@@ -1340,7 +1398,7 @@ export async function updateArtifactTx(
             mode: currentness.currentness.encryptionMode,
             dataEncryptionKey: fresh.dataEncryptionKey,
             header: fresh.header,
-            ...(kindOnly ? {} : { body: fresh.body }),
+            ...(hintsOnly ? {} : { body: fresh.body }),
         });
         if (!openedFresh) {
             return { ok: false, error: "internal" };
@@ -1368,12 +1426,14 @@ export async function updateArtifactTx(
 
     const recipients = await resolveArtifactAudienceInTx(tx, params.artifactId);
     const recipientCursors = await markAccountsChanged(tx, { accountIds: recipients, kind: "artifact", entityId: params.artifactId });
+    await markApprovalSessionsChangedInTx(tx, ownerAccountId, [current.approvalSessionId,
+        nextHints === undefined ? current.approvalSessionId : nextHints.approvalSessionId]);
     const recipientUpdates = [];
     for (const cursor of recipientCursors) {
         const { accountId } = cursor;
         // The access owner projects current recipient custody, never the writer's wrap.
         const read = await readArtifactForCallerInTx(tx, { actorAccountId: accountId, artifactId: params.artifactId,
-            ...(kindOnly ? { projection: 'headers' as const } : {}) });
+            ...(hintsOnly ? { projection: 'headers' as const } : {}) });
         if (read.ok) {
             recipientUpdates.push({ accountId, cursor, provenance: read.artifact.provenance,
                 provenanceDataEncryptionKey: read.artifact.provenanceDataEncryptionKey });
@@ -1427,6 +1487,7 @@ export async function deleteArtifact(params: {
                     id: true,
                     dataEncryptionKey: true,
                     deletedAt: true,
+                    approvalSessionId: true,
                     headerVersion: true,
                     bodyVersion: true,
                     blobs: { select: { id: true, storageKey: true }, orderBy: { id: 'asc' } },
@@ -1477,6 +1538,7 @@ export async function deleteArtifact(params: {
                     headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion,
                 }, data: { deletedAt } });
                 if (retired.count !== 1) throw new ArtifactDeleteVersionConflictError();
+                await markApprovalSessionsChangedInTx(tx, actorUserId, [artifact.approvalSessionId]);
             }
             return { ok: true as const, cursor, deletedAt, artifact };
         }, { transactionClass: "artifact-delete" });

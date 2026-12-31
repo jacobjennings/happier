@@ -6,6 +6,7 @@ import type { RpcRequest } from '@/api/rpc/types';
 import { createProjectSessionRuntimeFixture } from './projectSessionRuntimeFixture';
 import { MachineInstallationProofV1Schema, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import type { Machine } from '@/api/types';
 
 /** Real installed Machine receiver; only authenticated Home HTTP is substituted.
  * No saved exact Home descriptor is needed when the connection holds its Home. */
@@ -15,6 +16,7 @@ export async function createInstalledFilesystemMachineFixture(options: Readonly<
     directTransferExport?: Parameters<ApiMachineClient['setRPCHandlers']>[0]['directTransferExport'];
     agentIsolation?: ApiMachineClientLifecycleDependencies['agentIsolation'];
     createProjectFiniteRuntime?: ApiMachineClientLifecycleDependencies['createProjectFiniteRuntime'];
+    initialPublication?: Pick<Machine, 'metadata' | 'metadataVersion' | 'daemonState' | 'daemonStateVersion'>;
 }> = {}) {
     const homeServerIdentityId = 'srv_filesystem_held_owner';
     const f = await createProjectSessionRuntimeFixture({ serverId: 'filesystem-profile',
@@ -36,7 +38,7 @@ export async function createInstalledFilesystemMachineFixture(options: Readonly<
             data: ok && f.isHomeCurrent() ? { v: 1, ok: true } : { error: 'access_denied' } };
     });
     const machine = new ApiMachineClient(f.bootstrap.credentials.token, { id: 'machine', encryptionMode: 'plain',
-        metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 }, undefined,
+        metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0, ...options.initialPublication }, undefined,
         { resolveCurrentServerIdentityId: () => heldHome,
             ...(options.createProjectFiniteRuntime ? { createProjectFiniteRuntime: options.createProjectFiniteRuntime } : {}),
             ...(options.agentIsolation ? { agentIsolation: options.agentIsolation } : {}) });

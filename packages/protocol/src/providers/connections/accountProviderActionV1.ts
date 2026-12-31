@@ -19,7 +19,7 @@ import { prepareProviderConnectionCreationV1 } from './creationV1.js';
 import { composeProviderSettingsV1, splitProviderSettingsV1, type ProviderConnectionsCatalogV1,
   type ProviderConnectionsCatalogSnapshotV1 } from './connectionRowsV1.js';
 import { DaemonProviderConnectionViewV1Schema, type DaemonProviderConnectionViewV1, type DaemonProviderConnectionsDescribeResponseV1 } from '../../rpc/providers.js';
-import { readProviderConnectionSourceFactsV1, projectAvailableProviderContributionsV1 } from './sourceFactsV1.js';
+import { isProviderConnectionCredentialSlotDeclaredV1, readProviderConnectionSourceFactsV1, projectAvailableProviderContributionsV1 } from './sourceFactsV1.js';
 import { normalizeProviderEndpointUrlSyntax } from '../safety/url.js';
 import { createProviderCustomCopyTemplateV1 } from './customCopyV1.js';
 import { compareProviderCanonicalStringsV1 } from '../canonicalOrderV1.js';
@@ -67,6 +67,7 @@ function securityFingerprint(connection: ProviderConnectionV1, source: NonNullab
     ...(facts.availabilityProbe ? { availabilityProbe: facts.availabilityProbe } : {}),
     ...(facts.catalogFallback ? { catalogFallback: facts.catalogFallback } : {}),
     ...(facts.modelLoad ? { modelLoad: facts.modelLoad } : {}),
+    ...(connection.deployment.kind === 'external' ? { usageSources: contribution?.usageSources } : {}),
     ...(connection.deployment.kind === 'managedLocal' && contribution?.managedRuntime && identity ? {
       managedDeployment: { implementationIdentity: identity, managedRuntime: contribution.managedRuntime,
         gatewayPlacement: connection.gatewayPlacement,
@@ -363,7 +364,9 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
           const input = request.input; const connection = find(input.connectionId);
           if (input.savedSecretId !== null) {
             if (connection.deployment.kind === 'managedLocal') refuse('provider_connection_invalid', connection.id);
-            if (!requireSource(connection).definition.credential) refuse('provider_credential_transport_unavailable', connection.id);
+            if (!isProviderConnectionCredentialSlotDeclaredV1(requireSource(connection).definition, input.credentialSlotId)) {
+              refuse('provider_credential_transport_unavailable', connection.id);
+            }
           }
           settings = bindProviderConnectionSecretV1({ settings, connectionId: connection.id, slotId: input.credentialSlotId, savedSecretId: input.savedSecretId });
           output = { status: 'success', action: input.action, connection: describeAccountProviderConnectionV1(settings, connection, definitions) }; break;

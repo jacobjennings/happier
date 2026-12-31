@@ -981,9 +981,13 @@ Ordinary admitted replies use the existing default approval policy; explicit
 Require settings still apply. A known publication refusal becomes actionable
 Run attention. Retrying its structural root reuses the completed leaf and input
 instead of executing the Agent again; an unknown transport result stays uncertain.
-Current Discussion reply delivery requires Session-executed steps. A
-`detached_run` leaf has no consumed C2 Discussion-result producer and is refused
-before start effects; ordinary non-Discussion detached runs are unchanged.
+
+In 0.3 development, an accepted detached result can also wait in Run attention
+when `discussion.reply` requires approval. The originating Machine publishes
+the sealed result after approval. On resume or recovery, the Run rejoins the
+same approval Artifact and uses its confirmed reply receipt to finish delivery
+without another append. Open approvals and uncertain appends keep publication
+pending. Definitive refusals follow the Run's existing publication failure path.
 Existing participant Sessions must also be supported by the Run Account's
 current execution authority; a shared Home is not cross-Account delegation.
 
@@ -1111,6 +1115,11 @@ result or typed outcome, and checks the resource-decoded payload against that pr
 an original-return tuple alone cannot authorize caller-authored text. None of these paths
 introduces another credential or uses human HTTP posting to invent Agent provenance. The
 Discussion's own key remains the content key, independent of an optional source Session.
+The installed Machine records a pending approval or definite publication failure
+on the original input. Recovery leaves a recorded approval with its private reviewer.
+The approved append must match the bound Artifact and preserves the native
+outcome, including a successful result's transcript reference. Declining the
+Artifact closes the return with the same native outcome.
 
 In current development source, the canonical `discussion.reply` Action declares direct
 Agent tool exposure as `discussion_reply`, through the same shared Action/MCP projection.
