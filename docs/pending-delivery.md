@@ -83,7 +83,8 @@ close repeats neither the fence nor the settlement. Native input still waiting
 for host admission uses the same exact-input settlement when disposed.
 
 A successor publisher returns only that proven pre-dispatch disposition to the
-existing Pending queue, preserving its local id, content and requested action.
+existing Pending queue, preserving its local id, content, requested action and
+exact Run target when the input belongs to bounded Run recovery.
 Inherited delivering claims remain `delivery_outcome_uncertain`; a late
 pre-dispatch settlement cannot overwrite that uncertainty. Historical
 `runtime_disposed_before_delivery` rows retain their existing behavior. A failed
@@ -902,6 +903,11 @@ The Run bridge claims only that recovery row for the failed checkpoint. It
 observes the native input outcome through the existing Pending settlement
 owner. The accepted user row commits before the recovered Run publishes output.
 A duplicate request with the same input identity rejoins existing custody.
+An inherited delivering recovery is inspectable on its exact Run as
+`delivery_outcome_uncertain`. The Run bridge asks the existing Pending owner
+to classify a delivering recovery when there is no live binding to settle it.
+The uncertain disposition does not dispatch input. A native pre-effect refusal
+settles the Run occurrence without an accepted user row.
 Ordinary Run claims skip recovery rows. The Pending recovery controls also keep
 these rows out of Send as new, which creates an ordinary prompt. The initial
 Session snapshot and later pending-version updates both wake the same Run bridge.

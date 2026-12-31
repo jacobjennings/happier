@@ -2515,6 +2515,8 @@ export type ActionExecutorDeps = Readonly<{
   }>) => Promise<
     | { decision: 'approve'; request: ApprovalRequest; decisionAuthority?: ActionRequiredAuthority;
         requesterApprovalDecision?: ActionExecutorContext['requesterApprovalDecision'];
+        /** Releases the original CLI's decision route after the execution claim or settlement. Host-local only. */
+        releaseLiveOrigin?: () => void | Promise<void>;
         tokenExecution?: import('../blockingApprovalCoordinator.js').BlockingApprovalTokenExecution }
     | { decision: 'reject'; request: ApprovalRequest; reason?: string }
     | { decision: 'canceled'; request: ApprovalRequest; reason?: string }

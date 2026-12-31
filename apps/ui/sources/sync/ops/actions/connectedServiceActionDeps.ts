@@ -1,3 +1,4 @@
+import { randomUUID } from '@/platform/randomUUID';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { executeConnectedServiceConfigurationActionV1, prepareConnectedServiceRevokeInputV1, type ConnectedServiceConfigurationActionHostV1 } from '@happier-dev/protocol/connect/execute-configuration-action';
@@ -57,7 +58,37 @@ export function createUiConnectedServiceAction(account: LazyActionAccountContext
                     return declaration?.descriptor.authentication.modes.find(mode => mode.id === target.modeId) ?? null;
                 }, signal),
                 credentialSave: {
-                    resolveMode: async target => getAccountConnectedServiceAuthenticationMode(target, account.accountLifetime.scope),
+                    resolveMode: async target => {
+                        // The Account-wide registry merges declarations without their Machine occurrences.
+                        const mode = getAccountConnectedServiceAuthenticationMode(target, account.accountLifetime.scope);
+                        return mode ? { mode } : null;
+                    },
+                    createResourceId: randomUUID,
+                    open: async envelope => {
+                        const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
+                        const content = createUiConnectedAccountContent(account);
+                        const mode = await content.resolveAccountMode();
+                        assertCurrent();
+                        return content.open('credential', mode, envelope);
+                    },
+                    prepareSecretCreates: async secrets => {
+                        const { prepareSavedSecretResourceCreateInContext } = await import('@/sync/ops/settings/savedSecretResourceOperations');
+                        const mode = await account.resolveAccountMode();
+                        assertCurrent();
+                        return await Promise.all(secrets.map(async secret => {
+                            const prepared = await prepareSavedSecretResourceCreateInContext(account, mode, {
+                                ...secret, kind: 'apiKey', accountGrants: [], teamGrants: [], groupGrants: [],
+                            });
+                            try {
+                                const { resourceId, displayName, kind, encryptionMode, storedContent, keyEnvelopes } = prepared.input;
+                                return { resourceId, displayName, kind, encryptionMode, storedContent, ...(keyEnvelopes ? { keyEnvelopes } : {}) };
+                            } finally { prepared.dispose(); }
+                        }));
+                    },
+                    prepareSecretRotations: async secrets => {
+                        const { prepareSavedSecretCredentialRotationsInContext } = await import('@/sync/ops/settings/savedSecretResourceOperations');
+                        return await prepareSavedSecretCredentialRotationsInContext(account, secrets, signal);
+                    },
                     seal: async payload => {
                         const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
                         const content = createUiConnectedAccountContent(account);

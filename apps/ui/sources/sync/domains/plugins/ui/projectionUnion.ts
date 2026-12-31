@@ -1892,9 +1892,11 @@ function derivePluginUiProjectionUnion(
             if (!origin) continue;
             const installation = member.materializationsByPluginId?.[entry.pluginId];
             const execution = origin.executionOrigin;
+            // The installed package report can advance before the runtime
+            // declaration is refreshed. Only the latter owns execution identity.
             const packageMaterializationId = 'packageContent' in entry.definition
-                ? execution && 'materializationRef' in execution ? execution.materializationRef.materializationId
-                    : installation?.version === entry.pluginVersion ? installation.materializationId : undefined
+                ? installation?.version === entry.pluginVersion ? installation.materializationId
+                    : execution && 'materializationRef' in execution ? execution.materializationRef.materializationId : undefined
                 : undefined;
             publishFirstAdmitted(member, registrySourcesById, id, entry, origin, { packageMaterializationId });
         }

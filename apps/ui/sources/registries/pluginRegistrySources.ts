@@ -9,7 +9,9 @@ function materializationId(origin: PluginMachineExecutionOriginV1 | null | undef
 
 /** Preserve every proven supplier, including its retained offline declaration. */
 export function projectPluginRegistrySources(projection: Pick<PluginUiProjectionModel, 'registrySourcesById'> | null) {
-    const packageSupplies: Record<string, readonly (readonly [machineId: string, identity: string | null])[]> = {};
+    const packageSupplies: Record<string, readonly (readonly [
+        machineId: string, materializationId: string | null, occurrenceId: string | null,
+    ])[]> = {};
     const sources = Object.values(projection?.registrySourcesById ?? {}).flatMap<RegistrySourceDescriptorV1>(entry => {
         const origin = readPluginUiContributionOrigin(entry);
         const supplies = readPluginUiContributionSupplies(entry);
@@ -22,13 +24,15 @@ export function projectPluginRegistrySources(projection: Pick<PluginUiProjection
         const matching = packaged ? supplies.filter(supply => supply.pluginVersion === entry.pluginVersion) : supplies;
         let packageIdentity: { pluginVersion: string; occurrenceId: string } | undefined;
         if (packaged) {
-            const identities = matching.map(supply => [supply.machineId,
-                supply.packageMaterializationId ?? supply.occurrenceId] as const);
-            packageSupplies[entry.id] = identities;
-            // The descriptor still has one occurrence slot. The Account can
-            // list several suppliers, and the serving Machine stamps item refs.
-            const occurrenceId = (origin ? identities.find(([machineId]) => machineId === origin.machineId)?.[1]
-                : identities.length === 1 ? identities[0]?.[1] : undefined)
+            // An install can keep its materialization ID when it replaces
+            // the runtime occurrence. Either change invalidates cached bytes.
+            packageSupplies[entry.id] = matching.map(supply => [
+                supply.machineId, supply.packageMaterializationId ?? null, supply.occurrenceId,
+            ]);
+            // The descriptor still has one slot. The serving Machine stamps item refs.
+            const supply = origin ? matching.find(supplier => supplier.machineId === origin.machineId)
+                : matching.length === 1 ? matching[0] : undefined;
+            const occurrenceId = supply?.packageMaterializationId ?? supply?.occurrenceId
                 ?? materializationId(origin?.executionOrigin) ?? entry.occurrenceId ?? entry.pluginVersion;
             packageIdentity = { pluginVersion: entry.pluginVersion, occurrenceId };
         }

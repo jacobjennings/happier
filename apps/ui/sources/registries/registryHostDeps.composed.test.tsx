@@ -564,7 +564,6 @@ it('reads same-Account offline declarations, routes only to suppliers, retries u
     }
 });
 
-
 it('invalidates app list and read when the serving supplier replaces its package at the same version', async () => {
     const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://registry-package-suppliers.test', {
         key: 'registry-sources', value: { v: 2, sources: [], disabledSourceIds: [] },
@@ -594,14 +593,26 @@ it('invalidates app list and read when the serving supplier replaces its package
         ['supplier-b', { materializationId: 'package-b', title: 'App on B' }],
     ]);
     const publication = createPluginUiProjectionUnionPublication();
-    // Native installations publish package facts separately from unchanged declarations.
-    const model = normalizePluginInstalledUiDeclarations({}, undefined, {
-        id: pluginId, displayName: 'Acme apps', version: pluginVersion, enabled: true, source: { kind: 'localPath' },
-    }, [app, ...remoteDeclarations]);
+    const serverIdentityId = 'srv_registry_packages';
+    const installed = {
+        id: pluginId, displayName: 'Acme apps', version: pluginVersion, enabled: true,
+        source: { kind: 'path', locator: '/plugins/acme-apps' },
+    };
+    // One supplier is known from its installed declaration. The other still
+    // has its previous runtime projection when the new package report arrives.
+    const supplierBProjection = (materializationId: string, occurrenceId: string) =>
+        normalizePluginInstalledUiDeclarations({}, undefined, installed, [{
+            ...app, occurrenceId, executionOrigin: { serverIdentityId,
+                materializationRef: { machineId: 'supplier-b', pluginId, materializationId } },
+        }, ...remoteDeclarations]);
+    const models = new Map([
+        ['supplier-a', normalizePluginInstalledUiDeclarations({}, undefined, installed, [app, ...remoteDeclarations])],
+        ['supplier-b', supplierBProjection('package-b', 'runtime-b')],
+    ]);
     const accountProjection = () => publication.publish([...packages].map(([machineId, { materializationId }]) => ({
-        machineId, serverId: account.serverId, serverIdentityId: 'srv_registry_packages', phase: 'current' as const,
-        interactionEnabled: false, projection: model,
-        materializationsByPluginId: { [pluginId]: { serverIdentityId: 'srv_registry_packages', machineId,
+        machineId, serverId: account.serverId, serverIdentityId, phase: 'current' as const,
+        interactionEnabled: false, projection: models.get(machineId)!,
+        materializationsByPluginId: { [pluginId]: { serverIdentityId, machineId,
             pluginId, materializationId, version: pluginVersion, sourceClass: 'localPath' as const, portableRelease: false,
             enabled: true, trustState: 'trusted' as const, observedAt: 1, uiArtifacts: [] } },
     })), new Map()).pluginUiProjection;
@@ -624,7 +635,8 @@ it('invalidates app list and read when the serving supplier replaces its package
     const screen = await renderScreen(content());
     const previousMachines = storage.getState().machineListByServerId;
     const previousActiveMachines = storage.getState().machines;
-    const machines = ['supplier-a', 'supplier-b', 'other-machine'].map(id => createMachineFixture({ id, activeAt: Date.now() }));
+    const machines = ['supplier-a', 'supplier-b', 'other-machine'].map((id, index) =>
+        createMachineFixture({ id, createdAt: index + 1, activeAt: Date.now() }));
     storage.setState({ machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
         machineListByServerId: { ...previousMachines, [account.serverId]: machines } });
     transport.calls.length = 0;
@@ -644,7 +656,7 @@ it('invalidates app list and read when the serving supplier replaces its package
     };
     try {
         const port = createUiPromptLibraryArtifactStore(account.workflowArtifacts, account).organization!;
-        const host = await createUiRegistryHostV1(account, port, { externalActionTarget: { kind: 'machine', machineId: 'supplier-b' } });
+        const host = await createUiRegistryHostV1(account, port, {});
         const sources = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.list'].parse(await host.execute('registries.sources.list', {}));
         expect(sources.sources).toEqual(expect.arrayContaining([
             expect.objectContaining({ id: app.id, origin: { kind: 'plugin', pluginId, localId: 'apps', suppliers: ['supplier-a', 'supplier-b'] } }),
@@ -668,7 +680,25 @@ it('invalidates app list and read when the serving supplier replaces its package
         await act(async () => { screen.tree.update(content()); });
         expect(revision).not.toBe(previousRevision);
         await expectCatalog('New app on B', 'package-b-replacement');
-        expect(transport.calls.map(call => call.machineId)).toEqual(['supplier-b', 'supplier-b', 'supplier-b', 'supplier-b']);
+        expect(transport.calls.map(call => call.machineId)).toEqual(Array(4).fill('supplier-b'));
+
+        // An install commit can also retain its materialization ID and
+        // replace only the runtime occurrence for the same version.
+        const replacementRevision = revision;
+        models.set('supplier-b', supplierBProjection('package-b-replacement', 'runtime-b'));
+        projected = accountProjection();
+        await act(async () => { screen.tree.update(content()); });
+        expect(revision).toBe(replacementRevision);
+        await expectCatalog('New app on B', 'package-b-replacement');
+        expect(transport.calls.map(call => call.machineId)).toEqual(Array(4).fill('supplier-b'));
+
+        packages.set('supplier-b', { materializationId: 'package-b-replacement', title: 'App on B after reinstall' });
+        models.set('supplier-b', supplierBProjection('package-b-replacement', 'runtime-b-reinstall'));
+        projected = accountProjection();
+        await act(async () => { screen.tree.update(content()); });
+        expect(revision).not.toBe(replacementRevision);
+        await expectCatalog('App on B after reinstall', 'package-b-replacement');
+        expect(transport.calls.map(call => call.machineId)).toEqual(Array(6).fill('supplier-b'));
     } finally {
         transport.fetchApp = undefined;
         storage.setState({ machines: previousActiveMachines, machineListByServerId: previousMachines });
