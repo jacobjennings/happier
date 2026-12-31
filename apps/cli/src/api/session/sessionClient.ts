@@ -16,11 +16,7 @@ import {
     projectSessionMetadataForWire,
     readPendingLocalId,
     redactBugReportSensitiveText,
-    SESSION_PUBLISHER_BINDING_EVENT,
-    SessionPublisherBindingEventSchema,
 } from '@happier-dev/protocol';
-import * as daemonControlClient from '@/daemon/controlClient';
-import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
 import { inferAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import { configuration } from '@/configuration';
 import type { RawJSONLines } from '@/backends/claude/types';
@@ -751,11 +747,6 @@ export class ApiSessionClient extends EventEmitter {
     private startupMessageCatchUpStarted = false;
     private startupMessageCatchUpRetryIndex = 0;
     private startupMessageCatchUpRetryTimer: ReturnType<typeof setTimeout> | null = null;
-    private currentPublisherGeneration: number | null = null;
-    private publisherProcessInstanceFingerprint: string | null | undefined;
-    private syncedDaemonPublisherGeneration: number | null = null;
-    private daemonPublisherBindingSyncTimer: ReturnType<typeof setTimeout> | null = null;
-    private daemonPublisherBindingSyncInFlight = false;
     private startupMessageCatchUpInitialAfterSeq = 0;
     private readonly startupMessageCatchUpExplicitAfterSeq: number | null;
     private readonly startedByDaemonProcess: boolean;
@@ -6052,10 +6043,6 @@ export class ApiSessionClient extends EventEmitter {
             clearTimeout(this.startupMessageCatchUpRetryTimer);
             this.startupMessageCatchUpRetryTimer = null;
         }
-        if (this.daemonPublisherBindingSyncTimer) {
-            clearTimeout(this.daemonPublisherBindingSyncTimer);
-            this.daemonPublisherBindingSyncTimer = null;
-        }
         if (this.userSocketDisconnectTimer) {
             clearTimeout(this.userSocketDisconnectTimer);
             this.userSocketDisconnectTimer = null;
@@ -6232,12 +6219,6 @@ export class ApiSessionClient extends EventEmitter {
             }, probeReportScope);
         });
 
-        socket.on(SESSION_PUBLISHER_BINDING_EVENT, (payload: unknown) => {
-            const parsed = SessionPublisherBindingEventSchema.safeParse(payload);
-            if (!parsed.success || parsed.data.sessionId !== this.sessionId) return;
-            this.recordPublisherGenerationBinding(parsed.data.publisherGeneration);
-        });
-
         socket.on(SOCKET_RPC_EVENTS.REQUEST, async (data: { method: string, params: unknown }, callback: (response: unknown) => void) => {
             callback(await this.rpcHandlerManager.handleRequest(data));
         });
@@ -6260,90 +6241,6 @@ export class ApiSessionClient extends EventEmitter {
         });
     }
 
-    getCurrentPublisherGeneration(): number | null {
-        return this.currentPublisherGeneration;
-    }
-
-    private recordPublisherGenerationBinding(publisherGeneration: number): void {
-        if (this.closed) return;
-        if (this.currentPublisherGeneration !== null && publisherGeneration <= this.currentPublisherGeneration) {
-            return;
-        }
-        this.currentPublisherGeneration = publisherGeneration;
-        if (this.daemonPublisherBindingSyncTimer) {
-            clearTimeout(this.daemonPublisherBindingSyncTimer);
-            this.daemonPublisherBindingSyncTimer = null;
-        }
-        void this.syncDaemonPublisherBinding(0);
-    }
-
-    private async syncDaemonPublisherBinding(attempt: number): Promise<void> {
-        if (this.closed || this.daemonPublisherBindingSyncInFlight) return;
-        const targetGeneration = this.currentPublisherGeneration;
-        if (targetGeneration === null) return;
-        if (this.syncedDaemonPublisherGeneration !== null && this.syncedDaemonPublisherGeneration >= targetGeneration) {
-            return;
-        }
-        if (this.publisherProcessInstanceFingerprint === undefined) {
-            this.publisherProcessInstanceFingerprint = readProcessInstanceFingerprintSync(process.pid);
-            if (this.publisherProcessInstanceFingerprint === null) {
-                logger.warn('[API] Cannot bind session publisher generation without a process identity');
-            }
-        }
-        const processInstanceFingerprint = this.publisherProcessInstanceFingerprint;
-        if (processInstanceFingerprint === null) return;
-
-        this.daemonPublisherBindingSyncInFlight = true;
-        let shouldRetry = false;
-        try {
-            const notifyFn = daemonControlClient.notifyDaemonSessionPublisherBinding;
-            if (typeof notifyFn !== 'function') {
-                return;
-            }
-            const response = await notifyFn(
-                {
-                    sessionId: this.sessionId,
-                    hostPid: process.pid,
-                    processInstanceFingerprint,
-                    publisherGeneration: targetGeneration,
-                },
-                { timeoutMs: 2_500 },
-            );
-            if (response && typeof response === 'object' && response.status === 'ok' && response.applied === true) {
-                this.syncedDaemonPublisherGeneration = Math.max(
-                    this.syncedDaemonPublisherGeneration ?? 0,
-                    targetGeneration,
-                );
-            } else {
-                const errorMessage = typeof (response as { error?: unknown } | null)?.error === 'string'
-                    ? (response as { error: string }).error
-                    : '';
-                const isUnsupportedRoute =
-                    errorMessage.includes('/session-publisher-binding') && errorMessage.includes('HTTP 404');
-                if (!isUnsupportedRoute) {
-                    shouldRetry = true;
-                }
-            }
-        } catch {
-            shouldRetry = true;
-        } finally {
-            this.daemonPublisherBindingSyncInFlight = false;
-        }
-
-        if (this.closed) return;
-        if (this.currentPublisherGeneration !== null && this.currentPublisherGeneration > targetGeneration) {
-            void this.syncDaemonPublisherBinding(0);
-            return;
-        }
-        if (shouldRetry && attempt < 10) {
-            const delayMs = Math.min(2_000, 150 * Math.pow(2, Math.min(attempt, 4)));
-            this.daemonPublisherBindingSyncTimer = setTimeout(() => {
-                this.daemonPublisherBindingSyncTimer = null;
-                void this.syncDaemonPublisherBinding(attempt + 1);
-            }, delayMs);
-            this.daemonPublisherBindingSyncTimer.unref?.();
-        }
-    }
 
     async listPendingMessageQueueV2LocalIds(): Promise<string[]> {
         const request = () => listPendingQueueV2LocalIdsFromServer({

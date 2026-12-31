@@ -258,7 +258,6 @@ async function stopSessionViaMarkersBestEffort(params: Readonly<{
   credentials: Credentials;
   sessionId: string;
   expectedTerminalAttachmentId?: string;
-  expectedPublisherGeneration?: number;
   source?: StopSessionRequestSource;
 }>): Promise<StopSessionResult> {
   const { sessionId } = params;
@@ -274,9 +273,6 @@ async function stopSessionViaMarkersBestEffort(params: Readonly<{
         startedBy: marker.startedBy ?? 'terminal',
         happySessionId: marker.happySessionId,
         pid: marker.pid,
-        ...(marker.processInstanceFingerprint && typeof marker.publisherGeneration === 'number'
-          ? { publisherGeneration: marker.publisherGeneration }
-          : {}),
         ...(typeof marker.processCommandHash === 'string' ? { processCommandHash: marker.processCommandHash } : {}),
         ...(typeof marker.processInstanceFingerprint === 'string'
           ? { processInstanceFingerprint: marker.processInstanceFingerprint }
@@ -327,9 +323,6 @@ async function stopSessionViaMarkersBestEffort(params: Readonly<{
   })(sessionId, {
     source: params.source,
     transport: 'marker_fallback',
-    ...(params.expectedPublisherGeneration !== undefined
-      ? { expectedPublisherGeneration: params.expectedPublisherGeneration }
-      : {}),
   });
 }
 
@@ -345,15 +338,11 @@ async function readExactTerminalAttachmentId(sessionId: string): Promise<string 
 
 async function cleanupStoppedSessionMarkersBestEffort(
   sessionId: string,
-  expectedPublisherGeneration?: number,
 ): Promise<void> {
   const markers = await listSessionMarkers();
   await Promise.all(
     markers
-      .filter((marker) => (
-        marker.happySessionId === sessionId
-        && (expectedPublisherGeneration === undefined || marker.publisherGeneration === expectedPublisherGeneration)
-      ))
+      .filter((marker) => marker.happySessionId === sessionId)
       .map((marker) => removeSessionMarker(marker.pid).catch(() => undefined)),
   );
 }
@@ -462,7 +451,8 @@ export async function requestSessionStop(params: Readonly<{
       };
     }
 
-    const exactAttachmentIdBeforeDaemonStop = await readExactTerminalAttachmentId(resolved.sessionId);
+    const fenced = params.expectedPublisherGeneration !== undefined;
+    const exactAttachmentIdBeforeDaemonStop = fenced ? null : await readExactTerminalAttachmentId(resolved.sessionId);
     let physicalStopResult: StopSessionAttemptResult;
     try {
       if (params.expectedPublisherGeneration !== undefined) {
@@ -486,11 +476,10 @@ export async function requestSessionStop(params: Readonly<{
     const mayRunExactAmbiguousFallback = physicalStopResult.status === 'incomplete'
       && physicalStopResult.reason === 'transport_ambiguous'
       && exactAttachmentIdBeforeDaemonStop !== null;
-    if (physicalStopResult.status === 'not_found' || mayRunExactAmbiguousFallback) {
+    if (!fenced && (physicalStopResult.status === 'not_found' || mayRunExactAmbiguousFallback)) {
       physicalStopResult = await stopSessionViaMarkersBestEffort({
         credentials: params.credentials,
         sessionId: resolved.sessionId,
-        expectedPublisherGeneration: params.expectedPublisherGeneration,
         source: params.source,
         ...(mayRunExactAmbiguousFallback && exactAttachmentIdBeforeDaemonStop
           ? { expectedTerminalAttachmentId: exactAttachmentIdBeforeDaemonStop }
@@ -544,10 +533,7 @@ export async function requestSessionStop(params: Readonly<{
       expectedPublisherGeneration: params.expectedPublisherGeneration,
     });
     if (waitResult === 'stopped') {
-      await cleanupStoppedSessionMarkersBestEffort(
-        resolved.sessionId,
-        params.expectedPublisherGeneration,
-      ).catch(() => undefined);
+      if (!fenced) await cleanupStoppedSessionMarkersBestEffort(resolved.sessionId).catch(() => undefined);
       return {
         ok: true,
         sessionId: resolved.sessionId,

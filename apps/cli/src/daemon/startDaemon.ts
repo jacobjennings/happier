@@ -242,7 +242,6 @@ import {
   readSessionMarkerForPid,
   refreshSessionMarkerRespawn,
   removeSessionMarker,
-  updateSessionMarkerPublisherGeneration,
   writeSessionMarker,
 } from './sessionRegistry';
 import {
@@ -2367,7 +2366,6 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         const stopSessionInFlightBySessionId = new Map<string, Promise<StopSessionResult>>();
         const stopSessionInFlightGenerationBySessionId = new Map<string, number | null>();
         const completedStopSessionIds = new Set<string>();
-        const physicallyRetiredTerminalAttachmentIdBySessionId = new Map<string, string>();
         let terminalHostAdaptersPromise: ReturnType<typeof createDefaultTerminalHostRegistry> | null = null;
         const loadTerminalHostAdapters = async () => await (
           terminalHostAdaptersPromise ??= createDefaultTerminalHostRegistry({ forExistingAttachments: true })
@@ -2375,6 +2373,14 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         const retireTerminalControlServiceabilityForCurrentAccount = async (
           input: Omit<Parameters<typeof retireExactTerminalControlServiceability>[0], 'credentials'>,
         ) => await retireExactTerminalControlServiceability({ credentials, ...input });
+        const onStopAttachmentRetired: NonNullable<Parameters<typeof createStopSession>[0]['onExactTerminalAttachmentRetired']> = async (input) => {
+          const { sessionId, attachmentInfo } = input;
+          if (deferredHostedTerminalExitBySessionId.get(sessionId)?.attachmentId === attachmentInfo.attachmentId) {
+            deferredHostedTerminalExitBySessionId.delete(sessionId);
+          }
+          await retireDisconnectedTerminalHostCandidate({ sessionId, attachmentId: attachmentInfo.attachmentId });
+          await notifyTerminalAttachmentRetiredThroughCatalog(input);
+        };
         const stopSessionCore = createStopSession({
           pidToTrackedSession,
           loadTerminalHostAdapters,
@@ -2387,10 +2393,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             loadTerminalHostAdapters,
             retireExactTerminalControlServiceability: retireTerminalControlServiceabilityForCurrentAccount,
           }),
-          onExactTerminalAttachmentRetired: async (input) => {
-            physicallyRetiredTerminalAttachmentIdBySessionId.set(input.sessionId, input.attachmentInfo.attachmentId);
-            await notifyTerminalAttachmentRetiredThroughCatalog(input);
-          },
+          onExactTerminalAttachmentRetired: onStopAttachmentRetired,
           retireExactTerminalControlServiceability: async ({ sessionId, attachmentInfo }) => {
             return await retireTerminalControlServiceabilityForCurrentAccount({
               sessionId,
@@ -3006,37 +3009,6 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           });
 
         const connectedServicesRestartRequestedPids = new Set<number>();
-
-        const onSessionPublisherBinding = async (input: Readonly<{
-          sessionId: string;
-          hostPid: number;
-          processInstanceFingerprint: string;
-          publisherGeneration: number;
-        }>): Promise<{ applied: boolean }> => {
-          let matched: TrackedSession | undefined;
-          for (const candidate of pidToTrackedSession.values()) {
-            const runner = readTrackedSessionRunner(candidate);
-            if (candidate.happySessionId === input.sessionId && runner.pid === input.hostPid
-                && runner.processInstanceFingerprint === input.processInstanceFingerprint) {
-              matched = candidate;
-              break;
-            }
-          }
-          if (!matched) return { applied: false };
-          matched.publisherGeneration = typeof matched.publisherGeneration === 'number'
-            ? Math.max(matched.publisherGeneration, input.publisherGeneration)
-            : input.publisherGeneration;
-          completedStopSessionIds.delete(input.sessionId);
-          await updateSessionMarkerPublisherGeneration({
-            pid: input.hostPid,
-            sessionId: input.sessionId,
-            processInstanceFingerprint: input.processInstanceFingerprint,
-            publisherGeneration: matched.publisherGeneration,
-          }).catch((error) => {
-            logger.debug('[DAEMON RUN] Failed to persist publisher generation on session marker', error);
-          });
-          return { applied: true };
-        };
 
         // Handle webhook from happy session reporting itself
         const onHappySessionWebhookCore = createOnHappySessionWebhook({
@@ -6060,35 +6032,9 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
 
           const operation = Promise.resolve().then(async (): Promise<StopSessionResult> => {
             const stopStartedAtMs = Date.now();
-            if (expectedPublisherGeneration !== undefined) {
-              const matchedTracked: TrackedSession[] = [];
-              for (const tracked of pidToTrackedSession.values()) {
-                const happySessionId = typeof tracked.happySessionId === 'string' ? tracked.happySessionId.trim() : '';
-                const existingSessionId =
-                  tracked.spawnOptions && typeof (tracked.spawnOptions as { existingSessionId?: unknown }).existingSessionId === 'string'
-                    ? String((tracked.spawnOptions as { existingSessionId: string }).existingSessionId).trim()
-                    : '';
-                if (happySessionId === normalizedSessionId || existingSessionId === normalizedSessionId) {
-                  matchedTracked.push(tracked);
-                }
-              }
-              if (matchedTracked.length === 0) {
-                return await stopSessionCore(normalizedSessionId, options);
-              }
-              if (matchedTracked.some((tracked) =>
-                typeof tracked.publisherGeneration === 'number'
-                && tracked.publisherGeneration !== expectedPublisherGeneration
-              )) {
-                return incompleteStopSession('publisher_generation_mismatch');
-              }
-              if (matchedTracked.some((tracked) => typeof tracked.publisherGeneration !== 'number')) {
-                return incompleteStopSession('publisher_generation_unattested');
-              }
-            }
-            sessionRunnerRespawnManager.markStopRequested(normalizedSessionId, { reason: 'daemon_stop_session', requestedAtMs: Date.now() });
-            for (const tracked of pidToTrackedSession.values()) {
-              if (tracked.happySessionId !== normalizedSessionId) continue;
-              if (!connectedServicesRestartRequestedPids.delete(tracked.pid)) continue;
+            const fenced = expectedPublisherGeneration !== undefined;
+            const clearTrackedRestartIntent = (tracked: TrackedSession): void => {
+              if (!connectedServicesRestartRequestedPids.delete(tracked.pid)) return;
               connectedServiceRestartAmplificationGuard.completePid(tracked.pid, { status: 'cleared' });
               clearConnectedServiceRestartIntentForPid(
                 tracked.pid,
@@ -6100,78 +6046,80 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 buildSessionRunnerRestartTerminalCompletion('stop_requested'),
               );
             }
-            const automaticRecoveryCancellations = await Promise.allSettled([
-              inactiveUsageLimitRecoveryCheckOwner.cancelSession({
-                sessionId: normalizedSessionId,
-                scheduler: inactiveUsageLimitRecoveryScheduler,
-              }),
-              runtimeAuthRecoveryScheduler?.cancel({ sessionId: normalizedSessionId }) ?? Promise.resolve(null),
-              temporaryThrottleRecoveryScheduler.stopRetrying({ sessionId: normalizedSessionId }),
-            ]);
-            const automaticRecoveryOwners = ['inactive_usage_limit', 'runtime_auth', 'temporary_throttle'] as const;
-            automaticRecoveryCancellations.forEach((result, index) => {
-              if (result.status !== 'rejected') return;
-              logger.warn('[DAEMON RUN] Automatic recovery cancellation failed after explicit Stop', {
-                sessionId: normalizedSessionId,
-                owner: automaticRecoveryOwners[index],
-                error: serializeAxiosErrorForLog(result.reason),
+            if (!fenced) {
+              sessionRunnerRespawnManager.markStopRequested(normalizedSessionId, { reason: 'daemon_stop_session', requestedAtMs: Date.now() });
+              for (const tracked of pidToTrackedSession.values()) {
+                if (tracked.happySessionId === normalizedSessionId) clearTrackedRestartIntent(tracked);
+              }
+              const automaticRecoveryCancellations = await Promise.allSettled([
+                inactiveUsageLimitRecoveryCheckOwner.cancelSession({
+                  sessionId: normalizedSessionId,
+                  scheduler: inactiveUsageLimitRecoveryScheduler,
+                }),
+                runtimeAuthRecoveryScheduler?.cancel({ sessionId: normalizedSessionId }) ?? Promise.resolve(null),
+                temporaryThrottleRecoveryScheduler.stopRetrying({ sessionId: normalizedSessionId }),
+              ]);
+              const automaticRecoveryOwners = ['inactive_usage_limit', 'runtime_auth', 'temporary_throttle'] as const;
+              automaticRecoveryCancellations.forEach((result, index) => {
+                if (result.status !== 'rejected') return;
+                logger.warn('[DAEMON RUN] Automatic recovery cancellation failed after explicit Stop', {
+                  sessionId: normalizedSessionId,
+                  owner: automaticRecoveryOwners[index],
+                  error: serializeAxiosErrorForLog(result.reason),
+                });
               });
-            });
-            temporaryThrottleResumeSnapshotsBySessionId.delete(normalizedSessionId);
-            await clearConnectedServiceRecoveryAfterSupersession({
-              sessionId: normalizedSessionId,
-              event: {
-                kind: 'manual_session_supersession',
-                reason: 'stop',
-              },
-            });
-            await persistExplicitSessionStopRecoveryCancellation({
-              credentials,
-              sessionId: normalizedSessionId,
-            }).catch((error) => {
-              logger.warn('[DAEMON RUN] Failed to publish usage-limit recovery cancellation after explicit Stop', {
+              temporaryThrottleResumeSnapshotsBySessionId.delete(normalizedSessionId);
+              await clearConnectedServiceRecoveryAfterSupersession({
                 sessionId: normalizedSessionId,
-                error: serializeAxiosErrorForLog(error),
+                event: {
+                  kind: 'manual_session_supersession',
+                  reason: 'stop',
+                },
               });
-            });
-            physicallyRetiredTerminalAttachmentIdBySessionId.delete(normalizedSessionId);
-            logger.infoFile('[DAEMON STOP] Recovery cancellation completed', {
-              sessionId: normalizedSessionId,
-              elapsedMs: Date.now() - stopStartedAtMs,
-            });
+              await persistExplicitSessionStopRecoveryCancellation({
+                credentials,
+                sessionId: normalizedSessionId,
+              }).catch((error) => {
+                logger.warn('[DAEMON RUN] Failed to publish usage-limit recovery cancellation after explicit Stop', {
+                  sessionId: normalizedSessionId,
+                  error: serializeAxiosErrorForLog(error),
+                });
+              });
+            }
             const inFlightHostedTerminalExitRecovery = inFlightHostedTerminalExitRecoveryBySessionId.get(normalizedSessionId);
             if (inFlightHostedTerminalExitRecovery) {
               await inFlightHostedTerminalExitRecovery.catch(() => undefined);
             }
-            const trackedStopResult = await stopSessionCore(normalizedSessionId, options);
+            const trackedStopResult = await stopSessionCore(normalizedSessionId, {
+              ...options,
+              ...(fenced ? { onRunnerSignaled: clearTrackedRestartIntent } : {}),
+            });
             logger.infoFile('[DAEMON STOP] Physical stop owner completed', {
               sessionId: normalizedSessionId,
               elapsedMs: Date.now() - stopStartedAtMs,
               status: trackedStopResult.status,
               ...(trackedStopResult.status === 'incomplete' ? { reason: trackedStopResult.reason } : {}),
             });
-            const physicallyRetiredAttachmentId = physicallyRetiredTerminalAttachmentIdBySessionId.get(normalizedSessionId);
-            physicallyRetiredTerminalAttachmentIdBySessionId.delete(normalizedSessionId);
-            if (isTerminalHostPhysicallyRetiredStopResult(trackedStopResult) && physicallyRetiredAttachmentId) {
-              await retireDisconnectedTerminalHostCandidate({
-                sessionId: normalizedSessionId,
-                attachmentId: physicallyRetiredAttachmentId,
-              });
-            }
-            if (trackedStopResult.status === 'stopped' || isTerminalHostPhysicallyRetiredStopResult(trackedStopResult)) {
+            if (!fenced && isTerminalHostPhysicallyRetiredStopResult(trackedStopResult)) {
               deferredHostedTerminalExitBySessionId.delete(normalizedSessionId);
             }
-            if (
-              expectedPublisherGeneration !== undefined
-              || trackedStopResult.status !== 'incomplete'
-              || trackedStopResult.reason !== 'tracked_runner_absent'
-            ) {
+            const probeRunnerPresence = () => probeSessionRunnerPresence({
+              sessionId: normalizedSessionId,
+              trackedSessions: pidToTrackedSession.values(),
+            });
+            if (fenced && trackedStopResult.status === 'not_found') {
+              const runner = await probeRunnerPresence();
+              return runner.state === 'runner_absent'
+                ? trackedStopResult
+                : incompleteStopSession('publisher_generation_unattested');
+            }
+            if (trackedStopResult.status !== 'incomplete' || trackedStopResult.reason !== 'tracked_runner_absent') {
               return trackedStopResult;
             }
 
-            const currentRunner = await probeSessionRunnerServiceability(normalizedSessionId);
+            const currentRunner = fenced ? await probeRunnerPresence() : await probeSessionRunnerServiceability(normalizedSessionId);
             if (currentRunner.state !== 'runner_absent') return trackedStopResult;
-            const disconnectedHostCandidate = disconnectedTerminalHostCandidates.find(
+            const disconnectedHostCandidate = fenced ? undefined : disconnectedTerminalHostCandidates.find(
               (candidate) => candidate.sessionId === normalizedSessionId
                 && !terminalizedDisconnectedTerminalHostIds.has(candidate.attachmentId),
             );
@@ -6201,12 +6149,17 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             // The deferred exit was already staged. For a marker-only candidate, the
             // probe above proves exit. The historical PID is never a signal target.
             const proveExit = async () => true;
+            const detachedRunner = fenced && deferredExit ? readTrackedSessionRunner(deferredExit.trackedSession) : undefined;
             const candidatePidToTrackedSession = new Map<number, TrackedSession>([[
               exitedPid,
               {
                 startedBy: 'daemon',
                 happySessionId: normalizedSessionId,
                 pid: exitedPid,
+                ...(detachedRunner ? {
+                  sessionRunnerPid: detachedRunner.pid,
+                  processInstanceFingerprint: detachedRunner.processInstanceFingerprint,
+                } : {}),
               },
             ]]);
             const stopDisconnectedHost = createStopSession({
@@ -6217,7 +6170,12 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               requireTerminalTopologyProof: true,
               areTrackedRunnersExited: proveExit,
               waitForTrackedRunnersExit: proveExit,
-              onExactTerminalAttachmentRetired: notifyTerminalAttachmentRetiredThroughCatalog,
+              ...(fenced ? {
+                canRetireDetachedAttachment: async () =>
+                  deferredHostedTerminalExitBySessionId.get(normalizedSessionId) === deferredExit
+                  && (await probeRunnerPresence()).state === 'runner_absent',
+              } : {}),
+              onExactTerminalAttachmentRetired: onStopAttachmentRetired,
               retireExactTerminalControlServiceability: async ({ sessionId, attachmentInfo }) => {
                 return await retireTerminalControlServiceabilityForCurrentAccount({
                   sessionId,
@@ -6226,16 +6184,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 });
               },
             });
-            const disconnectedStopResult = await stopDisconnectedHost(normalizedSessionId, options);
-            if (disconnectedStopResult.status === 'stopped' || isTerminalHostPhysicallyRetiredStopResult(disconnectedStopResult)) {
-              if (deferredExit && deferredHostedTerminalExitBySessionId.get(normalizedSessionId) === deferredExit) {
-                deferredHostedTerminalExitBySessionId.delete(normalizedSessionId);
-              }
-              if (disconnectedHostCandidate) {
-                await retireDisconnectedTerminalHostCandidate({ sessionId: normalizedSessionId, attachmentId });
-              }
-            }
-            return disconnectedStopResult;
+            return await stopDisconnectedHost(normalizedSessionId, options);
           }).then((result): StopSessionResult => {
             if (result.status === 'stopped') {
               if (expectedPublisherGeneration === undefined) {
@@ -7166,7 +7115,6 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
       requestShutdown: () => requestShutdown('happier-cli'),
       beforeShutdown,
       onHappySessionWebhook,
-      onSessionPublisherBinding,
       controlToken,
       handleExecutionRunConnectedServiceMaterialize: async (input) => {
         return await executionRunConnectedServicesBridge.materialize({

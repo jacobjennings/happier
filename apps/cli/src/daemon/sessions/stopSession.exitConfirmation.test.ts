@@ -9,6 +9,8 @@ import { adoptReportedSessionRunnerIdentity } from './onHappySessionWebhook';
 import { createStopSession } from './stopSession';
 import { waitForExistingSessionExitIfStopRequested } from './waitForExistingSessionExitIfStopRequested';
 import { waitForTrackedRunnerProcessesExit } from './waitForTrackedRunnerProcessesExit';
+import { beginSessionPublisherConnection, bindSessionPublisherConnection } from '../sessionPublisherStopFence';
+import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 
 const procfsGate = vi.hoisted(() => ({
   beforeRead: null as ((path: unknown) => Promise<void>) | null,
@@ -25,6 +27,58 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 afterEach(() => { procfsGate.beforeRead = null; });
 
 describe.skipIf(process.platform !== 'linux')('Stop exit confirmation', () => {
+  it('preserves the same runner when its publisher reconnects during pre-signal checks', async () => {
+    const happyHomeDir = await createTempDir('publisher-stop-fence-');
+    const runner = spawn(process.execPath, [
+      '-e', "process.send('ready'); setInterval(() => {}, 1000)", '--', '@happier-dev/cli', '--started-by', 'daemon',
+    ], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    const exited = once(runner, 'exit');
+    try {
+      await once(runner, 'message');
+      const pid = runner.pid!;
+      const processInstanceFingerprint = readProcessInstanceFingerprintSync(pid)!;
+      expect(processInstanceFingerprint).toBeTruthy();
+      const sessionId = 'same-runner-reconnect';
+      const publisher = { happyHomeDir, sessionId, pid, processInstanceFingerprint };
+      const first = await beginSessionPublisherConnection(publisher);
+      await bindSessionPublisherConnection(first, 1);
+      const tracked: TrackedSession = { pid, startedBy: 'terminal', happySessionId: sessionId, processInstanceFingerprint };
+      let reconnect = true;
+      const stop = createStopSession({
+        happyHomeDir,
+        pidToTrackedSession: new Map([[pid, tracked]]),
+        readAttachmentState: async () => {
+          if (reconnect) {
+            // The new socket can register with the relay while its local binding
+            // is still pending. A late event from the old socket cannot rebind it.
+            await beginSessionPublisherConnection(publisher);
+            await bindSessionPublisherConnection(first, 1);
+          }
+          return { status: 'absent' };
+        },
+        waitForTrackedRunnersExit: async () => await waitForTrackedRunnerProcessesExit({
+          runners: [{ pid }], timeoutMs: 1_000, pollIntervalMs: 10,
+        }),
+      });
+      const onRunnerSignaled = vi.fn();
+      await expect(stop(sessionId, { expectedPublisherGeneration: 1, onRunnerSignaled })).resolves.toEqual({
+        status: 'incomplete', reason: 'publisher_generation_unattested',
+      });
+      expect(onRunnerSignaled).not.toHaveBeenCalled();
+      expect(tracked.stopRequestedAtMs).toBeUndefined();
+      expect(await readProcessRunState(pid)).toBe('servable');
+
+      reconnect = false;
+      const current = await beginSessionPublisherConnection(publisher);
+      await bindSessionPublisherConnection(current, 2);
+      await expect(stop(sessionId, { expectedPublisherGeneration: 2 })).resolves.toEqual({ status: 'stopped' });
+    } finally {
+      if (runner.exitCode === null && runner.signalCode === null) runner.kill('SIGTERM');
+      await exited;
+      await removeTempDir(happyHomeDir);
+    }
+  });
+
   it('preserves a replacement runner that has taken over a launcher but has not attested its generation', async () => {
     const runner = spawn(process.execPath, [
       '-e', "process.send('ready'); setInterval(() => {}, 1000)", '--', '@happier-dev/cli', '--started-by', 'daemon',
@@ -39,7 +93,6 @@ describe.skipIf(process.platform !== 'linux')('Stop exit confirmation', () => {
         pid: process.pid,
         startedBy: 'daemon',
         happySessionId: 'resumed-runner',
-        publisherGeneration: 1,
       };
       adoptReportedSessionRunnerIdentity(session, runnerPid, replacementFingerprint!);
       const stop = createStopSession({
@@ -54,6 +107,47 @@ describe.skipIf(process.platform !== 'linux')('Stop exit confirmation', () => {
     } finally {
       if (runner.exitCode === null && runner.signalCode === null) runner.kill('SIGTERM');
       await exited;
+    }
+  });
+
+  it('withholds force escalation when the signaled runner reconnects before exit confirmation', async () => {
+    const happyHomeDir = await createTempDir('publisher-escalation-fence-');
+    const runner = spawn(process.execPath, [
+      '-e', "process.on('SIGTERM', () => {}); process.send('ready'); setInterval(() => {}, 1000)",
+      '--', '@happier-dev/cli', '--started-by', 'daemon',
+    ], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    const exited = once(runner, 'exit');
+    try {
+      await once(runner, 'message');
+      const pid = runner.pid!;
+      const processInstanceFingerprint = readProcessInstanceFingerprintSync(pid)!;
+      expect(processInstanceFingerprint).toBeTruthy();
+      const sessionId = 'reconnect-before-escalation';
+      const publisher = { happyHomeDir, sessionId, pid, processInstanceFingerprint };
+      const first = await beginSessionPublisherConnection(publisher);
+      await bindSessionPublisherConnection(first, 1);
+      const onRunnerSignaled = vi.fn();
+      const stop = createStopSession({
+        happyHomeDir,
+        pidToTrackedSession: new Map([[pid, {
+          pid, startedBy: 'terminal', happySessionId: sessionId, processInstanceFingerprint,
+        }]]),
+        readAttachmentState: async () => ({ status: 'absent' }),
+        waitForTrackedRunnersExit: async () => {
+          const current = await beginSessionPublisherConnection(publisher);
+          await bindSessionPublisherConnection(current, 2);
+          return false;
+        },
+      });
+      await expect(stop(sessionId, { expectedPublisherGeneration: 1, onRunnerSignaled })).resolves.toEqual({
+        status: 'incomplete', reason: 'runner_exit_timeout',
+      });
+      expect(onRunnerSignaled).toHaveBeenCalledTimes(1);
+      expect(await readProcessRunState(pid)).toBe('servable');
+    } finally {
+      if (runner.exitCode === null && runner.signalCode === null) runner.kill('SIGKILL');
+      await exited;
+      await removeTempDir(happyHomeDir);
     }
   });
 

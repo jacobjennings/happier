@@ -931,6 +931,42 @@ describe('requestSessionStop marker fallback', () => {
     expect(mocks.listSessionMarkers).not.toHaveBeenCalled();
   });
 
+  it('preserves an exact local attachment after an ambiguous fenced daemon stop', async () => {
+    const sessionId = 'sess-fenced-ambiguous';
+    const attachmentId = 'attachment-fenced-ambiguous';
+    const sessionsDir = join(happyHomeDir, 'terminal', 'sessions');
+    await mkdir(sessionsDir, { recursive: true });
+    await writeFile(join(sessionsDir, `${sessionId}.json`), JSON.stringify({
+      version: 2,
+      attachmentId,
+      sessionId,
+      handle: {
+        attachmentId,
+        kind: 'zellij',
+        sessionName: 'fenced-ambiguous',
+        paneId: 'terminal_1',
+        socketDir: '/tmp/fenced-ambiguous',
+        attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine', liveProbe: 'required' },
+      },
+      terminal: { mode: 'zellij', zellij: { sessionName: 'fenced-ambiguous', paneId: 'terminal_1', socketDirV1: '/tmp/fenced-ambiguous' } },
+      updatedAt: 1,
+    }), 'utf8');
+    mocks.resolveSessionIdOrPrefix.mockResolvedValue({
+      ok: true, sessionId, rawSession: { id: sessionId, active: false, publisherGeneration: 1 },
+    });
+    mocks.stopDaemonSessionFenced.mockRejectedValue(new Error('reply lost'));
+    const { requestSessionStop } = await import('./requestSessionStop');
+
+    await expect(requestSessionStop({ credentials, idOrPrefix: sessionId, expectedPublisherGeneration: 1 })).resolves.toEqual({
+      ok: true,
+      sessionId,
+      stopped: false,
+      stopOutcome: { status: 'physical_stop_unconfirmed', reason: 'transport_ambiguous' },
+    });
+    expect(mocks.listSessionMarkers).not.toHaveBeenCalled();
+    expect(mocks.disposeTerminalHost).not.toHaveBeenCalled();
+  });
+
   it('reports publisher_generation_mismatch when fenced not_found observes a newer relay generation', async () => {
     mocks.resolveSessionIdOrPrefix.mockResolvedValue({
       ok: true,

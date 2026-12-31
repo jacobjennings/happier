@@ -17,7 +17,7 @@ import { readProcessRunState } from '../processRunState';
 import type { TrackedSession } from '../types';
 import { hashProcessCommand, writeSessionMarker } from '../sessionRegistry';
 import { buildSessionRunnerRespawnDescriptorV1FromSpawnOptions } from '../processSupervision/sessionRunnerRespawnDescriptor';
-import { isTrackedSessionRunnerCurrent, readTrackedSessionRunner } from '../sessionRunnerProcessIdentity';
+import { readTrackedSessionRunner } from '../sessionRunnerProcessIdentity';
 
 const DEFAULT_PARENT_PID_LOOKUP_TIMEOUT_MS = 1000;
 const PARENT_PID_LOOKUP_TIMEOUT_ENV_KEY = 'HAPPIER_DAEMON_PARENT_PID_LOOKUP_TIMEOUT_MS';
@@ -41,7 +41,6 @@ export function adoptReportedHappySessionId(tracked: TrackedSession, reportedSes
     });
     return currentSessionId;
   }
-  if (currentSessionId !== reportedSessionId) delete tracked.publisherGeneration;
   tracked.happySessionId = reportedSessionId;
   return reportedSessionId;
 }
@@ -62,7 +61,6 @@ export function adoptReportedSessionRunnerIdentity(
     delete tracked.processCommand;
     delete tracked.processCommandHash;
     delete tracked.processInstanceFingerprint;
-    delete tracked.publisherGeneration;
   }
   if (processInstanceFingerprint) tracked.processInstanceFingerprint = processInstanceFingerprint;
 }
@@ -342,7 +340,6 @@ export function createOnHappySessionWebhook(params: Readonly<{
       if (trackedRunner && processInstanceFingerprint) {
         adoptReportedSessionRunnerIdentity(trackedRunner, pid, processInstanceFingerprint);
       }
-      const reportedRunner = trackedRunner ? readTrackedSessionRunner(trackedRunner) : null;
 
       const storedCredentials =
         trackedForPid?.startedBy === 'daemon' && trackedForPid.spawnOptions
@@ -373,11 +370,6 @@ export function createOnHappySessionWebhook(params: Readonly<{
         metadata: normalizedMetadata,
         ...(respawn ? { respawn } : {}),
         ...(trackedForPid?.activeTurnId ? { activeTurnId: trackedForPid.activeTurnId } : {}),
-        ...(processInstanceFingerprint && trackedRunner && reportedRunner
-          && isTrackedSessionRunnerCurrent(trackedRunner, reportedRunner)
-          && typeof trackedRunner.publisherGeneration === 'number'
-          ? { publisherGeneration: trackedRunner.publisherGeneration }
-          : {}),
       });
     }
   };

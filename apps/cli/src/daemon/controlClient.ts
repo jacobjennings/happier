@@ -483,23 +483,6 @@ export async function notifyDaemonSessionStarted(
   return await daemonPost('/session-started', { sessionId, metadata }, options);
 }
 
-export async function notifyDaemonSessionPublisherBinding(
-  params: Readonly<{
-    sessionId: string;
-    hostPid: number;
-    processInstanceFingerprint: string;
-    publisherGeneration: number;
-  }>,
-  options: DaemonControlRequestOptions = {},
-): Promise<{ status?: 'ok'; applied?: boolean; error?: string } | any> {
-  return await daemonPost('/session-publisher-binding', {
-    sessionId: params.sessionId,
-    hostPid: params.hostPid,
-    processInstanceFingerprint: params.processInstanceFingerprint,
-    publisherGeneration: params.publisherGeneration,
-  }, options);
-}
-
 const DAEMON_SESSION_CONNECTED_SERVICE_AUTH_SWITCH_TIMEOUT_ENV_KEY =
   'HAPPIER_DAEMON_SESSION_CONNECTED_SERVICE_AUTH_SWITCH_HTTP_TIMEOUT_MS';
 // The daemon may consume a 60s safe-boundary wait and a separate 60s bounded
