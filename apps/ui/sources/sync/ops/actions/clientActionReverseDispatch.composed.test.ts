@@ -283,7 +283,9 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       const published: unknown[] = [];
       const effectOutput: string[] = [];
       let accountPresent = false;
+      let accountUid = 1100;
       let guestVerifier: string | undefined;
+      const authRequests: string[] = [];
       const payloadRoot = await mkdtemp(join(tmpdir(), 'managed-administrator-action-'));
       const abortEnrollment = new AbortController();
       const previousPayloadRoot = process.env.HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT;
@@ -319,6 +321,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
             putFile: async () => {},
             exec: async ({ command, input, signal }) => {
               if (command.startsWith('uname -s;')) return { status: 0, stdout: 'Linux\nx86_64\n/home/guest\n', stderr: '' };
+              if (command.includes("'auth' 'request'")) authRequests.push(operationId);
               if (!command.includes('machine effect-internal')) return { status: 0, stdout: '', stderr: '' };
               if (!input) throw new Error('Guest effect requires its private stdin');
               expect(command).not.toContain(password);
@@ -329,7 +332,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
                 platform: 'linux', readUid: () => 0, signal,
                 runNative: async command => {
                   const ok = (value = '') => ({ code: 0, stdout: value, stderr: '' });
-                  if (command.executable === 'getent') return accountPresent ? ok(`${username}:x:1100:1100::/home/admin:/bin/sh\n`)
+                  if (command.executable === 'getent') return accountPresent ? ok(`${username}:x:${accountUid}:${accountUid}::/home/admin:/bin/sh\n`)
                     : { code: 2, stdout: '', stderr: '' };
                   if (command.executable === 'passwd') return ok(`${username} ${guestVerifier ? 'P' : 'L'} 2026-01-01 0 99999 7 -1\n`);
                   if (command.executable === 'useradd') { nativeWrites.push('useradd'); accountPresent = true; return ok(); }
@@ -393,6 +396,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
         const lockedTask = await installer.poll({ taskId: adminTaskId, cursor: 0 });
         expect(published.at(-1)).not.toHaveProperty('domainRef.bootstrapTask.prompt');
         expect(nativeWrites).toEqual(['useradd', 'chpasswd']);
+        expect(authRequests).toEqual([]);
 
         // Model the operator setting a password at the retained guest console.
         guestVerifier = 'operator-installed-verifier';
@@ -401,9 +405,11 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
         expect(guestVerifier).toBe('operator-installed-verifier');
         const recoveredTask = await installer.poll({ taskId: adminTaskId, cursor: 0 });
 
-        // A same-name account established outside Happier also passes CHECK without a password write.
+        // A different local account with the same name also passes CHECK without a password write.
+        accountUid = 1200;
         guestVerifier = 'pre-existing-verifier';
         await expect(startEnrollment('existing-account-retry')).rejects.toMatchObject({ code: 'invalid_cli_response' });
+        expect(authRequests).toEqual(['recovered-retry', 'existing-account-retry']);
         expect(guestVerifier).toBe('pre-existing-verifier');
         expect(nativeWrites).toEqual(['useradd', 'chpasswd']);
         expect(JSON.stringify({ approvalRecords, observations, published, effectOutput, interruptedTask, lockedTask, recoveredTask,
