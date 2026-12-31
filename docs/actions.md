@@ -566,9 +566,9 @@ In 0.3 development, another authenticated client can approve an Account Action
 whose private input is held by a standalone CLI. The original invocation keeps
 its decision route through settlement. Overlapping approvals can acknowledge the
 same delivery, and the Artifact's execution claim permits one effect. If the
-origin cannot read the Artifact while receiving the decision, approval returns
-`approval_context_unavailable` and the person can retry. A missing route with
-an unchanged, unclaimed approval can settle with `live_invocation_unavailable`.
+origin cannot read the Artifact while receiving the decision, or Home cannot
+reach the origin, approval returns `approval_context_unavailable`. The Artifact
+keeps the recorded consent so a deciding CLI can retry delivery after reconnect.
 
 Ordinary public sign-in link Copy, Share, QR and Open, route-only navigation,
 and local draft/result disclosure are client presentation. The public member
@@ -6855,9 +6855,11 @@ reference to the original CLI over its approval observation socket. The CLI open
 the approved Artifact and matches it to its live invocation before resuming with
 its retained input. If Home cannot reach the origin, or the Artifact read before
 the execution claim is unavailable, the unclaimed decision stays approved without
-an execution receipt. Retry Approve when the original CLI is connected. If that CLI
-has exited without recording retirement, cancel the old approval and re-run the
-command to supply fresh input.
+an execution receipt. If the original CLI is still waiting, repeat
+`approval.request.decide` with `decision: 'approve'` from another CLI after it
+reconnects. If the original CLI has exited without recording retirement, use
+`decision: 'cancel'` on the old approval from the CLI and re-run the command to
+supply fresh input.
 
 A command interrupted while waiting withdraws an open request as `canceled`.
 If consent already won and execution has yet to be claimed, the originating CLI
