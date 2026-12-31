@@ -4314,8 +4314,12 @@ retains its existing wait-only contract.
 
 Current managed bootstrap observations capture the native resource and controller
 installation on the V2 managed operation reference independently of an installer
-task. An actual installer task supplies only its task id and kind. Already-enrolled
-native boot recovery uses the same correlation without inventing a task or replaying
+task. An installer task contributes its id and kind and can project its open
+question. In 0.3 development, the SSH trust and host-key replacement variants
+add the reviewed host, key type and fingerprints. The current reader accepts
+the earlier label-only snapshot, which carries too little evidence for the
+mounted trust controls. Already-enrolled native boot recovery uses the same
+correlation without inventing a task or replaying
 installation and pairing. Detail shows observed progress and Retry only when that
 operation's captured facts match the retained managed row; a later successful retry
 clears the failed diagnostic. Missing capture is unavailable evidence, not permission

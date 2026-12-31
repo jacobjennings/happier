@@ -1,8 +1,11 @@
+import { formatSavedSecretCatalogFingerprintV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1, computeTeamCredentialConnectedAccountSourceVersionV1, computeTeamCredentialPoolMemberSourceVersionV1, computeTeamCredentialSourceMemberKeyV1, parseTeamCredentialSourceVersionV1, type TeamCredentialSourceMemberV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { TeamCredentialSourceBindingV1Schema } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 
+import { readSavedSecretPublicationRevisionsInTx } from "@/app/account/savedSecrets/savedSecretResourceService";
 import type { Tx } from "@/storage/inTx";
 import {
     readQualifiedConnectedAccountSourceIdentitiesInTx,
@@ -295,94 +298,112 @@ export type TeamCredentialSourceMemberCurrentness =
     }>
     | Readonly<{ status: "unavailable"; reason: "invalid_source_binding" | "source_missing" | "source_changed" | "unsupported_direct_source" }>;
 
-/** Projects direct-member currentness from the already batched source snapshot. */
-export function projectTeamCredentialDirectSourceCurrentnesses(
+type CurrentDirectMember = Extract<TeamCredentialSourceMemberCurrentness, { status: "current" }>
+    & { directExportSupport: "supported" };
+
+type DirectMemberCandidate = Readonly<{
+    sourceMember: TeamCredentialSourceMemberV1;
+    identity: QualifiedConnectedAccountSourceIdentity | null;
+    poolIncarnation: string | null;
+}>;
+
+function directMemberCandidates(
     source: unknown,
     resolution: TeamCredentialResourceSourceResolution | null,
-): readonly (Extract<TeamCredentialSourceMemberCurrentness, { status: 'current' }> & { directExportSupport: 'supported' })[] {
+): readonly DirectMemberCandidate[] {
     const parsed = TeamCredentialSourceBindingV1Schema.safeParse(source);
-    if (!parsed.success || resolution?.status !== 'current') return [];
+    if (!parsed.success || resolution?.status !== "current") return [];
     const binding = parsed.data;
-    const currentness = resolution.requestPolicyCurrentness;
-    if (binding.kind === 'provider_connection' && currentness.kind === 'provider_connection') {
-        return [{ status: 'current', sourceMember: {
-            kind: 'provider_credential_slot', connectionId: binding.connectionId,
+    const current = resolution.requestPolicyCurrentness;
+    if (binding.kind === "provider_connection" && current.kind === "provider_connection") {
+        return [{ sourceMember: {
+            kind: "provider_credential_slot", connectionId: binding.connectionId,
             credentialSlotId: binding.credentialSlotId,
-        }, sourceCredentialIncarnation: null, sourceVersion: null, directExportSupport: 'supported' }];
+        }, identity: null, poolIncarnation: null }];
     }
-    const projectAccount = (identity: QualifiedConnectedAccountSourceIdentity, ref: Readonly<{ service: QualifiedConnectedAccountServiceRef; accountId: string }>, poolIncarnation?: string) => {
-        const sourceMember = { kind: 'connected_account' as const, service: ref.service, connectedAccountId: ref.accountId };
-        const contributionContractVersion = directContributionContractVersion(identity.contributionContractVersion);
-        if (identity.directExportContract === null || contributionContractVersion === null) return null;
-        const connectedAccountSourceVersion = computeTeamCredentialConnectedAccountSourceVersionV1({
-            sourceAccountId: ref.accountId, credentialIncarnation: identity.incarnation,
-            sourceMember, credentialRevision: identity.credentialRevision,
-            configurationRevision: identity.configurationRevision,
-            authenticationModeId: identity.authenticationModeId, contributionContractVersion,
-        });
-        return { status: 'current' as const, sourceMember, sourceCredentialIncarnation: identity.incarnation,
-            sourceVersion: poolIncarnation ? computeTeamCredentialPoolMemberSourceVersionV1({
-                connectedAccountSourceVersion, poolIncarnation, memberEnabled: true,
-            }) : connectedAccountSourceVersion, directExportSupport: 'supported' as const };
-    };
-    if (binding.kind === 'connected_account' && currentness.kind === 'connected_account') {
-        return [projectAccount(currentness.identity, binding.target.account)].filter((value): value is NonNullable<typeof value> => value !== null);
-    }
-    if (binding.kind !== 'connected_pool' || currentness.kind !== 'connected_pool') return [];
-    return currentness.snapshot.members.flatMap(member => {
-        if (!member.enabled || member.credentialRevision === null) return [];
-        const projected = projectAccount({
-            incarnation: member.credentialIncarnation,
-            credentialRevision: member.credentialRevision, configurationRevision: member.configurationRevision,
-            authenticationModeId: member.authenticationModeId, directExportContract: member.directExportContract,
-            contributionContractVersion: member.contributionContractVersion,
-        }, member.account, currentness.snapshot.incarnation);
-        return projected ? [projected] : [];
-    });
+    const accounts = binding.kind === "connected_account" && current.kind === "connected_account"
+        ? [{ identity: current.identity, ref: binding.target.account, poolIncarnation: null }]
+        : binding.kind === "connected_pool" && current.kind === "connected_pool"
+            ? current.snapshot.members.flatMap(member => member.enabled && member.credentialRevision !== null ? [{
+                identity: { ...member, incarnation: member.credentialIncarnation, credentialRevision: member.credentialRevision },
+                ref: member.account, poolIncarnation: current.snapshot.incarnation,
+            }] : [])
+            : [];
+    return accounts.map(({ identity, ref, poolIncarnation }) => ({
+        sourceMember: { kind: "connected_account", service: ref.service, connectedAccountId: ref.accountId },
+        identity, poolIncarnation,
+    }));
 }
 
-/** Lists only source members that are current under the source owner's stored lifetime. */
+function supportsDirectMember({ identity }: DirectMemberCandidate): boolean {
+    return identity === null || (identity.directExportContract !== null && identity.contributionContractVersion !== null);
+}
+
 export async function listTeamCredentialDirectSourceMembersInTx(
     tx: Tx,
-    params: Readonly<{ custodianAccountId: string; source: unknown }>,
+    params: Readonly<{ custodianAccountId: string; source: unknown; resolution?: TeamCredentialResourceSourceResolution }>,
 ): Promise<readonly TeamCredentialSourceMemberV1[] | null> {
-    const parsed = TeamCredentialSourceBindingV1Schema.safeParse(params.source);
-    if (!parsed.success) return null;
-    const source = parsed.data;
-    if (source.kind === "provider_connection") {
-        return [{ kind: "provider_credential_slot", connectionId: source.connectionId, credentialSlotId: source.credentialSlotId }];
-    }
-    if (source.kind === "connected_account") {
-        const current = await readQualifiedConnectedAccountSourceIdentityInTx(tx, {
-            accountId: params.custodianAccountId,
-            ref: source.target.account,
+    const resolution = params.resolution ?? await resolveTeamCredentialResourceSourceInTx(tx, params);
+    if (resolution.status !== "current") return null;
+    return directMemberCandidates(params.source, resolution).filter(supportsDirectMember).map(member => member.sourceMember);
+}
+
+/** The same Home basis backs projection, publication, and the next acquisition. */
+export async function readTeamCredentialDirectSourceCurrentnessesInTx(
+    tx: Tx,
+    inputs: readonly Readonly<{
+        custodianAccountId: string;
+        source: unknown;
+        resolution: TeamCredentialResourceSourceResolution | null;
+        sourceMemberKey?: string;
+    }>[],
+): Promise<readonly (readonly CurrentDirectMember[])[]> {
+    const heldIdsByCustodian = new Map<string, Set<string>>();
+    const candidates = inputs.map(input => directMemberCandidates(input.source, input.resolution).filter(member => {
+        if (!supportsDirectMember(member)
+            || (input.sourceMemberKey && computeTeamCredentialSourceMemberKeyV1(member.sourceMember) !== input.sourceMemberKey)) return false;
+        const resourceIds = member.identity?.savedSecretResourceIds;
+        if (resourceIds?.length) {
+            const ids = heldIdsByCustodian.get(input.custodianAccountId) ?? new Set<string>();
+            for (const id of resourceIds) ids.add(id);
+            heldIdsByCustodian.set(input.custodianAccountId, ids);
+        }
+        return true;
+    }));
+    const revisionsByCustodian = new Map(await Promise.all([...heldIdsByCustodian].map(async ([accountId, ids]) => [
+        accountId, await readSavedSecretPublicationRevisionsInTx(tx, accountId, [...ids]),
+    ] as const)));
+    return candidates.map((members, index) => members.flatMap(({ sourceMember, identity, poolIncarnation }): CurrentDirectMember[] => {
+        if (sourceMember.kind === "provider_credential_slot") {
+            return [{ status: "current", sourceMember, sourceCredentialIncarnation: null, sourceVersion: null, directExportSupport: "supported" }];
+        }
+        if (!identity) return [];
+        const contributionContractVersion = directContributionContractVersion(identity.contributionContractVersion);
+        if (contributionContractVersion === null) return [];
+        const revisions = revisionsByCustodian.get(inputs[index]!.custodianAccountId);
+        const heldSavedSecretFingerprints: string[] = [];
+        for (const id of identity.savedSecretResourceIds ?? []) {
+            const revision = revisions?.get(id);
+            if (revision === undefined) return [];
+            const fingerprint = formatSavedSecretCatalogFingerprintV1({
+                ref: formatSharedSavedSecretRefV1(id), source: "shared_resource", revision,
+            });
+            if (fingerprint === null) return [];
+            heldSavedSecretFingerprints.push(fingerprint);
+        }
+        const accountVersion = computeTeamCredentialConnectedAccountSourceVersionV1({
+            sourceAccountId: sourceMember.connectedAccountId, credentialIncarnation: identity.incarnation,
+            sourceMember, credentialRevision: identity.credentialRevision,
+            configurationRevision: identity.configurationRevision, authenticationModeId: identity.authenticationModeId,
+            contributionContractVersion, heldSavedSecretFingerprints,
         });
-        if (!current || current.incarnation !== source.credentialIncarnation) return null;
-        if (
-            current.directExportContract === null
-            || current.contributionContractVersion === null
-        ) return [];
         return [{
-            kind: "connected_account",
-            service: source.target.account.service,
-            connectedAccountId: source.target.account.accountId,
+            status: "current", sourceMember, sourceCredentialIncarnation: identity.incarnation,
+            sourceVersion: poolIncarnation === null ? accountVersion : computeTeamCredentialPoolMemberSourceVersionV1({
+                connectedAccountSourceVersion: accountVersion, poolIncarnation, memberEnabled: true,
+            }),
+            directExportSupport: "supported",
         }];
-    }
-    const pool = await readQualifiedConnectedAccountGroupSourceSnapshotInTx(tx, {
-        accountId: params.custodianAccountId,
-        service: source.target.service,
-        groupId: source.target.groupId,
-    });
-    if (!pool || pool.incarnation !== source.poolIncarnation) return null;
-    return pool.members.filter((member) => (
-        member.enabled
-        && member.credentialRevision !== null
-        && member.directExportContract !== null
-        && member.contributionContractVersion !== null
-    )).map((member) => ({
-        kind: "connected_account" as const,
-        service: member.account.service,
-        connectedAccountId: member.account.accountId,
     }));
 }
 
@@ -400,8 +421,19 @@ export async function resolveTeamCredentialSourceMemberCurrentnessInTx(
         source: unknown;
         sourceMemberKey: string;
         deliveryMode: 'direct' | 'brokered';
+        sourceResolution?: TeamCredentialResourceSourceResolution;
     }>,
 ): Promise<TeamCredentialSourceMemberCurrentness> {
+    if (params.deliveryMode === 'direct') {
+        const resolution = params.sourceResolution ?? await resolveTeamCredentialResourceSourceInTx(tx, params);
+        if (resolution.status !== "current") return resolution;
+        const [current] = await readTeamCredentialDirectSourceCurrentnessesInTx(tx, [{ ...params, resolution }]);
+        if (current?.[0]) return current[0];
+        const exact = directMemberCandidates(params.source, resolution).find(member => (
+            computeTeamCredentialSourceMemberKeyV1(member.sourceMember) === params.sourceMemberKey
+        ));
+        return { status: "unavailable", reason: exact && !supportsDirectMember(exact) ? "unsupported_direct_source" : "source_changed" };
+    }
     const parsed = TeamCredentialSourceBindingV1Schema.safeParse(params.source);
     if (!parsed.success) return { status: "unavailable", reason: "invalid_source_binding" };
     const source = parsed.data;
@@ -443,11 +475,10 @@ export async function resolveTeamCredentialSourceMemberCurrentnessInTx(
             current.contributionContractVersion,
         );
         if (current.directExportContract === null || contributionContractVersion === null) {
-            if (params.deliveryMode === 'brokered') return {
+            return {
                 status: "current", sourceMember, sourceCredentialIncarnation: current.incarnation,
                 sourceVersion: null, directExportSupport: "unsupported",
             };
-            return { status: "unavailable", reason: "unsupported_direct_source" };
         }
         return {
             status: "current",
@@ -501,11 +532,10 @@ export async function resolveTeamCredentialSourceMemberCurrentnessInTx(
         connectedAccountId: ref.accountId,
     };
     if (current.directExportContract === null || contributionContractVersion === null) {
-        if (params.deliveryMode === 'brokered') return {
+        return {
             status: "current", sourceMember, sourceCredentialIncarnation: current.incarnation,
             sourceVersion: null, directExportSupport: "unsupported",
         };
-        return { status: "unavailable", reason: "unsupported_direct_source" };
     }
     return {
         status: "current",

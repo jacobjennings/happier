@@ -454,7 +454,11 @@ export function createRemoteSshBootstrapMachineTaskKind(
             kind: trust.promptKind,
             stepId: 'ssh.hostTrust',
             message: trust.promptMessage,
-            data: trust.promptData,
+            // Managed enrollment asks one host-key question before installation.
+            // The task owns this identity and checks it when accepting the answer.
+            data: parsedRemote.managedEnrollment && ctx.taskId
+              ? { ...trust.promptData, promptId: ctx.taskId }
+              : trust.promptData,
           }) as { trusted?: boolean };
           if (answer?.trusted !== true) {
             await trust.decline?.();

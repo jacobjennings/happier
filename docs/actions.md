@@ -92,9 +92,10 @@ multi-file writer and inverse-restore owner as workspace replacement; no native
 language-server command payload is an agent-facing execution authority.
 
 Administrator inspection uses Machine Use access. Policy updates use Machine
-Manage access and the installed daemon's policy writer. Managed creation
-continuations that change administrator access or Agent isolation are
-unavailable on this fork.
+Manage access and the installed daemon's policy writer. During managed Machine
+creation, Home binds administrator access and Agent isolation Actions to the
+retained enrollment review. The guest checks the reviewed policy before
+executing the Action.
 
 In 0.3 development, `machines reboot` uses the existing reviewed Machine
 Action. The daemon binds it to the current custodian and the requested Home,
@@ -118,9 +119,9 @@ second request to the native scheduler. An acknowledgement confirms scheduling.
 Confirm a completed reboot separately from the Machine's boot identity after
 it reconnects.
 
-The v0.3 fork returns `action_disabled` at CLI and daemon Action admission for
-Provider usage refresh, managed installation prompt responses and local computer
-setup. Their execution owners are absent from this fork.
+In 0.3 development, Provider usage refresh goes through the selected Machine's
+Provider runtime and uses the requester's connection. Managed installation
+prompt responses and local computer setup run in the answering client.
 
 The same unreleased review work extends `scm.diffSummary.reviewed.mark` and
 `scm.diffSummary.reviewed.unmark` with live source/content-key selectors; Keep
@@ -2185,6 +2186,12 @@ at admission. The guest checks opened operands against the same review before
 Action execution. The existing policy owners still apply field comparison and
 check the current Agent isolation plan before applying effects.
 
+When Retry first enrolls the guest, the controller sends the same administrator
+and isolation Actions. Home matches the Retry's signed resource and revision
+to the retained creation. The review digest and guest installation still come
+from that creation. The Agent isolation owner preserves an explicit disable.
+Retries on already enrolled guests leave the creation defaults alone.
+
 Managed installation questions use the development client-placed
 `machines.managed.bootstrap.respond` Action through that same answering-App
 placement. Its strict input identifies the Home profile and identity, managed
@@ -2192,13 +2199,14 @@ resource, creation operation, installer task, exact question and explicit approv
 The client reads that exact resource and operation, checks the retained native
 resource/controller and current unanswered question, and answers the existing
 `tool.systemTasks` task. The managed prompt union covers SSH host trust, host-key
-replacement, Account sign-in and remote background-service replacement. Trust
-questions use the task's host and current/new fingerprints for review. The response
-must match the current question, so a stale trust decision cannot approve a later
-sign-in question on the same task. Managed SSH uses its generated unencrypted
-keyfile; password entry remains with the ordinary SSH setup owner.
-The existing task response also carries the expected question kind, which the
-task owner checks synchronously when accepting the answer.
+replacement, Account sign-in and remote background-service replacement. While
+managed SSH enrollment waits for trust, the Machine detail and
+`action.operations.get` show the host, key type and new fingerprint. A
+replacement also shows the previous fingerprint when available. The Action
+rechecks the exact current key evidence before sending the decision. The task
+accepts the answer only for the expected question kind and, for current managed
+SSH prompts, the expected prompt ID. Managed SSH uses its generated unencrypted
+keyfile. Password entry remains with the ordinary SSH setup owner.
 The Action never accepts a caller-selected controller
 or arbitrary task answer. UI and Agent/MCP use the same executor and configurable
 dangerous-Action approval policy; automation defaults to Ask. Action approval

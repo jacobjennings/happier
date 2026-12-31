@@ -46,7 +46,7 @@ export function useRegistryUpdateCheck(input: Readonly<{
             const parsed = result.ok ? REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.updates.check'].safeParse(result.result) : null;
             setState(previous => {
                 const before = previous.key === scopeKey ? previous.check : EMPTY_CHECK;
-                if (!parsed?.success) return { key: scopeKey, check: { ...before, checking: false, failed: true,
+                if (!parsed?.success) return { key: scopeKey, check: { ...before, checking: false, failed: true, results: [],
                     code: result.ok ? 'invalid_action_output' : result.errorCode ?? result.error } };
                 const failures = parsed.data.results.flatMap(item => item.upstream.state === 'unchecked' ? [item.upstream.reason.state] : []);
                 return { key: scopeKey, check: { checking: false,
@@ -56,7 +56,7 @@ export function useRegistryUpdateCheck(input: Readonly<{
             retry();
         } catch (error) {
             if (current()) setState(previous => ({ key: scopeKey, check: { ...(previous.key === scopeKey ? previous.check : EMPTY_CHECK),
-                checking: false, failed: true, code: error instanceof Error ? error.message : 'unknown' } }));
+                checking: false, failed: true, results: [], code: error instanceof Error ? error.message : 'unknown' } }));
         }
     }, [scopeKey, execute, isCurrent, kind, keysKey, environmentId, expectedRevision, retry]);
     return { check: state.key === scopeKey ? state.check : EMPTY_CHECK, checkNow };

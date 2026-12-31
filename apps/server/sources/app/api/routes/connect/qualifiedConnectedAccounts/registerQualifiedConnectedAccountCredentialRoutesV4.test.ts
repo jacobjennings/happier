@@ -1,3 +1,4 @@
+import { formatSavedSecretCatalogFingerprintV1 } from "@happier-dev/protocol/account/settings/savedSecretCatalogV1";
 import { formatSharedSavedSecretRefV1 } from "@happier-dev/protocol/account/settings/savedSecretReferenceV1";
 import { deleteSavedSecretResourceInTx, listSavedSecretResourceMaterialsForAccountInTx, updateSavedSecretResourceInTx } from "@/app/account/savedSecrets/savedSecretResourceService";
 import Fastify, { type FastifyRequest } from "fastify";
@@ -110,7 +111,7 @@ describe("qualified Connected Account V4 credential routes", () => {
         await db.account.deleteMany();
     });
     afterAll(async () => {
-        await harness.close();
+        await harness?.close();
     });
 
     it("saves an admitted Account-direct credential with Saved Secret custody", async () => {
@@ -157,6 +158,15 @@ describe("qualified Connected Account V4 credential routes", () => {
                 credentialSave: {
                     createResourceId: () => resourceId,
                     open: async envelope => envelope.t === "plain" ? envelope.v : null,
+                    readSelectedSecrets: async ([selection]) => {
+                        const rows = await inTx(tx => listSavedSecretResourceMaterialsForAccountInTx(tx, accountId));
+                        const row = rows.find(candidate => "resourceId" in candidate && candidate.entry.ref === selection?.ref);
+                        if (!selection || !row || !("resourceId" in row) || row.storedContent?.t !== "plain") {
+                            return { status: "unavailable" };
+                        }
+                        if (row.entry.revision !== selection.resourceRevision) return { status: "changed" };
+                        return { status: "ready", valuesByRef: new Map([[selection.ref, row.storedContent.v.value]]) };
+                    },
                     prepareSecretCreates: async secrets => secrets.map(secret => ({
                         resourceId, displayName: "Token", kind: "apiKey", encryptionMode: "plain",
                         storedContent: storedContent(secret.value),
@@ -256,12 +266,16 @@ describe("qualified Connected Account V4 credential routes", () => {
         if (resolvedSource.status !== "current" || resolvedSource.sourceVersion === null) {
             throw new Error("Expected Team direct source version");
         }
-        const runtimeSourceVersion = (occurrenceId: string) => computeTeamCredentialConnectedAccountSourceVersionV1({
+        const held = await db.savedSecretResource.findUniqueOrThrow({ where: { id: resourceId } });
+        const runtimeSourceVersion = (occurrenceId: string, credentialRevision = snapshot.credentialRevision, revision = held.revision) => computeTeamCredentialConnectedAccountSourceVersionV1({
             sourceAccountId: ref.accountId,
             credentialIncarnation: savedIdentity.incarnation,
             sourceMember,
-            credentialRevision: snapshot.credentialRevision,
+            credentialRevision,
             configurationRevision: null,
+            heldSavedSecretFingerprints: [formatSavedSecretCatalogFingerprintV1({
+                ref: secretRef, source: "shared_resource", revision,
+            })!],
             authenticationModeId: mode.id,
             contributionContractVersion: computeCanonicalDomainSeparatedDigest(
                 TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1,
@@ -279,7 +293,6 @@ describe("qualified Connected Account V4 credential routes", () => {
         });
         // Compare fixture material without printing it if the comparison fails.
         expect(payload.secretRefs?.apiKey === secretRef && Object.keys(payload.values).length === 0).toBe(true);
-        const held = await db.savedSecretResource.findUniqueOrThrow({ where: { id: resourceId } });
         const readSecretValueMatches = async (value: string) => {
             const rows = await inTx(tx => listSavedSecretResourceMaterialsForAccountInTx(tx, accountId));
             const row = rows.find(candidate => "resourceId" in candidate && candidate.resourceId === resourceId);
@@ -322,6 +335,10 @@ describe("qualified Connected Account V4 credential routes", () => {
         expect(retainedPayload.secretRefs?.apiKey === secretRef && Object.keys(retainedPayload.values).length === 0).toBe(true);
         const rotated = await db.savedSecretResource.findUniqueOrThrow({ where: { id: resourceId } });
         expect(rotated.revision).toBe(held.revision + 1);
+        const rotatedSource = await teamSource();
+        expect(rotatedSource.status === "current" && rotatedSource.sourceVersion === runtimeSourceVersion(
+            contribution.version, next.credentialRevision, rotated.revision,
+        )).toBe(true);
         expect(await readSecretValueMatches(replacementValue)).toBe(true);
         expect(await save(next.credentialRevision, undefined, held.revision)).toMatchObject({
             ok: false, errorCode: "connect_saved_secret_changed",
@@ -336,10 +353,18 @@ describe("qualified Connected Account V4 credential routes", () => {
             accountId, ...request, storedContent: storedContent("synthetic-independent-rotation"),
         }));
         expect(independent.ok).toBe(true);
-        const rotation = {
+        const write = {
             ref, authenticationModeId: "token", content: next.content, metadata: next.metadata,
             expectedCredentialRevision: next.credentialRevision, expectedConfigurationRevision: null,
             savedSecretResourceIds: [resourceId],
+        };
+        const staleSelection = await app.inject({ method: "POST", url: "/v4/connect/qualified/credential", payload: {
+            ...write, savedSecretCustody: { selected: [{ resourceId, expectedRevision: rotated.revision }] },
+        } });
+        expect(staleSelection.statusCode).toBe(409);
+        expect(staleSelection.json()).toEqual({ error: "connect_saved_secret_changed" });
+        const rotation = {
+            ...write,
             savedSecretCustody: { rotations: [{ ...request, storedContent: storedContent("synthetic-stale-rotation") }] },
         };
         const post = await app.inject({ method: "POST", url: "/v4/connect/qualified/credential", payload: rotation });
