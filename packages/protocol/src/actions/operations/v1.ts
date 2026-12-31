@@ -238,7 +238,13 @@ export const ActionOperationDomainRefV1Schema = lazyZodSchema(() => z.discrimina
     bootstrapTask: z.optional(z.strictObject({ id: ActionOperationIdentifierV1Schema,
       taskKind: z.literal('remote.ssh.bootstrapMachine.v1'),
       /** The task's current unanswered question, so the waiting surface can ask it; answered through `tool.systemTasks` `respond`. */
-      prompt: z.optional(z.strictObject({ kind: ActionOperationProgressPhaseV1Schema, message: ActionOperationProgressLabelV1Schema })),
+      prompt: z.optional(z.union([
+        ManagedMachineBootstrapEstablishPromptV1Schema,
+        z.strictObject({
+          kind: ActionOperationProgressPhaseV1Schema.check(z.refine(kind => kind !== 'administrator.establish')),
+          message: ActionOperationProgressLabelV1Schema,
+        }),
+      ])),
     })),
   }),
   z.strictObject({

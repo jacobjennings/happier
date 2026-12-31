@@ -320,6 +320,12 @@ export type RemoteSshBootstrapMachineDeps = Readonly<{
     knownHostsMode: 'app' | 'system';
     signal?: AbortSignal;
   }>) => Promise<void>;
+  prepareInstalledGuest?(params: Readonly<{
+    ctx: InteractiveSystemTaskContext;
+    parsed: RemoteBootstrapMachineParams;
+    auth: RemoteSshAuth;
+    knownHostsMode: 'app' | 'system';
+  }>): Promise<void>;
   approveLocalAuthRequest: (params: Readonly<{
     publicKey: string;
     homeServerIdentityId: string;
@@ -470,6 +476,7 @@ export function createRemoteSshBootstrapMachineTaskKind(
           message: 'Ensuring Happier is installed on the remote machine',
         });
         await installRemoteCli({ parsed: parsedRemote, auth, knownHostsMode });
+        await deps.prepareInstalledGuest?.({ ctx, parsed: parsedRemote, auth, knownHostsMode });
 
         let relayRuntime: Readonly<{ relayUrl: string; mode: 'user' | 'system' }> | undefined;
         let relayRuntimeLocalServerUrl: string | undefined;
@@ -1126,6 +1133,7 @@ export function createRemoteNativeBootstrapMachineTaskKind(input: Readonly<{
   onEnrollmentDeadline?: (deadlineMs: number) => void;
   configuration: RemoteBootstrapMachineConfiguration;
   installRemoteCli(signal?: AbortSignal): Promise<void>;
+  prepareInstalledGuest?(ctx: InteractiveSystemTaskContext): Promise<void>;
   executor: HappierJsonExecutor;
   approveLocalAuthRequest: RemoteMachineBootstrapRecipeParams['approveLocalAuthRequest'];
   assertCurrent(): Promise<void>;
@@ -1140,6 +1148,7 @@ export function createRemoteNativeBootstrapMachineTaskKind(input: Readonly<{
       ctx.signal?.throwIfAborted();
       ctx.emit({ type: 'progress', stepId: 'ssh.installCli', message: 'Ensuring Happier is installed on the remote machine' });
       await input.installRemoteCli(ctx.signal);
+      await input.prepareInstalledGuest?.(ctx);
       await input.assertCurrent();
       const executor: HappierJsonExecutor = {
         runHappierText: async (args, options) => {

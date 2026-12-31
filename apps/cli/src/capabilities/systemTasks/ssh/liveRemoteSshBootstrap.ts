@@ -6,10 +6,12 @@ import { basename, dirname, join } from 'node:path';
 import * as relayHost from '@happier-dev/cli-common/relayHost';
 import * as systemTasks from '@happier-dev/cli-common/systemTasks';
 import type {
+  InteractiveSystemTaskContext,
   RemoteFirstPartyCommandResult,
   RemoteHostTrustResolution,
   SystemTaskSshConnectionConfig,
 } from '@happier-dev/cli-common/systemTasks';
+import { resolveRemoteInstalledFirstPartyBinaryPath } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { sanitizeBugReportArtifactPath } from '@happier-dev/protocol/bugs/reports/sanitize';
 import type { SystemTaskJsonObject } from '@happier-dev/protocol';
@@ -999,9 +1001,23 @@ export function createLiveRemoteSshManageHostTaskKind() {
   });
 }
 
-export function createLiveRemoteSshBootstrapTaskKind(options: Pick<systemTasks.RemoteSshBootstrapMachineDeps, 'assertManagedEnrollmentCurrent' | 'onEnrollmentDeadline'> = {}) {
+export function createLiveRemoteSshBootstrapTaskKind(options: Pick<systemTasks.RemoteSshBootstrapMachineDeps,
+  'assertManagedEnrollmentCurrent' | 'onEnrollmentDeadline'> & Readonly<{
+  prepareInstalledGuest?(ctx: InteractiveSystemTaskContext, binaryPath: string,
+    run: (request: Readonly<{ command: string; input: string; signal?: AbortSignal }>) => Promise<RemoteCommandResult>): Promise<void>;
+}> = {}) {
+  const { prepareInstalledGuest, ...bootstrapOptions } = options;
   const baseKind = systemTasks.createRemoteSshBootstrapMachineTaskKind({
-    ...options,
+    ...bootstrapOptions,
+    ...(prepareInstalledGuest ? { prepareInstalledGuest: async ({ ctx, parsed, auth, knownHostsMode }) =>
+      await prepareInstalledGuest(ctx, resolveRemoteInstalledFirstPartyBinaryPath({
+        componentId: 'happier-cli', channel: parsed.channel,
+      }), async request => await runSshPosixCommandResult({
+        ssh: parsed.ssh, auth: auth as SshAuth, knownHostsMode,
+        knownHostsPath: resolveKnownHostsPath(parsed.ssh, knownHostsMode),
+        shellCommand: request.command, input: request.input, signal: request.signal,
+        includeStdoutInError: false,
+      })) } : {}),
     materializeIdentityPrivateKey: systemTasks.materializeSshIdentityPrivateKeyToTempFile,
     resolveHostTrust: resolveLiveRemoteHostTrust,
     installRemoteCli: async ({ parsed, auth, knownHostsMode, signal }) => await installLiveRemoteCli({

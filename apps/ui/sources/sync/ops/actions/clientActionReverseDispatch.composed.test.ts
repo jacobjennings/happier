@@ -31,6 +31,7 @@ import type { PluginUiContributionOriginV1 } from '@/sync/domains/plugins/ui/pro
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 
 const navigation = vi.hoisted(() => ({ push: vi.fn(), segments: [] as string[], sessionId: '' }));
 // The cross-package daemon dispatcher can import Socket before the UI installs
@@ -137,6 +138,18 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     const { ManagedMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
     const { managedMachineActionEndpointPathV1 } = await import('@happier-dev/protocol/machines/managed/actionsV1');
     const { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');
+    const { createBlockingApprovalCoordinator } = await import('@happier-dev/protocol/actions/blockingApprovalCoordinator');
+    const { computeActionInputApprovalDigestV1 } = await import('@happier-dev/protocol/actions/decisionAuthority');
+    const { resolveHomeTargetFromDescriptor } = await import('@happier-dev/cli-common/homeTarget');
+    const { runManagedMachineEnrollment } = await import('../../../../../cli/src/machines/managed/enrollment');
+    const { getLiveSystemTasksRunnerAdapter } = await import('../../../../../cli/src/capabilities/systemTasks/liveSystemTasksRunner');
+    const { createCapabilitiesService } = await import('../../../../../cli/src/capabilities/service');
+    const { createSystemTasksCapability } = await import('../../../../../cli/src/capabilities/registry/toolSystemTasks');
+    const { runMachineSetupEffectInternal } = await import('../../../../../cli/src/machines/setup/effectInternal');
+    const { Readable, Writable } = await import('node:stream');
+    const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
+    const { join } = await import('node:path');
+    const { tmpdir } = await import('node:os');
     const controllerRpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
 
     const accountId = 'relay-account';
@@ -155,11 +168,23 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       domainRef: { kind: 'managedMachine', id: machine.id, controller, resource,
         bootstrapTask: { id: 'task', taskKind: 'remote.ssh.bootstrapMachine.v1', prompt } } });
     let installerAvailable = false;
+    let operation = snapshot;
+    const installer = getLiveSystemTasksRunnerAdapter();
+    const capabilities = createCapabilitiesService({
+      capabilities: [createSystemTasksCapability(installer)], checklists: {}, buildContext: async () => ({ cliSnapshot: null }),
+    });
+    let adminTaskId = '';
     const rpc = vi.spyOn(controllerRpc, 'machineRpcWithServerScope').mockImplementation(async params => {
       if (params.method === ACTION_OPERATION_RPC_METHODS_V2.get) {
-        return (installerAvailable ? { kind: 'found', operation: snapshot } : { kind: 'not_found' }) as never;
+        return (installerAvailable ? { kind: 'found', operation } : { kind: 'not_found' }) as never;
       }
-      if (params.method === RPC_METHODS.CAPABILITIES_INVOKE) return { ok: true, result: { ok: true } } as never;
+      if (params.method === RPC_METHODS.CAPABILITIES_INVOKE) {
+        const { params: response } = params.payload as { params: Parameters<typeof installer.respond>[0] };
+        if (response.taskId === adminTaskId) {
+          return await capabilities.invoke({ id: 'tool.systemTasks', method: 'respond', params: response }) as never;
+        }
+        return { ok: true, result: { ok: true } } as never;
+      }
       throw new Error(`Unexpected controller RPC ${params.method}`);
     });
     const manual = createManualSystemTaskRunner();
@@ -205,8 +230,19 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
           { method: qualifiedMethod, params: JSON.parse(JSON.stringify(payload)) }) };
       },
     }));
-    const { executor } = createCliActionExecutorHarness({ token: 'fixture', sessionId: '', mode: 'plain', ctx: null },
-      { clientActionExecute: reverse });
+    const approvals = createBlockingApprovalCoordinator();
+    const approvalRecords: ApprovalRequest[] = [];
+    const observations: unknown[] = [];
+    const { executor } = createCliActionExecutorHarness({ token: 'fixture', sessionId: '', mode: 'plain', ctx: null }, {
+      clientActionExecute: reverse,
+      approvalsCreate: async ({ request }) => { approvalRecords.push(request); return { artifactId: 'administrator-answer' }; },
+      approvalsGet: async () => approvalRecords.at(-1) ?? null,
+      approvalsUpdate: async ({ request }) => { approvalRecords.push(request); return { ok: true }; },
+      approvalsWaitForDecision: approvals.waitForDecision,
+      isApprovalExecutionOriginCurrent: async () => true,
+      observeActionExecution: observation => { observations.push(observation); },
+    });
+    releases.push(() => approvals.dispose());
     const context = { surface: 'mcp', authority: 'account_automation', defaultSessionId: 'background-agent-session',
       bypassApprovals: true } as const;
     const answer = { serverId, homeId, managedId: machine.id, operationId: snapshot.operationId, taskId: 'task',
@@ -231,6 +267,123 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
         .resolves.toEqual({ ok: true, result: { taskId: 'task' } });
       expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ machineId: controller.machineId, method: RPC_METHODS.CAPABILITIES_INVOKE,
         payload: { id: 'tool.systemTasks', method: 'respond', params: { taskId: 'task', expectedPromptKind: prompt.kind, answer: { approved: false } } } }));
+
+      const password = 'one-use administrator fixture password';
+      const username = 'fixture-admin';
+      const nativeWrites: string[] = [];
+      const published: unknown[] = [];
+      const effectOutput: string[] = [];
+      let accountPresent = false;
+      let hasPassword = false;
+      const payloadRoot = await mkdtemp(join(tmpdir(), 'managed-administrator-action-'));
+      const abortEnrollment = new AbortController();
+      const previousPayloadRoot = process.env.HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT;
+      releases.push(() => {
+        if (previousPayloadRoot === undefined) delete process.env.HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT;
+        else process.env.HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT = previousPayloadRoot;
+      });
+      try {
+        await writeFile(join(payloadRoot, 'happier'), '#!/bin/sh\n');
+        process.env.HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT = payloadRoot;
+        const enrollmentMachine = ManagedMachineV1Schema.parse({ ...machine, enrollmentIdentity: {
+          kind: 'dedicatedDaemonUser', role: 'server', username: 'happier', serviceMode: 'user',
+          adminAccessAtCreation: 'ask', administrator: { username },
+        } });
+        const enrollment = runManagedMachineEnrollment({
+          correlation: { homeId, managedId: machine.id, requestId: 'creation', controller, resource, expectedIntentRevision: machine.intentRevision },
+          target: resolveHomeTargetFromDescriptor({ descriptor: { v: 1, homeServerIdentityId: homeId,
+            canonicalServerUrl: 'https://relay.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://relay.test' }] },
+            authority: 'trusted_enrollment' }),
+          carrier: { kind: 'native', transport: { contributionRef: provider, schemaVersion: 1 } },
+          operationId: snapshot.operationId, channel: 'stable', signal: abortEnrollment.signal,
+          onTask: ({ taskId }) => { adminTaskId = taskId; },
+          onPrompt: question => {
+            operation = ActionOperationSnapshotV1Schema.parse({ ...snapshot, domainRef: {
+              kind: 'managedMachine', id: machine.id, controller, resource,
+              bootstrapTask: { id: adminTaskId, taskKind: 'remote.ssh.bootstrapMachine.v1', ...(question ? { prompt: question } : {}) },
+            } });
+            published.push(operation);
+          },
+        }, {
+          readCurrentManagedRow: async () => enrollmentMachine,
+          native: {
+            putFile: async () => {},
+            exec: async ({ command, input, signal }) => {
+              if (command.startsWith('uname -s;')) return { status: 0, stdout: 'Linux\nx86_64\n/home/guest\n', stderr: '' };
+              if (!command.includes('machine effect-internal')) return { status: 0, stdout: '', stderr: '' };
+              if (!input) throw new Error('Guest effect requires its private stdin');
+              expect(command).not.toContain(password);
+              let stdout = '';
+              const status = await runMachineSetupEffectInternal([`--operation-id=${snapshot.operationId}`], {
+                stdin: Readable.from([Buffer.from(input)]),
+                stdout: new Writable({ write(chunk, _encoding, done) { stdout += String(chunk); done(); } }),
+                platform: 'linux', readUid: () => 0, signal,
+                runNative: async command => {
+                  const ok = (value = '') => ({ code: 0, stdout: value, stderr: '' });
+                  if (command.executable === 'getent') return accountPresent ? ok(`${username}:x:1100:1100::/home/admin:/bin/sh\n`)
+                    : { code: 2, stdout: '', stderr: '' };
+                  if (command.executable === 'passwd') return ok(`${username} ${hasPassword ? 'P' : 'L'} 2026-01-01 0 99999 7 -1\n`);
+                  if (command.executable === 'useradd') { nativeWrites.push('useradd'); accountPresent = true; return ok(); }
+                  if (command.executable === '/usr/sbin/chpasswd') {
+                    nativeWrites.push('chpasswd');
+                    expect(command.args).toEqual([]);
+                    expect(Buffer.from(command.inputBytes!).toString()).toBe(`${username}:${password}\n`);
+                    hasPassword = true;
+                    return ok();
+                  }
+                  throw new Error(`Unexpected guest OS command ${command.executable}`);
+                },
+              });
+              effectOutput.push(stdout);
+              return { status, stdout, stderr: '' };
+            },
+          },
+        });
+        void enrollment.catch(() => {});
+        await vi.waitFor(async () => {
+          expect(adminTaskId).not.toBe('');
+          expect(await installer.poll({ taskId: adminTaskId, cursor: 0 })).toMatchObject({ pendingPrompt: { kind: 'administrator.establish' } });
+        }, { timeout: 20_000 });
+        const prompt = operation.domainRef?.kind === 'managedMachine' ? operation.domainRef.bootstrapTask?.prompt : undefined;
+        if (!prompt || !('promptId' in prompt) || typeof prompt.promptId !== 'string') throw new Error('Administrator prompt identity missing');
+        expect(prompt).toMatchObject({ kind: 'administrator.establish', administratorUsername: username });
+        const input = { serverId, homeId, managedId: machine.id, operationId: snapshot.operationId, purpose: 'establish',
+          taskId: adminTaskId, promptId: prompt.promptId, password } as const;
+        await expect(executor.execute('machines.managed.bootstrap.respond', { ...input, promptId: 'stale-question' }, context))
+          .resolves.toMatchObject({ ok: false });
+        expect(await installer.poll({ taskId: adminTaskId, cursor: 0 })).toMatchObject({
+          pendingPrompt: { kind: 'administrator.establish', data: { promptId: prompt.promptId } },
+        });
+        expect(effectOutput).toHaveLength(1);
+        expect(nativeWrites).toEqual([]);
+
+        const pending = executor.execute('machines.managed.bootstrap.respond', input, {
+          ...context, bypassApprovals: false, serverId, actionCaller: { kind: 'host' },
+          actionRequestId: 'administrator-answer-request', defaultSessionMachineId: controller.machineId,
+        });
+        void pending.catch(() => {});
+        await vi.waitFor(() => expect(approvals.getLiveWaiterCount('administrator-answer')).toBe(1));
+        const request = approvalRecords.at(-1);
+        if (!request) throw new Error('Administrator approval was not retained');
+        expect(request.actionArgs).toMatchObject({ purpose: 'establish', promptId: prompt.promptId });
+        expect(request.actionArgs).not.toHaveProperty('password');
+        expect(request).toMatchObject({ requestInputDigest: computeActionInputApprovalDigestV1(
+          'machines.managed.bootstrap.respond', request.actionArgs) });
+        expect(nativeWrites).toEqual([]);
+        await expect(approvals.resolveBlockingDecision({ artifactId: 'administrator-answer', request,
+          decision: 'approve', decisionAuthority: 'present_user' })).resolves.toEqual({ resolved: true });
+        await expect(pending).resolves.toEqual({ ok: true, result: { taskId: adminTaskId } });
+        // The guest transport fixture stops at the subsequent auth command, after the real effect.
+        await expect(enrollment).rejects.toMatchObject({ code: 'invalid_cli_response' });
+        expect(nativeWrites).toEqual(['useradd', 'chpasswd']);
+        expect(published.at(-1)).not.toHaveProperty('domainRef.bootstrapTask.prompt');
+        expect(JSON.stringify({ approvalRecords, observations, published, effectOutput,
+          task: await installer.poll({ taskId: adminTaskId, cursor: 0 }) })).not.toContain(password);
+      } finally {
+        abortEnrollment.abort();
+        if (adminTaskId) await installer.wait({ taskId: adminTaskId });
+        await rm(payloadRoot, { recursive: true, force: true });
+      }
 
       runner.mockReturnValue(manual.runner);
       await expect(executor.execute('machines.add.local.start', { serverId }, context))
