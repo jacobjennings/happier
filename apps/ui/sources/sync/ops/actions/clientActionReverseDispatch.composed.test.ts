@@ -350,7 +350,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
         const input = { serverId, homeId, managedId: machine.id, operationId: snapshot.operationId, purpose: 'establish',
           taskId: adminTaskId, promptId: prompt.promptId, password } as const;
         await expect(executor.execute('machines.managed.bootstrap.respond', { ...input, promptId: 'stale-question' }, context))
-          .resolves.toMatchObject({ ok: false });
+          .resolves.toMatchObject({ ok: false, errorCode: 'no_prompt' });
         expect(await installer.poll({ taskId: adminTaskId, cursor: 0 })).toMatchObject({
           pendingPrompt: { kind: 'administrator.establish', data: { promptId: prompt.promptId } },
         });
