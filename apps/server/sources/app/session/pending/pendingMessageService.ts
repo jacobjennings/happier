@@ -4184,6 +4184,13 @@ export async function blockPendingDelivery(params: {
                     const state = await applyPendingSessionStateChange({ tx, sessionId });
                     return { ok: true, ...state, didUpdate: true } as const;
                 }
+                if (targetExecutionRunId !== null && reason === "delivery_outcome_uncertain"
+                    && normalizePendingRequestedActionV1(existing.requestedAction, "stored").kind === "recover_execution_run"
+                    && existing.deliveryState !== "delivering") {
+                    // An inherited status read can race a definitive settlement
+                    // or pre-dispatch re-admission. Only a live claim can become uncertain.
+                    return { ok: true, ...(await readCurrentPendingMutationState(tx, sessionId)), didUpdate: false };
+                }
                 const target = { status: "blocked", reason } as const;
                 if (!canTransitionPendingDeliveryStatus(existing, target)) {
                     return { ok: true, ...(await readCurrentPendingMutationState(tx, sessionId)), didUpdate: false };
