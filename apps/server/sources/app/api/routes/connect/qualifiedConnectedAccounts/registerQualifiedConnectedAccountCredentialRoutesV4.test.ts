@@ -17,7 +17,7 @@ import {
 } from "fastify-type-provider-zod";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import { createActionExecutor, type ActionExecutorDeps } from "@happier-dev/protocol/actions";
+import { createActionExecutor } from "@happier-dev/protocol/actions";
 import { executeConnectedServiceConfigurationActionV1 } from "@happier-dev/protocol/connect/execute-configuration-action";
 import { PluginConnectedAccountAuthenticationModeV2Schema } from "@happier-dev/protocol/connect/plugin-connected-account-authentication-v2";
 import { parseQualifiedConnectedAccountCredentialPlaintextV1 } from "@happier-dev/protocol/connect/legacyConnectedServiceCompatibility";
@@ -118,7 +118,18 @@ describe("qualified Connected Account V4 credential routes", () => {
         const secretRef = formatSharedSavedSecretRefV1(resourceId);
         const storedContent = (value: string) => ({ t: "plain" as const, v: { v: 1 as const, name: "Token", kind: "apiKey" as const, value } });
         let modeAvailable = false;
-        const actionDeps = {
+        const unexpectedTransport = async (): Promise<never> => { throw new Error("unexpected_action_transport"); };
+        const executor = createActionExecutor({
+            executionRunStart: unexpectedTransport, executionRunList: unexpectedTransport, executionRunGet: unexpectedTransport,
+            detachedExecutionRunSend: unexpectedTransport, executionRunStop: unexpectedTransport, executionRunAction: unexpectedTransport,
+            executionRunWait: unexpectedTransport, sessionOpen: unexpectedTransport, sessionFork: unexpectedTransport,
+            sessionRollback: unexpectedTransport, sessionSpawnNew: unexpectedTransport, pathsListRecent: unexpectedTransport,
+            machinesList: unexpectedTransport, serversList: unexpectedTransport, reviewEnginesList: unexpectedTransport,
+            agentsBackendsList: unexpectedTransport, agentsModelsList: unexpectedTransport, sessionSendMessage: unexpectedTransport,
+            sessionPermissionRespond: unexpectedTransport, sessionUserActionAnswer: unexpectedTransport, sessionModeSet: unexpectedTransport,
+            sessionModesList: unexpectedTransport, sessionList: unexpectedTransport, sessionActivityGet: unexpectedTransport,
+            sessionRecentMessagesGet: unexpectedTransport, resetGlobalVoiceAgent: unexpectedTransport,
+            daemonMemorySearch: unexpectedTransport, daemonMemoryGetWindow: unexpectedTransport, daemonMemoryEnsureUpToDate: unexpectedTransport,
             isActionApprovalRequired: () => false,
             connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1({
                 assertCurrent() {},
@@ -154,9 +165,7 @@ describe("qualified Connected Account V4 credential routes", () => {
                 async resolveAgent() { throw new Error("unexpected_machine_lookup"); },
                 async resetQuota() { throw new Error("unexpected_quota_reset"); },
             }, actionId, input),
-        } satisfies Pick<ActionExecutorDeps, "isActionApprovalRequired" | "connectedServiceAction">;
-        // The fixture supplies the two Action dependencies used by this route journey.
-        const executor = createActionExecutor(actionDeps as ActionExecutorDeps);
+        });
         const syntheticValue = "synthetic-action-save-fixture";
         const save = (expectedCredentialRevision?: string, token = syntheticValue, selectedRevision?: number) => executor.execute(
             "connectedServices.accounts.credentials.save",
