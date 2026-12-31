@@ -109,7 +109,6 @@ export type MachineActionDirectTargetTransport = Readonly<{
   /** Exact installed service owner; never re-enter its receiving Machine RPC dispatcher. */
   machineServiceAction?: (request: MachineServiceActionDirectTargetInvocation) => ReturnType<NonNullable<ActionExecutorDeps['machineServiceAction']>>;
   /** Same receiving daemon lifecycle owner; never recursively invoke Machine RPC. */
-  machineReboot?: (request: import('@/daemon/lifecycle/machineReboot').MachineRebootDirectTargetInvocation) => Promise<unknown>;
   invoke: (
     method: string,
     request: unknown,

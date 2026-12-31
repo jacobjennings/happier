@@ -13,6 +13,8 @@ import type { MachineResourcesPolicyReader } from '@/processes/toolIdleTimeouts'
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { registerLanguageIntelligenceHandlers } from '@/rpc/handlers/languageIntelligence';
+import { createCliFilesystemActionDeps } from '@/session/actions/cliActionDeps/filesystem';
+import { resolveMachineRpcExternalActionEffectV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createLanguageServerHost, type LanguageServerHostOptions } from './languageServerHost';
 import { createLanguageServerProjectChecker } from './projectCheck';
@@ -283,6 +285,43 @@ describe('language intelligence composed host', () => {
                     .toMatchObject({ ok: true, result: { ok: true } });
                 for (const path of ['a.ts', 'b.ts']) expect(await readFile(join(rootPath, path), 'utf8')).toBe(original);
             } finally { await f.host.dispose(); }
+        });
+    });
+    it.each([
+        { actionId: 'code.format.apply', query: 'formatting', replacement: 'formattedbc' },
+        { actionId: 'code.imports.organize', query: 'organizeImports', replacement: 'organizedbc' },
+    ] as const)('writes reviewed $query edits through the registered Machine Action', async ({ actionId, query, replacement }) => {
+        await withTempDir('happier-lsp-reviewed-edit-', async rootPath => {
+            const path = join(rootPath, 'a.ts');
+            await writeFile(path, 'abc');
+            const f = await fixture(rootPath, 1, { editingFeatures: true });
+            try {
+                const preview = DaemonLspQueryResponseSchema.parse(await f.query(query, 'a.ts', {
+                    text: 'disk', formattingOptions: { tabSize: 4, insertSpaces: true },
+                }));
+                if (preview.status !== 'ok' || !('files' in preview)) throw new Error('Expected reviewed edits');
+                const cli = createCliFilesystemActionDeps({ credentials: { token: 'fixture', encryption: null } }, {
+                    // Replace Home's transport boundary. Keep the CLI operand, admitted
+                    // effect lookup, daemon binding and guarded writer in the journey.
+                    callMachineAction: ({ machineId, method, request, effectActionId }) => {
+                        expect(machineId).toBe('machine');
+                        expect(resolveMachineRpcExternalActionEffectV1(method)).toBe(effectActionId);
+                        return f.callApply(method, request);
+                    },
+                    isMachineActionServerScopeCurrent: async () => true,
+                    readRecord: value => value && typeof value === 'object' ? Object.fromEntries(Object.entries(value)) : {},
+                });
+                const executor = createActionExecutor(cli as ActionExecutorDeps);
+                const input = { machineId: 'machine', rootPath, path: 'a.ts',
+                    operation: { kind: 'apply', files: preview.files } };
+                const apply = () => executor.execute(actionId, input, { surface: 'ui', authority: 'present_user' });
+                expect(await apply()).toMatchObject({ ok: true, result: { ok: true, results: [{ status: 'replaced' }] } });
+                expect(await readFile(path, 'utf8')).toBe(replacement);
+                expect(await apply()).toMatchObject({ ok: true, result: { ok: true, results: [{ status: 'changed' }] } });
+                expect(await readFile(path, 'utf8')).toBe(replacement);
+            } finally {
+                await f.host.dispose();
+            }
         });
     });
     it.each(['disk', 'buffer'] as const)('refuses a reviewed rename as a whole when a later target changes in its %s', async changedAt => {
