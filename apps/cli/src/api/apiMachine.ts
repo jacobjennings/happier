@@ -402,7 +402,9 @@ export const CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1:
         // Session/reconnect -> process Follow wake consumer. AccountChange adds
         // completeness invalidation when its optional feed is enabled.
         sessionFollow: { contextV1: true, wakeOnHumanChangeV1: true },
-        sessionInputAdmission: { protocolVersions: [1, 2] as const },
+        // This daemon's Session execution runtime installs exact bounded recovery.
+        // Publication below intersects this with the Home's claim contract.
+        sessionInputAdmission: { protocolVersions: [1, 2, 3] as const },
         sessionSpawn: { protocolVersions: [1, 2] as const },
         pluginWebhookClaim: { protocolVersions: [1] },
         externalActionExecutionAuthorization: { protocolVersions: [1] },
@@ -1113,7 +1115,13 @@ export class ApiMachineClient {
                                     return snapshot.source === 'none' ? null : snapshot.settings;
                                 },
                             }) } : {}),
-                            signal: active.controller.signal, isCurrent }),
+                            signal: active.controller.signal, isCurrent,
+                            ...(scope === null ? { recordPublication: async (original, operation, signal) => {
+                                const payload = SessionMessageReplyMachineMutationV1Schema.parse({ v: 1, machineId: this.machine.id,
+                                    requestSessionId: original.requestSessionId, requestLocalId: original.requestLocalId, operation });
+                                return SessionMessageReplyMutationResultV1Schema.parse(await emitSocketWithAck({ socket,
+                                    event: SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, payload, signal }));
+                            } } : {}) }),
                         markReturned: async request => {
                             if (scope !== null || !await isCurrent()) return { v: 1, ok: false, error: 'unavailable' };
                             const payload = SessionMessageReplyMachineMutationV1Schema.parse({ v: 1, machineId: this.machine.id,
@@ -4217,7 +4225,9 @@ export class ApiMachineClient {
         // Capability publication consumes only the daemon-wide cache supplied by
         // composition. Absence is unknown and must not trigger a per-publication
         // feature request or advertise a target route an older server cannot own.
-        const sessionInputAdmission = resolveMachineSessionInputAdmissionCapability(snapshot);
+        const sessionInputAdmission = resolveMachineSessionInputAdmissionCapability(
+            snapshot, CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1.sessionInputAdmission?.protocolVersions[2] === 3,
+        );
         const sessionPendingResetStart = resolveMachinePendingResetStartCapability(snapshot, this.sessionPendingResetStartInstalled);
         const requirements = snapshot?.status === 'ready'
             ? snapshot.features.capabilities.accountStoredContentCompatibility

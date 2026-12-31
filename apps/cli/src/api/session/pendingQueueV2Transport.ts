@@ -887,6 +887,7 @@ export async function readPendingQueueV2MessageContentByLocalIdFromServer(params
 export type PendingQueueV2DeliveryStatusEntry = Readonly<{
     localId: string;
     status: PendingDeliveryStatusV1['status'];
+    requestedAction?: PendingQueueMaterializedMessage['requestedAction'];
     deliveryStatus: PendingDeliveryStatusV1;
 }>;
 
@@ -943,7 +944,9 @@ export async function listPendingQueueV2DeliveryStatusesFromServer(params: {
         if (!localId || seen.has(localId)) continue;
         seen.add(localId);
         const deliveryStatus = readPendingDeliveryStatusFromRecord(record);
-        entries.push({ localId, status: deliveryStatus.status, deliveryStatus });
+        const requestedAction = recipient ? PendingRequestedActionV1Schema.safeParse(record.requestedAction) : null;
+        entries.push({ localId, status: deliveryStatus.status, deliveryStatus,
+            ...(requestedAction?.success ? { requestedAction: requestedAction.data } : {}) });
     }
     return entries;
 }
@@ -1231,6 +1234,11 @@ export async function materializeNextPendingExecutionRunMessage(params: Omit<Ses
         const message = result.didMaterialize ? readMaterializedMessageFromAck(result) : null;
         if (result.didMaterialize && (!message?.localId || !message.content || !message.providerAction)) {
             throw addPendingQueueMaterializationTransportDiagnostic(new Error('Invalid target pending input'), 'malformed_ack');
+        }
+        if (message && (request.recoveryLocalId === undefined
+            ? message.requestedAction?.kind === 'recover_execution_run'
+            : message.localId !== request.recoveryLocalId || message.requestedAction?.kind !== 'recover_execution_run')) {
+            throw addPendingQueueMaterializationTransportDiagnostic(new Error('Target pending recovery mismatch'), 'malformed_ack');
         }
         return {
             recipient: result.recipient, sidechainId: result.sidechainId, authorAccountId: result.authorAccountId,

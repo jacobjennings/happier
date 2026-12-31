@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import Fastify from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { decodeBase64 } from 'privacy-kit';
-import { Server } from 'socket.io';
+import type { Server } from 'socket.io';
 import tweetnacl from 'tweetnacl';
 import { expect, it, onTestFailed, vi } from 'vitest';
 
@@ -51,7 +51,6 @@ import { captureStdoutJsonOutput } from '../../../../cli/src/testkit/logger/capt
 import { seedTestServerProfile } from '../../../../cli/src/testkit/serverProfiles';
 
 import { TokenStorage } from '../../../../ui/sources/auth/storage/tokenStorage';
-import { installWebLockManagerMock } from '../../../../ui/sources/auth/storage/tokenStorage.web.testHelpers';
 import { setServerProfileIdentityForUrl } from '../../../../ui/sources/sync/domains/server/serverProfiles';
 import { captureLazyActionAccountContext } from '../../../../ui/sources/sync/ops/actions/actionAccountContext';
 import { createUiAccountAction } from '../../../../ui/sources/sync/ops/actions/accountActionDeps';
@@ -62,10 +61,8 @@ it('preserves exact Workflow starter custody from a paired terminal and an App A
             HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: 'true',
             HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1' } });
     const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
-    const io = new Server();
     let daemon: Awaited<ReturnType<typeof createRequesterSessionControlRuntimeFixture>> | undefined;
     const previousExitCode = process.exitCode;
-    const webLocks = installWebLockManagerMock();
     const outcomes: Array<{ path: string; status: number }> = [];
     onTestFailed(() => console.error('Workflow start Home route outcomes', outcomes));
     try {
@@ -82,7 +79,7 @@ it('preserves exact Workflow starter custody from a paired terminal and an App A
         const forwarded: Array<{ requestId: string | undefined; authentication: string | undefined }> = [];
         let receive: ((request: unknown, context: RpcHandlerContext) => Promise<unknown>) | undefined;
         const dispatch = createExternalActionDaemonDispatcher({
-            io,
+            io: {} as Server,
             // Replace the socket carrier only. Home admission and the daemon's
             // original server-origin RPC handler both consume the production envelope.
             forwardRpc: async ({ method, callParams, authorization }) => {
@@ -184,9 +181,10 @@ it('preserves exact Workflow starter custody from a paired terminal and an App A
         expect(await runCli(refusedRun, [])).toMatchObject({ ok: false, error: { code: 'target_required' } });
         expect(outcomes.filter(({ path }) => path === mintPath)).toEqual([]);
         expect(forwarded).toEqual([]);
+        expect(await db.automationRun.findUnique({ where: { id: refusedRun } })).toBeNull();
 
         const cliRun = randomUUID();
-        const projectFlags = ['--machine-id', machineId, '--project-directory', directory];
+        const projectFlags = ['--machine-id', machineId, `--project-directory=${directory}`];
         expect(await runCli(cliRun, projectFlags)).toMatchObject({ ok: true, data: { run: { id: cliRun, machineId }, admission: 'created' } });
 
         const uiProfile = await setServerProfileIdentityForUrl(serverUrl, serverIdentityId);
@@ -243,10 +241,8 @@ it('preserves exact Workflow starter custody from a paired terminal and an App A
         try { await daemon?.dispose(); }
         finally {
             resetInMemoryAccountSettingsContextForTests();
-            webLocks.restore();
-            await io.close();
-            await app.close();
-            await home.close();
+            try { await app.close(); }
+            finally { await home.close(); }
         }
     }
 }, 180_000);

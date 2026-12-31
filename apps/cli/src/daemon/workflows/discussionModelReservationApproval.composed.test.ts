@@ -8,7 +8,7 @@ import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStore
   serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { createDaemonApprovalExecutionOriginCurrentness } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { createWorkflowAcceptedAuthorizationCurrentness } from './daemonRuntime';
-import { createWorkflowRunStorageTestkit, createPlainWorkflowRunKeyCensusFixture } from './workflowRunStorage.testkit';
+import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 import type { WorkflowRunStorageOperation } from './workflowRunStorageClient';
 
 describe('Workflow model reservation approval custody', () => {
@@ -49,7 +49,6 @@ describe('Workflow model reservation approval custody', () => {
           serverId: 'home', serverIdentityId: 'srv_home', accountId: 'account', machineId: 'machine',
           target: { kind: 'machine', machineId: 'machine' }, actionId: 'discussion.invite', requestId: `${slot}:discussion.invite` },
       });
-      const census = createPlainWorkflowRunKeyCensusFixture({ runId, accountId: 'account' });
       const storage = createWorkflowRunStorageTestkit({ runId, machineId: 'machine', accountId: 'account',
         origin, state: variant === 'cancelled' ? 'cancelled' : variant === 'terminal' ? 'succeeded' : 'interrupted',
         acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
@@ -80,7 +79,6 @@ describe('Workflow model reservation approval custody', () => {
       let postClaimRunReads = 0;
       const custodyStorage = { execute: async (operation: WorkflowRunStorageOperation) => {
         if (operation.runId !== runId) return null;
-        if (operation.operation === 'run-key.census') return census;
         if (operation.operation === 'get') {
           if (request.status === 'executing' && ++postClaimRunReads === 2 && variant === 'cancel-during-accepted-snapshot') {
             storage.requestControl('cancelled');
@@ -111,7 +109,7 @@ describe('Workflow model reservation approval custody', () => {
       const principalCurrent = createWorkflowAcceptedAuthorizationCurrentness({ accountId: 'account',
         listAccountApiTokens: unavailable, resolveCurrentPluginOccurrenceId: unavailable,
         resolveCurrentPluginSourceCustody: unavailable, isMediatedSourceCurrent: unavailable,
-        discussionModelReservationCustody: { storage: custodyStorage,
+        approvalReplayCustody: { storage: custodyStorage,
           resolveAccountEncryption: async () => ({ kind: 'available', witness: {
             mode: 'plain', version: 1, contentKeyFingerprint: null } }) },
       });

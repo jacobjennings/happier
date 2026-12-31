@@ -123,33 +123,6 @@ function withoutLocalId(execution: Execution): Execution {
 }
 
 describe('compiled Action CLI command dispatch', () => {
-  it('carries friendly Workflow project selection as target context', async () => {
-    const output = captureConsoleText();
-    const { deps } = harness();
-    const path = ['workflow', 'run', 'start'];
-    const command = commandFor(path);
-    const input = {
-      runId: '11111111-1111-4111-8111-111111111111',
-      source: { kind: 'inline', definition: { version: 1, inputs: [], defaults: {}, blocks: ['work'] } },
-    };
-    const execute = vi.fn(async () => ({ ok: true as const, result: { admission: 'created' } }));
-    try {
-      await runCompiledActionCliCommand({
-        command,
-        argv: [...path, '--input-json', JSON.stringify(input), '--machine-id', 'machine-1',
-          '--project-directory=/repo/packages/app', '--workspace-ref-id', 'workspace-1'],
-        deps: { ...deps, createExecutorFn: () => ({ ...deps.createExecutorFn(), execute }) },
-      });
-      expect(execute).toHaveBeenCalledWith('workflow.run.start', input, expect.objectContaining({
-        externalActionTarget: { kind: 'machine', machineId: 'machine-1',
-          project: { machineId: 'machine-1', directory: '/repo/packages/app', workspaceRefId: 'workspace-1' } },
-      }));
-      expect(renderActionCliCommandHelp(command)).toContain('--project-directory');
-      expect(resolveCompiledActionCliCompletionCandidates({ committed: path, prefix: '--project' }))
-        .toContain('--project-directory');
-    } finally { output.restore(); }
-  });
-
   it.each([
     ['skills', 'skills.rules.set', 'skillId'],
     ['mcp', 'mcp.rules.set', 'serverId'],

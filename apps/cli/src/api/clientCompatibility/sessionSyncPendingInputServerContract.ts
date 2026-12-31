@@ -1,5 +1,5 @@
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
-import { PENDING_INPUT_PROTOCOL_VERSION_V1, PENDING_INPUT_PROTOCOL_VERSION_V3, PENDING_INPUT_PROTOCOL_VERSION_V4, SESSION_SYNC_PROTOCOL_VERSION_RUNTIME_ACTIVITY } from '@happier-dev/protocol/clientCompatibility/primitives';
+import { PENDING_INPUT_PROTOCOL_VERSION_V1, PENDING_INPUT_PROTOCOL_VERSION_V3, PENDING_INPUT_PROTOCOL_VERSION_V4, PENDING_INPUT_PROTOCOL_VERSION_V6, SESSION_SYNC_PROTOCOL_VERSION_RUNTIME_ACTIVITY } from '@happier-dev/protocol/clientCompatibility/primitives';
 import {
     observeServerFeaturesSnapshot,
     type CliServerFeaturesSnapshot,
@@ -56,12 +56,14 @@ export function resolveMachinePendingResetStartCapability(
 /** The truthful target-admission leaf from the daemon-wide cached server snapshot. */
 export function resolveMachineSessionInputAdmissionCapability(
     snapshot: CliServerFeaturesSnapshot | undefined,
-): Readonly<{ protocolVersions: readonly [1] | readonly [1, 2] }> {
-    return snapshot?.status === 'ready'
-        && (snapshot.features.capabilities.session?.pendingInput?.protocolVersion ?? 0)
-            >= PENDING_INPUT_PROTOCOL_VERSION_V3
-        ? { protocolVersions: [1, 2] }
-        : { protocolVersions: [1] };
+    boundedRunRecoveryInstalled = false,
+): Readonly<{ protocolVersions: readonly [1] | readonly [1, 2] | readonly [1, 2, 3] }> {
+    const homeVersion = snapshot?.status === 'ready'
+        ? snapshot.features.capabilities.session?.pendingInput?.protocolVersion ?? 0 : 0;
+    if (boundedRunRecoveryInstalled && homeVersion >= PENDING_INPUT_PROTOCOL_VERSION_V6) {
+        return { protocolVersions: [1, 2, 3] };
+    }
+    return homeVersion >= PENDING_INPUT_PROTOCOL_VERSION_V3 ? { protocolVersions: [1, 2] } : { protocolVersions: [1] };
 }
 
 function isReleasedServerV021(features: ReturnType<typeof FeaturesResponseSchema.parse>): boolean {
