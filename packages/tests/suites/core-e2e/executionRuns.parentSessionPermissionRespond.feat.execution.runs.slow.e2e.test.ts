@@ -10,6 +10,8 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
+import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
+import { fetchMachineIdentity } from '../../src/testkit/machineIdentity';
 import { createTestAuth } from '../../src/testkit/auth';
 import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
@@ -25,6 +27,32 @@ import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { waitForDaemonMachineIdFromCliSettings } from '../../src/testkit/uiE2e/daemonMachineId';
 
 const run = createRunDirs({ runLabel: 'core' });
+const historicalSourceRoot = process.env.HAPPIER_E2E_RECOVERY_PREDECESSOR_ROOT;
+
+function readRetainedCapabilityRow(server: StartedServer, machineId: string) {
+  using db = new DatabaseSync(join(server.dataDir, 'happier-server-light.sqlite'), { readOnly: true });
+  return db.prepare(`SELECT "operationProtocolCapabilities", "operationProtocolCapabilitiesRevision"
+    FROM "Machine" WHERE "id" = ?`).get(machineId);
+}
+
+async function readHomePendingInputVersion(baseUrl: string) {
+  const features = await fetchJson<{ capabilities?: { session?: { pendingInput?: { protocolVersion?: number } } } }>(
+    `${baseUrl}/v1/features`,
+  );
+  expect(features.status).toBe(200);
+  return features.data.capabilities?.session?.pendingInput?.protocolVersion;
+}
+
+async function waitForMachineAdmission(baseUrl: string, token: string, machineId: string, versions: readonly number[]) {
+  await waitFor(async () => {
+    const machine = await fetchMachineIdentity({ baseUrl, token, machineId });
+    if (!machine.operationProtocolCapabilitiesRevision) return false;
+    expect(machine.operationProtocolCapabilities).toMatchObject({
+      sessionInputAdmission: { protocolVersions: versions },
+    });
+    return true;
+  }, { timeoutMs: 45_000 });
+}
 
 function createAnyObjectSchema<T>(): { safeParse: (input: unknown) => { success: true; data: T } | { success: false } } {
   return {
@@ -87,7 +115,15 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
     await server?.stop();
   }, 60_000);
 
-  it('surfaces a permission request and completes the parent-session approval round trip', async () => {
+  const roundTrips: { title: string; daemonSourceRoot?: string }[] = [
+    { title: 'surfaces a permission request and completes the parent-session approval round trip' },
+    ...(historicalSourceRoot ? [{
+      title: 'version-skew: current Home refuses recovery before insertion and delivers V1 to the predecessor daemon',
+      daemonSourceRoot: historicalSourceRoot,
+    }] : []),
+  ];
+
+  it.each(roundTrips)('$title', async ({ daemonSourceRoot }) => {
     const testDir = run.testDir(`execution-runs-parent-session-permission-${randomUUID()}`);
     server = await startServerLight({ testDir, dbProvider: 'sqlite' });
     const auth = await createTestAuth(server.baseUrl);
@@ -113,10 +149,19 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
       HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeClaudeLog,
       HAPPIER_E2E_FAKE_CLAUDE_SCENARIO: 'permission-prompt-write',
     };
+    const daemonEnv = { ...process.env, CI: '1', ...environmentVariables };
+    const cliLaunchSpec = daemonSourceRoot
+      ? await resolveCliTestLaunchSpec({ testDir, env: daemonEnv }, {
+        repoRoot: daemonSourceRoot,
+        snapshotDir: resolve(testDir, 'predecessor-cli'),
+        preferSourceEntrypoint: true,
+      })
+      : undefined;
     const bootDaemon = () => startTestDaemon({
       testDir,
       happyHomeDir: daemonHomeDir,
-      env: { ...process.env, CI: '1', ...environmentVariables },
+      env: daemonEnv,
+      cliLaunchSpec,
     });
     const spawn = (runningDaemon: StartedDaemon, existingSessionId?: string) =>
       daemonControlPostJson<{ success: boolean; sessionId?: string }>({
@@ -307,6 +352,41 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
         : {};
       expect(finalCompletedRequests[resolvedPermissionRequest.requestId]).toMatchObject({ status: 'approved' });
 
+      if (daemonSourceRoot) {
+        expect(await readHomePendingInputVersion(baseUrl)).toBeGreaterThanOrEqual(6);
+        await waitForMachineAdmission(baseUrl, auth.token, targetMachineId, [1, 2]);
+        const refusedId = randomUUID();
+        const pendingBefore = await assertTargetSummary(0, 0);
+        const refused = await sendRunInput(started.runId, createRunInput(started.runId, refusedId, 'Incompatible recovery'));
+        expect(refused).toMatchObject({ status: 400, data: { code: 'session_input_target_update_required' } });
+        const pendingAfter = await assertTargetSummary(0, 0);
+        expect(pendingAfter).toEqual(pendingBefore);
+        expect((await transcriptByLocalId(refusedId)).status).toBe(404);
+        {
+          using db = new DatabaseSync(join(server.dataDir, 'happier-server-light.sqlite'), { readOnly: true });
+          expect(db.prepare('SELECT id FROM "SessionPendingMessage" WHERE "sessionId" = ? AND "localId" = ?')
+            .get(sessionId, refusedId)).toBeUndefined();
+        }
+
+        for (const form of ['explicit', 'omitted']) {
+          const localId = randomUUID();
+          const marker = `HAPPIER_E2E_RUN_ORDINARY_${form}`;
+          const body = JSON.parse(createRunInput(started.runId, localId, marker, false));
+          if (form === 'omitted') delete body.requestedAction;
+          expect((await sendRunInput(started.runId, JSON.stringify(body))).status).toBe(200);
+          await waitFor(async () => {
+            const rows = await fetchAllSidechainMessages({
+              baseUrl, token: auth.token, sessionId, sidechainId: started.sidechainId,
+            });
+            return rows.some(row => row.localId === localId && row.messageRole === 'user')
+              && rows.some(row => row.messageRole === 'agent'
+                && JSON.stringify(decryptLegacyBase64(row.content.c, secret)).includes(marker));
+          }, { timeoutMs: 45_000, intervalMs: 250 });
+        }
+        console.info('version-skew: predecessor daemon published [1,2], recovery refused before insertion, both V1 forms delivered');
+        return;
+      }
+
       const ordinaryLocalId = randomUUID();
       const ordinaryText = 'HAPPIER_E2E_RUN_ORDINARY_live';
       expect((await sendRunInput(started.runId, createRunInput(started.runId, ordinaryLocalId, ordinaryText, false))).status).toBe(200);
@@ -441,3 +521,71 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
     }
   }, 480_000);
 });
+
+if (historicalSourceRoot) {
+  it('version-skew: predecessor Home reads a retained epoch-3 row and current daemon negotiates epoch 2', async () => {
+    const testDir = run.testDir('execution-runs-machine-capability-rollback');
+    let home = await startServerLight({ testDir, dbProvider: 'sqlite' });
+    let daemon: StartedDaemon | undefined;
+
+    try {
+      const auth = await createTestAuth(home.baseUrl);
+      const bootCurrentDaemon = async (label: string) => {
+        const cliHome = resolve(testDir, label);
+        await mkdir(cliHome, { recursive: true });
+        await seedCliAuthForTestAccount({ cliHome, serverUrl: home.baseUrl, auth, mode: 'legacy' });
+        daemon = await startTestDaemon({
+          testDir: cliHome,
+          happyHomeDir: cliHome,
+          env: {
+            ...process.env,
+            CI: '1',
+            HAPPIER_HOME_DIR: cliHome,
+            HAPPIER_VARIANT: 'dev',
+            HAPPIER_DISABLE_CAFFEINATE: '1',
+            HAPPIER_SERVER_URL: home.baseUrl,
+            HAPPIER_WEBAPP_URL: home.baseUrl,
+          },
+        });
+        return waitForDaemonMachineIdFromCliSettings({ cliHomeDir: cliHome });
+      };
+
+      const retainedId = await bootCurrentDaemon('published-before-rollback');
+      await waitForMachineAdmission(home.baseUrl, auth.token, retainedId, [1, 2, 3]);
+      const original = await fetchMachineIdentity({ baseUrl: home.baseUrl, token: auth.token, machineId: retainedId });
+      expect(original.operationProtocolCapabilities).toMatchObject({ pluginWebhookClaim: { protocolVersions: [1] } });
+
+      await daemon!.stop();
+      daemon = undefined;
+      const retained = readRetainedCapabilityRow(home, retainedId);
+      expect(retained).toBeDefined();
+      const port = home.port;
+      await home.stop();
+      home = await startServerLight({
+        testDir,
+        dbProvider: 'sqlite',
+        dataDirMode: 'reuse-existing',
+        port,
+        sourceRoot: historicalSourceRoot,
+      });
+      expect(await readHomePendingInputVersion(home.baseUrl)).toBe(5);
+      expect(readRetainedCapabilityRow(home, retainedId)).toEqual(retained);
+
+      const rolledBack = await fetchMachineIdentity({ baseUrl: home.baseUrl, token: auth.token, machineId: retainedId });
+      // This binary is the immutable pre-epoch-3 baseline. Capture its actual
+      // reader failure while the original writer remains offline.
+      expect(rolledBack.operationProtocolCapabilities).toBeNull();
+      expect(rolledBack.operationProtocolCapabilitiesRevision).toBeNull();
+      console.info('version-skew: predecessor Home hid a valid webhook-claim leaf on the retained epoch-3 projection');
+
+      const negotiatedId = await bootCurrentDaemon('connected-after-rollback');
+      expect(negotiatedId).not.toBe(retainedId);
+      await waitForMachineAdmission(home.baseUrl, auth.token, negotiatedId, [1, 2]);
+      expect(readRetainedCapabilityRow(home, retainedId)).toEqual(retained);
+      console.info('version-skew: current daemon published [1,2] on predecessor Home, retained epoch-3 row unchanged');
+    } finally {
+      await daemon?.stop().catch(() => {});
+      await home.stop();
+    }
+  }, 480_000);
+}

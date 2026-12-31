@@ -676,6 +676,7 @@ export function resolveServerLightTemplateCacheRoot(rootDir: string = repoRootDi
 }
 
 async function runServerMigrationCommand(params: {
+  rootDir: string;
   provider: TestDbProvider;
   env: NodeJS.ProcessEnv;
   stdoutPath: string;
@@ -690,7 +691,7 @@ async function runServerMigrationCommand(params: {
       await runLoggedCommand({
         command: pnpmCommand(),
         args: migrateArgs,
-        cwd: repoRootDir(),
+        cwd: params.rootDir,
         env: params.env,
         stdoutPath: params.stdoutPath,
         stderrPath: params.stderrPath,
@@ -720,6 +721,7 @@ async function prepareServerLightDataDir(params: {
 }): Promise<void> {
   if (!supportsServerLightTemplateCache(params.dbProvider)) {
     await runServerMigrationCommand({
+      rootDir: params.rootDir,
       provider: params.dbProvider,
       env: {
         ...params.baseEnv,
@@ -757,6 +759,7 @@ async function prepareServerLightDataDir(params: {
         dbPath: join(templateDataDir, 'happier-server-light.sqlite'),
       });
       await runServerMigrationCommand({
+        rootDir: params.rootDir,
         provider: params.dbProvider,
         env: {
           ...params.baseEnv,
@@ -780,9 +783,9 @@ async function prepareServerLightDataDir(params: {
   });
 }
 
-async function ensureServerSharedDepsBuilt(params: { testDir: string; env: NodeJS.ProcessEnv }): Promise<void> {
+async function ensureServerSharedDepsBuilt(params: { testDir: string; env: NodeJS.ProcessEnv; rootDir: string }): Promise<void> {
   if (shouldSkipServerSharedDepsBuild(params.env)) return;
-  const rootDir = repoRootDir();
+  const { rootDir } = params;
   if (sharedDepsBuildPromise) {
     await sharedDepsBuildPromise;
     return;
@@ -803,7 +806,7 @@ async function ensureServerSharedDepsBuilt(params: { testDir: string; env: NodeJ
     if (!hasServerSharedDepsOutputs(rootDir)) {
       throw new Error(`Shared server workspace outputs missing after build: ${rootDir}`);
     }
-  });
+  }, { lockPath: resolve(rootDir, '.project', 'tmp', 'server-shared-deps-build.lock') });
 
   try {
     await sharedDepsBuildPromise;
@@ -851,9 +854,9 @@ export async function ensureServerGeneratedProviderOutputs(params: Readonly<{
   }
 }
 
-async function ensureServerGeneratedProviders(params: { testDir: string; env: NodeJS.ProcessEnv; dbProvider: TestDbProvider }): Promise<void> {
+async function ensureServerGeneratedProviders(params: { testDir: string; env: NodeJS.ProcessEnv; dbProvider: TestDbProvider; rootDir: string }): Promise<void> {
   if (shouldSkipServerGenerateProviders(params.env)) return;
-  const rootDir = repoRootDir();
+  const { rootDir } = params;
   await ensureServerGeneratedProviderOutputs({
     dbProvider: params.dbProvider,
     hasOutputs: (provider) => hasServerGeneratedProviderOutputs(rootDir, provider),
@@ -878,6 +881,8 @@ async function ensureServerGeneratedProviders(params: { testDir: string; env: No
 }
 export async function startServerLight(params: {
   testDir: string;
+  /** Use a separately installed historical source tree for compatibility captures. */
+  sourceRoot?: string;
   extraEnv?: NodeJS.ProcessEnv;
   dbProvider?: TestDbProvider;
   dataDirMode?: 'fresh' | 'reuse-existing';
@@ -897,6 +902,7 @@ export async function startServerLight(params: {
   /** Test-only artifact preparation after server setup and immediately before each process spawn. */
   __beforeSpawnAttempt?: () => Promise<void>;
 }): Promise<StartedServer> {
+  const sourceRoot = params.sourceRoot ?? repoRootDir();
   const dataDir = resolve(params.testDir, 'server-light-data');
   mkdirSync(dataDir, { recursive: true });
 
@@ -931,7 +937,7 @@ export async function startServerLight(params: {
   };
 
   // Keep workspace package ESM exports current before booting server processes.
-  await ensureServerSharedDepsBuilt({ testDir: params.testDir, env: baseEnv });
+  await ensureServerSharedDepsBuilt({ testDir: params.testDir, env: baseEnv, rootDir: sourceRoot });
 
   const sqliteUrl = renderServerLightSqliteDatabaseUrl({
     dbPath: join(dataDir, 'happier-server-light.sqlite'),
@@ -945,7 +951,7 @@ export async function startServerLight(params: {
   // Ensure Prisma client is generated for the current schema.
   // In multi-worktree setups it's easy for @prisma/client to become stale and then
   // light-mode boot will fail at runtime (PrismaClientValidationError).
-  await ensureServerGeneratedProviders({ testDir: params.testDir, env: baseEnv, dbProvider });
+  await ensureServerGeneratedProviders({ testDir: params.testDir, env: baseEnv, dbProvider, rootDir: sourceRoot });
 
   if (currentOwnerInspection.ok) {
     await sweepServerLightOwnershipLeases({
@@ -963,7 +969,7 @@ export async function startServerLight(params: {
     && readdirSync(dataDir).length > 0;
   if (!shouldReuseExistingDataDir) {
     await prepareServerLightDataDir({
-      rootDir: repoRootDir(),
+      rootDir: sourceRoot,
       testDir: params.testDir,
       dataDir,
       baseEnv,
@@ -1010,6 +1016,7 @@ export async function startServerLight(params: {
     const launchSpec = resolveServerStartLaunchSpec({
       provider: dbProvider,
       env,
+      rootDir: sourceRoot,
     });
     const attemptLogs = prepareServerStartAttemptLogs({ testDir: params.testDir, attempt });
 
