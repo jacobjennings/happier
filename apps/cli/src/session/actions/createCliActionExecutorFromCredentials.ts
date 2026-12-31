@@ -1,7 +1,7 @@
 import { ActionOperationActionInputSchemasV1 } from '@happier-dev/protocol/actions/specs/actionOperations';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { executeActionOperationActionV1 } from '@happier-dev/protocol/actions/executor/actionOperationActions';
-import { readRpcRequestDisposition } from '@happier-dev/sync-client';
+import { callLiveCliApprovalDecision, readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { assertReviewedDeploymentArchiveSourceForHost } from '@/api/deploymentChildExecutionAuthorization';
 import { assertDeploymentArchiveChildCurrentForHost } from '@/api/deploymentChildExecutionAuthorization';
 import { createSessionFollowActionDeps, createSessionTrackedTargetCompatibilityDep } from '@/api/sessionFollowActionDeps';
@@ -117,6 +117,8 @@ import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invoca
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
+import { withUserScopedRpcSocket } from '@/session/transport/rpc/withUserScopedRpcSocket';
+import { resolveSessionControlSocketConnectTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { createCredentialedFilesystemTransferClient } from '@/machines/transfer/createCredentialedFilesystemTransferClient';
 import type { createPreparedFilesystemTransferClient } from '@/machines/transfer/preparedFilesystemTransferClient';
@@ -129,7 +131,7 @@ import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/cre
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
-import { requiresExactDaemonApprovalReplay } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { readLiveCliApprovalOriginScope, requiresExactDaemonApprovalReplay } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { isMachineTerminalActionId } from '@happier-dev/protocol/actions/specs/machineTerminal';
 import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -1184,6 +1186,20 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           if (readRpcRequestDisposition(error) === 'notSent') onReplayDispatched?.(false);
           throw error;
         };
+        const liveScope = decision === 'approve' ? readLiveCliApprovalOriginScope(request) : null;
+        if (liveScope && request.v === 2) {
+          if (!hasStoredSessionCredentialProvenance(credentials)
+            || !sameStoredCredentials(credentials, await readCurrentCredentials())) return actionFailure('credential_scope_retired');
+          return await withUserScopedRpcSocket({
+            token: credentials.token, serverUrl: approvalServerApiUrl, signal,
+            connectTimeoutMs: resolveSessionControlSocketConnectTimeoutMs(),
+            disconnectMessage: 'Live approval origin RPC disconnected',
+          }, async (socket, connect) => {
+            await connect();
+            return await callLiveCliApprovalDecision({ socket, scope: liveScope, artifactId, signal,
+              onDispatched: onReplayDispatched });
+          });
+        }
         if (decision) {
           const subject = 'requesterConfirmation' in request ? request.requesterConfirmation : undefined;
           if (!subject || !hasStoredSessionCredentialProvenance(credentials)
@@ -1436,6 +1452,15 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       // retained guest is online. Keep policy/approval in the shared executor;
       // admitted Session/Run origins retain their existing credentialed owner.
       const originalCliCaller = isOriginalCliActionContext(context);
+      const personWorkflowStart = originalCliCaller && actionId === 'workflow.run.start';
+      if (personWorkflowStart) {
+        if (!hasStoredSessionCredentialProvenance(credentials)) {
+          return { context, invocation: createOneShotPatInvocation(async () => actionFailure('approval_requester_unavailable')) };
+        }
+        if (context.externalActionTarget?.kind !== 'machine' || !context.externalActionTarget.project) {
+          return { context, invocation: createOneShotPatInvocation(async () => actionFailure('target_required')) };
+        }
+      }
       // Archive state belongs to Home. The archive service requests Stop only
       // when Home reports an active Session; an inactive record must remain
       // archivable after its worker grant or daemon has gone away.
@@ -1488,7 +1513,10 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       }
       const clientAction = spec.cli !== undefined && (!settingsAction || settingsInput?.success)
         && resolveActionExecutionPlacementForInput(spec, admittedInput) === 'client';
-      const originalMachineAction = ((requireDaemonIngress || isPluginDevLoopActionIdV1(actionId))
+      // The original reboot review and the installation admission must reach
+      // the same receiving daemon. Its executor already has a private host port.
+      const requiresRebootIngress = actionId === 'machines.reboot' && !params.machineActionDirectTargetTransport;
+      const originalMachineAction = ((requireDaemonIngress || requiresRebootIngress || isPluginDevLoopActionIdV1(actionId))
         && resolveActionExecutionPlacementForInput(spec, admittedInput) === 'machine' || isMachineTerminalActionId(actionId)) && originalCliCaller
         ? spec.inputSchema.safeParse(admittedInput) : null;
       const selectedOriginalMachine = originalMachineAction?.success
@@ -1561,7 +1589,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       // A semantic Machine selector needs the same admitted delivery as an
       // outer CLI selector, even for Machine-placed friendly commands.
       const usesDaemonIngress = params.externalActionClient || requiresSessionDaemonAdmission
-        || selectedOriginalMachine?.kind === 'ready' || liveResultCustody || requireDaemonIngress;
+        || selectedOriginalMachine?.kind === 'ready' || liveResultCustody || requireDaemonIngress || personWorkflowStart;
       const originalDaemonTarget = usesDaemonIngress && originalCliCaller
         ? await (await import('@/daemon/multiDaemon')).resolveLiveDaemonControlTargetForServer(
           fixedServerId ?? approvalServerId,
@@ -1689,6 +1717,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                   isCurrent: async () => sameStoredCredentials(credentials, await readCurrentCredentials()),
                   ...(signal ? { signal } : {}) });
                 if (requester) return requester;
+                if (personWorkflowStart) return actionFailure('approval_requester_unavailable');
               } catch { return actionFailure(signal?.aborted ? 'cancelled' : 'target_unavailable'); }
             }
           }

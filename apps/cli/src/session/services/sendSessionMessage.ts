@@ -1408,6 +1408,9 @@ export async function sendSessionMessage(
   const recipient = params.recipient === undefined
     ? undefined : normalizeParticipantRecipientRoutingIdentityV1(params.recipient);
   const executionRunRecipient = recipient?.kind === 'execution_run' ? recipient : undefined;
+  if (params.requestedAction?.kind === 'recover_execution_run' && !executionRunRecipient) {
+    return { ok: false, code: 'admission_rejected', admissionResult: { status: 'rejected', code: 'session_input_invalid' } };
+  }
   const nextTurnNote = params.informationDelivery === 'file_review_note' ? FILE_REVIEW_NOTE_KIND : undefined;
   if (nextTurnNote && (executionRunRecipient || !readFileReviewNoteV1(params.messageMeta))) {
     return { ok: false, code: 'unsupported', message: 'Invalid file review note' };

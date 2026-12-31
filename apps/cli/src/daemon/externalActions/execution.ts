@@ -1,4 +1,5 @@
 import { isSessionStopChildRootV1 } from '@happier-dev/protocol/actions/sessionSections';
+import { isManagedCreationPolicyChildActionV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { ExternalActionApprovalReplay } from "@/rpc/handlers/externalAction";
 
 
@@ -1131,6 +1132,7 @@ resolveServerFeaturesSnapshot?: () =>
             observeRecordedApprovalExecution: args => executor.observeRecordedApprovalExecution(args),
             isRequesterRuntimeCurrent: isManagedApprovalRequesterRuntimeCurrent,
           })(request),
+          resolveEnrollmentPolicyEncryption: requesterAccountContext?.resolveEncryption ?? externalActionIngressOwner?.resolveEncryption,
           observeActionExecution: request => {
             if (!apiMachineForSessions) return Promise.resolve({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' });
             const rpcContext = resolveRequesterIngress(executionContext);
@@ -1245,6 +1247,12 @@ resolveServerFeaturesSnapshot?: () =>
               machineActionDirectTargetTransport: {
                 machineId: params.machineId,
                 machineServiceAction: request => apiMachineForSessions.executeMachineServiceAction(request),
+                machineReboot: request => {
+                  const ingress = resolveRequesterIngress(request.context, 'manage');
+                  const context: RpcActionExecutorContext = { ...request.context, machineAdmission: ingress?.machineAdmission,
+                    verifyMachineAdmissionCurrent: ingress?.verifyMachineAdmissionCurrent };
+                  return apiMachineForSessions.executeMachineRebootAction({ ...request, context });
+                },
                 openProject: async (input, context) => {
                   const ingress = resolveRequesterIngress(context);
                   if (!ingress?.machineAdmission || !ingress.verifyMachineAdmissionCurrent) {
@@ -1255,7 +1263,10 @@ resolveServerFeaturesSnapshot?: () =>
                       verifyMachineAdmissionCurrent: ingress.verifyMachineAdmissionCurrent } });
                 },
                 invoke: async (method, request, options) => {
-                  const ingress = resolveRequesterIngress(options?.localActionContext ?? executionContext);
+                  const context = options?.localActionContext ?? executionContext;
+                  const binding = context?.externalActionExecutionAuthorization?.binding;
+                  const ingress = resolveRequesterIngress(context, binding?.managedContinuation
+                    && isManagedCreationPolicyChildActionV1(binding.actionId) ? 'manage' : 'use');
                   return await apiMachineForSessions
                     .invokeLocalMachineAction(method, request, { ...options,
                       ...(ingress ? { rpcContext: ingress } : {}),

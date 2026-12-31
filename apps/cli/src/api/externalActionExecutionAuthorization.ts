@@ -11,10 +11,11 @@ import { type MachineSetupPlanInputV1 } from '@happier-dev/protocol/machines/man
 import { matchesMachineSetupCreationSourcesV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import { type MachineSetupApplyInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { RecordedApprovalExecutionObservationArgs } from '@/session/actions/createCliActionExecutorHarness';
-import { MachineAdminAccessSetInputV1Schema } from '@happier-dev/protocol';
+import { MachineAdminAccessSetInputV1Schema, MachineAgentIsolationPreviewInputV1Schema, MachineAgentIsolationSetInputV1Schema } from '@happier-dev/protocol';
 import { readHostReviewedParentV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { ExternalActionRequesterInvocationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { observeManagedChildApprovalExecution } from './managedChildApproval';
+import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readDeploymentChildRpcV1 } from '@happier-dev/protocol';
 import { doesDeploymentChildInputMatchRootV1 } from '@happier-dev/protocol';
@@ -345,10 +346,10 @@ export function requiresOriginalAccountMachineActionProof(actionId: string, inpu
     || ACTION_ID_FAMILIES_V1.machine_work_summary.some(id => id === actionId)
     || ACTION_ID_FAMILIES_V1.usage_sources.some(id => id === actionId && id !== 'usage.sources.dismiss')
     || ACTION_ID_FAMILIES_V1.machine_agent_install.some(id => id === actionId)
-    || detachedRunLaunch
+    || detachedRunLaunch || actionId === 'workflow.run.start'
     || actionId === 'projects.worker.status' || actionId === 'projects.worker.copy.inspect' || actionId === 'projects.worker.copy.retire'
     || actionId === 'projects.execution.output.read' || actionId === 'projects.execution.output.copy'
-    || actionId === 'machines.environment.apply' || isMachineTerminalActionId(actionId)
+    || actionId === 'machines.environment.apply' || actionId === 'machines.reboot' || isMachineTerminalActionId(actionId)
     || actionId === 'machines.managed.acquire' || actionId === 'machines.managed.inspect'
     || actionId === 'machines.managed.bootstrap.retry' || MANAGED_CONTROL_ACTION_IDS_V1.some(id => id === actionId);
 }
@@ -1112,18 +1113,28 @@ export async function dispatchManagedSessionStart(params: ManagedChildDispatchPa
     targetMachineId: params.input.executionTarget.machineId });
 }
 
-async function dispatchManagedChild(params: Omit<ManagedChildDispatchParams, 'input'> & Readonly<{
-  input: SessionSpawnNewInputV2 | MachineEnvironmentApplyInputV1;
-  actionId: 'session.spawn_new' | 'machines.environment.apply'; serverId: string; targetMachineId: string;
-}>): Promise<ActionExecuteResult> {
+export type ManagedCreationPolicyChild = Readonly<
+  { actionId: 'machines.setup.adminAccess.set'; input: ReturnType<typeof MachineAdminAccessSetInputV1Schema.parse> }
+  | { actionId: 'machines.agentIsolation.preview'; input: ReturnType<typeof MachineAgentIsolationPreviewInputV1Schema.parse> }
+  | { actionId: 'machines.agentIsolation.set'; input: ReturnType<typeof MachineAgentIsolationSetInputV1Schema.parse> }>;
+
+export async function dispatchManagedCreationPolicy(params: Omit<ManagedChildDispatchParams, 'input'> & ManagedCreationPolicyChild
+  & Readonly<{ homeTarget: ResolvedHomeTarget }>): Promise<ActionExecuteResult> {
+  return dispatchManagedChild({ ...params, serverId: params.authorization.binding.serverIdentityId, targetMachineId: params.input.machineId });
+}
+
+async function dispatchManagedChild(params: Omit<ManagedChildDispatchParams, 'input'> & (
+  ManagedCreationPolicyChild | Readonly<{ actionId: 'session.spawn_new'; input: SessionSpawnNewInputV2 }>
+  | Readonly<{ actionId: 'machines.environment.apply'; input: MachineEnvironmentApplyInputV1 }>
+) & Readonly<{ serverId: string; targetMachineId: string; homeTarget?: ResolvedHomeTarget }>): Promise<ActionExecuteResult> {
   const fail = (code: string): ActionExecuteResult => ({ ok: false, errorCode: code, error: code });
   const root = params.authorization.binding;
   if (!isManagedSessionStartTransportAvailable(params)
     || root.requestId !== params.continuation.creationRequestId) return fail('admission_unavailable');
   if (params.signal?.aborted) return fail('cancelled');
-  let input: SessionSpawnNewInputV2 | MachineEnvironmentApplyInputV1;
+  let input: typeof params.input;
   try {
-    const home = await resolveCliHomeTarget({ kind: 'saved_profile', profileRef: params.serverId });
+    const home = params.homeTarget ?? await resolveCliHomeTarget({ kind: 'saved_profile', profileRef: params.serverId });
     const serverIdentityId = assertResolvedHomeTargetIdentity(home, root.serverIdentityId);
     const destination = normalizeServerHttpBaseUrl(params.serverHttpBaseUrl);
     const capturedHome = params.authorization.requesterHttpProjection;
@@ -1137,9 +1148,15 @@ async function dispatchManagedChild(params: Omit<ManagedChildDispatchParams, 'in
     if (params.actionId === 'session.spawn_new') {
       const parsed = SessionSpawnNewInputV2Schema.parse(params.input);
       input = { ...parsed, executionTarget: { ...parsed.executionTarget, serverId: serverIdentityId } };
-    } else {
+    } else if (params.actionId === 'machines.environment.apply') {
       const parsed = MachineEnvironmentApplyInputV1Schema.parse(params.input);
       if (parsed.homeId !== serverIdentityId || parsed.machineId !== params.targetMachineId) return fail('target_unavailable');
+      input = parsed;
+    } else {
+      const schema = params.actionId === 'machines.setup.adminAccess.set' ? MachineAdminAccessSetInputV1Schema
+        : params.actionId === 'machines.agentIsolation.preview' ? MachineAgentIsolationPreviewInputV1Schema : MachineAgentIsolationSetInputV1Schema;
+      const parsed = schema.parse(params.input);
+      if (parsed.serverId !== serverIdentityId || parsed.machineId !== params.targetMachineId) return fail('target_unavailable');
       input = parsed;
     }
   } catch (error) { refuseExternalActionPhase('managed_child_projection', params.targetMachineId, error); return fail('target_unavailable'); }

@@ -4,6 +4,7 @@
     "monochrome": true
   },
   "contributes": {
+    "accessProviders": [],
     "accountCollections": [],
     "actions": [],
     "agents": [],
@@ -19,13 +20,18 @@
     "composerRegions": [],
     "connectedAccountDescriptors": [],
     "daemonDatabases": [],
+    "deploymentTargets": [],
     "dragSources": [],
     "dropTargets": [],
     "events": [],
     "executionRunProfiles": [],
+    "healthCheckKinds": [],
     "hooks": [],
     "inputTypes": [],
+    "languageServers": [],
     "machineProvisioners": [],
+    "machineRecipes": [],
+    "machineSetupPresets": [],
     "managedDependencies": [],
     "mcp": {
       "discoverySources": [],
@@ -182,6 +188,14 @@
           }
         ],
         "name": "DeepSeek",
+        "usageSources": [
+          {
+            "endpointTemplateId": "deepseek-openai-chat",
+            "id": "balance",
+            "parser": "deepseek-balance",
+            "path": "/user/balance"
+          }
+        ],
         "v": 1,
         "websiteUrl": "https://www.deepseek.com"
       }
@@ -200,6 +214,7 @@
     "scmBackends": [],
     "scmHostingProviders": [],
     "searchProviders": [],
+    "secretSources": [],
     "sessionHeaderActions": [],
     "sessionInfoSections": [],
     "settings": [],
@@ -225,6 +240,9 @@
   "displayName": "DeepSeek",
   "engines": {
     "happier": "^0.0.0"
+  },
+  "entrypoints": {
+    "daemon": "./.happier-plugin/daemon.js"
   },
   "hostAccess": {
     "optional": [],

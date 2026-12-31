@@ -30,7 +30,7 @@ export function createLoggerAndFilesystemServiceBinding(
             ))
         ) requests.push(request);
     }
-    const scopes = requests.flatMap((request) => request.scope.locations.map((location) => Object.freeze({
+    const scopes = requests.flatMap((request) => request.scope.locations.filter(location => location.root !== 'machine').map((location) => Object.freeze({
         ...location,
         access: Object.freeze([...request.scope.access]),
     })));

@@ -957,6 +957,20 @@ describe('UI Profile Action front door', () => {
         expect(f.requests).not.toContain('POST /v1/account/authoring-memory/lastUsedProfile');
         expect(f.settingsMutations).toEqual([]);
     });
+    it('writes a file viewer preference through the captured Account Settings and reports stale versions', async () => {
+        const f = await fixture();
+        await f.mountHome();
+        const mutation = { kind: 'select', selector: { kind: 'extension', value: 'pdf' }, viewer: { kind: 'builtin' } };
+        const result = await f.executor.execute('file.view.preference.set', { mutation }, f.context);
+        expect(result).toMatchObject({ ok: true, result: { status: 'applied', settingsVersion: expect.any(Number) } });
+        expect(f.settings()).toMatchObject({ workspaceFileViewerPreferencesV1: { v: 1, selections: { 'extension:pdf': { kind: 'builtin' } } } });
+        const writes = f.settingsMutations.length;
+        expect(await f.executor.execute('file.view.preference.set', {
+            mutation: { kind: 'clear', selector: mutation.selector }, expectedSettingsVersion: 0,
+        }, f.context)).toMatchObject({ ok: false, errorCode: 'account_settings_mutation_conflict' });
+        expect(f.settingsMutations).toHaveLength(writes);
+    });
+
     it('favorites the default environment against the latest captured-Home Settings winner without erasing sibling preferences', async () => {
         const f = await fixture();
         await f.mountHome();

@@ -1,3 +1,4 @@
+import { randomUUID } from '@/platform/randomUUID';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { executeConnectedServiceConfigurationActionV1, prepareConnectedServiceRevokeInputV1, type ConnectedServiceConfigurationActionHostV1 } from '@happier-dev/protocol/connect/execute-configuration-action';
@@ -8,7 +9,7 @@ import { invalidateConnectedServiceGroupsRefreshSignal } from '@/sync/domains/co
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 import type { PreparedConnectedMetadataCleanup } from '@/sync/api/account/apiConnectedMetadataCatalog';
 import { BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
-import { getAccountConnectedServiceConfigurationMode } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import { getAccountConnectedServiceAuthenticationMode, getAccountConnectedServiceConfigurationMode } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import type { ProviderAccountUsageQuotaReadOptions } from '@/sync/api/account/apiProviderAccountUsage';
 import { listProviderGatewayContributionsV1 } from '@happier-dev/protocol/providers/gatewayContributionsV1';
 import { readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
@@ -56,6 +57,60 @@ export function createUiConnectedServiceAction(account: LazyActionAccountContext
                     const declaration = BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS[`${target.service.pluginId}/${target.service.localId}`];
                     return declaration?.descriptor.authentication.modes.find(mode => mode.id === target.modeId) ?? null;
                 }, signal),
+                credentialSave: {
+                    resolveMode: async target => {
+                        // The Account-wide registry merges declarations without their Machine occurrences.
+                        const mode = getAccountConnectedServiceAuthenticationMode(target, account.accountLifetime.scope);
+                        return mode ? { mode } : null;
+                    },
+                    createResourceId: randomUUID,
+                    open: async envelope => {
+                        const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
+                        const content = createUiConnectedAccountContent(account);
+                        const mode = await content.resolveAccountMode();
+                        assertCurrent();
+                        return content.open('credential', mode, envelope);
+                    },
+                    readSelectedSecrets: async selections => {
+                        const { readSavedSecretReferencesInContext } = await import('@/sync/api/account/apiSavedSecretCatalog');
+                        const result = await readSavedSecretReferencesInContext(account, selections.map(({ ref }) => ref), signal);
+                        assertCurrent();
+                        if (!result.ok) return { status: 'unavailable' };
+                        const valuesByRef = new Map<string, string>();
+                        for (const selection of selections) {
+                            const material = result.values.get(selection.ref);
+                            if (!material) return { status: 'unavailable' };
+                            if (material.revision !== selection.resourceRevision) return { status: 'changed' };
+                            valuesByRef.set(selection.ref, material.value);
+                        }
+                        return { status: 'ready', valuesByRef };
+                    },
+                    prepareSecretCreates: async secrets => {
+                        const { prepareSavedSecretResourceCreateInContext } = await import('@/sync/ops/settings/savedSecretResourceOperations');
+                        const mode = await account.resolveAccountMode();
+                        assertCurrent();
+                        return await Promise.all(secrets.map(async secret => {
+                            const prepared = await prepareSavedSecretResourceCreateInContext(account, mode, {
+                                ...secret, kind: 'apiKey', accountGrants: [], teamGrants: [], groupGrants: [],
+                            });
+                            try {
+                                const { resourceId, displayName, kind, encryptionMode, storedContent, keyEnvelopes } = prepared.input;
+                                return { resourceId, displayName, kind, encryptionMode, storedContent, ...(keyEnvelopes ? { keyEnvelopes } : {}) };
+                            } finally { prepared.dispose(); }
+                        }));
+                    },
+                    prepareSecretRotations: async secrets => {
+                        const { prepareSavedSecretCredentialRotationsInContext } = await import('@/sync/ops/settings/savedSecretResourceOperations');
+                        return await prepareSavedSecretCredentialRotationsInContext(account, secrets, signal);
+                    },
+                    seal: async payload => {
+                        const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
+                        const content = createUiConnectedAccountContent(account);
+                        const mode = await content.resolveAccountMode('fresh-authority');
+                        assertCurrent();
+                        return content.seal('credential', mode, payload);
+                    },
+                },
                 request: async ({ path, method, body, expectedEffect }) => {
                     const response = await account.request(path, {
                         method,
@@ -64,9 +119,9 @@ export function createUiConnectedServiceAction(account: LazyActionAccountContext
                         ...(signal ? { signal } : {}),
                     }, { includeAuth: false, onIssued: () => { if (method !== 'GET') mutationIssued = true; } });
                     if (!response.ok) await throwConnectedServiceApiError(response);
+                    // The credential executor validates its own content-free acknowledgement.
+                    if (expectedEffect === 'qualified-connected-credential-write') return await response.json().catch(() => null);
                     const result: unknown = await response.json();
-                    // Only the exact executor's validated, content-free DELETE
-                    // receipt survives retirement; reads and member replies do not.
                     const definiteGroupDelete = expectedEffect === 'qualified-connected-group-delete'
                         ? QualifiedConnectedAccountSuccessV4Schema.parse(result) : null;
                     if (!definiteGroupDelete) account.assertCurrent();

@@ -4,6 +4,7 @@
     "monochrome": true
   },
   "contributes": {
+    "accessProviders": [],
     "accountCollections": [],
     "actions": [],
     "agents": [],
@@ -19,13 +20,18 @@
     "composerRegions": [],
     "connectedAccountDescriptors": [],
     "daemonDatabases": [],
+    "deploymentTargets": [],
     "dragSources": [],
     "dropTargets": [],
     "events": [],
     "executionRunProfiles": [],
+    "healthCheckKinds": [],
     "hooks": [],
     "inputTypes": [],
+    "languageServers": [],
     "machineProvisioners": [],
+    "machineRecipes": [],
+    "machineSetupPresets": [],
     "managedDependencies": [],
     "mcp": {
       "discoverySources": [],
@@ -76,6 +82,20 @@
               ],
               "uses": [
                 "runtime"
+              ]
+            },
+            {
+              "destination": {
+                "format": "raw",
+                "kind": "httpHeader",
+                "name": "authorization"
+              },
+              "id": "zai-usage-authorization",
+              "protocols": [
+                "anthropic"
+              ],
+              "uses": [
+                "probe"
               ]
             }
           ]
@@ -156,6 +176,14 @@
           }
         ],
         "name": "Z.AI",
+        "usageSources": [
+          {
+            "endpointTemplateId": "zai-anthropic",
+            "id": "coding-plan-quota",
+            "parser": "zai-coding-plan-quota",
+            "path": "/api/monitor/usage/quota/limit"
+          }
+        ],
         "v": 1,
         "websiteUrl": "https://z.ai"
       }
@@ -174,6 +202,7 @@
     "scmBackends": [],
     "scmHostingProviders": [],
     "searchProviders": [],
+    "secretSources": [],
     "sessionHeaderActions": [],
     "sessionInfoSections": [],
     "settings": [],
@@ -197,8 +226,8 @@
   },
   "description": "Use Z.AI Coding Plan models through compatible agents.",
   "displayName": "Z.AI",
-  "engines": {
-    "happier": "^0.0.0"
+  "entrypoints": {
+    "daemon": "./.happier-plugin/daemon.js"
   },
   "hostAccess": {
     "optional": [],

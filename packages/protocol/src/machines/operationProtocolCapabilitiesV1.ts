@@ -2,7 +2,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from 'zod/mini';
 
 import { IrohEndpointDescriptorV1Schema } from '../connectivity/iroh/endpointDescriptorV1.js';
-import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
 
 export const MachineOperationProtocolVersionsV1Schema = lazyZodSchema(() => z.readonly(z
   .tuple([z.literal(1)])));
@@ -28,8 +28,14 @@ export const MachineIrohEndpointCapabilityV1Schema = lazyZodSchema(() => z.reado
     protocolVersions: MachineOperationProtocolVersionsV1Schema,
   }))));
 
-export const MachineOperationProtocolCapabilitiesV1Schema = lazyZodSchema(() => z.readonly(z.strictObject({
-    sessionInputAdmission: z.optional(MachineOperationProtocolCapabilityThroughV2Schema),
+const MachineOperationProtocolCapabilitiesV1Fields = lazyZodSchema(() => z.strictObject({
+    sessionInputAdmission: z.optional(z.readonly(z.strictObject({
+        protocolVersions: z.union([
+            MachineOperationProtocolVersionsV1Schema,
+            z.readonly(z.tuple([z.literal(1), z.literal(2)])),
+            z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(3)])),
+        ]),
+    }))),
     sessionMessageReply: z.optional(MachineOperationProtocolCapabilityV1Schema),
     // Published only once the admitted host can open B witnesses and release held Pending input.
     sessionPendingResetStart: z.optional(MachineOperationProtocolCapabilityV1Schema),
@@ -58,9 +64,30 @@ export const MachineOperationProtocolCapabilitiesV1Schema = lazyZodSchema(() => 
       contextV1: z.literal(true),
       wakeOnHumanChangeV1: z.optional(z.literal(true)),
     }))),
-  })));
+  }));
 
-/** Retained Machine reads strip extras; publication and events stay strict. */
+export const MachineOperationProtocolCapabilitiesV1Schema = defineStoredReadProjection(
+  lazyZodSchema(() => z.readonly(MachineOperationProtocolCapabilitiesV1Fields)),
+  () => {
+    const leaves = Object.entries(MachineOperationProtocolCapabilitiesV1Fields.shape)
+      .map(([name, schema]) => ({ name, read: createStoredReadSchema(schema) }));
+    return z.readonly(z.pipe(
+      z.custom<Record<string, unknown>>(z.core.util.isPlainObject),
+      z.transform((input) => {
+        const projection: Record<string, unknown> = {};
+        for (const { name, read } of leaves) {
+          if (!Object.hasOwn(input, name)) continue;
+          const leaf = read.safeParse(input[name]);
+          if (leaf.success && leaf.data !== undefined) projection[name] = leaf.data;
+        }
+        // Each retained key and value comes from its matching canonical field schema.
+        return projection as z.infer<typeof MachineOperationProtocolCapabilitiesV1Fields>;
+      }),
+    ));
+  },
+);
+
+/** Retained Machine reads omit unsupported leaves independently. */
 export const MachineOperationProtocolCapabilitiesV1StoredReadSchema = createStoredReadSchema(
   MachineOperationProtocolCapabilitiesV1Schema,
 );
@@ -174,17 +201,13 @@ export function supportsMachineSessionSpawnProtocolVersionV1(
 /** Target input uses V2; a main-only admission leaf must never authorize it. */
 export function supportsMachineSessionInputAdmissionProtocolVersion(
   capabilities: unknown,
-  version: 1 | 2,
+  version: 1 | 2 | 3,
 ): boolean {
   const parsed = MachineOperationProtocolCapabilitiesV1StoredReadSchema.safeParse(capabilities);
-  if (!parsed.success) return false;
-  const protocolVersions = parsed.data.sessionInputAdmission?.protocolVersions;
-  return version === 1
-    ? protocolVersions?.[0] === 1
-    : protocolVersions?.[1] === 2;
+  return parsed.success && parsed.data.sessionInputAdmission?.protocolVersions[version - 1] === version;
 }
 
-/** Follow is supported only by a valid complete stored Machine projection. */
+/** Follow is supported only by its valid stored capability leaf. */
 export function supportsMachineSessionFollowContextV1(capabilities: unknown): boolean {
   const parsed = MachineOperationProtocolCapabilitiesV1StoredReadSchema.safeParse(capabilities);
   return parsed.success && parsed.data.sessionFollow?.contextV1 === true;

@@ -806,8 +806,21 @@ model SavedSecretResource {
     teamGrants SavedSecretTeamGrant[]
     groupGrants SavedSecretGroupGrant[]
     keyEnvelopes SavedSecretResourceKeyEnvelope[]
+    revealEvents SavedSecretRevealEvent[]
 
     @@index([ownerAccountId, updatedAt], map: "SavedSecretResource_owner_updated_idx")
+}
+
+model SavedSecretRevealEvent {
+    id               String   @id @default(cuid())
+    resourceId       String
+    resourceRevision Int
+    createdAt        DateTime @default(now())
+    outcome          String
+
+    resource SavedSecretResource @relation(fields: [resourceId], references: [id], onDelete: Cascade)
+
+    @@index([resourceId, createdAt, id], map: "SavedSecretRevealEvent_resource_time_idx")
 }
 
 model SavedSecretAccountGrant {
@@ -3010,6 +3023,8 @@ model AutomationRun {
     /// Null means no pending boundary Resume; a successful claim consumes the revision.
     workflowResumeRequestedRevision Int?
     originDeliveryAckRevision Int?
+    /// Owner acknowledgement of the failed terminal occurrence, independent of operational revision.
+    attentionSeenFailureAt DateTime?
     accountId          String
     account            Account            @relation(fields: [accountId], references: [id], onDelete: Cascade)
     state              AutomationRunState @default(queued)

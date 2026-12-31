@@ -1118,7 +1118,7 @@ export class RpcHandlerManager {
         verifiedPeerAuthority?: 'present_user' | 'account_automation';
         /** Installed host forwards an already-admitted requester; input never supplies authority. */
         rpcContext?: Pick<RpcHandlerContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent' | 'callerInputAuthorization'
-            | 'callerAuthority' | 'callerInputConstraints' | 'sessionActionOrigin' | 'originalActionEnvelope' | 'requesterSessionBootstrap'>;
+            | 'callerAuthority' | 'callerInputConstraints' | 'sessionActionOrigin' | 'originalActionEnvelope' | 'requesterSessionBootstrap' | 'machineServiceLogsActionContext'>;
     }>): Promise<unknown> {
         return await this.invokeLocalHandler(method, params, this.handlers.get(this.getPrefixedMethod(method)), options);
     }
@@ -1167,6 +1167,8 @@ export class RpcHandlerManager {
                         sessionActionOrigin: options.rpcContext.sessionActionOrigin,
                         originalActionEnvelope: options.rpcContext.originalActionEnvelope,
                         requesterSessionBootstrap: options.rpcContext.requesterSessionBootstrap,
+                        ...(options.rpcContext.machineServiceLogsActionContext
+                            ? { machineServiceLogsActionContext: options.rpcContext.machineServiceLogsActionContext } : {}),
                     } : {}),
                     ...(callerInputConstraints ? { callerInputConstraints } : {}),
                     signal,

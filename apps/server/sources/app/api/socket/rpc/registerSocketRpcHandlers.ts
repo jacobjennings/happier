@@ -5,6 +5,8 @@ import { cancelRpcTarget } from './cancelRpcTarget';
 import type { Server, Socket } from "socket.io";
 
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
+import { isLiveCliApprovalOriginMethod, LIVE_CLI_APPROVAL_ORIGIN_CLIENT_PURPOSE,
+    LiveCliApprovalDecisionSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readProjectServiceMoveChildEffectV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS, parseSocketRpcAuthorizationContext, isSocketRpcSessionAuthorizationNamespace, resolveSocketRpcSessionAuthorization, type SocketRpcAuthorizationContext, type SocketRpcCurrentSessionPresentationOriginAuthorizationContext, type SessionPermissionDecisionAuthenticationV1 } from '@happier-dev/protocol/socketRpc';
@@ -372,6 +374,11 @@ function ensureMutableSocketData(socket: Socket): Record<string, unknown> {
 function readSocketClientType(socket: SocketDataCarrier): string | null {
     const clientType = readSocketData(socket).clientType;
     return typeof clientType === "string" ? clientType : null;
+}
+
+function isLiveCliApprovalListener(socket: SocketDataCarrier): boolean {
+    return readSocketClientType(socket) === 'user-scoped'
+        && readSocketData(socket).clientPurpose === LIVE_CLI_APPROVAL_ORIGIN_CLIENT_PURPOSE;
 }
 
 function readMachineScopedSocketMachineId(socket: SocketDataCarrier): string | null {
@@ -935,6 +942,11 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 reject("Invalid method name", false);
                 return;
             }
+            if (isLiveCliApprovalOriginMethod(method)
+                && (params.ephemeralRunnerAdmission || !isLiveCliApprovalListener(params.socket))) {
+                reject("Forbidden", false);
+                return;
+            }
 
             if (
                 params.ephemeralRunnerAdmission?.kind === "machine-runtime"
@@ -1199,6 +1211,39 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     ok: false,
                     error: "Invalid parameters: method is required",
                 });
+                return;
+            }
+            if (isLiveCliApprovalOriginMethod(method)) {
+                const decision = LiveCliApprovalDecisionSchema.safeParse(callParams);
+                if (!decision.success || answeringClient || viewer || readSocketClientType(params.socket) !== 'user-scoped'
+                    || readSessionAccessAuthenticationFromSocket(params.socket).authority !== 'present_user'
+                    || !await hasCurrentSocketCredential(params.userId, params.socket)) {
+                    callback?.(buildForbiddenRpcResponse());
+                    return;
+                }
+                callback?.(await forwardRpcCall({
+                    io: params.io,
+                    targetUserId: params.userId,
+                    method,
+                    callParams: decision.data,
+                    timeoutMs,
+                    callerSocketId: params.socket.id,
+                    callerSocket: params.socket,
+                    answeringClient: { requireSingle: true },
+                    targetGuard: {
+                        filterTargets: async targets => {
+                            const listeners = targets.filter(isLiveCliApprovalListener);
+                            return listeners.length === 1 ? listeners : [];
+                        },
+                        runOperation: async ({ operation }) => ({ status: 'current', value: await operation() }),
+                    },
+                    ...(cancellation ? { cancellation: {
+                        targetRequestId: cancellation.targetRequestId,
+                        signal: cancellation.controller.signal,
+                        ...(cancellation.ackController ? { ackSignal: cancellation.ackController.signal } : {}),
+                        onTargetSelected: target => { cancellation!.targetSocketId = target.id; },
+                    } } : {}),
+                }));
                 return;
             }
             const rawTransferRouting = (data as { transferRouting?: unknown } | undefined)?.transferRouting;

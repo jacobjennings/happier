@@ -397,9 +397,10 @@ export function resolveQualifiedConnectedAccountServiceKey(serviceId: string): s
 
 export function getQualifiedConnectedServiceRegistryEntry(
   service: Readonly<{ pluginId: string; localId: string }>,
+  scope?: ServerAccountScope,
 ): ConnectedServiceRegistryEntry | null {
   const key = buildQualifiedPluginContributionKey(service);
-  return getConnectedServiceRegistrySnapshot().entries.find((entry) => (
+  return getConnectedServiceRegistrySnapshot(scope).entries.find((entry) => (
     entry.service
       && buildQualifiedPluginContributionKey(entry.service) === key
   )) ?? null;
@@ -427,6 +428,20 @@ export function getAccountConnectedServiceConfigurationMode(
   if (entry?.projectionStatus !== 'ready') return null;
   const mode = entry.authenticationModes?.find(candidate => candidate.id === target.modeId);
   return mode && 'configuration' in mode && mode.configuration?.scope === 'service' ? mode : null;
+}
+
+export function getAccountConnectedServiceAuthenticationMode(
+  target: Readonly<{ service: PluginContributionIdentityV1; modeId: string }>,
+  scope: ServerAccountScope,
+): PluginConnectedAccountAuthenticationModeV2 | null {
+  const entry = getQualifiedConnectedServiceRegistryEntry(target.service, scope);
+  if (entry) {
+    return entry.projectionStatus === 'ready'
+      ? entry.authenticationModes?.find(mode => mode.id === target.modeId) ?? null
+      : null;
+  }
+  return BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS[buildQualifiedPluginContributionKey(target.service)]?.descriptor.authentication.modes
+    .find(mode => mode.id === target.modeId) ?? null;
 }
 
 /**

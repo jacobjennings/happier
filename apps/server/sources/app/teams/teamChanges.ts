@@ -238,13 +238,21 @@ export async function readAccountCredentialSourceTeamAdmissionAccountIdsInTx(
 /** Admit source changes with their caller's strongest intent across the complete
  * publication scope. Return the same census check for a later source fence. */
 export async function acquireAccountCredentialSourceTeamAdmissionInTx(
-    tx: Tx, input: Readonly<{ accountId: string; intent: AccountAdmissionIntent }>,
+    tx: Tx, input: Readonly<{
+        accountId: string;
+        intent: AccountAdmissionIntent;
+        readAdditionalAccountIds?: () => Promise<readonly string[]>;
+    }>,
 ): Promise<() => Promise<void>> {
-    const accountIds = await readAccountCredentialSourceTeamAdmissionAccountIdsInTx(tx, input);
+    const readAudience = async () => [
+        ...await readAccountCredentialSourceTeamAdmissionAccountIdsInTx(tx, input),
+        ...await input.readAdditionalAccountIds?.() ?? [],
+    ];
+    const accountIds = await readAudience();
     await acquireAccountChangePublicationLocksInTx(tx, accountIds, { includeSingleAccount: true, intent: input.intent });
     const admitted = new Set(accountIds);
     const recheck = async () => {
-        if ((await readAccountCredentialSourceTeamAdmissionAccountIdsInTx(tx, input)).some(accountId => !admitted.has(accountId))) {
+        if ((await readAudience()).some(accountId => !admitted.has(accountId))) {
             throw new TransactionReplayRequiredError("transaction-account-audience-changed");
         }
     };

@@ -1,3 +1,5 @@
+import { canManageSavedSecretResource, qualifySavedSecretResourceManagement } from "./resourceManagement";
+import { hasQualifiedConnectedCredentialSavedSecretInTx } from "@/app/api/routes/connect/qualifiedConnectedAccounts/credentialStoredMetadataAdapter";
 import { type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { formatSharedSavedSecretRefV1, SHARED_SAVED_SECRET_REF_V1_PREFIX } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { isSessionEncryptionModeAllowedByStoragePolicy } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
@@ -463,9 +465,10 @@ async function isSavedSecretAudienceEligibleInTx(
 async function listAuthorizedAccountIdsForResourceInTx(
     tx: Tx,
     resourceId: string,
+    ownerAccountId?: string,
 ): Promise<readonly string[]> {
     const row = await tx.savedSecretResource.findUnique({
-        where: { id: resourceId },
+        where: { id: resourceId, ...(ownerAccountId ? { ownerAccountId } : {}) },
         select: {
             ownerAccountId: true,
             accountGrants: { select: { accountId: true } },
@@ -509,6 +512,12 @@ async function listAuthorizedAccountIdsForResourceInTx(
             .map((member) => member.accountId)),
         ...row.groupGrants.flatMap((grant) => grant.teamGroup.memberships.map((member) => member.teamMembership.accountId)),
     ])];
+}
+
+/** A paired writer admits the resource owners' existing publication audiences before taking Account locks. */
+export async function readSavedSecretRotationAudienceInTx(tx: Tx, accountId: string, resourceIds: readonly string[]): Promise<readonly string[]> {
+    if (getDbProviderFromEnv(process.env, 'postgres') === 'sqlite') return [];
+    return (await Promise.all(resourceIds.map(id => listAuthorizedAccountIdsForResourceInTx(tx, id, accountId)))).flat();
 }
 
 async function resolveSavedSecretAudienceAccountIdsInTx(
@@ -848,7 +857,7 @@ function projectRow(
     encryptedMaterialStatus: EncryptedMaterialStatus,
     qualifiedTeamIds: ReadonlySet<string>,
 ): SavedSecretCatalogResultV1 | null {
-    const isOwner = row.ownerAccountId === accountId;
+    const isOwner = canManageSavedSecretResource(row, accountId);
     const hasDirect = row.accountGrants.some((grant) => grant.accountId === accountId);
     const effective = effectiveSavedSecretTeamArms(row);
     const matchingTeams = effective.teamGrants.filter((grant) => qualifiedTeamIds.has(grant.teamId));
@@ -1005,7 +1014,7 @@ export async function listSavedSecretResourceEnvelopeCensusInTx(
         select: { ownerAccountId: true, encryptionMode: true, revision: true },
     });
     if (!resource) return { ok: false, error: "resource_not_found" };
-    if (resource.ownerAccountId !== input.accountId) return { ok: false, error: "forbidden" };
+    if (!canManageSavedSecretResource(resource, input.accountId)) return { ok: false, error: "forbidden" };
     if (resource.encryptionMode !== "e2ee") return { ok: false, error: "invalid_resource" };
 
     const authorizedIds = (await listAuthorizedAccountIdsForResourceInTx(tx, input.resourceId))
@@ -1304,13 +1313,13 @@ export async function setSavedSecretResourceGrantsInTx(
     tx: Tx,
     input: SetSavedSecretResourceGrantsInput,
 ): Promise<SavedSecretResourceServiceResult<{ resourceId: string; revision: number }>> {
-    const existing = await tx.savedSecretResource.findUnique({
+    const candidate = await tx.savedSecretResource.findUnique({
         where: { id: input.resourceId },
         select: { ownerAccountId: true, revision: true, encryptionMode: true },
     });
-    if (!existing) return { ok: false, error: "resource_not_found" };
-    if (existing.ownerAccountId !== input.accountId) return { ok: false, error: "forbidden" };
-    if (existing.revision !== input.expectedRevision) return { ok: false, error: "resource_changed" };
+    const admitted = qualifySavedSecretResourceManagement(candidate, input);
+    if (!admitted.ok) return admitted;
+    const existing = admitted.value;
 
     const accountIds = [...new Set(input.accountGrants)].filter((id) => id !== input.accountId);
     const teamIds = [...new Set(input.teamGrants)];
@@ -1412,13 +1421,13 @@ export async function repairSavedSecretResourceKeyEnvelopesInTx(
         keyEnvelopes: readonly SavedSecretRecipientEnvelopeInput[];
     }>,
 ): Promise<SavedSecretResourceServiceResult<{ resourceId: string; revision: number }>> {
-    const resource = await tx.savedSecretResource.findUnique({
+    const candidate = await tx.savedSecretResource.findUnique({
         where: { id: input.resourceId },
         select: { ownerAccountId: true, encryptionMode: true, revision: true },
     });
-    if (!resource) return { ok: false, error: "resource_not_found" };
-    if (resource.ownerAccountId !== input.accountId) return { ok: false, error: "forbidden" };
-    if (resource.revision !== input.expectedRevision) return { ok: false, error: "resource_changed" };
+    const admitted = qualifySavedSecretResourceManagement(candidate, input);
+    if (!admitted.ok) return admitted;
+    const resource = admitted.value;
     if (resource.encryptionMode !== "e2ee" || input.keyEnvelopes.length === 0) {
         return { ok: false, error: "invalid_resource" };
     }
@@ -1495,13 +1504,13 @@ export async function updateSavedSecretResourceInTx(
     tx: Tx,
     input: UpdateSavedSecretResourceInput,
 ): Promise<SavedSecretResourceServiceResult<{ resourceId: string; revision: number }>> {
-    const resource = await tx.savedSecretResource.findUnique({
+    const candidate = await tx.savedSecretResource.findUnique({
         where: { id: input.resourceId },
         select: { ownerAccountId: true, encryptionMode: true, revision: true },
     });
-    if (!resource) return { ok: false, error: "resource_not_found" };
-    if (resource.ownerAccountId !== input.accountId) return { ok: false, error: "forbidden" };
-    if (resource.revision !== input.expectedRevision) return { ok: false, error: "resource_changed" };
+    const admitted = qualifySavedSecretResourceManagement(candidate, input);
+    if (!admitted.ok) return admitted;
+    const resource = admitted.value;
     const nextMode = input.toMode ?? resource.encryptionMode;
     if ((nextMode === "plain" && input.storedContent.t !== "plain")
         || (nextMode === "e2ee" && input.storedContent.t !== "encrypted")) {
@@ -1869,15 +1878,15 @@ export async function deleteSavedSecretResourceInTx(
         expectedSettingsVersion: number; referenceCensus: SavedSecretReferenceCensusV1;
         managedResourceDispositions?: readonly ManagedResourceDispositionV1[] }>,
 ): Promise<SavedSecretResourceDeleteResult> {
-    const existing = await tx.savedSecretResource.findUnique({
+    const candidate = await tx.savedSecretResource.findUnique({
         where: { id: input.resourceId },
         select: { ownerAccountId: true, revision: true,
             accountGrants: { select: { accountId: true } }, teamGrants: { select: { teamId: true } },
             groupGrants: { select: { teamGroupId: true } } },
     });
-    if (!existing) return { ok: false, error: "resource_not_found" };
-    if (existing.ownerAccountId !== input.accountId) return { ok: false, error: "forbidden" };
-    if (existing.revision !== input.expectedRevision) return { ok: false, error: "resource_changed" };
+    const admitted = qualifySavedSecretResourceManagement(candidate, input);
+    if (!admitted.ok) return admitted;
+    const existing = admitted.value;
     // Retain the grant identities so terminal validation can still see Team or
     // group audience growth after the resource and its grant rows are deleted.
     const recheckAudience = await acquireSavedSecretPublicationAccountsInTx(tx, input.accountId, () => resolveSavedSecretAudienceAccountIdsInTx(tx, {
@@ -1891,7 +1900,10 @@ export async function deleteSavedSecretResourceInTx(
     const census = await readSavedSecretReferenceCensusInTx(tx, input);
     if (!census.ok) return census;
     const referenceCandidate = `${SHARED_SAVED_SECRET_REF_V1_PREFIX}${input.resourceId}`;
-    if (census.value.notificationChannelResourceRefs.includes(referenceCandidate)) return { ok: false, error: 'resource_in_use' };
+    if (await hasQualifiedConnectedCredentialSavedSecretInTx(tx, input.accountId, input.resourceId)
+        || census.value.notificationChannelResourceRefs.includes(referenceCandidate)) {
+        return { ok: false, error: 'resource_in_use' };
+    }
     const presets = await tx.managedMachinePreset.findMany({ select: { environment: true } });
     if (presets.some(preset => listSavedSecretReferenceCarrierPathsV1(preset.environment, { secretId: referenceCandidate }).length > 0)
         || census.value.remoteHostResourceRefs.includes(referenceCandidate)) return { ok: false, error: 'resource_in_use' };
