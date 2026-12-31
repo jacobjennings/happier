@@ -1,8 +1,8 @@
 import { PassThrough } from 'node:stream';
 import { expect, it } from 'vitest';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
-import { createActionExecutor } from '@happier-dev/protocol/actions';
-import { MachineRebootResultV1Schema } from '@happier-dev/protocol/actions/specs/machine/reboot';
+import { createActionExecutor, MachineRebootResultV1Schema } from '@happier-dev/protocol/actions';
+import type { MachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import type { RpcHandlerContext, RpcHandlerMap } from '@/api/rpc/types';
@@ -22,6 +22,8 @@ it('dispatches one reviewed reboot for the exact installation and settles its Ac
   const scope = { accountId: 'owner', machineId: target.machineId };
   const operations = createHostActionOperationRuntime({ machineId: target.machineId, resolveAccountId: async () => scope.accountId });
   let busy = false;
+  let targetAvailable = true;
+  let adminPolicy: MachineAdminAccessV1 = { version: 1, mode: 'preauthorized' };
   const inventory = createManagedActivityInventory({ producers: [operations.activity, {
     read: () => ({ coverage: 'complete', items: busy
       ? [{ category: 'setup', ownerRef: 'different-operation', attribution: { kind: 'unknown' }, state: 'active' }] : [] }),
@@ -41,11 +43,11 @@ it('dispatches one reviewed reboot for the exact installation and settles its Ac
     }).then(code => ({ code, signal: null })).finally(() => { stdout.end(); stderr.end(); });
     return { stdin, stdout, stderr, settled, terminate: async () => { stdin.end(); } };
   };
-  const effect = createMachineRebootAction({ target: () => target, inventory, admissionDrain: drain,
+  const effect = createMachineRebootAction({ target: () => targetAvailable ? target : null, inventory, admissionDrain: drain,
     nativeAdmission: createMachineNativeEffectAdmission(), readBootedAt: () => 1000, operations,
     captureElevation: () => ({
       installationId: target.installationId, installedCli: '/fixture/happier', spawn,
-      readPolicy: async () => ({ version: 1, mode: 'preauthorized' }),
+      readPolicy: async () => adminPolicy,
       observe: async () => ({ version: 1, observedAt: 1000, daemonUid: 1001, daemonUsername: 'fixture-daemon',
         daemonIdentity: 'nonRoot', rootEquivalentGroups: [], passwordlessSudoToRoot: 'allowed',
         managedDropIn: 'valid', tailscaledOperator: { authorization: 'unknown' } }),
@@ -102,11 +104,23 @@ it('dispatches one reviewed reboot for the exact installation and settles its Ac
     receivingIngress = { ...ingress, machineAdmission: { ...ingress.machineAdmission!, actorAccountId: 'other' } };
     await expect(invoke(request, 'foreign-account')).resolves.toMatchObject({ ok: false, errorCode: 'machine_admission_required' });
     receivingIngress = ingress;
+    targetAvailable = false;
+    await expect(invoke(request, 'missing-machine')).resolves.toMatchObject({
+      ok: false, errorCode: 'admission_unavailable', details: { kind: 'unavailable', reason: 'admission_unavailable' },
+    });
+    targetAvailable = true;
     busy = true;
-    await expect(invoke(request, 'busy-machine')).resolves.toMatchObject({
+    const busyRefusal = await invoke(request, 'busy-machine');
+    expect(busyRefusal).toMatchObject({
       ok: false, errorCode: 'machine_restart_blocked', details: { kind: 'blocked', reasons: ['setup'] },
     });
     busy = false;
+    await expect(invoke(request, 'busy-machine')).resolves.toEqual(busyRefusal);
+    adminPolicy = { version: 1, mode: 'ask', administratorUsername: 'fixture-admin' };
+    await expect(invoke(request, 'needs-attendance')).resolves.toMatchObject({
+      ok: false, errorCode: 'needs_attendance', details: { kind: 'unavailable', reason: 'needs_attendance' },
+    });
+    adminPolicy = { version: 1, mode: 'preauthorized' };
     expect(commands).toEqual([]);
     expect(drain.isQuiescing()).toBe(false);
 
@@ -121,6 +135,9 @@ it('dispatches one reviewed reboot for the exact installation and settles its Ac
         basis: { bootedAt: 1000, dispatchStarted: true } },
       result: receipt,
     } });
+    const legacy = await operations.handlers.get({ operationId }, ingress, 1);
+    expect(legacy).toMatchObject({ kind: 'found', operation: { state: 'succeeded', result: receipt } });
+    expect(legacy).not.toHaveProperty('operation.domainRef');
     expect(drain.isQuiescing()).toBe(true);
     await expect(invoke()).resolves.toEqual(receipt);
     expect(commands).toEqual([['systemctl', '--no-block', 'reboot']]);

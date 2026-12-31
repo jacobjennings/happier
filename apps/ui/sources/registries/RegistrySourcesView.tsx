@@ -12,6 +12,7 @@ import {
   type RegistryFormatV1,
   type RegistryKindV1,
   type RegistrySourceDescriptorV1,
+  type RegistryRemoteSourceDescriptorV1,
 } from '@happier-dev/protocol/registries';
 import type { z } from 'zod/mini';
 import type { RegistryDetectedSourceV1Schema } from '@happier-dev/protocol/registries';
@@ -229,18 +230,18 @@ export function RegistrySourcesView(
  * The source's token (P4 F4): names where it is sent before the tap, binds a private Saved Secret through
  * `registries.sources.token.set` (applied directly, D22) and offers Undo for the change just made.
  */
-function RegistrySourceTokenRow(props: Readonly<{ source: RegistrySourceDescriptorV1; testID: string }>) {
+function RegistrySourceTokenRow(props: Readonly<{ source: RegistryRemoteSourceDescriptorV1; testID: string }>) {
   const { theme } = useUnistyles();
   const { source } = props;
   const mutations = useRegistrySourceMutations();
   const picker = useRegistryTokenPicker();
   const [busy, setBusy] = React.useState(false);
-  const [last, setLast] = React.useState<Readonly<{ added: boolean; previous: RegistrySourceDescriptorV1['token'] | null }> | null>(null);
+  const [last, setLast] = React.useState<Readonly<{ added: boolean; previous: RegistryRemoteSourceDescriptorV1['token'] | null }> | null>(null);
   const [failed, setFailed] = React.useState(false);
   const host = registryTokenHost(source.url);
   const currentRef = source.token?.secretRef ?? null;
   const currentName = picker.nameOf(currentRef);
-  const apply = React.useCallback((token: RegistrySourceDescriptorV1['token'] | null, undo: boolean) => {
+  const apply = React.useCallback((token: RegistryRemoteSourceDescriptorV1['token'] | null, undo: boolean) => {
     const previous = source.token ?? null;
     setBusy(true);
     setFailed(false);
@@ -509,7 +510,7 @@ function RegistrySourceDetail(
           title={registrySourceLocation(source)}
           titleStyle={styles.mono}
           subtitle={
-            source.ref
+            !('packageContent' in source) && source.ref
               ? t('capabilities.registries.detail.refOn', { ref: source.ref })
               : undefined
           }

@@ -64,7 +64,7 @@ import { createApprovalReplay } from './executor/approvalReplay.js';
 import { createBlockingApprovalDecisionResolver } from './executor/blockingApprovalDecision.js';
 import { approvalReadFailure as approvalContextUnavailable } from './executor/approvalRead.js';
 import { readApprovalReplayResult } from './executor/approvalResults.js';
-import { requiresLiveCliApprovalOrigin } from '../approvals/liveCliOrigin.js';
+import { liveCliApprovalUnavailable, requiresLiveCliApprovalOrigin } from '../approvals/liveCliOrigin.js';
 import { readPluginPublicationApprovalSubject } from '../approvals/creation.js';
 import { ProjectOrganizationUpdateInputV1Schema, ProjectOrganizationUpdateOutputV1Schema } from '../projects/projectOrganizationV1.js';
 import { deriveWorkflowDiscussionReplyLocalIdV1, deriveWorkflowReplacementId } from '../workflows/workflowInvocationIdentityV1.js';
@@ -6214,6 +6214,9 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
         const existingParsed = StoredApprovalRequestSchema.safeParse(existingRaw);
         if (!existingParsed.success) return { ok: false, errorCode: 'approval_invalid', error: 'approval_invalid' };
         const existing = existingParsed.data;
+        if (decision === 'approve' && requiresLiveCliApprovalOrigin(existing) && !isPresentUserHostInvocation(ctx)) {
+          return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
+        }
         const admission = await admitApprovalRequesterDecisionV1({ request: existing, context: ctx });
         if (!admission.ok) return admission;
         if (existing.v === 2) {
@@ -6651,7 +6654,7 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
         }
 
         if (liveCliOrigin) {
-          return await settleApprovedFailure({ ok: false, errorCode: 'approval_origin_unavailable', error: 'approval_origin_unavailable' });
+          return await settleApprovedFailure(liveCliApprovalUnavailable());
         }
 
         if (isBlockingApprovalRequest(approvedRequest)) {

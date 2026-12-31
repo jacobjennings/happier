@@ -1,7 +1,6 @@
 import type { RequesterWorkAttributionV1 } from './requesterWorkAttribution';
 import type { ActivityDecisionV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { isCanonicalAbsolutePathInsideRoot, resolveCanonicalAbsolutePathComparisonIdentity } from '@/utils/path/expandHomeDirPath';
-import type { ManagedActivityReasonV1 } from '@happier-dev/protocol/machines/managed/activityDecisionV1';
 import type { MachineServiceIdentityV1 } from '@happier-dev/protocol';
 
 
@@ -55,9 +54,9 @@ export type ManagedActivityInventory = Readonly<{
 export async function readMachineMaintenanceBlockers(
     inventory: Pick<ManagedActivityInventory, 'read'>,
     operationId: string,
-): Promise<readonly ManagedActivityReasonV1[]> {
+): Promise<readonly (LiveWorkCategoryV1 | 'coverage_unknown')[]> {
     const { items, coverage } = await inventory.read();
-    const reasons = new Set<ManagedActivityReasonV1>();
+    const reasons = new Set<LiveWorkCategoryV1 | 'coverage_unknown'>();
     for (const item of items) {
         if (item.state === 'settled' || item.actionOperationId === operationId
             || (item.state === 'active' && item.serviceActivity === 'residency')) continue;

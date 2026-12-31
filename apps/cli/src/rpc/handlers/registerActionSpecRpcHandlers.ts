@@ -6,7 +6,6 @@ import { readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails }
 import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol/actions';
 import { ACTION_SPECS, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { logger } from '@/ui/logger';
-import { MachineRebootResultV1Schema } from '@happier-dev/protocol/actions/specs/machine/reboot';
 import type { ActionSpecSurfaceBindings, ActionSurfaceBindingContext } from '@happier-dev/protocol/actions/actionSpecs';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionFollowSourceKeyPreparationResultV1Schema, SESSION_FOLLOW_SOURCE_KEY_PREPARATION_WAITING_ACTION_ERROR_V1, projectSessionFollowSourceKeyPreparationAfterSetV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
@@ -147,13 +146,9 @@ export function unwrapActionResultForRpc(actionId: ActionId, result: ActionExecu
         const projected = SKILL_MACHINE_ACTION_OUTPUT_SCHEMAS_V1[actionId as SkillMachineActionIdV1].safeParse(result.details);
         details = projected.success ? projected.data : undefined;
     }
-    if (Object.prototype.hasOwnProperty.call(PROJECT_FINITE_ACTION_RPC_METHODS_V1, actionId)) {
+    if (actionId === 'machines.reboot' || Object.prototype.hasOwnProperty.call(PROJECT_FINITE_ACTION_RPC_METHODS_V1, actionId)) {
         const projected = ActionOperationFailureV1Schema.safeParse({ errorCode: result.errorCode, error: result.error, details: result.details });
         details = projected.success ? projected.data.details : undefined;
-    }
-    if (actionId === 'machines.reboot') {
-        const projected = MachineRebootResultV1Schema.safeParse(result.details);
-        if (projected.success && projected.data.kind !== 'accepted') details = projected.data;
     }
     if (actionId === 'projects.worker.copy.retire') {
         const outcomeUnknown = readObjectValue(result.details, 'kind') === 'outcomeUnknown';

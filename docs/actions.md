@@ -101,8 +101,9 @@ Action. The daemon binds it to the current custodian and the requested Home,
 Machine and installation. Active work or incomplete maintenance observations
 can block the action. The installed Linux systemd effect uses the Machine's
 administrator policy and retains its dispatch in the existing Action operation
-store. An accepted receipt records acknowledgement from the native reboot
-scheduler. Recovery after the host restarts is outside that receipt. If the
+store. Machines configured to ask for an administrator password return
+`needs_attendance` and reopen admission. An accepted receipt records
+acknowledgement from the native reboot scheduler. If the
 dispatch acknowledgement is lost, the operation records an uncertain outcome.
 
 The v0.3 fork returns `action_disabled` at CLI and daemon Action admission for
@@ -6801,6 +6802,12 @@ on repeat decisions; the requester and Inbox can read the same terminal receipt.
 Re-run the original Action to supply fresh live inputs. An attached caller instead
 executes once with its retained input and receives its terminal result. Approval
 history never acquires the omitted inputs, and durable-input replay is unchanged.
+
+For an eligible standalone CLI Account Action, a person can approve from another
+client signed in to the same Account on the same Home. Home delivers the approval
+reference to the original CLI over its approval observation socket. The CLI opens
+the approved Artifact and matches it to its live invocation before resuming with
+its retained input.
 
 The development personal Saved Secret `secrets.create` and `secrets.update`
 Actions use this live-only input custody when carrying a value. Their observation

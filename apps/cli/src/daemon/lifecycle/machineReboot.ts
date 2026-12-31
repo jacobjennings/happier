@@ -1,9 +1,5 @@
-import type { ActionExecutorDeps } from '@happier-dev/protocol';
-import type { MachineRebootResultV1 } from '@happier-dev/protocol/actions/specs/machine/reboot';
-import { MachineSudoPasswordPromptV1Schema } from '@happier-dev/protocol/machines/adminAccessV1';
+import type { ActionExecutorDeps, MachineRebootResultV1 } from '@happier-dev/protocol/actions';
 import { doesMachineRpcTargetMatchAdmission } from '@/api/machine/machineRpcAuthorization';
-import { assertMachineSystemTaskResponseCurrent } from '@/capabilities/service';
-import { getLiveSystemTasksRunnerAdapter } from '@/capabilities/systemTasks/liveSystemTasksRunner';
 import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { MachineNativeEffectAdmissionError, type MachineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import { runElevatedMachineReboot, type MachineElevationDependencies } from '@/machines/adminAccess/runElevatedEffect';
@@ -77,78 +73,57 @@ export function createMachineRebootAction(runtime: MachineRebootRuntime): NonNul
                     const bootedAt = runtime.readBootedAt();
                     if (bootedAt === null) return unavailable('required_fact_unavailable');
 
-                    const publishTask = (taskId: string, prompt?: ReturnType<typeof MachineSudoPasswordPromptV1Schema.parse>) => {
+                    const publishTarget = () => {
                         owner.update({ domainRef: { kind: 'machineReboot', serverId: input.serverId,
                             machineId: target.machineId, installationId: target.installationId,
-                            task: { id: taskId, taskKind: 'machine.reboot.v1', ...(prompt ? { prompt } : {}) },
                             ...(possiblyDispatched ? { basis: { bootedAt, dispatchStarted: true } } : {}) } });
                     };
-
-                    const tasks = getLiveSystemTasksRunnerAdapter();
-                    let outcome: Awaited<ReturnType<typeof runElevatedMachineReboot>> | undefined;
+                    publishTarget();
+                    const shutdown = new AbortController();
+                    const effectSignal = signal ? AbortSignal.any([signal, shutdown.signal]) : shutdown.signal;
+                    const stopForShutdown = () => {
+                        if (!possiblyDispatched && drain.isPublicationQuiescing()) shutdown.abort();
+                    };
+                    const unsubscribe = drain.subscribe(stopForShutdown);
+                    let outcome: Awaited<ReturnType<typeof runElevatedMachineReboot>>;
                     let finalBlockers: typeof blockers = [];
-                    let taskId: string | undefined;
-                    const task = await tasks.startAdmitted({ run: async taskContext => {
-                        const taskSignal = signal && taskContext.signal ? AbortSignal.any([signal, taskContext.signal])
-                            : signal ?? taskContext.signal;
-                        const verifyCurrent = async () => !taskSignal?.aborted && await remainsCurrent();
+                    try {
+                        stopForShutdown();
                         outcome = await runElevatedMachineReboot({
-                            machineId: target.machineId, operationId, signal: taskSignal,
+                            machineId: target.machineId, operationId, signal: effectSignal,
                             onRebootDispatch: async () => {
-                                if (!taskId) throw new Error('admission_unavailable');
                                 possiblyDispatched = true;
-                                publishTask(taskId);
+                                publishTarget();
                                 owner.update({ cancellation: 'unsupported', progress: { phase: 'reboot.dispatching' } });
                                 await operations.publishCurrentSnapshot(scope, operationId).catch(() => {});
                             },
                         }, {
+                            // The fork has no reboot prompt client. Let the elevation owner return needs_attendance.
                             ...runtime.captureElevation(target),
-                            emit: taskContext.emit,
-                            prompt: question => taskContext.prompt({ ...question, validateResponse: async authorization => {
-                                await assertMachineSystemTaskResponseCurrent(authorization, { admission, verifyCurrent });
-                                await question.validateResponse?.(authorization);
-                            } }),
                             verifyCurrent: async boundary => {
-                                if (!await verifyCurrent()) return false;
+                                if (effectSignal.aborted || !await remainsCurrent()) return false;
                                 if (boundary !== 'reboot_dispatch') return true;
                                 finalBlockers = await readMachineMaintenanceBlockers(runtime.inventory, operationId);
-                                return !finalBlockers.length && await verifyCurrent();
+                                return !finalBlockers.length && !effectSignal.aborted && await remainsCurrent();
                             },
                         });
-                        return { operationId };
-                    } }, 'machine.reboot.v1', {
-                        started: task => { taskId = task.taskId; publishTask(task.taskId); },
-                        prompt: (task, question) => {
-                            const data = question?.data;
-                            const prompt = question?.kind === 'sudo.password' && data && typeof data === 'object'
-                                && 'administratorUsername' in data
-                                ? MachineSudoPasswordPromptV1Schema.safeParse({ kind: question.kind, adminUsername: data.administratorUsername }) : null;
-                            publishTask(task.taskId, prompt?.success ? prompt.data : undefined);
-                        },
-                    });
-                    const cancel = () => { if (!possiblyDispatched) void tasks.cancel(task); };
-                    const unsubscribe = drain.subscribe(() => { if (drain.isPublicationQuiescing()) cancel(); });
-                    signal?.addEventListener('abort', cancel, { once: true });
-                    if (signal?.aborted || drain.isPublicationQuiescing()) cancel();
-                    try { await tasks.wait(task); }
-                    finally { unsubscribe(); signal?.removeEventListener('abort', cancel); }
+                    } finally { unsubscribe(); }
 
-                    if (outcome?.outcome === 'not_applied') {
+                    if (outcome.outcome === 'not_applied') {
                         possiblyDispatched = false;
-                        publishTask(task.taskId);
+                        publishTarget();
                         if (drain.isPublicationQuiescing()) return unavailable(lifecycleRefusal());
                         if (finalBlockers.length) return blocked(finalBlockers);
                         if (outcome.reasonCode === 'plan_stale') return failure('plan_changed');
                         return { ...failure(outcome.reasonCode), details: { kind: 'failed', reasonCode: outcome.reasonCode } };
                     }
-                    if (outcome?.outcome === 'needs_attendance') return unavailable('needs_attendance');
-                    if (outcome?.outcome === 'outcome_unknown' || outcome?.outcome === 'dispatched') possiblyDispatched = true;
-                    if (outcome?.outcome === 'dispatched') {
+                    if (outcome.outcome === 'needs_attendance') return unavailable('needs_attendance');
+                    possiblyDispatched = true;
+                    if (outcome.outcome === 'dispatched') {
                         owner.update({ progress: { phase: 'reboot.dispatched' } });
                         return { kind: 'accepted', operation: { operationId }, bootedAt } satisfies MachineRebootResultV1;
                     }
-                    if (possiblyDispatched) return failure('action_outcome_unknown');
-                    return signal?.aborted ? failure('cancelled') : unavailable('admission_unavailable');
+                    return failure('action_outcome_unknown');
                 } finally {
                     if (possiblyDispatched) nativeAdmission.markUnsettled(native);
                 }
