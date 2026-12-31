@@ -11,7 +11,7 @@ import { setSessionConditionalArchivedIdleState } from '@/session/services/setSe
 import { cmd, fail } from '@happier-dev/cli-common/output';
 
 export const SESSION_CONDITIONAL_ARCHIVE_IDLE_USAGE =
-  'happier session conditional-archive-idle <session-id-or-prefix-or-tag> --expected-seq <n> --expected-pending-version <n> [--json]';
+  'happier session conditional-archive-stopped <session-id-or-prefix-or-tag> --expected-seq <n> --expected-pending-version <n> --expected-publisher-generation <n> [--json]';
 
 export async function cmdSessionConditionalArchiveIdle(
   argv: string[],
@@ -21,11 +21,12 @@ export async function cmdSessionConditionalArchiveIdle(
   const json = wantsJson(optionArgv);
   const [idOrPrefix = ''] = readCommandPositionals(argv, {
     startIndex: 1,
-    valueFlags: ['--expected-seq', '--expected-pending-version'],
+    valueFlags: ['--expected-seq', '--expected-pending-version', '--expected-publisher-generation'],
   });
   const expectedSeq = readIntFlagValue(optionArgv, '--expected-seq', { min: 0 });
   const expectedPendingVersion = readIntFlagValue(optionArgv, '--expected-pending-version', { min: 0 });
-  if (!idOrPrefix || expectedSeq === null || expectedPendingVersion === null) {
+  const expectedPublisherGeneration = readIntFlagValue(optionArgv, '--expected-publisher-generation', { min: 0 });
+  if (!idOrPrefix || expectedSeq === null || expectedPendingVersion === null || expectedPublisherGeneration === null) {
     const error = new Error(`Usage: ${SESSION_CONDITIONAL_ARCHIVE_IDLE_USAGE}`);
     (error as Error & { code?: string }).code = 'invalid_arguments';
     throw error;
@@ -50,6 +51,7 @@ export async function cmdSessionConditionalArchiveIdle(
     idOrPrefix,
     expectedSeq,
     expectedPendingVersion,
+    expectedPublisherGeneration,
   });
 
   if (!result.ok) {
@@ -83,6 +85,7 @@ export async function cmdSessionConditionalArchiveIdle(
         archivedAt: result.archivedAt,
         expectedSeq: result.expectedSeq,
         pendingVersion: result.pendingVersion,
+        publisherGeneration: result.publisherGeneration,
         wasActive: result.wasActive,
         alreadyArchived: result.alreadyArchived,
       },

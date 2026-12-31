@@ -83,6 +83,10 @@ export function createSessionSocketTransport(params: Readonly<{
             transportLifetime.signal.throwIfAborted();
             await socketTransport.connect();
         },
+        async disconnect(options): Promise<void> {
+            transportLifetime.abort();
+            await socketTransport.disconnect(options);
+        },
         async destroy(): Promise<void> {
             transportLifetime.abort();
             await socketTransport.destroy();

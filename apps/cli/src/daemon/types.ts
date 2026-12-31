@@ -29,7 +29,6 @@ export interface TrackedSession {
   vendorResumeId?: string;
   /** Exact session-owned foreground turn currently open in this runner. */
   activeTurnId?: string;
-  /** Exact relay-assigned publisher generation attested by this runner process. */
   /**
    * Expected terminal host metadata for visible/hosted daemon launches.
    * Used to correlate wrapper host PIDs (for example wt.exe) with the child session runner webhook.

@@ -6445,7 +6445,7 @@ describe('startDaemon spawn resume wiring (integration)', () => {
     let run: Promise<void> | null = null;
 
     try {
-      vi.mocked(fetchSessionByIdCompat).mockResolvedValue(createSessionRecordFixture({
+      const fetchSession = vi.mocked(fetchSessionByIdCompat).mockResolvedValue(createSessionRecordFixture({
         id: sessionId,
         active: true,
         encryptionMode: 'plain',
@@ -6466,11 +6466,14 @@ describe('startDaemon spawn resume wiring (integration)', () => {
       }
       if (!stopSession) throw new Error('Expected stopSession to be registered');
 
+      const fetchCountBeforeStop = fetchSession.mock.calls.length;
       await expect(stopSession(sessionId)).resolves.toEqual({ status: 'stopped' });
 
       expect(usageLimitCancelSpy).toHaveBeenCalledWith({ sessionId });
       expect(runtimeAuthCancelSpy).toHaveBeenCalledWith({ sessionId });
       expect(temporaryThrottleCancelSpy).toHaveBeenCalledWith({ sessionId });
+      // Only durable usage-limit cancellation needs a server read for this Stop.
+      expect(fetchSession.mock.calls.slice(fetchCountBeforeStop).filter(([request]) => request.sessionId === sessionId)).toHaveLength(1);
       const persistedMetadataCandidates = updateSessionMetadataWithRetryMock.mock.calls
         .filter(([call]) => (call as { sessionId?: string }).sessionId === sessionId)
         .map(([call]) => call.updater({ sessionUsageLimitRecoveryV1: recovery }));
@@ -9131,10 +9134,8 @@ describe('startDaemon spawn resume wiring (integration)', () => {
             diagnostics: expect.objectContaining({ respawnTerminalReason: 'stop_requested' }),
           }));
           expect(await actualAttachments.readTerminalAttachmentInfo({ happyHomeDir: fixtureHome, sessionId })).toBeNull();
-          // Explicit Stop also invokes no-op recovery cancellation updaters (temporary throttle
-          // and usage-limit recovery) that real updateSessionMetadataWithRetry skips when
-          // unchanged. Verify that exactly one call mutates metadata and performs the exact
-          // attachment-bound serviceability retirement without touching unrelated attachments.
+          // The usage-limit cancellation updater can leave metadata unchanged. Verify that
+          // exactly one call mutates metadata and retires the exact hosted attachment.
           const metadataBeforeStop = {
             flavor: 'codex',
             codexSessionId: `vendor-${scenario}`,

@@ -31,12 +31,13 @@ describe('cmdSessionConditionalArchiveIdle', () => {
       archivedAt: 1700000000123,
       expectedSeq: 5,
       pendingVersion: 1,
+      publisherGeneration: 2,
       wasActive: false,
       alreadyArchived: false,
     });
 
     await cmdSessionConditionalArchiveIdle(
-      ['conditional-archive-idle', 'sess-1', '--expected-seq', '5', '--expected-pending-version', '1', '--json'],
+      ['conditional-archive-stopped', 'sess-1', '--expected-seq', '5', '--expected-pending-version', '1', '--expected-publisher-generation', '2', '--json'],
       { readCredentialsFn: async () => credentials },
     );
 
@@ -45,6 +46,7 @@ describe('cmdSessionConditionalArchiveIdle', () => {
       idOrPrefix: 'sess-1',
       expectedSeq: 5,
       expectedPendingVersion: 1,
+      expectedPublisherGeneration: 2,
     });
     expect(printJsonEnvelopeMock).toHaveBeenCalledWith({
       ok: true,
@@ -54,6 +56,7 @@ describe('cmdSessionConditionalArchiveIdle', () => {
         archivedAt: 1700000000123,
         expectedSeq: 5,
         pendingVersion: 1,
+        publisherGeneration: 2,
         wasActive: false,
         alreadyArchived: false,
       },
@@ -72,7 +75,7 @@ describe('cmdSessionConditionalArchiveIdle', () => {
     });
 
     await cmdSessionConditionalArchiveIdle(
-      ['conditional-archive-idle', 'sess-1', '--expected-seq', '5', '--expected-pending-version', '1', '--json'],
+      ['conditional-archive-stopped', 'sess-1', '--expected-seq', '5', '--expected-pending-version', '1', '--expected-publisher-generation', '2', '--json'],
       { readCredentialsFn: async () => credentials },
     );
 
@@ -97,7 +100,7 @@ describe('cmdSessionConditionalArchiveIdle', () => {
     });
 
     await cmdSessionConditionalArchiveIdle(
-      ['conditional-archive-idle', 'sess-1', '--expected-seq', '5', '--expected-pending-version', '1', '--json'],
+      ['conditional-archive-stopped', 'sess-1', '--expected-seq', '5', '--expected-pending-version', '1', '--expected-publisher-generation', '2', '--json'],
       { readCredentialsFn: async () => credentials },
     );
 
@@ -110,13 +113,13 @@ describe('cmdSessionConditionalArchiveIdle', () => {
     });
   });
 
-  it('rejects invocations missing --expected-pending-version', async () => {
+  it('rejects invocations missing --expected-publisher-generation', async () => {
     await expect(
       cmdSessionConditionalArchiveIdle(
-        ['conditional-archive-idle', 'sess-1', '--expected-seq', '5', '--json'],
+        ['conditional-archive-stopped', 'sess-1', '--expected-seq', '5', '--expected-pending-version', '1', '--json'],
         { readCredentialsFn: async () => credentials },
       ),
-    ).rejects.toThrow(/Usage: happier session conditional-archive-idle/);
+    ).rejects.toThrow(/Usage: happier session conditional-archive-stopped/);
     expect(setSessionConditionalArchivedIdleStateMock).not.toHaveBeenCalled();
   });
 });

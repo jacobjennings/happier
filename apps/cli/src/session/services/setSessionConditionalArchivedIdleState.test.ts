@@ -30,6 +30,7 @@ describe('setSessionConditionalArchivedIdleState', () => {
       archivedAt: 1700000000000,
       expectedSeq: 4,
       pendingVersion: 2,
+      publisherGeneration: 1,
       wasActive: false,
       alreadyArchived: false,
     });
@@ -39,6 +40,7 @@ describe('setSessionConditionalArchivedIdleState', () => {
       idOrPrefix: 'sess-1',
       expectedSeq: 4,
       expectedPendingVersion: 2,
+      expectedPublisherGeneration: 1,
     });
 
     expect(conditionalArchiveIdleSessionMock).toHaveBeenCalledWith({
@@ -46,6 +48,7 @@ describe('setSessionConditionalArchivedIdleState', () => {
       sessionId: 'sess-1',
       expectedSeq: 4,
       expectedPendingVersion: 2,
+      expectedPublisherGeneration: 1,
     });
     expect(result).toEqual({
       ok: true,
@@ -53,6 +56,7 @@ describe('setSessionConditionalArchivedIdleState', () => {
       archivedAt: 1700000000000,
       expectedSeq: 4,
       pendingVersion: 2,
+      publisherGeneration: 1,
       wasActive: false,
       alreadyArchived: false,
     });
@@ -74,6 +78,7 @@ describe('setSessionConditionalArchivedIdleState', () => {
       idOrPrefix: 'sess-1',
       expectedSeq: 4,
       expectedPendingVersion: 2,
+      expectedPublisherGeneration: 1,
     });
 
     expect(result).toEqual({
@@ -98,6 +103,7 @@ describe('setSessionConditionalArchivedIdleState', () => {
       idOrPrefix: 'sess-1',
       expectedSeq: 4,
       expectedPendingVersion: 2,
+      expectedPublisherGeneration: 1,
     });
 
     expect(result).toEqual({
@@ -114,6 +120,7 @@ describe('setSessionConditionalArchivedIdleState', () => {
       idOrPrefix: 'sess-1',
       expectedSeq: 4,
       expectedPendingVersion: 2,
+      expectedPublisherGeneration: 1,
     });
 
     expect(result).toEqual({

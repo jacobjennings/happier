@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
 
+import {
+    SESSION_CONDITIONAL_STOP_PROTOCOL_HEADER,
+    SESSION_CONDITIONAL_STOP_PROTOCOL_VERSION,
+} from "@happier-dev/protocol";
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
@@ -26,6 +30,13 @@ function createTestApp() {
     enableAuthentication(typed);
     sessionRoutes(typed);
     return trackApp(typed);
+}
+
+function conditionalStopHeaders(token: string) {
+    return {
+        authorization: `Bearer ${token}`,
+        [SESSION_CONDITIONAL_STOP_PROTOCOL_HEADER]: String(SESSION_CONDITIONAL_STOP_PROTOCOL_VERSION),
+    };
 }
 
 describe("sessionRoutes conditional stop fence (SQLite integration)", () => {
@@ -55,11 +66,49 @@ describe("sessionRoutes conditional stop fence (SQLite integration)", () => {
         await harness.close();
     });
 
+    it.each([undefined, "1"])("rejects unfenced stop requests before deactivating the publisher (protocol header %s)", async (protocolVersion) => {
+        const app = createTestApp();
+        const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` } });
+        const token = await auth.createToken(account.id);
+        const lastActiveAt = new Date();
+        const session = await db.session.create({
+            data: {
+                tag: `tag-${randomUUID()}`,
+                accountId: account.id,
+                encryptionMode: "plain",
+                metadata: "{}",
+                active: true,
+                seq: 3,
+                pendingVersion: 1,
+                publisherGeneration: 2n,
+                publisherGenerationLastActiveAt: lastActiveAt,
+            },
+        });
+
+        // hap-58ej (dc7c5531bbda) posts this body even if it observed a v2 capability.
+        const response = await app.inject({
+            method: "POST",
+            url: `/v2/sessions/${session.id}/conditional-stop`,
+            headers: {
+                authorization: `Bearer ${token}`,
+                ...(protocolVersion === undefined ? {} : { "x-happier-conditional-stop-protocol": protocolVersion }),
+            },
+            payload: { expectedSeq: 3, expectedPendingVersion: 1, expectedPublisherGeneration: 2 },
+        });
+
+        expect(response.statusCode).toBe(501);
+        expect(response.json()).toEqual({ error: "conditional_stop_unsupported" });
+        const stored = await db.session.findUniqueOrThrow({ where: { id: session.id } });
+        expect(stored.active).toBe(true);
+        expect(stored.publisherGeneration).toBe(2n);
+        expect(stored.publisherGenerationLastActiveAt).toEqual(lastActiveAt);
+    });
+
     it("rejects conditional stop with 409 seq_changed and preserves an active session when a new message lands first", async () => {
         const app = createTestApp();
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` } });
         const token = await auth.createToken(account.id);
-        const headers = { authorization: `Bearer ${token}` };
+        const headers = conditionalStopHeaders(token);
 
         const session = await db.session.create({
             data: {
@@ -118,7 +167,7 @@ describe("sessionRoutes conditional stop fence (SQLite integration)", () => {
         const app = createTestApp();
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` } });
         const token = await auth.createToken(account.id);
-        const headers = { authorization: `Bearer ${token}` };
+        const headers = conditionalStopHeaders(token);
 
         const session = await db.session.create({
             data: {
@@ -179,7 +228,7 @@ describe("sessionRoutes conditional stop fence (SQLite integration)", () => {
         const app = createTestApp();
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` } });
         const token = await auth.createToken(account.id);
-        const headers = { authorization: `Bearer ${token}` };
+        const headers = conditionalStopHeaders(token);
         const activeAt = new Date();
 
         const session = await db.session.create({
@@ -224,7 +273,7 @@ describe("sessionRoutes conditional stop fence (SQLite integration)", () => {
         const app = createTestApp();
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` } });
         const token = await auth.createToken(account.id);
-        const headers = { authorization: `Bearer ${token}` };
+        const headers = conditionalStopHeaders(token);
         const activeAt = new Date();
 
         const session = await db.session.create({
@@ -295,7 +344,7 @@ describe("sessionRoutes conditional stop fence (SQLite integration)", () => {
         const app = createTestApp();
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` } });
         const token = await auth.createToken(account.id);
-        const headers = { authorization: `Bearer ${token}` };
+        const headers = conditionalStopHeaders(token);
         const machine = await db.machine.create({
             data: {
                 id: `machine-${randomUUID()}`,
@@ -411,8 +460,8 @@ describe("sessionRoutes conditional stop fence (SQLite integration)", () => {
         const app = createTestApp();
         const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` } });
         const other = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` } });
-        const ownerHeaders = { authorization: `Bearer ${await auth.createToken(owner.id)}` };
-        const otherHeaders = { authorization: `Bearer ${await auth.createToken(other.id)}` };
+        const ownerHeaders = conditionalStopHeaders(await auth.createToken(owner.id));
+        const otherHeaders = conditionalStopHeaders(await auth.createToken(other.id));
         const archivedAt = new Date();
 
         const session = await db.session.create({
@@ -468,7 +517,7 @@ describe("sessionRoutes conditional stop fence (SQLite integration)", () => {
         const app = createTestApp();
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` } });
         const token = await auth.createToken(account.id);
-        const headers = { authorization: `Bearer ${token}` };
+        const headers = conditionalStopHeaders(token);
         const activeAt = new Date();
 
         const session = await db.session.create({
@@ -581,7 +630,7 @@ describe("sessionRoutes conditional stop fence (SQLite integration)", () => {
         const app = createTestApp();
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` } });
         const token = await auth.createToken(account.id);
-        const headers = { authorization: `Bearer ${token}` };
+        const headers = conditionalStopHeaders(token);
         const activeAt = new Date();
         const emitUpdateSpy = vi.spyOn(eventRouter, "emitUpdate");
 

@@ -22,17 +22,20 @@ type ConnectionAttempt = FenceLocation & Omit<PublisherConnection, 'publisherGen
 async function withPublisherConnection<T>(
   input: FenceLocation,
   effect: (path: string) => Promise<T>,
+  signal?: AbortSignal,
 ): Promise<T> {
   const sessionId = input.sessionId.trim();
   if (!sessionId) throw new Error('Missing session id for publisher stop fence');
-  const basename = createHash('sha256').update(sessionId).digest('hex');
-  const path = join(input.happyHomeDir ?? configuration.happyHomeDir, 'tmp', 'session-publishers', `${basename}.json`);
+  const sessionKey = createHash('sha256').update(sessionId).digest('hex');
+  // Lock recovery scans sibling artifacts. Keep that work local to this Session.
+  const directory = join(input.happyHomeDir ?? configuration.happyHomeDir, 'tmp', 'session-publishers', sessionKey);
   return await withJsonOwnerFileLock({
-    lockPath: `${path}.lock`,
+    lockPath: join(directory, 'stop.lock'),
     timeoutMs: resolveSessionControlSocketConnectTimeoutMs(),
     staleAfterMs: 30_000,
     errorCode: 'SESSION_PUBLISHER_STOP_FENCE_LOCK_TIMEOUT',
-  }, () => effect(path));
+    signal,
+  }, () => effect(join(directory, 'binding.json')));
 }
 
 async function readPublisherConnection(path: string): Promise<PublisherConnection | null> {
@@ -56,7 +59,7 @@ export async function beginSessionPublisherConnection(
   await withPublisherConnection(input, async (path) => {
     signal?.throwIfAborted();
     await writeJsonAtomic(path, connection);
-  });
+  }, signal);
   return { ...input, ...connection };
 }
 

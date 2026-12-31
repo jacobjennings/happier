@@ -2,6 +2,7 @@ import axios, { type AxiosResponse } from 'axios';
 import {
   projectSessionMetadataForWire,
   SESSION_CONDITIONAL_ARCHIVE_IDLE_PROTOCOL_VERSION,
+  SESSION_CONDITIONAL_STOP_PROTOCOL_HEADER,
   SESSION_CONDITIONAL_STOP_PROTOCOL_VERSION,
   withConnectedServiceReaderSupport,
   type SessionStoredMessageContent,
@@ -535,7 +536,8 @@ export async function unarchiveSession(params: Readonly<{ token: string; session
 export type ConditionalArchiveIdlePreconditionReason =
   | 'seq_changed'
   | 'pending_input_changed'
-  | 'active';
+  | 'active'
+  | 'publisher_generation_changed';
 
 export type ConditionalArchiveIdleSessionResult =
   | Readonly<{
@@ -543,6 +545,7 @@ export type ConditionalArchiveIdleSessionResult =
     archivedAt: number;
     expectedSeq: number;
     pendingVersion: number;
+    publisherGeneration: number;
     wasActive: false;
     alreadyArchived: boolean;
   }>
@@ -565,7 +568,7 @@ function readNonNegativeSafeInt(value: unknown): number | undefined {
 }
 
 function readConditionalArchiveIdleReason(value: unknown): ConditionalArchiveIdlePreconditionReason | undefined {
-  if (value === 'seq_changed' || value === 'pending_input_changed' || value === 'active') {
+  if (value === 'seq_changed' || value === 'pending_input_changed' || value === 'active' || value === 'publisher_generation_changed') {
     return value;
   }
   return undefined;
@@ -576,12 +579,17 @@ export async function conditionalArchiveIdleSession(params: Readonly<{
   sessionId: string;
   expectedSeq: number;
   expectedPendingVersion: number;
+  expectedPublisherGeneration: number;
 }>): Promise<ConditionalArchiveIdleSessionResult> {
   if (!Number.isSafeInteger(params.expectedSeq) || params.expectedSeq < 0) {
     throw new Error(`Invalid expectedSeq: ${params.expectedSeq}`);
   }
   if (!Number.isSafeInteger(params.expectedPendingVersion) || params.expectedPendingVersion < 0) {
     throw new Error(`Invalid expectedPendingVersion: ${params.expectedPendingVersion}`);
+  }
+
+  if (!Number.isSafeInteger(params.expectedPublisherGeneration) || params.expectedPublisherGeneration < 0) {
+    throw new Error(`Invalid expectedPublisherGeneration: ${params.expectedPublisherGeneration}`);
   }
 
   const serverUrl = resolveServerHttpBaseUrl();
@@ -595,7 +603,7 @@ export async function conditionalArchiveIdleSession(params: Readonly<{
   }
   if (featuresSnapshot.status === 'error') {
     throw new Error(
-      `Failed to probe server features before conditional-archive-idle (${featuresSnapshot.reason}${
+      `Failed to probe server features before conditional-archive-stopped (${featuresSnapshot.reason}${
         featuresSnapshot.httpStatus !== undefined ? `:${featuresSnapshot.httpStatus}` : ''
       })`,
     );
@@ -607,10 +615,11 @@ export async function conditionalArchiveIdleSession(params: Readonly<{
 
   const encodedSessionId = encodeSessionIdPathSegment(params.sessionId);
   const response = await axios.post(
-    `${serverUrl}/v2/sessions/${encodedSessionId}/conditional-archive-idle`,
+    `${serverUrl}/v2/sessions/${encodedSessionId}/conditional-archive-stopped`,
     {
       expectedSeq: params.expectedSeq,
       expectedPendingVersion: params.expectedPendingVersion,
+      expectedPublisherGeneration: params.expectedPublisherGeneration,
     },
     {
       headers: {
@@ -657,11 +666,11 @@ export async function conditionalArchiveIdleSession(params: Readonly<{
         ...(pendingVersion !== undefined ? { pendingVersion } : {}),
       };
     }
-    throw new Error(`Unexpected 409 from /v2/sessions/${params.sessionId}/conditional-archive-idle`);
+    throw new Error(`Unexpected 409 from /v2/sessions/${params.sessionId}/conditional-archive-stopped`);
   }
   if (response.status !== 200) {
     throw new Error(
-      `Unexpected status from /v2/sessions/${params.sessionId}/conditional-archive-idle: ${response.status}`,
+      `Unexpected status from /v2/sessions/${params.sessionId}/conditional-archive-stopped: ${response.status}`,
     );
   }
 
@@ -671,6 +680,7 @@ export async function conditionalArchiveIdleSession(params: Readonly<{
   const archivedAt = readNonNegativeSafeInt(body?.archivedAt);
   const expectedSeq = readNonNegativeSafeInt(body?.expectedSeq);
   const pendingVersion = readNonNegativeSafeInt(body?.pendingVersion);
+  const publisherGeneration = readNonNegativeSafeInt(body?.publisherGeneration);
   if (
     !body
     || body.success !== true
@@ -679,10 +689,11 @@ export async function conditionalArchiveIdleSession(params: Readonly<{
     || archivedAt === undefined
     || expectedSeq !== params.expectedSeq
     || pendingVersion !== params.expectedPendingVersion
+    || publisherGeneration !== params.expectedPublisherGeneration
     || body.wasActive !== false
     || typeof body.alreadyArchived !== 'boolean'
   ) {
-    throw new Error(`Unexpected /v2/sessions/${params.sessionId}/conditional-archive-idle response shape`);
+    throw new Error(`Unexpected /v2/sessions/${params.sessionId}/conditional-archive-stopped response shape`);
   }
 
   return {
@@ -690,6 +701,7 @@ export async function conditionalArchiveIdleSession(params: Readonly<{
     archivedAt,
     expectedSeq,
     pendingVersion,
+    publisherGeneration,
     wasActive: false,
     alreadyArchived: body.alreadyArchived,
   };
@@ -785,6 +797,7 @@ export async function conditionalStopSession(params: Readonly<{
       headers: {
         Authorization: `Bearer ${params.token}`,
         'Content-Type': 'application/json',
+        [SESSION_CONDITIONAL_STOP_PROTOCOL_HEADER]: String(SESSION_CONDITIONAL_STOP_PROTOCOL_VERSION),
       },
       timeout: 10_000,
       validateStatus: () => true,
