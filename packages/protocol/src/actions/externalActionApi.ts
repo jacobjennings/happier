@@ -17,7 +17,7 @@ import { DeploymentPreparationAdmissionV1Schema } from '../deployments/deploymen
 import { DeploymentCandidatePublicationV1Schema } from '../deployments/deploymentCandidatePublicationV1.js';
 import { DeploymentDomainNativeAdmissionV1Schema } from '../deployments/deploymentCandidatePublicationV1.js';
 import { DeploymentRestartNativeAdmissionV1Schema } from '../deployments/deploymentCandidatePublicationV1.js';
-import { RegistryAppUpdateAdmissionV1Schema } from '../registries/registryAppUpdateAdmissionV1.js';
+import { RegistryAppUpdateAdmissionV1Schema, projectRegistryAppUpdateAdmissionV1 } from '../registries/registryAppUpdateAdmissionV1.js';
 import { DeploymentChildRoutingV1Schema } from '../deployments/deploymentChildRoutingV1.js';
 import { ExternalActionWorkflowSessionLeafV1Schema } from './workflowSessionChildV1.js';
 export { ExternalActionWorkflowSessionLeafV1Schema, projectExternalActionWorkflowSessionLeafContextV1, type ExternalActionWorkflowSessionLeafV1,
@@ -32,7 +32,7 @@ import { z } from 'zod/mini';
 import { ApiTokenGrantV1Schema, ApiTokenSessionSpawnAdmissionV1Schema } from '../auth/apiTokenGrant.js';
 import { AuthTokenAuthenticationEvidenceSnapshotV1Schema } from '../auth/authToken.js';
 import { ActionRequiredAuthoritySchema } from './metadata.js';
-import { ManagedAdmissionComputeInputV1Schema, ManagedAcquireInputV1Schema, ManagedPowerInputV1Schema, ManagedDeleteInputV1Schema } from '../machines/managed/actionsV1.js';
+import { ManagedAdmissionComputeInputV1Schema, ManagedAcquireInputV1Schema, ManagedMutationInputV1Schema, ManagedPowerInputV1Schema, ManagedDeleteInputV1Schema } from '../machines/managed/actionsV1.js';
 import { ManagedMachineEnrollmentIdentityV1Schema } from '../machines/managed/enrollmentIdentityV1.js';
 import { ManagedControllerV1Schema } from '../machines/managed/managedMachineV1.js';
 import { AccountEncryptionModeSchema, type AccountEncryptionMode } from '../features/payload/capabilities/encryptionCapabilities.js';
@@ -703,6 +703,14 @@ export const ExternalActionManagedControlAdmissionV1Schema = lazyZodSchema(() =>
   z.strictObject({ actionId: z.literal('machines.managed.delete'), input: ManagedDeleteInputV1Schema }),
 ]));
 export type ExternalActionManagedControlAdmissionV1 = z.infer<typeof ExternalActionManagedControlAdmissionV1Schema>;
+const ExternalActionManagedRetryAdmissionV1Schema = lazyZodSchema(() => z.strictObject({
+  actionId: z.literal('machines.managed.bootstrap.retry'),
+  input: ManagedMutationInputV1Schema,
+}));
+export const ExternalActionManagedRecoveryAdmissionV1Schema = lazyZodSchema(() => z.discriminatedUnion('actionId', [
+  ExternalActionManagedRetryAdmissionV1Schema,
+  ...ExternalActionManagedControlAdmissionV1Schema.def.options,
+]));
 const ExternalActionManagedAcquireAdmissionV1Schema = lazyZodSchema(() => z.strictObject({
   actionId: z.literal('machines.managed.acquire'),
   input: ManagedAdmissionComputeInputV1Schema,
@@ -711,7 +719,7 @@ const ExternalActionManagedAcquireAdmissionV1Schema = lazyZodSchema(() => z.stri
 
 export const ExternalActionManagedAdmissionV1Schema = lazyZodSchema(() => z.discriminatedUnion('actionId', [
   ExternalActionManagedAcquireAdmissionV1Schema,
-  ...ExternalActionManagedControlAdmissionV1Schema.def.options,
+  ...ExternalActionManagedRecoveryAdmissionV1Schema.def.options,
 ]));
 export type ExternalActionManagedAdmissionV1 = z.infer<typeof ExternalActionManagedAdmissionV1Schema>;
 
@@ -719,6 +727,9 @@ export type ExternalActionManagedAdmissionV1 = z.infer<typeof ExternalActionMana
 export function projectExternalActionManagedAdmissionV1(actionId: string, input: unknown): ExternalActionManagedAdmissionV1 | undefined {
   if (actionId === 'machines.managed.power.set' || actionId === 'machines.managed.delete') {
     return ExternalActionManagedControlAdmissionV1Schema.parse({ actionId, input });
+  }
+  if (actionId === 'machines.managed.bootstrap.retry') {
+    return ExternalActionManagedRetryAdmissionV1Schema.parse({ actionId, input });
   }
   if (actionId === 'machines.managed.acquire') {
     const { agentStart, ...compute } = ManagedAcquireInputV1Schema.parse(input);
@@ -914,17 +925,29 @@ export const ExternalActionRequestEnvelopeV2Schema = lazyZodSchema(() => z.stric
   idempotencyKey: z.optional(AutomationManualIdempotencyKeyV1Schema),
   target: z.optional(ExternalActionTargetV1Schema),
   pluginInvocation: z.optional(DaemonPluginMountedInvocationV1Schema),
+  managedCreationCodec: z.optional(SessionRequesterInstallationSealedBootstrapV1Schema),
   payload: z.strictObject({ t: z.literal('encrypted'), c: z.string().check(z.minLength(1), maxCodeUnits(EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES_V2)) }),
   managedAdmission: z.optional(ExternalActionManagedAdmissionV1Schema),
   sessionSpawnAdmission: z.optional(ApiTokenSessionSpawnAdmissionV1Schema),
   handoffAdmission: z.optional(ExternalActionHandoffAdmissionV1Schema),
   pendingResetStartAdmission: z.optional(ExternalActionPendingResetStartAdmissionV1Schema),
+  registryAppUpdateAdmission: z.optional(RegistryAppUpdateAdmissionV1Schema),
 }));
 export type ExternalActionRequestEnvelopeV2 = z.infer<typeof ExternalActionRequestEnvelopeV2Schema>;
 export const ExternalActionRequestEnvelopeSchema = lazyZodSchema(() => z.union([
   ExternalActionRequestEnvelopeV1Schema, ExternalActionRequestEnvelopeV2Schema,
 ]));
 export type ExternalActionRequestEnvelope = z.infer<typeof ExternalActionRequestEnvelopeSchema>;
+
+export function projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1(input: Readonly<{
+  actionId: string; envelope: ExternalActionRequestEnvelope;
+}>) {
+  if (input.envelope.v === 1) return projectRegistryAppUpdateAdmissionV1(input.actionId, input.envelope.input);
+  if (input.actionId !== 'registries.updates.check' && input.envelope.registryAppUpdateAdmission !== undefined) {
+    throw new TypeError('Unexpected registry app admission');
+  }
+  return input.envelope.registryAppUpdateAdmission;
+}
 /** One input-bound reset purpose for both Home issuance and ordinary daemon relay. */
 export function projectExternalActionPendingResetStartEnvelopeAdmissionV1(input: Readonly<{
   actionId: string; envelope: ExternalActionRequestEnvelope; target?: ExternalActionTargetV1;
@@ -1079,7 +1102,7 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     idempotencyKey: z.optional(AutomationManualIdempotencyKeyV1Schema),
     target: ExternalActionTargetV1Schema,
     managedContinuation: z.optional(ExternalActionManagedContinuationV1Schema),
-    managedAdmission: z.optional(ExternalActionManagedControlAdmissionV1Schema),
+    managedAdmission: z.optional(ExternalActionManagedRecoveryAdmissionV1Schema),
     /** Issuer-qualified private Account executor, scoped by the signed control admission. */
     managedAccountExecutor: z.optional(z.strictObject({ enrolledMachineId: ExternalActionTargetIdV1Schema })),
     handoffAdmission: z.optional(ExternalActionHandoffBindingV1Schema),

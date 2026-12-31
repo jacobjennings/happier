@@ -1,13 +1,18 @@
 {
   "v": 1,
   "contributionKey": "happier.provider.zai/zai",
-  "reviewedAt": "2026-07-12",
+  "reviewedAt": "2026-12-31",
   "sources": [
+    { "id": "usage-query", "kind": "official-doc", "url": "https://docs.z.ai/devpack/extension/usage-query-plugin", "accessedAt": "2026-12-20", "revision": "current-2026-12-20" },
+    { "id": "quota-implementation", "kind": "official-doc", "url": "https://github.com/zai-org/zai-coding-plugins/blob/64cebffd62b9ade133a473e5d169e0e8c895441c/plugins/glm-plan-usage/skills/usage-query-skill/scripts/query-usage.mjs", "accessedAt": "2026-12-31", "revision": "64cebffd62b9ade133a473e5d169e0e8c895441c" },
+    { "id": "credit-quota-port", "kind": "repository-history", "locator": "packages/plugins/zai/src/provider/usage.ts", "accessedAt": "2026-12-31", "revision": "89486a96a208de2bc6af9f2dca84159f1a6edf03" },
     { "id": "coding-faq", "kind": "official-doc", "url": "https://docs.z.ai/devpack/faq", "accessedAt": "2026-07-12", "revision": "current-2026-07-12" },
     { "id": "chat-api", "kind": "official-doc", "url": "https://docs.z.ai/api-reference/llm/chat-completion", "accessedAt": "2026-07-12", "revision": "current-2026-07-12" },
     { "id": "legacy-source", "kind": "repository-history", "locator": "packages/plugins/claude/src/protocol/profiles.ts", "accessedAt": "2026-07-12", "revision": "HEAD-before-provider-migration" }
   ],
   "facts": [
+    { "path": "credential.transports.zai-usage-authorization", "sourceIds": ["usage-query", "quota-implementation"], "status": "verified" },
+    { "path": "usageSources.coding-plan-quota", "sourceIds": ["usage-query", "quota-implementation", "credit-quota-port"], "status": "verified" },
     { "path": "catalog.source", "sourceIds": ["coding-faq"], "status": "verified" },
     { "path": "catalog.staticModels.glm-4.7", "sourceIds": ["coding-faq"], "status": "verified" },
     { "path": "catalog.staticModels.glm-5-turbo", "sourceIds": ["coding-faq"], "status": "verified" },

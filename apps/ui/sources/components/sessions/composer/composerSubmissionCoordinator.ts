@@ -355,7 +355,9 @@ export async function submitComposerSnapshot(input: Readonly<{
     if (!isSubmissionRouteForSnapshot(snapshot, input.route)) {
         return { status: 'blocked', reason: 'scopeMismatch', snapshot };
     }
-    if (hasUnavailableAttachment(snapshot)) {
+    // Pending edits can retain already admitted media while the contributing
+    // plugin is unavailable. The shared Pending operation prepares any new selection.
+    if (input.route.kind !== 'pendingMessage' && hasUnavailableAttachment(snapshot)) {
         return { status: 'blocked', reason: 'attachmentUnavailable', snapshot };
     }
     if (isTextlessAndAttachmentless(snapshot) && input.additionalSendableContent !== true) {

@@ -176,6 +176,8 @@ export type PluginReloadController = Readonly<{
     invalidateRuntimeProjection: () => void;
     /** Applies the Account change carrier's current Session-access proof to every live Resource owner. */
     applyResourceSessionAccessWitness: (params: ResourceSessionAccessWitness) => void;
+    listHostResourceRequesterAccounts: () => readonly string[];
+    retireHostResourceRequester: (accountId: string) => Promise<void>;
     shutdown: (params?: Readonly<{ timeoutMs?: number }>) => Promise<void>;
     getState: () => PluginReloadState;
     /** Notified after daemon-owned initialization or prepared-registry adoption settles. */
@@ -342,11 +344,10 @@ export function createPluginReloadController(params?: Readonly<{
         new Set<PluginRunningSessionDispositionListener>();
 
     /**
-     * Session Resource contexts remain owned by their registry generations.
-     * The controller forwards the Account carrier to every lease-held owner;
-     * it never reconstructs a Session or Resource inventory.
+     * Resource watches remain owned by their registry generations.
+     * The controller forwards access facts to each lease-held owner.
      */
-    function resourceSessionRegistries(): ReadonlySet<ResolvedExecutablePluginRuntimeRegistry> {
+    function resourceRegistries(): ReadonlySet<ResolvedExecutablePluginRuntimeRegistry> {
         const registries = new Set<ResolvedExecutablePluginRuntimeRegistry>();
         if (activeRegistry) registries.add(activeRegistry);
         for (const registry of pendingDisposal) registries.add(registry);
@@ -1023,9 +1024,17 @@ export function createPluginReloadController(params?: Readonly<{
                 return;
             }
             currentResourceSessionAccessWitness = nextWitness;
-            for (const registry of resourceSessionRegistries()) {
+            for (const registry of resourceRegistries()) {
                 registry.applyResourceSessionAccessWitness?.(currentResourceSessionAccessWitness);
             }
+        },
+        listHostResourceRequesterAccounts() {
+            return [...new Set([...resourceRegistries()].flatMap(registry =>
+                registry.hostResourceWatches?.listHostRequesterAccounts() ?? []))];
+        },
+        async retireHostResourceRequester(accountId) {
+            await Promise.all([...resourceRegistries()].map(registry =>
+                registry.hostResourceWatches?.retireHostRequester(accountId)));
         },
         async shutdown(shutdownParams) {
             if (shutdownPromise) return await shutdownPromise;

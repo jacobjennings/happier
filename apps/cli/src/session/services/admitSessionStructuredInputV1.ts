@@ -3,7 +3,7 @@ import { HappierStructuredInputV1Schema, RawIngressStructuredInputV1Schema } fro
 import { BrowserContextMessageMetaV1Schema, BrowserContextMessagePayloadV1Schema } from '@happier-dev/protocol/browser/context/v1';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { sanitizeSessionUserMessageSendMeta } from '@happier-dev/protocol/sessions/userMessageRpc';
-import { SessionMediaMessageMetaV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
+import { readComposerSessionMediaReferencesV1 } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 import type { SessionAttachmentDescriptorV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { buildReviewCommentsV1MessageMeta } from '@happier-dev/protocol/messages/structured/reviewCommentsInput';
 import type { ComposerAttachmentDraftV1, ComposerAttachmentInputV1, HappierStructuredInputV1, SessionMediaItemV1 } from '@happier-dev/protocol';
@@ -194,60 +194,11 @@ export function validateComposerAttachmentRejoinCorrespondenceV1(params: Readonl
   }
 }
 
-function readSessionMediaMetadata(meta: MetadataRecord): readonly unknown[] {
-  return ['happier', 'happierMedia']
-    .map((key) => asRecord(meta[key]))
-    .filter((candidate): candidate is MetadataRecord => candidate?.kind === 'session_media.v1');
-}
-
 export type AdmittedSessionMediaInputForDispatchReadResult = Readonly<
   | { status: 'absent' }
   | { status: 'invalid' }
   | { status: 'admitted'; media: readonly SessionMediaItemV1[] }
 >;
-
-function readPreparedSessionMediaReferences(params: Readonly<{
-  meta: MetadataRecord;
-  prepared: readonly ComposerAttachmentInputV1[];
-}>): AdmittedSessionMediaInputForDispatchReadResult {
-  const mediaRefs = params.prepared.flatMap((attachment) => (
-    attachment.content?.kind === 'sessionMedia' ? [attachment.content.mediaId] : []
-  ));
-  if (mediaRefs.length === 0) return { status: 'absent' };
-
-  const envelopes = readSessionMediaMetadata(params.meta);
-  if (envelopes.length !== 1) return { status: 'invalid' };
-  const envelope = SessionMediaMessageMetaV1Schema.safeParse(envelopes[0]);
-  if (!envelope.success) return { status: 'invalid' };
-
-  const referencedIds = new Set<string>();
-  for (const mediaId of mediaRefs) {
-    if (referencedIds.has(mediaId)) return { status: 'invalid' };
-    referencedIds.add(mediaId);
-  }
-  const mediaById = new Map<string, SessionMediaItemV1>();
-  for (const item of envelope.data.payload.media) {
-    if (
-      mediaById.has(item.id)
-      || item.role !== 'input'
-      || item.category !== 'attachment'
-      || item.origin.source !== 'user-upload'
-      || typeof item.sha256 !== 'string'
-    ) {
-      return { status: 'invalid' };
-    }
-    mediaById.set(item.id, item);
-  }
-  if (mediaById.size !== referencedIds.size) return { status: 'invalid' };
-
-  const media: SessionMediaItemV1[] = [];
-  for (const mediaId of mediaRefs) {
-    const item = mediaById.get(mediaId);
-    if (!item) return { status: 'invalid' };
-    media.push(item);
-  }
-  return { status: 'admitted', media: Object.freeze(media) };
-}
 
 /**
  * A SessionMedia attachment ref is admitted only alongside the single durable
@@ -259,7 +210,7 @@ function validatePreparedSessionMediaReferences(params: Readonly<{
   meta: MetadataRecord;
   prepared: readonly ComposerAttachmentInputV1[];
 }>): void {
-  if (readPreparedSessionMediaReferences(params).status === 'invalid') {
+  if (readComposerSessionMediaReferencesV1(params).status === 'invalid') {
     throwAdmissionFailure('session_structured_input_session_media_invalid');
   }
 }
@@ -272,18 +223,11 @@ export function readAdmittedSessionMediaInputForDispatchV1(params: Readonly<{
   meta: unknown;
   structuredInput: HappierStructuredInputV1;
 }>): AdmittedSessionMediaInputForDispatchReadResult {
-  const meta = asRecord(params.meta);
-  if (!meta) {
-    return (params.structuredInput.composerAttachments ?? []).some(
-      (attachment) => attachment.content?.kind === 'sessionMedia',
-    )
-      ? { status: 'invalid' }
-      : { status: 'absent' };
-  }
-  return readPreparedSessionMediaReferences({
-    meta,
+  const result = readComposerSessionMediaReferencesV1({
+    meta: asRecord(params.meta),
     prepared: params.structuredInput.composerAttachments ?? [],
   });
+  return result.status === 'admitted' ? { status: 'admitted', media: result.media } : result;
 }
 
 /**

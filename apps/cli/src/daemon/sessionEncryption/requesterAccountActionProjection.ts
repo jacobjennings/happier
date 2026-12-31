@@ -433,6 +433,7 @@ export async function admitRequesterAccountActionContext(input: Readonly<{
       authorization: carrier, resolveEncryption,
       refreshAccountSettings,
       subscribeEnvironmentAccess: observation.subscribeEnvironmentAccess,
+      waitForEnvironmentAccessBaseline: observation.waitForEnvironmentAccessBaseline,
       serverHttpBaseUrl: input.serverHttpBaseUrl,
       // input.isCurrent spent Home admission above. Finite work keeps installed
       // custody; only a forwarded receiver retains its own child proof.

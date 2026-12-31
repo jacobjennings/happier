@@ -1,5 +1,6 @@
 import { MachineServiceLogsResourceContinuationV1Schema, MachineServiceLogsGenerationV1Schema } from '../daemon/machineServiceLogsResource.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { projectRegistryAppUpdateAdmissionV1 } from '../registries/registryAppUpdateAdmissionV1.js';
 import { z } from 'zod/mini';
 
 import { AccountApiTokenEncryptionAccessV1Schema, AccountApiTokenSummaryV1Schema } from '../auth/accountApiTokens.js';
@@ -116,10 +117,12 @@ export function sealExternalActionRequestV2(params: SealOptions & Readonly<{
   // Every encrypted producer needs the same Home-readable compute projection.
   // Agent instructions remain exclusively inside the sealed Action input.
   const managedAdmission = projectExternalActionManagedAdmissionV1(payload.actionId, payload.input);
+  const registryAppUpdateAdmission = projectRegistryAppUpdateAdmissionV1(payload.actionId, payload.input);
   const envelope: ExternalActionRequestEnvelopeV2 = { v: 2, requestId: payload.requestId, target: payload.target,
     ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
     payload: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ ...params, kind, payload }) },
     ...(managedAdmission ? { managedAdmission } : {}),
+    ...(registryAppUpdateAdmission ? { registryAppUpdateAdmission } : {}),
     ...(params.sessionSpawnAdmission ? { sessionSpawnAdmission: params.sessionSpawnAdmission } : {}),
     ...(params.pluginInvocation ? { pluginInvocation: params.pluginInvocation } : {}),
     ...(payload.actionId === 'session.pending.resetStart.set'
@@ -138,7 +141,7 @@ export function openExternalActionRequestV2(params: Readonly<{
   /** Host-local phase witness; never part of the transport response or opened content. */
   onFailure?: (failure: Readonly<{
     phase: 'envelope_parse' | 'envelope_binding' | 'ciphertext_open' | 'plaintext_parse'
-      | 'plaintext_binding' | 'reset_admission' | 'managed_admission' | 'plaintext_limit';
+      | 'plaintext_binding' | 'reset_admission' | 'managed_admission' | 'registry_app_admission' | 'plaintext_limit';
     error?: unknown;
   }>) => void;
 }>): Readonly<{ input: z.infer<typeof StrictJsonValueSchema>;
@@ -171,6 +174,7 @@ export function openExternalActionRequestV2(params: Readonly<{
     phase = 'managed_admission';
     const managedAdmission = projectExternalActionManagedAdmissionV1(decoded.data.actionId, decoded.data.input);
     if ((managedAdmission && managedAdmission.actionId !== 'machines.managed.acquire'
+      && managedAdmission.actionId !== 'machines.managed.bootstrap.retry'
       || envelope.managedAdmission && envelope.managedAdmission.actionId !== 'machines.managed.acquire')
       && !sameStrictJsonValue(managedAdmission, envelope.managedAdmission)) return refused();
     phase = 'reset_admission';
@@ -180,6 +184,9 @@ export function openExternalActionRequestV2(params: Readonly<{
         && projectExternalActionPendingResetStartSessionDigestV1(decoded.data.target.sessionId) !== admission.sessionDigest
         || !sameStrictJsonValue(admission, envelope.pendingResetStartAdmission)) return refused();
     } else if (envelope.pendingResetStartAdmission) return refused();
+    phase = 'registry_app_admission';
+    if (!sameStrictJsonValue(projectRegistryAppUpdateAdmissionV1(decoded.data.actionId, decoded.data.input),
+      envelope.registryAppUpdateAdmission)) return refused();
     phase = 'plaintext_limit';
     const operands = { ...(decoded.data.resourceContinuation ? { resourceContinuation: decoded.data.resourceContinuation } : {}),
       ...(decoded.data.machineServiceLogsGeneration ? { machineServiceLogsGeneration: decoded.data.machineServiceLogsGeneration } : {}) };

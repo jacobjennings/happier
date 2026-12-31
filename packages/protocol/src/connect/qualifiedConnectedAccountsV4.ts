@@ -4,6 +4,7 @@ import { ManagedResourceDependencyV1Schema, ManagedResourceDispositionV1Schema }
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
 import type { PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
 
+import { SharedSavedSecretCreateInputV1Schema, SharedSavedSecretUpdateInputV1Schema } from '../account/settings/savedSecretResourceActionsV1.js';
 import { StoredJsonContentEnvelopeSchema } from '../storage/storedJsonContentEnvelope.js';
 import type { AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
 import {
@@ -130,6 +131,20 @@ export const QualifiedConnectedAccountListQueryV4Schema = lazyZodSchema(() => z.
   service: ServiceRefZodSchema,
 }));
 
+const QualifiedCredentialSavedSecretCustodyV4Schema = lazyZodSchema(() => z.strictObject({
+  selected: z.optional(z.array(z.strictObject({
+    resourceId: z.string().check(z.minLength(1), z.maxLength(128)),
+    expectedRevision: z.number().check(z.int(), z.positive()),
+  }))),
+  creates: z.optional(z.array(z.pick(SharedSavedSecretCreateInputV1Schema, {
+    resourceId: true, displayName: true, kind: true, encryptionMode: true, storedContent: true, keyEnvelopes: true,
+  }))),
+  rotations: z.optional(z.array(z.pick(SharedSavedSecretUpdateInputV1Schema, {
+    resourceId: true, expectedRevision: true, displayName: true, kind: true, storedContent: true,
+  }))),
+}));
+export type QualifiedCredentialSavedSecretCustodyV4 = z.infer<typeof QualifiedCredentialSavedSecretCustodyV4Schema>;
+
 const QualifiedConnectedAccountCredentialMutationCommonV4Shape = {
   ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
   authenticationModeId: ModeIdZodSchema,
@@ -138,12 +153,13 @@ const QualifiedConnectedAccountCredentialMutationCommonV4Shape = {
   directExportContract: z.optional(z.nullable(z.literal(CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1))),
   /**
    * Server-visible custody fact (ids only, no material): the Saved Secret
-   * resources this credential references. Omission on an update retains the
-   * stored set; legacy readers refuse a referencing credential with their
-   * released typed unsupported-format result.
+   * resources this credential references. Replacement of a reference-bearing
+   * credential must carry its held set. Legacy readers refuse that format
+   * through their existing typed unsupported-format result.
    */
   savedSecretResourceIds: z.optional(z.array(z.string().check(z.minLength(1), z.maxLength(128))).check(z.maxLength(64),
     z.refine(ids => new Set(ids).size === ids.length, 'Saved Secret resource ids must be unique'))),
+  savedSecretCustody: z.optional(QualifiedCredentialSavedSecretCustodyV4Schema),
   contributionContractVersion: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(512))),
   reconnect: z.optional(z.strictObject({
     allowProviderIdentityChange: z._default(z.optional(z.boolean()), false),
@@ -214,6 +230,8 @@ export const QualifiedConnectedAccountCredentialErrorV4Schema = lazyZodSchema(()
   z.strictObject({ error: z.literal('managed_resources_review_required'), resources: z.array(ManagedResourceDependencyV1Schema) }),
   z.strictObject({ error: z.literal('invalid-params') }),
   z.strictObject({ error: z.literal('connect_credential_not_found') }),
+  z.strictObject({ error: z.literal('connect_saved_secret_changed') }),
+  z.strictObject({ error: z.literal('connected_account_credential_secret_unavailable') }),
   z.strictObject({
     error: z.literal('connect_credential_unsupported_format'),
   }),

@@ -96,6 +96,7 @@ import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionResponseEnvelopeV1S
 import type { Fastify as AppFastify } from '@/app/api/types';
 import { accountRoutes } from '../account/accountRoutes';
 import { artifactsRoutes } from './artifactsRoutes';
+import { deploymentRoutes } from '../deployments/deploymentRoutes';
 import { sessionRoutes } from '../session/sessionRoutes';
 import { featuresRoutes } from '../features/featuresRoutes';
 import { machinesRoutes } from '../machines/machinesRoutes';
@@ -142,6 +143,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
         });
         accountRoutes(app);
         artifactsRoutes(app);
+        deploymentRoutes(app);
         sessionRoutes(app);
         featuresRoutes(app);
         machinesRoutes(app);

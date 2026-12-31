@@ -3645,6 +3645,25 @@ wait selects that exact profile without focusing it until successful enrollment.
 Both lifetimes use the credential owner's same managed registration-before-save
 policy and emit only non-secret bootstrap completion facts.
 
+Before initial enrollment with reviewed Ask access, the SSH and native
+installers check for the named local administrator using the installed guest
+CLI. When the account is absent, the installer publishes its
+`administrator.establish` question with the username and a one-use prompt ID.
+The answering App delivers the approved Action to the live task, which rejects
+an outdated prompt ID before handing the password to the guest interpreter over
+stdin. Approval records and their input digest bind the public question. The
+guest effect sets a password only for an account it creates during that apply.
+
+After a dedicated daemon user enrolls, the controller uses the original
+creation authorization to send the reviewed administrator policy to the
+installed guest. It previews Agent isolation on that guest and uses the
+returned policy, metadata version and plan digest for the apply. The guest
+publishes typed isolation status in its Machine daemon state. An unavailable
+preview lets creation continue and records the prerequisite that was missing.
+Native readiness still governs isolated Agent launch. On the 0.3 development
+line, plain Machine publication requires a Home that recognizes this field.
+Stored-state readers accept records that predate it.
+
 In current 0.3 development, ordinary `auth wait` success returns authentication
 and Machine facts without the saved bearer. Default API-token creation output
 contains token metadata only; the existing documented `--encryption` option

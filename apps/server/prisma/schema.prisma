@@ -805,8 +805,21 @@ model SavedSecretResource {
     teamGrants SavedSecretTeamGrant[]
     groupGrants SavedSecretGroupGrant[]
     keyEnvelopes SavedSecretResourceKeyEnvelope[]
+    revealEvents SavedSecretRevealEvent[]
 
     @@index([ownerAccountId, updatedAt], map: "SavedSecretResource_owner_updated_idx")
+}
+
+model SavedSecretRevealEvent {
+    id               String   @id @default(cuid())
+    resourceId       String
+    resourceRevision Int
+    createdAt        DateTime @default(now())
+    outcome          String
+
+    resource SavedSecretResource @relation(fields: [resourceId], references: [id], onDelete: Cascade)
+
+    @@index([resourceId, createdAt, id], map: "SavedSecretRevealEvent_resource_time_idx")
 }
 
 model SavedSecretAccountGrant {
@@ -3487,6 +3500,7 @@ model ProjectSource {
     repository Json
     defaultRef String? @db.Text
     subdir String? @db.Text
+    owner Json?
     audience Json
     attachments Json
     createdAt DateTime @default(now())
@@ -3511,6 +3525,8 @@ model Artifact {
     id                String   @id // UUID provided by client
     accountId         String
     kind              String?
+    approvalState     String?
+    approvalSessionId String?
     account           Account  @relation(fields: [accountId], references: [id])
     header            Bytes // Encrypted header (can contain JSON)
     headerVersion     Int      @default(0)
@@ -3531,6 +3547,8 @@ model Artifact {
     @@index([accountId])
     @@index([accountId, updatedAt(sort: Desc)])
     @@index([accountId, kind])
+    @@index([accountId, kind, approvalState, updatedAt(sort: Desc), id])
+    @@index([accountId, approvalSessionId, updatedAt(sort: Desc), id])
 }
 
 model ArtifactRevision {

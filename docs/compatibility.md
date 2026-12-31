@@ -4018,9 +4018,16 @@ Ordinary V1 actions and omitted actions keep their established admission epochs.
 See [Execution-run targets](pending-delivery.md#execution-run-targets).
 
 Machine operation-capability stored reads validate the projection through
-`machines/operationProtocolCapabilitiesV1.ts`. Unknown properties are dropped.
-An unrecognized value in a known field can make the stored projection unreadable.
+`machines/operationProtocolCapabilitiesV1.ts`. Each supported leaf is read
+independently. Unknown properties and unsupported or malformed leaves are
+omitted. The remaining leaves keep the revision of the accepted publication.
 Authenticated complete-projection publication and event admission stay strict.
+Scheduled rollback validation targets a rebuild of the pre-epoch-3 Pending V5
+Home at `c9299d957ccd59ef58d77e7f04164355d7c5a41e` with the stored-reader
+repair applied. Both V5 source builds use the same type-only service export
+correction to start. The V5 publication schema rejects epoch 3. The original
+V5 reader rejects the whole stored projection and the repaired reader can
+retain valid sibling capabilities.
 Home Pending V3 through V5 receives admission epochs 1 and 2. The immutable
 `server-v0.2.17` and `server-v0.2.17-preview.1` source advertises Pending V2,
 which receives primary-only admission. Epoch 3 requires Pending V6.
@@ -4307,8 +4314,12 @@ retains its existing wait-only contract.
 
 Current managed bootstrap observations capture the native resource and controller
 installation on the V2 managed operation reference independently of an installer
-task. An actual installer task supplies only its task id and kind. Already-enrolled
-native boot recovery uses the same correlation without inventing a task or replaying
+task. An installer task contributes its id and kind and can project its open
+question. In 0.3 development, the SSH trust and host-key replacement variants
+add the reviewed host, key type and fingerprints. The current reader accepts
+the earlier label-only snapshot, which carries too little evidence for the
+mounted trust controls. Already-enrolled native boot recovery uses the same
+correlation without inventing a task or replaying
 installation and pairing. Detail shows observed progress and Retry only when that
 operation's captured facts match the retained managed row; a later successful retry
 clears the failed diagnostic. Missing capture is unavailable evidence, not permission
@@ -4826,6 +4837,17 @@ refresh already share `buildSessionListRenderableFromCacheEntry` in 0.3. This po
 uses that owner rather than recreating the predecessor's split metadata projection.
 These changes are development-only. Runtime coexistence and native persistence
 checks have not been executed for this increment.
+
+## Project Source ownership (0.3 fork development)
+
+The additive migration initializes the owner of each existing Source from its
+creator. Current writes store the Account or Team owner explicitly. Current
+readers accept older rows without that column value and validate any persisted
+owner before admitting access. Source V1 retains its optional owner field so
+legacy wire results remain readable. An answering client requires that field
+and complete Home inventory before it can prepare a Move review. A Home that
+cannot establish the destination's resource continuity refuses the Source
+revision update.
 
 ## Automated sender attribution (0.3 development)
 
