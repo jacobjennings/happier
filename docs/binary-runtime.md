@@ -172,6 +172,17 @@ If Home remains unavailable after sign-in starts and the lifetime ends, Create o
 bootstrap Retry retains `action_outcome_unknown` as an `outcome_uncertain`
 operation rather than claiming the guest failed; enrollment may already have
 committed. This controller-side recovery requires a controller refresh.
+
+In 0.3 development, interrupted administrator password setup can leave the local
+account locked on the retained Linux guest. Retry install reports
+`administrator_account_locked` when the guest confirms that state. If you can
+verify that this installation created the account, open an authorized console
+on that same guest and run `passwd <administrator-username>` as root. Enter the
+password interactively, then choose **Retry install** for the same managed
+Machine. If the username belongs to an existing account or its origin is unclear,
+leave it unchanged and ask the guest operator to resolve the account conflict.
+Retry checks the guest again and preserves a usable existing password.
+
 Shared offline warnings use stderr, keeping finite command stdout valid JSON
 when post-claim machine registration fails.
 A failed wait process without a usable diagnostic code reports

@@ -283,7 +283,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       const published: unknown[] = [];
       const effectOutput: string[] = [];
       let accountPresent = false;
-      let hasPassword = false;
+      let guestVerifier: string | undefined;
       const payloadRoot = await mkdtemp(join(tmpdir(), 'managed-administrator-action-'));
       const abortEnrollment = new AbortController();
       const previousPayloadRoot = process.env.HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT;
@@ -298,13 +298,13 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
           kind: 'dedicatedDaemonUser', role: 'server', username: 'happier', serviceMode: 'user',
           adminAccessAtCreation: 'ask', administrator: { username },
         } });
-        const enrollment = runManagedMachineEnrollment({
+        const startEnrollment = (operationId: string) => runManagedMachineEnrollment({
           correlation: { homeId, managedId: machine.id, requestId: 'creation', controller, resource, expectedIntentRevision: machine.intentRevision },
           target: resolveHomeTargetFromDescriptor({ descriptor: { v: 1, homeServerIdentityId: homeId,
             canonicalServerUrl: 'https://relay.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://relay.test' }] },
             authority: 'trusted_enrollment' }),
           carrier: { kind: 'native', transport: { contributionRef: provider, schemaVersion: 1 } },
-          operationId: snapshot.operationId, channel: 'stable', signal: abortEnrollment.signal,
+          operationId, channel: 'stable', signal: abortEnrollment.signal,
           onTask: ({ taskId }) => { adminTaskId = taskId; },
           onPrompt: question => {
             snapshot = ActionOperationSnapshotV1Schema.parse({ ...snapshot, revision: snapshot.revision + 1, domainRef: {
@@ -323,7 +323,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
               if (!input) throw new Error('Guest effect requires its private stdin');
               expect(command).not.toContain(password);
               let stdout = '';
-              const status = await runMachineSetupEffectInternal([`--operation-id=${snapshot.operationId}`], {
+              const status = await runMachineSetupEffectInternal([`--operation-id=${operationId}`], {
                 stdin: Readable.from([Buffer.from(input)]),
                 stdout: new Writable({ write(chunk, _encoding, done) { stdout += String(chunk); done(); } }),
                 platform: 'linux', readUid: () => 0, signal,
@@ -331,14 +331,14 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
                   const ok = (value = '') => ({ code: 0, stdout: value, stderr: '' });
                   if (command.executable === 'getent') return accountPresent ? ok(`${username}:x:1100:1100::/home/admin:/bin/sh\n`)
                     : { code: 2, stdout: '', stderr: '' };
-                  if (command.executable === 'passwd') return ok(`${username} ${hasPassword ? 'P' : 'L'} 2026-01-01 0 99999 7 -1\n`);
+                  if (command.executable === 'passwd') return ok(`${username} ${guestVerifier ? 'P' : 'L'} 2026-01-01 0 99999 7 -1\n`);
                   if (command.executable === 'useradd') { nativeWrites.push('useradd'); accountPresent = true; return ok(); }
                   if (command.executable === '/usr/sbin/chpasswd') {
                     nativeWrites.push('chpasswd');
                     expect(command.args).toEqual([]);
-                    expect(Buffer.from(command.inputBytes!).toString()).toBe(`${username}:${password}\n`);
-                    hasPassword = true;
-                    return ok();
+                    expect(Buffer.from(command.inputBytes!).toString() === `${username}:${password}\n`).toBe(true);
+                    // The OS stops before installing the verifier, after the real effect created the account.
+                    return { code: 1, stdout: '', stderr: password };
                   }
                   throw new Error(`Unexpected guest OS command ${command.executable}`);
                 },
@@ -348,6 +348,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
             },
           },
         });
+        const enrollment = startEnrollment(snapshot.operationId);
         void enrollment.catch(() => {});
         await vi.waitFor(async () => {
           expect(adminTaskId).not.toBe('');
@@ -383,12 +384,30 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
         await expect(approvals.resolveBlockingDecision({ artifactId: 'administrator-answer', request,
           decision: 'approve', decisionAuthority: 'present_user' })).resolves.toEqual({ resolved: true });
         await expect(pending).resolves.toEqual({ ok: true, result: { taskId: adminTaskId } });
-        // The guest transport fixture stops at the subsequent auth command, after the real effect.
-        await expect(enrollment).rejects.toMatchObject({ code: 'invalid_cli_response' });
-        expect(nativeWrites).toEqual(['useradd', 'chpasswd']);
+        await expect(enrollment).rejects.toMatchObject({ code: 'action_outcome_unknown' });
+        expect(accountPresent).toBe(true);
+        expect(guestVerifier).toBeUndefined();
+        const interruptedTask = await installer.poll({ taskId: adminTaskId, cursor: 0 });
+
+        await expect(startEnrollment('locked-retry')).rejects.toMatchObject({ code: 'administrator_account_locked' });
+        const lockedTask = await installer.poll({ taskId: adminTaskId, cursor: 0 });
         expect(published.at(-1)).not.toHaveProperty('domainRef.bootstrapTask.prompt');
-        expect(JSON.stringify({ approvalRecords, observations, published, effectOutput,
-          task: await installer.poll({ taskId: adminTaskId, cursor: 0 }) })).not.toContain(password);
+        expect(nativeWrites).toEqual(['useradd', 'chpasswd']);
+
+        // Model the operator setting a password at the retained guest console.
+        guestVerifier = 'operator-installed-verifier';
+        // The fixture stops at the next auth command once the guest CHECK accepts the account.
+        await expect(startEnrollment('recovered-retry')).rejects.toMatchObject({ code: 'invalid_cli_response' });
+        expect(guestVerifier).toBe('operator-installed-verifier');
+        const recoveredTask = await installer.poll({ taskId: adminTaskId, cursor: 0 });
+
+        // A same-name account established outside Happier also passes CHECK without a password write.
+        guestVerifier = 'pre-existing-verifier';
+        await expect(startEnrollment('existing-account-retry')).rejects.toMatchObject({ code: 'invalid_cli_response' });
+        expect(guestVerifier).toBe('pre-existing-verifier');
+        expect(nativeWrites).toEqual(['useradd', 'chpasswd']);
+        expect(JSON.stringify({ approvalRecords, observations, published, effectOutput, interruptedTask, lockedTask, recoveredTask,
+          existingTask: await installer.poll({ taskId: adminTaskId, cursor: 0 }) }).includes(password)).toBe(false);
       } finally {
         abortEnrollment.abort();
         if (adminTaskId) await installer.wait({ taskId: adminTaskId });
