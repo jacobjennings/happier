@@ -8,8 +8,8 @@ import {
 } from '../account/settings/savedSecretResourceActionsV1.js';
 import { ActionIdSchema } from './actionIds.js';
 import { ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
-import { getActionSpec, listActionSpecs } from './actionSpecs.js';
-import { bindHomeDomainActionHttpRequestV1 } from './homeDomainActionFamily.js';
+import { getActionSpec, listActionSpecs, SignedRootActionIdSchema } from './actionSpecs.js';
+import { bindHomeDomainActionHttpRequestV1, isHomeDomainActionIdV1 } from './homeDomainActionFamily.js';
 
 describe('Shared Saved Secret Action contracts', () => {
   it('declares canonical approval behavior for the complete action family', () => {
@@ -20,6 +20,7 @@ describe('Shared Saved Secret Action contracts', () => {
       'secrets.shared.grants.set': { result: 'required', flow: 'deferred' },
       'secrets.shared.update': { result: 'required', flow: 'deferred' },
       'secrets.shared.delete': { result: 'required', flow: 'deferred' },
+      'secrets.shared.reveal': { result: 'none' },
     } as const;
 
     expect(Object.keys(expectedApprovalByActionId)).toEqual(SHARED_SAVED_SECRET_ACTION_IDS_V1);
@@ -29,7 +30,8 @@ describe('Shared Saved Secret Action contracts', () => {
   });
 
   it('registers every user intent once through its real Home route', () => {
-    expect(SHARED_SAVED_SECRET_ACTION_IDS_V1).toEqual([
+    const homeIds = SHARED_SAVED_SECRET_ACTION_IDS_V1.filter(id => id !== 'secrets.shared.reveal');
+    expect(homeIds).toEqual([
       'secrets.shared.list',
       'secrets.shared.create',
       'secrets.shared.promote',
@@ -37,7 +39,7 @@ describe('Shared Saved Secret Action contracts', () => {
       'secrets.shared.update',
       'secrets.shared.delete',
     ]);
-    for (const id of SHARED_SAVED_SECRET_ACTION_IDS_V1) {
+    for (const id of homeIds) {
       expect(ActionIdSchema.parse(id)).toBe(id);
       expect(listActionSpecs().filter((spec) => spec.id === id)).toHaveLength(1);
       const spec = getActionSpec(id);
@@ -53,6 +55,24 @@ describe('Shared Saved Secret Action contracts', () => {
         ? { result: 'required' }
         : { result: 'required', flow: 'deferred' });
     }
+  });
+
+  it('registers reveal only for the present person on the client and excludes material from its result', () => {
+    const id = 'secrets.shared.reveal';
+    expect(ActionIdSchema.parse(id)).toBe(id);
+    expect(listActionSpecs().filter(spec => spec.id === id)).toHaveLength(1);
+    expect(isHomeDomainActionIdV1(id)).toBe(false);
+    expect(SignedRootActionIdSchema.safeParse(id).success).toBe(false);
+    const spec = getActionSpec(id);
+    expect(spec.serverTransport).toBeUndefined();
+    expect(spec.executionPlacement).toBe('client');
+    expect(spec.requiredAuthority).toBe('present_user');
+    expect(spec.surfaces).toMatchObject({
+      ui: true, cli: false, agent: false, mcp: false, rpc: false, voice: false, api: false, plugin: false,
+    });
+    expect(spec.inputSchema.safeParse({ ref: 'happier:shared-secret:v1:secret-1', expectedRevision: 2 }).success).toBe(true);
+    expect(spec.outputSchema).toBe(SHARED_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1[id]);
+    expect(spec.outputSchema?.safeParse({ status: 'displayed', value: 'sensitive' }).success).toBe(false);
   });
 
   it('binds raw V1 list and mutation requests from the source-owned row', () => {

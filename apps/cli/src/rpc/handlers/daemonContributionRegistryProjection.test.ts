@@ -1,3 +1,14 @@
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
+import { createStablePluginUiResourceWatchOwner } from '@/plugins/runtime/invocation/services/uiResourceWatch';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import type { MachineServiceLogsResourceContinuationV1Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import type { z } from 'zod/mini';
+import tweetnacl from 'tweetnacl';
 import { unexpectedProjectNativeAdapterResolution } from "@/plugins/testkit/unexpectedProjectNativeAdapterResolution";
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import * as credentialPersistence from '@/persistence';
@@ -1419,6 +1430,115 @@ describe('daemon contribution registry projection rpc handler', () => {
 
         expect(Reflect.has(RPC_METHODS, 'DAEMON_PLUGIN_COMPOSER_ATTACHMENT_PREPARE')).toBe(false);
         expect([...handlers.keys()]).not.toContain('daemon.plugins.composerAttachments.prepare');
+    });
+
+    it.each(['plain', 'e2ee'] as const)('carries signed Machine service logs through the registered Resource handlers (%s)', async mode => {
+        const home = 'service-home';
+        const machineId = 'service-machine';
+        const actionId = 'machines.services.logs.read' as const;
+        const target = { kind: 'machine' as const, machineId };
+        const input = { serverId: home, machineId, serviceId: 'runner' };
+        const resource = { hostRead: 'machines.services.logs' as const, input, expectedGeneration: 'current', sourceRevision: 'stdout' };
+        const subscriptionId = 'native-log-view';
+        const params = { machineId, resource, subscriptionId };
+        const principal = { accountId: 'owner', authentication: { kind: 'account' as const, tokenEpoch: 0 }, authority: 'present_user' as const };
+        const installation = tweetnacl.sign.keyPair();
+        const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(7) };
+        const page = (text: string) => ({ kind: 'page' as const, page: { sourceRevision: 'stdout', text, nextCursor: null, truncated: false } });
+        const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, scopedApprovalPreferences: [{
+            actionId, scope: { kind: 'machine', machineId }, approvalRequiredSurfaces: [], approvalWaivedSurfaces: ['ui'],
+        }] });
+        let finishDisposal!: () => void;
+        const disposal = new Promise<void>(resolve => { finishDisposal = resolve; });
+        const disposed = vi.fn().mockImplementationOnce(() => disposal);
+        let observation: NonNullable<NonNullable<import('@happier-dev/protocol/actions').ActionExecutorContext['machineServiceLogsResource']>['observation']> | undefined;
+        let replaceSourceDuringOpen = false;
+        const nativeRead = vi.fn(async ({ context }: Parameters<NonNullable<import('@happier-dev/protocol/actions/actionExecutor').ActionExecutorDeps['machineServiceLogsRead']>>[0]) => {
+            if (context.machineServiceLogsResource?.expectedGeneration !== 'current') {
+                return { ok: false as const, errorCode: 'service_generation_changed', error: 'service_generation_changed' };
+            }
+            observation = context.machineServiceLogsResource.observation;
+            observation?.accept({ dispose: disposed });
+            if (replaceSourceDuringOpen && observation) {
+                observation.emit({ kind: 'source-changed', sourceRevision: 'replacement' });
+                observation.signal.throwIfAborted();
+            }
+            return page('redacted line');
+        });
+        const executor = createActionExecutor({
+            ...createUnavailableActionTransportDeps(), machineServiceScope: async () => ({ kind: 'machine', machineId }),
+            machineServiceLogsRead: nativeRead,
+        });
+        const requester = { execute: (...[id, value, context]: Parameters<typeof executor.execute>) =>
+            executor.execute(id, value, { ...context, actionsSettings }) };
+        const watches = createStablePluginUiResourceWatchOwner({ isPluginConsumerCurrent: () => false, readPluginOccurrenceId: () => null });
+        const rpc = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain', logger: () => {} });
+        const runtime = createRuntimeRegistry(createResolvedContributionRegistry({}), { hostResourceWatches: watches });
+        const { registerDaemonContributionRegistryProjectionHandler } = await import('./daemonContributionRegistryProjection');
+        registerDaemonContributionRegistryProjectionHandler(rpc, {
+            resolveRuntimeRegistry: async () => runtime, resolveInstalledPackages: async () => [],
+        });
+
+        let id = 0;
+        const run = async (continuation: z.infer<typeof MachineServiceLogsResourceContinuationV1Schema>) => {
+            const binding = { serverIdentityId: 'srv_service_home', accountId: principal.accountId,
+                authentication: principal.authentication, actionId, requestId: `logs-${++id}`, target };
+            const envelope = mode === 'e2ee'
+                ? sealExternalActionRequestV2({ binding, material, input, resourceContinuation: continuation,
+                    randomBytes: size => new Uint8Array(size).fill(id) })
+                : { v: 1 as const, requestId: binding.requestId, input, target, resourceContinuation: continuation };
+            const execution = await executeExternalAction({
+                actionId, envelope, principal, currentMachineId: machineId, currentServerId: home,
+                currentInstallationId: 'installation', externalActionMachineRequestPrivateKey: installation.secretKey,
+                executionAuthorization: { v: 1, token: 'home-proof', binding: { ...binding,
+                    machineId, custodianAccountId: principal.accountId, installationId: 'installation', accountEncryptionMode: mode,
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } },
+                // Home verification and the installed credentials are system boundaries.
+                verifyExecutionAuthorization: async () => true,
+                prepareRequesterAccountContext: async ({ authorization }) => ({
+                    authorization, executor: requester, dispose: async () => {}, resolveEncryption: async () => ({ material, serverIdentityId: binding.serverIdentityId }),
+                }),
+                resolveTarget: async () => target, executor: requester,
+                signal: new AbortController().signal,
+                invokeResource: (method, raw, context) => rpc.invokeLocal(method, raw, { rpcContext: context, signal: context.signal }),
+            });
+            if (execution.kind !== 'response') throw new Error(execution.errorCode);
+            return envelope.v === 2 ? openExternalActionResponseV2({ envelope: execution.response, binding, material, request: envelope })
+                : execution.response.v === 1 ? execution.response.execution : null;
+        };
+        try {
+            await expect(run({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN,
+                params: { ...params, resource: { ...resource, expectedGeneration: 'old' } } }))
+                .resolves.toMatchObject({ ok: false, errorCode: 'service_generation_changed' });
+            expect(observation).toBeUndefined();
+            await expect(run({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ, params: { machineId, resource } }))
+                .resolves.toMatchObject({ ok: true, result: { resource, bytesBase64: Buffer.from(JSON.stringify(page('redacted line'))).toString('base64') } });
+            await expect(run({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, params }))
+                .resolves.toMatchObject({ ok: true, result: { ok: true, subscriptionId } });
+            observation?.emit(page('next line'));
+            await expect(run({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT, params }))
+                .resolves.toMatchObject({ ok: true, result: { status: 'event', event: { kind: 'invalidated' } } });
+            await expect(run({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT,
+                params: { ...params, resource: { ...resource, expectedGeneration: 'other' } } }))
+                .resolves.toMatchObject({ ok: false, errorCode: 'plugin_resource_subscription_unknown' });
+            observation?.retire();
+            const retiredPoll = watches.next({ hostAccountId: principal.accountId, subscriptionId, resource });
+            await expect(run({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, params }))
+                .resolves.toMatchObject({ ok: true, result: { ok: true, subscriptionId } });
+            finishDisposal();
+            await expect(retiredPoll)
+                .resolves.toMatchObject({ status: 'event', event: { kind: 'error', code: 'expired_resource' } });
+            observation?.retire();
+            await expect(run({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT, params }))
+                .resolves.toMatchObject({ ok: true, result: { status: 'event', event: { kind: 'error', code: 'expired_resource' } } });
+            expect(disposed).toHaveBeenCalledTimes(2);
+            replaceSourceDuringOpen = true;
+            await expect(run({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, params }))
+                .resolves.toMatchObject({ ok: false, errorCode: 'expired_resource' });
+        } finally {
+            finishDisposal();
+            watches.retire();
+        }
     });
 
     it('carries a live resource invalidation over the watch triple and keeps its failures in one taxonomy', async () => {

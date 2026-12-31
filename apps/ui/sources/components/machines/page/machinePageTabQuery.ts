@@ -1,7 +1,7 @@
 import type { HappierStorageCategoryIdV1 } from '@happier-dev/protocol/storage/storageV1';
 
 /** Pure route types: core callers do not depend on the visual tab table and its component graph. */
-export type MachinePageTabId = 'overview' | 'processes' | 'storage' | 'guard';
+export type MachinePageTabId = 'overview' | 'processes' | 'storage' | 'guard' | 'services';
 
 /** A tab and the params it owns (one arm per tab; each tab's plan adds its params with its row). */
 export type MachinePageTabParams =
@@ -21,7 +21,8 @@ export type MachinePageTabParams =
     | Readonly<{ id: 'storage'; view?: 'happier' | 'disk'; page?: 'category' | 'worktrees' | 'suggestions' | 'protected';
         categoryId?: HappierStorageCategoryIdV1; nodeId?: string; files?: 'large' | 'old'; prepare?: 'lowDisk'; volumeId?: string }>
     /** Plan 50 §5.4: the rules, or the full Activity page (`page=activity`). */
-    | Readonly<{ id: 'guard'; page?: 'activity' }>;
+    | Readonly<{ id: 'guard'; page?: 'activity' }>
+    | Readonly<{ id: 'services' }>;
 
 export type MachinePageTabBodyProps = Readonly<{
     serverId: string;

@@ -4682,6 +4682,13 @@ wrapped for eligible recipient Accounts; plain material uses the canonical serve
 Mixed plain/E2EE audiences are prepared per recipient, and one recipient's missing encryption
 readiness does not reinterpret encrypted material as plain.
 
+In 0.3 development, the Saved Secrets settings row can reveal a shared value after
+the person confirms the named secret. The mounted row opens material only when
+the current Home response permits management at the selected revision. The
+client-only `secrets.shared.reveal` Action carries the reference and revision and
+returns a display receipt. The row holds the displayed value until it is hidden,
+the row is left, or its Account lifetime ends.
+
 Deleting a shared Saved Secret runs the same owner-side reference census first. The Home cannot
 semantically inspect an E2EE owner's Settings, so the owner client refuses the delete while its own
 profile, Provider, Voice, MCP, ACP, plugin, Connected Account, or registry token bindings still name the resource and

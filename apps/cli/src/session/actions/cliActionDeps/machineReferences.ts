@@ -21,24 +21,6 @@ async function readDeploymentReferencePage(serverUrl: string, input: MachineDepl
   return MachineDeploymentReferencesPageV1Schema.parse(response.data);
 }
 
-/** Exact requester role read, independent of managed-allocation/artifact/profile setup. */
-export function createCliMachineRebootReferenceReader(params: Pick<CliActionDepsParams, 'credentials'>,
-  owner: Readonly<{ machineReferenceServerUrl: string; projectHomeId: string;
-    projectAccountAdmission: CliProjectAdmission['projectAccountAdmission'] }>): NonNullable<ActionExecutorDeps['machineRebootReferences']> {
-  return async ({ input, context, cursor, signal }) => {
-    if (!params.credentials || await owner.projectAccountAdmission(owner.projectHomeId, context)) throw new Error('requester_authority_unavailable');
-    return await runWithServerHttpBaseUrl(owner.machineReferenceServerUrl, async () => {
-      const { buildCurrentAccountStoredContentCompatibilityHttpHeaders } = await import('@/api/clientCompatibility/cliClientCompatibility');
-      const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${params.credentials!.token}` };
-      const page = await readDeploymentReferencePage(owner.machineReferenceServerUrl, {
-        homeId: owner.projectHomeId, machineId: input.machineId, ...(cursor ? { cursor } : {}),
-      }, headers, signal);
-      if (await owner.projectAccountAdmission(owner.projectHomeId, context)) throw new Error('requester_authority_unavailable');
-      return page;
-    });
-  };
-}
-
 export function createCliManagedMachineReferences(
   params: Pick<CliActionDepsParams, 'credentials' | 'savedSecretOperationContext'>,
   { machineReferenceServerUrl, projectAccountAdmission, projectHomeId, readRawRoleSettings, roleArtifactStore }: Readonly<{

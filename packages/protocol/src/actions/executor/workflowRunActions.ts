@@ -709,6 +709,28 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
 
   const start = async (args: WorkflowActionExecuteArgs<'workflow.run.start'>, ingressContext?: WorkflowIngressContextV1) => {
     const input = args.input;
+    const { context } = args;
+    const authorization = context.externalActionExecutionAuthorization;
+    const binding = authorization?.binding;
+    const isDirectPerson = context.actionCaller?.kind === 'host'
+      && !context.actionRequestAttributionV1 && !context.sessionInputSource
+      && !context.causalPermissionAuthority && !context.rpcSessionAuthorization
+      && (context.surface === 'cli' || context.surface === 'ui' && context.authority === 'present_user');
+    let authenticatedStarter: NonNullable<WorkflowAcceptedSnapshotV1['origin']>['authenticatedStarterV1'] = undefined;
+    if (isDirectPerson && binding && 'authentication' in binding && binding.actionId === args.actionId
+        && binding.requestId === context.actionRequestId && !binding.sessionActionOrigin && !binding.workflowActionOrigin
+        && (!context.serverIdentityId || context.serverIdentityId === binding.serverIdentityId)
+        && (context.surface === 'cli' || binding.authentication.kind === 'account')) {
+      const accountId = readAuthenticatedActionRequesterAccountIdV1(binding);
+      const requester = authorization?.requesterAccountProjection;
+      if (accountId && accountId === context.runtimeAccountId && requester?.accountId === accountId
+        && await requester.isCurrent()) {
+        authenticatedStarter = { requestRef: binding.requestId, requester: { accountId, serverId: binding.serverIdentityId } };
+      }
+    }
+    if (isDirectPerson && context.surface === 'cli' && !authenticatedStarter) {
+      throw workflowError('approval_requester_unavailable');
+    }
     const replayRequest = input.source.kind === 'inline' ? input.source.replay : undefined;
     if (replayRequest?.runId === input.runId) throw workflowError('invalid_input');
     const replaySource = replayRequest ? await openAccepted(replayRequest.runId, args.context.signal) : undefined;
@@ -1042,7 +1064,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         actionPolicy: { ...(args.context.surface ? { surface: args.context.surface } : {}),
           authority: args.context.authority ?? 'account_automation',
           ...(args.context.actionsSettings ? { actionsSettings: args.context.actionsSettings } : {}) },
-        ...(args.context.actionRequestAttributionV1 ? { actionRequestAttributionV1: args.context.actionRequestAttributionV1 } : {}) },
+        ...(args.context.actionRequestAttributionV1 ? { actionRequestAttributionV1: args.context.actionRequestAttributionV1 } : {}),
+        ...(authenticatedStarter ? { authenticatedStarterV1: authenticatedStarter } : {}) },
       authorization: { principal: controller.principal,
         ...('sourceAuthority' in controller ? { sourceAuthority: controller.sourceAuthority } : {}) },
       ...(resultDelivery?.kind === 'originating_session' && originSessionId ? {
@@ -1077,6 +1100,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       encryption(args.context.signal),
       deps.resolveAccountId(args.context.signal),
     ]);
+    if (authenticatedStarter && authenticatedStarter.requester.accountId !== accountId) throw workflowError('run_access_denied');
     const sourceArtifactId = accepted.source.kind === 'saved' || accepted.source.kind === 'automation'
       ? accepted.source.definitionId ?? null
       : accepted.source.kind === 'inline' ? accepted.source.sourceArtifactId ?? replaySource?.snapshot.run.sourceArtifactId ?? null : null;
@@ -2427,9 +2451,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         translateStorageError(error);
       }
     }
-    if (args.actionId === 'workflow.run.pause' || args.actionId === 'workflow.run.cancel' || args.actionId === 'workflow.run.delete') {
+    if (args.actionId === 'workflow.run.pause' || args.actionId === 'workflow.run.cancel' || args.actionId === 'workflow.run.delete'
+      || args.actionId === 'workflow.run.read_state.set') {
       try {
-        const operation = { 'workflow.run.pause': 'pause', 'workflow.run.cancel': 'cancel', 'workflow.run.delete': 'delete' } as const;
+        const operation = { 'workflow.run.pause': 'pause', 'workflow.run.cancel': 'cancel',
+          'workflow.run.delete': 'delete', 'workflow.run.read_state.set': 'read_state.set' } as const;
         return WorkflowActionOutputSchemasV1[args.actionId].parse(await deps.storage.execute({ operation: operation[args.actionId], ...args.input }, {
           ...(args.context.signal ? { signal: args.context.signal } : {}),
           ...(args.actionId === 'workflow.run.delete' && args.context.onTransportIssued

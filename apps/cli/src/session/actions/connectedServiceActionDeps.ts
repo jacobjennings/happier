@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { executeConnectedServiceConfigurationActionV1, prepareConnectedServiceRevokeInputV1, type ConnectedServiceConfigurationActionHostV1 } from '@happier-dev/protocol/connect/execute-configuration-action';
 import { buildRecoveryCreditConsumeIdempotencyKey } from '@happier-dev/protocol/connect/recoveryCreditConsumeIdempotencyKey';
@@ -72,7 +72,33 @@ export function createCliConnectedServiceAction(params: Readonly<{
         }
         signal?.throwIfAborted();
       };
+      const resolveMode: NonNullable<ConnectedServiceConfigurationActionHostV1['credentialSave']>['resolveMode'] = async target => {
+        const { readCurrentContributionRegistry } = await import('@/agent/catalog/snapshot');
+        const descriptor = [...readCurrentContributionRegistry().connectedAccountDescriptorsById.values()].find(candidate =>
+          candidate.pluginId === target.service.pluginId && candidate.definition.id === target.service.localId);
+        return descriptor?.definition.authentication.modes.find(mode => mode.id === target.modeId) ?? null;
+      };
       const host: ConnectedServiceConfigurationActionHostV1 = {
+      credentialSave: {
+        resolveMode: async target => {
+          await assertReadCurrent();
+          return resolveMode(target);
+        },
+        seal: async payload => {
+          const [{ resolveCliAccountStorageContext }, { sealQualifiedConnectedAccountContentEnvelope }] = await Promise.all([
+            import('@/api/client/accountKvJsonTransport'),
+            import('@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope'),
+          ]);
+          const authorizationHeaders = authorizeRequest({ method: 'GET', path: '/v1/account/encryption/currentness' });
+          if (!authorizationHeaders) throw Object.assign(new Error('action_authorization_unavailable'), { code: 'action_authorization_unavailable' });
+          const storage = await resolveCliAccountStorageContext({ credentials: params.credentials, serverBaseUrl: serverHttpBaseUrl,
+            authorizationHeaders, signal });
+          await assertReadCurrent();
+          return sealQualifiedConnectedAccountContentEnvelope(storage.mode === 'plain'
+            ? { kind: 'credential', accountMode: 'plain', payload, randomBytes }
+            : { kind: 'credential', accountMode: 'e2ee', material: storage.material, payload, randomBytes });
+        },
+      },
       readSetupCatalog: async () => {
         await assertReadCurrent();
         const [{ readCurrentContributionRegistry }, { projectConnectedAccountDescriptors }, { listProviderGatewayContributionsV1 }] = await Promise.all([
@@ -100,12 +126,7 @@ export function createCliConnectedServiceAction(params: Readonly<{
           return admitted.status === 'unavailable' && admitted.reason === 'authority-not-confirmed'
             ? catalogStore.readCatalog('configurations') : admitted;
         },
-        resolveMode: async target => {
-          const { readCurrentContributionRegistry } = await import("@/agent/catalog/snapshot");
-          const descriptor = [...readCurrentContributionRegistry().connectedAccountDescriptorsById.values()].find(candidate =>
-            candidate.pluginId === target.service.pluginId && candidate.definition.id === target.service.localId);
-          return descriptor?.definition.authentication.modes.find(mode => mode.id === target.modeId) ?? null;
-        },
+        resolveMode,
         hasSecret: async reference => {
           const [{ captureSavedSecretReferencesForOperation }, { resolveAccountSettingsScopeKey }] = await Promise.all([import("@/settings/secrets/savedSecretCatalogRead"), import("@/settings/accountSettings/accountSettingsScopeKey")]);
           await captureSavedSecretReferencesForOperation({ expectedScopeKey: resolveAccountSettingsScopeKey(params.credentials),
