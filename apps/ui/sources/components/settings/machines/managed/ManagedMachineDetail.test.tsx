@@ -1607,7 +1607,7 @@ describe('managed Machine detail', () => {
         expect(screen.tree.findByType(ManagedMachinePolicySection).props.keep.policy.retention).toEqual(outcome === 'saved'
             ? { kind: 'unused', effect: 'stop', afterMs } : authored.retention);
     });
-    it.each(['enrolled-failure', 'enrolled-activation-failure', 'enrolled-retention-failure', 'controller-restart', 'enrolled-observation-unavailable'] as const)('keeps one native Check now and same-resource recovery through Ask with %s operation history', async basis => {
+    it.each(['enrolled-failure', 'enrolled-activation-failure', 'enrolled-retention-failure', 'controller-restart', 'enrolled-observation-unavailable', 'interrupted-password-setup'] as const)('keeps one native Check now and same-resource recovery through Ask with %s operation history', async basis => {
         const homeId = `srv_bootstrap_${basis}`;
         const target = await upsertAndActivateServer({ serverUrl: `https://managed-bootstrap-${basis}.test`, scope: 'tab' });
         await setServerProfileIdentityForUrl(target.serverUrl, homeId);
@@ -1623,12 +1623,13 @@ describe('managed Machine detail', () => {
             access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
         })] : [])] } });
         const provider = { pluginId: 'custom.native', localId: 'guest' };
+        const unenrolled = basis === 'controller-restart' || basis === 'interrupted-password-setup';
         const machine: ManagedMachineV1 = { id: 'boot-managed', homeId, custodianAccountId: 'owner',
             launch: { provider, schemaVersion: 1, name: 'Enrolled guest', choices: {} }, controller,
             observation: basis === 'enrolled-observation-unavailable'
                 ? { availability: 'unavailable', observedAt: 1 }
                 : { availability: 'present', power: 'running', observedAt: 1 },
-            ...(basis !== 'controller-restart' ? { enrolledMachineId: 'enrolled-guest' } : {
+            ...(!unenrolled ? { enrolledMachineId: 'enrolled-guest' } : {
                 preset: { id: 'admitted-preset', revision: 1 },
                 environmentSetup: { environment: { setupScript: 'echo setup' }, state: 'pending' as const },
             }), allocation: 'bound', creationState: 'active',
@@ -1644,7 +1645,12 @@ describe('managed Machine detail', () => {
                 error: 'Background service install completed, but the expected background service did not become the active daemon for the selected Home within 30000ms. Run `happier service status` to inspect the active owner and system service state.' }
                 : { errorCode: 'native_boot_unconfirmed', error: 'Native boot configuration was not confirmed' },
             domainRef: { kind: 'managedMachine', id: machine.id, resource: machine.resource, controller } };
-        operationRpcBoundary.answer = { items: basis === 'enrolled-failure' || basis === 'enrolled-activation-failure' || basis === 'enrolled-retention-failure' ? [failed] : [], nextCursor: null };
+        const interrupted: ActionOperationSnapshotV1 = { version: 1, operationId: 'interrupted-setup', revision: 2,
+            actionId: 'machines.managed.acquire', state: 'running', scope: failed.scope, title: failed.title,
+            createdAt: 1, startedAt: 2, cancellation: 'supported', domainRef: failed.domainRef,
+            observation: { kind: 'outcome_uncertain', code: 'action_outcome_unknown' } };
+        operationRpcBoundary.answer = { items: basis === 'interrupted-password-setup' ? [interrupted]
+            : basis === 'enrolled-failure' || basis === 'enrolled-activation-failure' || basis === 'enrolled-retention-failure' ? [failed] : [], nextCursor: null };
         const retries: unknown[] = [];
         const inspections: unknown[] = [];
         setRuntimeFetch(async (input, init) => {
@@ -1668,7 +1674,7 @@ describe('managed Machine detail', () => {
             }
             return Response.json({ error: 'not_found' }, { status: 404 });
         });
-        const screen = await renderScreen(basis !== 'controller-restart'
+        const screen = await renderScreen(!unenrolled
             ? <ManagedEnrolledMachineSections enrolledMachineId="enrolled-guest" serverId={target.id}
                 executeAction={createDefaultActionExecutor().execute} />
             : <ManagedMachineDetail managedId={machine.id} serverId={target.id}
@@ -1697,13 +1703,18 @@ describe('managed Machine detail', () => {
         const checks = screen.tree.findAllByType(RoundButton).filter(button =>
             button.props.testID === 'managed-machine.progress:checkNow' || button.props.testID === 'managed-machine.observation-check');
         expect(checks).toHaveLength(1);
-        await act(async () => checks[0]!.props.onPress());
-        await flushHookEffects({ cycles: 20 });
-        expect(inspections).toEqual([{ homeId: machine.homeId, managedId: machine.id }]);
+        if (basis !== 'interrupted-password-setup') {
+            await act(async () => checks[0]!.props.onPress());
+            await flushHookEffects({ cycles: 20 });
+            expect(inspections).toEqual([{ homeId: machine.homeId, managedId: machine.id }]);
+        }
         if (basis === 'enrolled-observation-unavailable') {
             expect(screen.findByTestId('managed-machine.installation-retry')).toBeNull();
             await screen.unmount();
             return;
+        }
+        if (basis === 'interrupted-password-setup') {
+            expect(screen.tree.findByType(ManagedCreationProgress).props.operation?.snapshot).toMatchObject(interrupted);
         }
         const retry = screen.tree.findAll(node => node.props?.testID === 'managed-machine.installation-retry'
             && typeof node.props.onPress === 'function')[0];

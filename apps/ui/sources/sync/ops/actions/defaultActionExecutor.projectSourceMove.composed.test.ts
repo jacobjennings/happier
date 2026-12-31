@@ -8,6 +8,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
@@ -107,7 +108,7 @@ async function fixture(options: {
 
 function remoteCaller(serverId: string) {
     const receive = createUiClientActionReverseHandler({ serverId, accountId: account.accountId, isCurrent: () => true });
-    return createActionExecutor({
+    return createActionExecutor(createActionExecutorBoundaryFixture({
         clientActionExecute: createClientActionReverseDispatcher(() => ({
             hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE,
             callConnectedClientRpc: async (method, payload, options) => {
@@ -117,7 +118,7 @@ function remoteCaller(serverId: string) {
                 return { ok: true, result: await receive(payload, { signal: options.signal ?? new AbortController().signal }) };
             },
         })),
-    });
+    }));
 }
 
 describe('Project Source Move in the answering client', () => {
