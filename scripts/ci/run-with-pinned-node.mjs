@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { delimiter, dirname } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 
 import { resolveNpmCommandInvocation } from '../workspaces/execPnpmCommand.mjs';
 
@@ -52,6 +52,12 @@ try {
   process.stderr.write(`[pinned-node:${label}] Node v${version} (${node})\n`);
 
   const env = { ...process.env };
+  // Harness exports its disposable cache beside the scheduled checkout and
+  // removes that run directory after collecting results.
+  const scheduledCache = resolve('..', 'cache', 'xdg');
+  if (env.XDG_CACHE_HOME === scheduledCache && !env.HAPPIER_WORKSPACE_CAPTURE_ROOT) {
+    env.HAPPIER_WORKSPACE_CAPTURE_ROOT = join(scheduledCache, 'workspace-captures');
+  }
   const pathKey = Object.keys(env).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
   env[pathKey] = [dirname(node), env[pathKey]].filter(Boolean).join(delimiter);
   if (label.endsWith(':setup') && process.platform === 'linux') {

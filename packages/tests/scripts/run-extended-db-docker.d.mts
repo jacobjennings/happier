@@ -1,4 +1,4 @@
-export type ExtendedDbMode = 'e2e' | 'contract' | 'extended' | 'session-system-record-upgrade';
+export type ExtendedDbMode = 'e2e' | 'contract' | 'extended' | 'session-system-record-upgrade' | 'automation-summary-upgrade' | 'upgrade-contract';
 export type ExtendedDbName = 'postgres' | 'mysql';
 
 export interface ExtendedDbArgs {

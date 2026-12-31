@@ -680,6 +680,21 @@ Default in-place UI confirmation and app-owned approval replay share the same
 present-user host predicate, excluding external credentials, external execution
 authorization and Session RPC authority.
 
+In 0.3 development, when Action admission resolves a Machine or Environment,
+an Account's saved preference for that exact Action, scope, and invoking
+surface takes precedence over the Account-wide preference. Ask first wins
+when both choices are saved for the same scope and surface. With no matching
+choice, the Account-wide preference and then the Action's confirmation default
+apply. Editing the Account-wide choice preserves scoped preferences. A saved
+Allowed choice is subject to non-waivable confirmation and normal execution
+authority.
+
+Opening a log watch for an adopted Machine service with UI Ask first creates
+an Action approval before attaching to native logs. Other Machines use their
+own matching preference or the Account-wide fallback. Services admitted as
+Environment services use their Environment scope. The receiving daemon applies
+this policy for both plain and end-to-end encrypted Accounts.
+
 Connected-account authentication declares the same direct present-user UI
 default for starting, continuing, submitting and cancelling an attempt. The
 service's OAuth, device or credential step owns the connection flow. Explicit

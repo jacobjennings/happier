@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
@@ -16,37 +16,58 @@ import {
   runWorkspacePackageBuild,
 } from './ensureWorkspacePackagesBuiltCli.mjs';
 
-test('root workspace preparation forwards its environment and reuses current shared outputs across components', async (t) => {
-  const repoRoot = mkdtempSync(join(tmpdir(), 'happier-preparation-cli-environment-'));
-  t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
+test('root workspace preparation uses configured capture scratch and reuses current shared outputs', async (t) => {
+  const fixtureRoot = mkdtempSync(join(tmpdir(), 'happier-preparation-cli-environment-'));
+  t.after(() => rmSync(fixtureRoot, { recursive: true, force: true }));
+  const repoRoot = join(fixtureRoot, 'checkout');
+  const captureRoot = process.env.HAPPIER_WORKSPACE_CAPTURE_ROOT || join(fixtureRoot, 'captures');
+  mkdirSync(repoRoot);
   writeFileSync(join(repoRoot, 'package.json'), JSON.stringify({ private: true }));
-  writeFileSync(join(repoRoot, 'pnpm-lock.yaml'), '# fixture\n');
   writeFileSync(join(repoRoot, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n  - packages/*\n');
   const packageDir = join(repoRoot, 'packages/example');
   mkdirSync(join(packageDir, 'src'), { recursive: true });
   writeFileSync(join(packageDir, 'src/index.ts'), 'export const value = "source";\n');
   writeFileSync(join(packageDir, 'package.json'), JSON.stringify({
-    name: '@happier-dev/example', type: 'module', main: './dist/index.js',
+    name: '@happier-dev/example', version: '0.0.0', type: 'module', main: './dist/index.js',
     scripts: { build: 'node compile.mjs' },
   }));
   // The fixture compiler is a genuine child process. Admission, fingerprints,
   // package copying and the root preparation adapter execute their real paths.
   writeFileSync(join(packageDir, 'compile.mjs'), `import {mkdirSync, writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {createRequire} from 'node:module';
+import {join, resolve} from 'node:path';
+createRequire(import.meta.url).resolve('@happier-dev/example/package.json');
 const output = process.env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR;
 mkdirSync(output, {recursive: true});
 writeFileSync(join(output, 'index.js'), 'export const value = ' + JSON.stringify(process.env.FIXTURE_PREPARATION_VALUE ?? 'missing') + ';\\n');
+writeFileSync(join(output, 'capture-directory.json'), JSON.stringify(resolve(process.cwd(), '../../..')));
 `);
+  const exampleSpecifier = 'workspace:*';
+  const importers = { '.': {}, 'packages/example': {} };
   for (const app of ['cli', 'ui', 'server']) {
     const dir = join(repoRoot, 'apps', app);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: `@fixture/${app}`,
-      dependencies: { '@happier-dev/example': '0.0.0' }, bundledDependencies: ['@happier-dev/example'] }));
+      dependencies: { '@happier-dev/example': exampleSpecifier }, bundledDependencies: ['@happier-dev/example'] }));
+    importers[`apps/${app}`] = {
+      dependencies: { '@happier-dev/example': { specifier: exampleSpecifier, version: 'link:../../packages/example' } },
+    };
   }
-  const env = { ...process.env, FIXTURE_PREPARATION_VALUE: 'from-root-preparation' };
+  writeFileSync(join(repoRoot, 'pnpm-lock.yaml'), yaml.dump({ lockfileVersion: '9.0', importers }));
+  const env = {
+    ...process.env,
+    FIXTURE_PREPARATION_VALUE: 'from-root-preparation',
+    HAPPIER_WORKSPACE_BUILD_MODE: 'strict',
+    HAPPIER_WORKSPACE_CAPTURE_INPUTS: '1',
+    HAPPIER_WORKSPACE_CAPTURE_ROOT: relative(process.cwd(), captureRoot) || '.',
+  };
   const options = { repoRoot, env, componentDirs: ['apps/cli', 'apps/server', 'apps/cli'] };
   const first = await runWorkspacePackageBuild(options);
   assert.deepEqual(first.built, ['@happier-dev/example']);
+  const captureDirectory = JSON.parse(readFileSync(join(packageDir, 'dist/capture-directory.json'), 'utf8'));
+  assert.equal(dirname(captureDirectory), realpathSync(captureRoot));
+  assert.equal(existsSync(captureDirectory), false, 'preparation removes its completed capture');
+  t.diagnostic(`Workspace capture created and removed at ${captureDirectory}`);
   for (const app of ['cli', 'server']) {
     assert.equal(readFileSync(join(repoRoot, 'apps', app, 'node_modules/@happier-dev/example/dist/index.js'), 'utf8'),
       'export const value = "from-root-preparation";\n');
