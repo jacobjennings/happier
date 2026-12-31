@@ -23,7 +23,7 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { assertNonEscalatingPermissionMode, resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { getActionSpec, resolveActionExecutionPlacementForInput, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { ApprovalExecutionOriginV1Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ApprovalExecutionOriginV1Schema, isSessionDiscussionApprovalPublicationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -106,19 +106,13 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
     caller: Extract<ApprovalExecutionOriginV1['caller'], Readonly<{ kind: 'session' }>>;
     signal?: AbortSignal;
   }>) => Promise<boolean> | boolean;
-  /**
-   * The live Workflow admission owner's own accepted-authorization currentness
-   * check, reused verbatim for replay. Its parameter shape is the daemon
-   * Workflow runtime's `WorkflowAcceptedAuthorizationCurrentness`, so the same
-   * function answers both the live and the replayed question rather than a
-   * second principal recheck growing beside it.
-   */
+  /** The Workflow owner verifies the principal and, for retained approvals, the admitted Run custody. */
   isWorkflowRunAuthorizationCurrent?: (input: Readonly<{
     authorization: Extract<
       ApprovalExecutionOriginV1['caller'],
       Readonly<{ kind: 'workflowRun' }>
     >['authorization'];
-    reservation?: import('../workflows/recovery').WorkflowDiscussionModelReservationReplay;
+    approval?: import('../workflows/recovery').WorkflowApprovalReplay;
     signal?: AbortSignal;
   }>) => Promise<boolean> | boolean;
   resolveCurrentPermissionMode?: (
@@ -298,16 +292,14 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
           ...(signal ? { signal } : {}) })) return stale('session_changed');
       }
 
-      // A Workflow Run's durable origin carries the exact accepted
-      // authorization its live admission already opened, so replay rechecks the
-      // same principal through the same owner. Without that owner the principal
-      // cannot be rechecked at all, which fails closed exactly like the
-      // Automation arm beside it.
+      // Discussion result publication verifies its sealed invocation at the
+      // existing publisher, including delivery from a settled Run.
       if (origin.caller.kind === 'workflowRun') {
         if (!input.isWorkflowRunAuthorizationCurrent) return stale('workflow_authorization_unavailable');
         if (!await input.isWorkflowRunAuthorizationCurrent({
           authorization: origin.caller.authorization,
-          ...(origin.caller.discussionModelReservation ? { reservation: { origin, input: operands } } : {}),
+          ...(origin.caller.discussionModelReservation || (request && !isSessionDiscussionApprovalPublicationV1(request))
+            ? { approval: { origin, input: operands } } : {}),
           ...(signal ? { signal } : {}),
         })) return stale('workflow_authorization_changed');
       }

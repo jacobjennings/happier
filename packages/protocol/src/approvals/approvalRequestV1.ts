@@ -1,6 +1,7 @@
 import * as zMini from 'zod/mini';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ApprovalRequestStatusSchema, ApprovalRequestV2StatusSchema } from './approvalRequestStatus.js';
+import { requiresLiveCliApprovalOrigin } from './liveCliOrigin.js';
 export { ApprovalRequestStatusSchema, ApprovalRequestV2StatusSchema, type ApprovalRequestStatus } from './approvalRequestStatus.js';
 import { z } from 'zod/mini';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
@@ -839,6 +840,7 @@ export function isSessionDiscussionApprovalPublicationV1(approval: ApprovalReque
  */
 export function requiresExactDaemonApprovalReplay(approval: ApprovalRequest): boolean {
   if (approval.v !== 2) return false;
+  if (requiresLiveCliApprovalOrigin(approval)) return false;
   if (approval.requesterConfirmation) return true;
   const origin = approval.executionOriginV1;
   const actionId = ActionIdSchema.safeParse(approval.actionId);
@@ -879,3 +881,11 @@ export function requiresExactDaemonApprovalReplay(approval: ApprovalRequest): bo
 }
 
 export { resolveApprovalExecutor } from './resolveApprovalExecutor.js';
+export {
+  LIVE_CLI_APPROVAL_DECIDE_METHOD,
+  LIVE_CLI_APPROVAL_ORIGIN_CLIENT_PURPOSE,
+  LiveCliApprovalDecisionSchema,
+  isLiveCliApprovalOriginMethod,
+  liveCliApprovalUnavailable,
+  readLiveCliApprovalOriginScope,
+} from './liveCliOrigin.js';
