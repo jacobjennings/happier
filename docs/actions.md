@@ -110,8 +110,13 @@ Machine RPC, outside the stored operation and approval. With no attendance
 opt-in or no encrypted connection, the daemon returns `needs_attendance`
 and reopens admission. Cancellation or an administrator refusal also
 reopens admission. An accepted receipt records acknowledgement from the
-native reboot scheduler. If that acknowledgement is lost, the operation
-records an uncertain outcome.
+native reboot scheduler. The daemon saves the dispatch under the original
+Action request ID before asking the scheduler to reboot. After reconnect or
+daemon replacement, replaying the same request with the same inputs returns
+the original receipt or the retained uncertain outcome. Replay sends no
+second request to the native scheduler. An acknowledgement confirms scheduling.
+Confirm a completed reboot separately from the Machine's boot identity after
+it reconnects.
 
 The v0.3 fork returns `action_disabled` at CLI and daemon Action admission for
 Provider usage refresh, managed installation prompt responses and local computer

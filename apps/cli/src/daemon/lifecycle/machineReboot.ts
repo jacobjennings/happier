@@ -44,9 +44,7 @@ export function createMachineRebootAction(runtime: MachineRebootRuntime): NonNul
         const ingress: RpcActionExecutorContext = context;
         const admission = ingress.machineAdmission;
         const target = runtime.target();
-        if (!admission || admission.role !== 'manage' || admission.actorAccountId !== admission.custodianAccountId) {
-            return failure('machine_admission_required');
-        }
+        if (!admission) return failure('machine_admission_required');
         if (!target) return unavailable('admission_unavailable');
         const targetCurrent = () => {
             const current = runtime.target();
@@ -67,6 +65,7 @@ export function createMachineRebootAction(runtime: MachineRebootRuntime): NonNul
         if (drain.isQuiescing()) return unavailable(lifecycleRefusal());
         const release = drain.beginMaintenanceDrain();
         let possiblyDispatched = false;
+        let custodyUnavailable = false;
         const remainsCurrent = async () => !signal?.aborted && !drain.isPublicationQuiescing() && targetCurrent()
             && operations.store.get(scope, operationId)?.state === 'running';
         const blocked = (reasons: Awaited<ReturnType<typeof readMachineMaintenanceBlockers>>) =>
@@ -82,11 +81,14 @@ export function createMachineRebootAction(runtime: MachineRebootRuntime): NonNul
                     const bootedAt = runtime.readBootedAt();
                     if (bootedAt === null) return unavailable('required_fact_unavailable');
 
-                    const publishTarget = (task?: { id: string; taskKind: 'machine.reboot.v1'; prompt: ReturnType<typeof MachineSudoPasswordPromptV1Schema.parse> }) => {
+                    const publishTarget = (
+                        task?: { id: string; taskKind: 'machine.reboot.v1'; prompt: ReturnType<typeof MachineSudoPasswordPromptV1Schema.parse> },
+                        dispatchStarted = possiblyDispatched,
+                    ) => {
                         owner.update({ domainRef: { kind: 'machineReboot', serverId: input.serverId,
                             machineId: target.machineId, installationId: target.installationId,
                             ...(task ? { task } : {}),
-                            ...(possiblyDispatched ? { basis: { bootedAt, dispatchStarted: true } } : {}) } });
+                            ...(dispatchStarted ? { basis: { bootedAt, dispatchStarted: true } } : {}) } });
                     };
                     publishTarget();
                     const shutdown = new AbortController();
@@ -102,9 +104,15 @@ export function createMachineRebootAction(runtime: MachineRebootRuntime): NonNul
                         const elevate = (taskContext?: InteractiveSystemTaskContext) => runElevatedMachineReboot({
                             machineId: target.machineId, operationId, signal: effectSignal,
                             onRebootDispatch: async () => {
+                                publishTarget(undefined, true);
+                                owner.update({ cancellation: 'unsupported' });
+                                try {
+                                    await operations.store.retainRebootDispatch(scope, operationId);
+                                } catch (error) {
+                                    custodyUnavailable = true;
+                                    throw error;
+                                }
                                 possiblyDispatched = true;
-                                publishTarget();
-                                owner.update({ cancellation: 'unsupported', progress: { phase: 'reboot.dispatching' } });
                                 await operations.publishCurrentSnapshot(scope, operationId).catch(() => {});
                             },
                         }, {
@@ -153,18 +161,21 @@ export function createMachineRebootAction(runtime: MachineRebootRuntime): NonNul
                     } finally { unsubscribe(); }
 
                     if (outcome.outcome === 'not_applied') {
+                        if (possiblyDispatched) await operations.store.clearRefusedRebootDispatch(scope, operationId);
                         possiblyDispatched = false;
                         publishTarget();
                         if (drain.isPublicationQuiescing()) return unavailable(lifecycleRefusal());
                         if (finalBlockers.length) return blocked(finalBlockers);
+                        if (custodyUnavailable) return unavailable('required_fact_unavailable');
                         if (outcome.reasonCode === 'plan_stale') return failure('plan_changed');
                         return { ...failure(outcome.reasonCode), details: { kind: 'failed', reasonCode: outcome.reasonCode } };
                     }
                     if (outcome.outcome === 'needs_attendance') return unavailable('needs_attendance');
                     possiblyDispatched = true;
                     if (outcome.outcome === 'dispatched') {
-                        owner.update({ progress: { phase: 'reboot.dispatched' } });
-                        return { kind: 'accepted', operation: { operationId }, bootedAt } satisfies MachineRebootResultV1;
+                        const result = { kind: 'accepted', operation: { operationId }, bootedAt } satisfies MachineRebootResultV1;
+                        await operations.store.acknowledgeRebootDispatch(scope, operationId, result);
+                        return result;
                     }
                     return failure('action_outcome_unknown');
                 } finally {
