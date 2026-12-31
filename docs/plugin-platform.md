@@ -3004,6 +3004,14 @@ admits the current plugin caller, input, settings and captured Account before
 the mount can join the existing Resource store. A safe read still obeys an
 explicit plugin-caller policy. One-shot `executeAction` remains available.
 
+In 0.3 development, the Machine Services tab uses the signed
+`machines.services.logs.read` Action for the first page. The first request binds
+the selected native generation. Read and watch continuations also bind the
+source revision returned by that page. The installed daemon routes the admitted
+continuations through its Resource handlers. Watch events carry an invalidation
+digest, and the page read obtains redacted bytes through the same Action.
+A retired generation or source stops follow for that selection.
+
 Preparation must establish read admission, not merely prepare remote delivery.
 The current API-token preparation path defers server grant checks until
 execution, so mounted host Resources refuse that path rather than borrow
