@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 
-import axios from 'axios';
+import axios, { AxiosError } from 'axios';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -12,10 +12,16 @@ import {
   type WorkflowAcceptedAuthorizationV1,
 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import type { WorkflowAcceptedOriginV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 
 import { configuration, reloadConfiguration } from '@/configuration';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import type { RpcHandlerContext } from '@/api/rpc/types';
 
 // Only true system boundaries are replaced: the daemon's credential/settings
 // files, the Account server's HTTP routes (Axios and `fetch`), and nothing else.
@@ -35,11 +41,25 @@ vi.mock('@/persistence', async (importOriginal) => ({
 import { registerApprovalRpcHandlers } from './approvals';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
-import { createProductionDaemonWorkflowRuntime } from '@/daemon/workflows/daemonRuntime';
+import { buildWorkflowActionContext, createProductionDaemonWorkflowRuntime } from '@/daemon/workflows/daemonRuntime';
+import { createWorkflowRunStorageTestkit } from '@/daemon/workflows/workflowRunStorage.testkit';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@/daemon/workflows/workflowRunStorageClient';
 
 const HOME_URL = 'https://workflow-replay-home.example.test';
 const ACCOUNT_ID = 'account-workflow-replay';
 const MACHINE_ID = 'machine-workflow-replay';
+const RUN_ID = 'workflow-run-1';
+const SERVER_IDENTITY = 'srv_workflow_replay';
+const requester = { serverId: SERVER_IDENTITY, accountId: ACCOUNT_ID };
+const starter = { requestRef: 'signed-start', requester };
+const attribution = {
+  requestRef: 'admitted-session-request',
+  requester,
+  persona: { serverId: SERVER_IDENTITY, sessionId: 'origin-session' },
+  origin: null,
+};
+const causalOrigin = { kind: 'direct', actionRequestAttributionV1: attribution } satisfies WorkflowAcceptedOriginV1;
+const starterOrigin = { kind: 'direct', authenticatedStarterV1: starter } satisfies WorkflowAcceptedOriginV1;
 const WORKFLOW_CREDENTIAL_ID = '22222222-2222-4222-8222-222222222222';
 const POOL_ID = '33333333-3333-4333-8333-333333333333';
 
@@ -54,17 +74,44 @@ const credentials = {
   credentialProvenance: 'stored_session' as const,
 };
 
-// The accepted authorization a Workflow Run was admitted with: an API caller's
-// exact credential plus the immutable admitted permission ceiling.
-const authorization: WorkflowAcceptedAuthorizationV1 = {
-  admittedPermissionCeiling: 'safe-yolo',
-  principal: {
-    kind: 'api',
-    accountId: ACCOUNT_ID,
-    principalId: ACCOUNT_ID,
-    credentialId: WORKFLOW_CREDENTIAL_ID,
-  },
+// Use a revocable credential for the causal-requester fixture.
+const principal: WorkflowAcceptedAuthorizationV1['principal'] = {
+  kind: 'api',
+  accountId: ACCOUNT_ID,
+  principalId: ACCOUNT_ID,
+  credentialId: WORKFLOW_CREDENTIAL_ID,
 };
+
+let runStorage: ReturnType<typeof createWorkflowRunStorageTestkit> | undefined;
+let runReads = 0;
+
+async function retainRun(origin: WorkflowAcceptedOriginV1) {
+  const result = await materializeWorkflowAcceptedSnapshotV1({
+    definition: { version: 1, defaults: {}, inputs: [], blocks: [{
+      kind: 'action', id: 'delete-pool', actionId: 'machines.pools.delete', input: {
+        poolId: { kind: 'literal', value: POOL_ID },
+        expectedRevision: { kind: 'literal', value: 3 },
+      },
+    }] },
+    context: { source: { kind: 'inline' }, machineId: MACHINE_ID, inputs: {},
+      executionTarget: { kind: 'detached_run' }, workspaceTarget: { project: {
+        machineId: MACHINE_ID, directory: '/repo', checkoutRootPath: '/repo',
+      } }, origin, authorization: { principal: origin.actionRequestAttributionV1 ? principal : { kind: 'host' } } },
+    admission: { kind: 'user' },
+    effects: { resolveTargetAvailability: async () => true,
+      readActionContract: async () => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec('machines.pools.delete'))) },
+  });
+  if (!result.ok) throw new Error(JSON.stringify(result.error));
+  const accepted = result.snapshot;
+  runStorage = createWorkflowRunStorageTestkit({
+    runId: RUN_ID, machineId: MACHINE_ID, accountId: ACCOUNT_ID, origin: { kind: 'direct' }, state: 'running',
+    acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: ACCOUNT_ID, runId: RUN_ID },
+      acceptedSnapshot: accepted,
+    })),
+  });
+  return accepted;
+}
 
 const rows = new Map<string, Record<string, unknown>>();
 let currentTokens: unknown[] = [];
@@ -98,6 +145,9 @@ function installAccountServer(): void {
     if (url === `${HOME_URL}/v1/account/encryption`) {
       return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
     }
+    if (url === `${HOME_URL}/v1/account/encryption/currentness`) {
+      return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    }
     const artifactPrefix = `${HOME_URL}/v1/artifacts/`;
     if (url.startsWith(artifactPrefix)) {
       const id = decodeURIComponent(url.slice(artifactPrefix.length));
@@ -107,6 +157,15 @@ function installAccountServer(): void {
   });
   vi.spyOn(axios, 'post').mockImplementation(async (url: string, raw: unknown) => {
     const body = raw as Record<string, unknown>;
+    if (url === HOME_URL + WORKFLOW_RUN_STORAGE_HTTP_PATH && body.operation === 'get') {
+      runReads++;
+      if (!runStorage || body.runId !== RUN_ID) {
+        throw Object.assign(new AxiosError('Workflow Run not found'), {
+          response: { status: 404, data: { error: 'run_not_found' } },
+        });
+      }
+      return { status: 200, data: await runStorage.execute({ operation: 'get', runId: RUN_ID }) };
+    }
     if (url === `${HOME_URL}/v1/artifacts`) {
       rows.set(String(body.id), { ...body, ownerAccountId: ACCOUNT_ID, access: 'owner', encryptionMode: 'plain',
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
@@ -150,7 +209,7 @@ function installAccountServer(): void {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
     features: {},
     capabilities: {
-      serverIdentity: { serverIdentityId: 'srv_workflow_replay' },
+      serverIdentity: { serverIdentityId: SERVER_IDENTITY },
       accountStoredContentCompatibility: {
         v: 1,
         minimumProtocolVersion: 2,
@@ -177,6 +236,8 @@ afterAll(() => {
 
 beforeEach(async () => {
   rows.clear();
+  runStorage = undefined;
+  runReads = 0;
   poolDeletes.length = 0;
   currentTokens = [tokenSummary(WORKFLOW_CREDENTIAL_ID)];
   resetInMemoryAccountSettingsContextForTests();
@@ -216,8 +277,9 @@ function daemonWorkflowCurrentness() {
  */
 async function createApprovedWorkflowApproval(
   workflowAcceptedAuthorizationCurrentness: ReturnType<typeof daemonWorkflowCurrentness>,
+  origin?: WorkflowAcceptedOriginV1,
 ): Promise<string> {
-  const { artifactId, open } = await createOpenWorkflowApproval(workflowAcceptedAuthorizationCurrentness);
+  const { artifactId, open } = await createOpenWorkflowApproval(workflowAcceptedAuthorizationCurrentness, origin);
   const store = createCliApprovalsArtifactStore({ credentials });
   const approved = await store.approvalsUpdate({
     artifactId,
@@ -226,7 +288,7 @@ async function createApprovedWorkflowApproval(
       ...open,
       status: 'approved',
       updatedAtMs: open.updatedAtMs + 1,
-      decision: { kind: 'approve', decidedAtMs: open.updatedAtMs + 1 },
+      decision: { kind: 'approve', authority: 'present_user', decidedAtMs: open.updatedAtMs + 1 },
     } as ApprovalRequest,
   });
   expect(approved).toEqual({ ok: true });
@@ -235,7 +297,10 @@ async function createApprovedWorkflowApproval(
 
 async function createOpenWorkflowApproval(
   workflowAcceptedAuthorizationCurrentness: ReturnType<typeof daemonWorkflowCurrentness>,
+  origin: WorkflowAcceptedOriginV1 = causalOrigin,
 ): Promise<Readonly<{ artifactId: string; open: ApprovalRequest }>> {
+  const accepted = await retainRun(origin);
+  const { authorization } = accepted;
   const workflowExecutor = createCliActionExecutorFromCredentials({
     credentials,
     machineId: MACHINE_ID,
@@ -245,16 +310,8 @@ async function createOpenWorkflowApproval(
     'machines.pools.delete',
     { poolId: POOL_ID, expectedRevision: 3 },
     {
-      surface: 'agent',
-      authority: 'account_automation',
-      actionCaller: { kind: 'workflowRun', runId: 'workflow-run-1', authorization },
-      actionRequestAttributionV1: { requestRef: 'admitted-session-request',
-        requester: { serverId: 'srv_workflow_replay', accountId: ACCOUNT_ID },
-        persona: { serverId: 'srv_workflow_replay', sessionId: 'origin-session' }, origin: null },
-      callerPermissionMode: authorization.admittedPermissionCeiling,
-      // Every Workflow step stamps its own exact request identity
-      // (`executionRunStepExecutor.ts`), which the durable origin requires.
-      actionRequestId: 'workflow-run-1:step-1',
+      ...buildWorkflowActionContext({ runId: RUN_ID, authorization, origin: accepted.origin }),
+      actionRequestId: `${RUN_ID}:delete-pool`,
     },
   );
   expect(admitted, JSON.stringify(admitted)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
@@ -272,7 +329,7 @@ async function createOpenWorkflowApproval(
 }
 
 function registerProductionApprovalHandlerMap() {
-  const handlers = new Map<string, (input: unknown) => Promise<unknown>>();
+  const handlers = new Map<string, (input: unknown, context?: RpcHandlerContext) => Promise<unknown>>();
   registerApprovalRpcHandlers({
     rpcHandlerManager: {
       registerHandler(method, handler) {
@@ -283,46 +340,77 @@ function registerProductionApprovalHandlerMap() {
   return handlers;
 }
 
-function registerProductionApprovalHandlers() {
+function getReplayHandler() {
   const replay = registerProductionApprovalHandlerMap().get(RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED);
   if (!replay) throw new Error('approval replay handler was not registered');
   return replay;
 }
 
 describe('machine RPC replay of a deferred Workflow-origin approval', () => {
-  it('performs the approved effect exactly once while the accepted authorization is current', async () => {
-    const workflowAcceptedAuthorizationCurrentness = daemonWorkflowCurrentness();
-    const artifactId = await createApprovedWorkflowApproval(workflowAcceptedAuthorizationCurrentness);
-    const replay = registerProductionApprovalHandlers();
+  const presentUser = { callerAuthority: 'present_user', signal: new AbortController().signal } satisfies RpcHandlerContext;
 
-    const firstReplay = await replay({ artifactId });
-    expect(firstReplay, JSON.stringify(firstReplay)).toMatchObject({
-      ok: true,
-      result: { status: 'executed' },
-    });
-    await expect(replay({ artifactId })).resolves.toMatchObject({
-      ok: true,
-      result: { status: 'executed' },
-    });
+  it.each([['causal requester', causalOrigin], ['authenticated starter', starterOrigin]] as const)(
+    'replays the exact %s once and returns settled history after Run custody is gone', async (_scenario, origin) => {
+      const workflowAcceptedAuthorizationCurrentness = daemonWorkflowCurrentness();
+      const artifactId = await createApprovedWorkflowApproval(workflowAcceptedAuthorizationCurrentness, origin);
+      const replay = getReplayHandler();
 
-    expect(poolDeletes).toEqual([{ poolId: POOL_ID, expectedRevision: 3 }]);
-    const store = createCliApprovalsArtifactStore({ credentials });
-    await expect(store.approvalsGet({ artifactId, serverId: null })).resolves.toMatchObject({
-      status: 'executed',
-      execution: { ok: true },
-    });
-  });
+      const firstReplay = await replay({ artifactId }, presentUser);
+      expect(firstReplay, JSON.stringify(firstReplay)).toMatchObject({
+        ok: true,
+        result: { status: 'executed' },
+      });
+      const readsBeforeSettlementObservation = runReads;
+      expect(readsBeforeSettlementObservation).toBeGreaterThan(0);
+      runStorage = undefined;
+      await expect(replay({ artifactId }, presentUser)).resolves.toMatchObject({
+        ok: true,
+        result: { status: 'executed' },
+      });
+
+      expect(runReads).toBe(readsBeforeSettlementObservation);
+      expect(poolDeletes).toEqual([{ poolId: POOL_ID, expectedRevision: 3 }]);
+      const store = createCliApprovalsArtifactStore({ credentials });
+      await expect(store.approvalsGet({ artifactId, serverId: null })).resolves.toMatchObject({
+        status: 'executed',
+        execution: { ok: true },
+      });
+    },
+  );
+
+  it.each(['different starter', 'different causal requester reference', 'missing requester custody', 'missing Run'] as const)(
+    'refuses an unsettled approval with %s before performing its effect', async variant => {
+      const artifactId = await createApprovedWorkflowApproval(daemonWorkflowCurrentness(),
+        variant === 'different causal requester reference' ? causalOrigin : starterOrigin);
+      if (variant === 'different starter') {
+        await retainRun({ kind: 'direct', authenticatedStarterV1: { ...starter, requestRef: 'another-start' } });
+      } else if (variant === 'different causal requester reference') {
+        await retainRun({ kind: 'direct', actionRequestAttributionV1: { ...attribution, requestRef: 'another-request' } });
+      } else if (variant === 'missing requester custody') {
+        await retainRun({ kind: 'direct' });
+      } else {
+        runStorage = undefined;
+      }
+
+      const replay = getReplayHandler();
+      await expect(replay({ artifactId }, presentUser)).resolves.toMatchObject({
+        ok: true,
+        result: { status: 'failed', execution: { errorCode: 'approval_stale', effectAttempted: false } },
+      });
+      expect(poolDeletes).toHaveLength(0);
+    },
+  );
 
   it('refuses the effect once the accepted authorization credential is revoked before replay', async () => {
     const workflowAcceptedAuthorizationCurrentness = daemonWorkflowCurrentness();
     const artifactId = await createApprovedWorkflowApproval(workflowAcceptedAuthorizationCurrentness);
-    const replay = registerProductionApprovalHandlers();
+    const replay = getReplayHandler();
 
     // Revoking the Workflow's API credential leaves the daemon Account itself
     // authenticated; only the Run's accepted authorization is no longer current.
     currentTokens = [];
 
-    await expect(replay({ artifactId })).resolves.toMatchObject({
+    await expect(replay({ artifactId }, presentUser)).resolves.toMatchObject({
       ok: true,
       result: { status: 'failed' },
     });
