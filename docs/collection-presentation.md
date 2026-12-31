@@ -25,17 +25,15 @@ ownership, not release availability or completed host-header integration.
 
 ### Settings column adapters
 
-Settings domain folders expose `*ColumnAdapter.ts` bindings (Team/Home administration
-use plural `*ColumnAdapters.ts`). Their shared slot-only binding lives at
-`apps/ui/sources/components/settings/shell/settingsCollectionAdapter.ts`.
-Each accepts held, privacy-projected domain facts and produces the existing
-`CollectionRowContent` identity, title, one context line and trailing slots.
-Status rendering is explicitly icon-only; counts preserve unknown versus zero.
-Child keys and expanded/collapsed rollup facts remain separate from row content,
-so the existing collection model retains hierarchy, selection and navigation.
-
-Each binding supplies a Protocol P6 field registry. Connected services uses
-qualified Service/Status, Skills uses Source/Machine, and MCP uses Status/Runs on.
+The mounted Settings presenters own row rendering, query text, and navigation.
+For Connected Services, Skills, Agents, Providers, Plugins Installed, and Store
+Browse, `settingsCollectionAdapter.ts` builds a Protocol field registry from
+each presenter's held row facts. `useSettingsColumnFilter.ts` binds the transient
+draft to the existing Scope Action registry for the presented Home and Account.
+Store Browse feeds the same draft into its registry read before acquiring pages.
+The MCP presenter binds its existing draft directly to the same Scope Action
+registry. The [Actions reference](actions.md#client-configuration-controls-03-development-source)
+lists the fields for each column.
 Missing facts and unknown conditions remain unavailable, including exclusions;
 known empty sets miss positive selections. Source identities are not parsed from
 labels, and Machine reach is supplied by the existing Reach projection. These
