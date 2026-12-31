@@ -306,6 +306,8 @@ export function WorkflowRunScreen(props: Readonly<{
      * surface and leaves the host route's header alone; the pane owns Back.
      */
     embedded?: boolean;
+    /** A passive Work peek may load a Run without marking its failure seen. */
+    acknowledgeFailure?: boolean;
 }> = {}): React.ReactElement {
     const router = useDestinationRouter();
     const params = useDestinationParams<{ runId?: string | string[]; invocationId?: string | string[]; serverId?: string | string[];
@@ -335,12 +337,13 @@ export function WorkflowRunScreen(props: Readonly<{
                 : target === null ? <RunStateFrame embedded={props.embedded === true}>
                     <SurfaceStateCard testID="workflow-run-unavailable" kind="unavailable"
                         title={t('workflows.destination.history.loadFailedTitle')} reason={t('workflows.destination.history.loadFailedBody')} />
-                </RunStateFrame> : <WorkflowRunBody onCloseInvocation={onBack} embedded={props.embedded === true} />}
+                </RunStateFrame> : <WorkflowRunBody onCloseInvocation={onBack} embedded={props.embedded === true}
+                    acknowledgeFailure={props.acknowledgeFailure !== false} />}
         </NavigationBackChromeProvider>
     </>;
 }
 
-function WorkflowRunBody(props: Readonly<{ onCloseInvocation: () => void; embedded?: boolean }>): React.ReactElement {
+function WorkflowRunBody(props: Readonly<{ onCloseInvocation: () => void; embedded?: boolean; acknowledgeFailure: boolean }>): React.ReactElement {
     const { theme } = useUnistyles();
     const contentStyle = React.useMemo(() => ({
         paddingHorizontal: theme.space.s16,
@@ -422,7 +425,7 @@ function WorkflowRunBody(props: Readonly<{ onCloseInvocation: () => void; embedd
         }
         return next;
     }, [invocationEvidenceById]);
-    const [loadState, setLoadState] = React.useState<'loading' | 'ready' | 'failed'>('loading');
+    const [loadState, setLoadState] = React.useState<'loading' | 'ready' | 'summary-only' | 'failed'>('loading');
     const [loadProblem, setLoadProblem] = React.useState<WorkflowProblemPresentation | null>(null);
     /**
      * Asking for the Run again.
@@ -634,13 +637,14 @@ function WorkflowRunBody(props: Readonly<{ onCloseInvocation: () => void; embedd
          * or that newer shared row is what triggered this load.
          */
         const isBackgroundRefresh = loadedDetail !== null && loadedDetail.contentIdentity === contentIdentity
+            && contentScopeKeyRef.current === contentIdentity
             && getStorage().getState().workflowRunsById[workflowRunStoreKey(runId, lifetime.scope)]?.detail !== undefined;
         let cancelled = false;
         const controller = new AbortController();
         const retirement = lifetime.onRetire(() => controller.abort());
         setLoadProblem(null);
         setLoadState((current) => (
-            contentScopeKeyRef.current === requestScopeKey && current === 'ready'
+            current === 'summary-only' || (contentScopeKeyRef.current === requestScopeKey && current === 'ready')
                 ? current
                 : 'loading'
         ));
@@ -661,7 +665,23 @@ function WorkflowRunBody(props: Readonly<{ onCloseInvocation: () => void; embedd
                     || (summaryTerminal && loadedDetail?.terminal === false);
                 let detail: Awaited<ReturnType<typeof workflowRunDetailActions.getRun>> | null = null;
                 if (needsExactDetail) {
-                    detail = await workflowRunDetailActions.getRun(runId, controller.signal);
+                    try {
+                        detail = await workflowRunDetailActions.getRun(runId, controller.signal);
+                    } catch (error) {
+                        if (!(error instanceof WorkflowActionError) || error.code !== 'content_unavailable') throw error;
+                        if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
+                        // A Run can fail before it has an accepted snapshot. Open its exact
+                        // public row even when private detail cannot be opened.
+                        await refreshWorkflowRunById(runId, { signal: controller.signal, fence: lifetime, accountLifetime: lifetime });
+                        if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
+                        const row = getStorage().getState().workflowRunsById[workflowRunStoreKey(runId, lifetime.scope)]?.summary;
+                        if (row?.state !== 'failed' || row.ownerAccountId !== lifetime.scope.accountId) throw error;
+                        loadedDetailRef.current = { contentIdentity: requestScopeKey, revision: row.revision, terminal: true };
+                        setContentScopeKey(null);
+                        setFirstFailedInvocationResolution('resolved');
+                        setLoadState('summary-only');
+                        return;
+                    }
                     if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
                     // The body lands in the one shared owner; this screen keeps no copy.
                     //
@@ -829,9 +849,33 @@ function WorkflowRunBody(props: Readonly<{ onCloseInvocation: () => void; embedd
         setLoadAttempt((attempt) => attempt + 1);
     }, []);
 
-    const summary: WorkflowRunSummaryV1 | null = contentBelongsToActiveScope
+    const showingPublicFailure = loadState === 'summary-only' && accountLifetime?.isCurrent() === true
+        && loadedDetail?.contentIdentity === contentIdentity && cachedRow?.summary?.state === 'failed';
+    const summary: WorkflowRunSummaryV1 | null = contentBelongsToActiveScope || showingPublicFailure
         ? cachedRow?.summary ?? null
         : null;
+    const failurePresented = props.acknowledgeFailure && activelyViewed
+        && (loadState === 'ready' || showingPublicFailure)
+        && summary?.state === 'failed' && summary.failureUnseen === true
+        && summary.ownerAccountId === activeAccountScope?.accountId;
+    const failedAt = failurePresented ? summary.finishedAt ?? null : null;
+    const failureRevision = failurePresented ? summary.revision : null;
+    React.useEffect(() => {
+        if (runId === null || failedAt === null || failureRevision === null || !accountLifetime?.isCurrent()) return;
+        const controller = new AbortController();
+        const retirement = accountLifetime.onRetire(() => controller.abort());
+        void (async () => {
+            try {
+                await workflowRunDetailActions.markFailureSeen({ runId, revision: failureRevision, failedAt }, controller.signal);
+                if (controller.signal.aborted || !accountLifetime.isCurrent() || !isContentIdentityCurrent(contentIdentity)) return;
+                await refreshWorkflowRunById(runId, { signal: controller.signal, fence: accountLifetime, accountLifetime });
+            } catch (error) {
+                if (controller.signal.aborted || !accountLifetime.isCurrent() || !isContentIdentityCurrent(contentIdentity)) return;
+                setControlError(resolveWorkflowProblemPresentation(error, 'run'));
+            }
+        })();
+        return () => { controller.abort(); retirement.dispose(); };
+    }, [accountLifetime, contentIdentity, failedAt, failureRevision, isContentIdentityCurrent, loadAttempt, runId, workflowRunDetailActions]);
     const runMachine = useServerScopedMachine(activeAccountScope?.serverId ?? '', summary?.machineId ?? '');
     const observedRunMachines = React.useMemo(() => activelyViewed && runMachine ? [runMachine] : [], [activelyViewed, runMachine]);
     const presenceNowMs = useMachinePresenceNowMs(observedRunMachines);
