@@ -6,11 +6,12 @@ import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
 import { Modal } from '@/modal';
-import { readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { openSavedSecretReveal } from '@/sync/ops/settings/openSavedSecretReveal';
 import { t } from '@/text';
+import { SavedSecretRevealHistory } from './SavedSecretRevealHistory';
 
 type ValueRowProps = Readonly<{ replaceTestID: string; onReplace?: () => void; disabled?: boolean }>;
 
@@ -39,13 +40,14 @@ export function SavedSecretValueRow(props: ValueRowProps & Readonly<{
 type DisclosureProps = ValueRowProps & Readonly<{
     scope: ServerAccountScope;
     entry: SavedSecretCatalogEntryV1;
+    canReveal: boolean;
 }>;
 
 export function SharedSavedSecretValueRow(props: DisclosureProps) {
     const focused = useIsFocused();
     const { entry } = props;
     if (!focused || entry.revision === null) return <SavedSecretValueRow {...props} />;
-    return <MountedDisclosure key={JSON.stringify([entry.ref, entry.revision, entry.encryptionMode])}
+    return <MountedDisclosure key={JSON.stringify([props.scope.serverId, props.scope.accountId, entry.ref, entry.revision, entry.encryptionMode, props.canReveal])}
         {...props} revision={entry.revision} />;
 }
 
@@ -63,6 +65,7 @@ function isForeground() {
 function MountedDisclosure(props: DisclosureProps & Readonly<{ revision: number }>) {
     const { entry, scope, revision } = props;
     const [state, setState] = React.useState<DisclosureState>({ status: 'hidden' });
+    const [historyEntryId, setHistoryEntryId] = React.useState<string>();
     const invocation = React.useRef<RevealInvocation | null>(null);
     const release = React.useCallback(() => {
         const current = invocation.current;
@@ -112,8 +115,10 @@ function MountedDisclosure(props: DisclosureProps & Readonly<{ revision: number 
                     let retained = false;
                     try {
                         if (!isCurrent() || account.accountId !== scope.accountId) return unavailable;
-                        const material = await readSavedSecretReferenceInContext(account, input.ref, signal, input);
-                        if (!material.ok || !isCurrent() || !account.accountLifetime.isCurrent()) return unavailable;
+                        const material = await openSavedSecretReveal(account, input, signal, isCurrent);
+                        if (!material || !isCurrent() || !account.accountLifetime.isCurrent()) return unavailable;
+                        setHistoryEntryId(material.historyEntryId);
+                        if (!('value' in material)) return unavailable;
                         const retirement = account.accountLifetime.onRetire(hide);
                         current.dispose = () => {
                             retirement.dispose();
@@ -121,7 +126,10 @@ function MountedDisclosure(props: DisclosureProps & Readonly<{ revision: number 
                         };
                         retained = true;
                         setState({ status: 'displayed', value: material.value });
-                        return { status: 'displayed' };
+                        return {
+                            status: 'displayed',
+                            ...(material.historyEntryId ? { historyEntryId: material.historyEntryId } : {}),
+                        };
                     } finally {
                         if (!retained) account.dispose();
                     }
@@ -143,10 +151,13 @@ function MountedDisclosure(props: DisclosureProps & Readonly<{ revision: number 
     }
 
     const displayed = state.status === 'displayed';
-    return <SavedSecretValueRow {...props} value={displayed ? state.value : undefined} refused={state.status === 'refused'}
-        disclosureAction={<RoundButton testID={`saved-secret:${entry.ref}:${displayed ? 'hide' : 'reveal'}`}
+    return <>
+        <SavedSecretValueRow {...props} value={displayed ? state.value : undefined} refused={state.status === 'refused'}
+        disclosureAction={props.canReveal ? <RoundButton testID={`saved-secret:${entry.ref}:${displayed ? 'hide' : 'reveal'}`}
             size="small" display="secondary"
             title={t(displayed ? 'secretsSettings.hideValue' : 'secretsSettings.revealValue')}
             loading={state.status === 'pending'} disabled={state.status === 'pending'}
-            onPress={displayed ? hide : () => { void reveal(); }} />} />;
+            onPress={displayed ? hide : () => { void reveal(); }} /> : undefined} />
+        <SavedSecretRevealHistory scope={scope} secretRef={entry.ref} latestHistoryEntryId={historyEntryId} />
+    </>;
 }

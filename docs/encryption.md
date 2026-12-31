@@ -4689,6 +4689,13 @@ client-only `secrets.shared.reveal` Action carries the reference and revision an
 returns a display receipt. The row holds the displayed value until it is hidden,
 the row is left, or its Account lifetime ends.
 
+On a current Home the display receipt includes a history ID. The Home creates
+and settles a resource-owned reveal record under the same management admission.
+It stores the resource identity, revision, request time and outcome. Settings
+loads those facts when the owner opens Reveal history. A request interrupted
+before settlement remains unconfirmed. History does not advance the resource
+revision and is deleted with the resource.
+
 Deleting a shared Saved Secret runs the same owner-side reference census first. The Home cannot
 semantically inspect an E2EE owner's Settings, so the owner client refuses the delete while its own
 profile, Provider, Voice, MCP, ACP, plugin, Connected Account, or registry token bindings still name the resource and

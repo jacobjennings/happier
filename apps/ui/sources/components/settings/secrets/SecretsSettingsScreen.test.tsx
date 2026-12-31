@@ -190,20 +190,68 @@ async function initializeRemovalSettings(scope: ServerAccountScope, waiveApprova
 }
 
 describe('Saved Secrets editor continuity through the settings screen', () => {
-    it('displays only the confirmed shared value and clears it on collapse', async () => {
-        const { screen, entries } = await mount(false);
+    it('records the confirmed shared reveal and reads its history after hiding the value', async () => {
+        const { screen, scope, entries } = await mount(false);
+        const activity = '/v1/account/saved-secrets/resources/activity';
+        const ref = entries[0]!.ref;
+        const historyEntryId = 'reveal-history-a';
+        const input = { ref, expectedRevision: 3 };
+        let requested = false;
+        let settled = false;
+        harness.answer(scope.serverId, activity, { select: body => {
+            if (requested) {
+                expect(body).toEqual({ ...input, historyEntryId, outcome: 'displayed' });
+                settled = true;
+            } else {
+                expect(body).toEqual({ ...input, outcome: 'requested' });
+                requested = true;
+            }
+            return { body: { historyEntryId } };
+        } });
+        harness.answer(scope.serverId, `${activity}/read`, { select: body => {
+            expect(body).toEqual({ ref });
+            return { body: { items: settled ? [{
+                id: historyEntryId, resourceRevision: 3, createdAt: '2026-12-15T12:00:00.000Z', outcome: 'displayed',
+            }] : [], nextCursor: null } };
+        } });
         const prefix = `saved-secret:${entries[0]!.ref}`;
         await screen.pressByTestIdAsync(`${prefix}:header`);
         await screen.pressByTestIdAsync(`${prefix}:reveal`);
         expect(screen.getTextContent()).not.toContain('test-value-secret-a');
+        expect(harness.requestsFor(activity)).toHaveLength(0);
+        expect(harness.requestsFor(`${activity}/read`)).toHaveLength(0);
 
         confirm.mockResolvedValueOnce(true);
         await screen.pressByTestIdAsync(`${prefix}:reveal`);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('test-value-secret-a'));
         expect(screen.getTextContent()).not.toContain('test-value-secret-b');
+        expect(settled).toBe(true);
+        expect(harness.requestsFor(activity)).toHaveLength(2);
 
         await screen.pressByTestIdAsync(`${prefix}:header`);
         expect(screen.getTextContent()).not.toContain('test-value-secret-a');
+        await screen.pressByTestIdAsync(`${prefix}:header`);
+        await screen.pressByTestIdAsync(`${prefix}:history`);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('secretsSettings.historyRevealed'));
+        expect(screen.getTextContent()).not.toContain('test-value-secret-a');
+    });
+
+    it.each([
+        ['older Home with no activity route', 'Not found', true],
+        ['current Home that reports a missing resource', 'resource_not_found', false],
+    ] as const)('keeps the mounted reveal scoped to the %s response', async (_description, error, allowed) => {
+        const { screen, scope, entries } = await mount(false);
+        const prefix = `saved-secret:${entries[0]!.ref}`;
+        harness.answer(scope.serverId, '/v1/account/saved-secrets/resources/activity', {
+            status: 404, body: { error },
+        });
+        confirm.mockResolvedValueOnce(true);
+        await screen.pressByTestIdAsync(`${prefix}:header`);
+        await screen.pressByTestIdAsync(`${prefix}:reveal`);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(
+            allowed ? 'test-value-secret-a' : 'secretsSettings.valueRefused',
+        ));
+        if (!allowed) expect(screen.getTextContent()).not.toContain('test-value-secret-a');
     });
 
     it('ignores unrelated Settings revisions while readiness and an opened sharing baseline stay current', async () => {
