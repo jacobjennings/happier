@@ -4003,11 +4003,12 @@ persisted. The 0.2 predecessor has no plugin SDK External Sessions author operat
 
 ### Attached bounded Run recovery (0.3 development)
 
-This v0.3 branch accepts ordinary V1 requested actions and omitted legacy
-actions. The strict Session Send and Pending intake schemas reject the upstream
-`{ v: 2, kind: 'recover_execution_run' }` intent before a row is created.
-`sessionInputAdmission` advertises at most epoch 2. Offline and online
-requests use the same admission contract. See [Execution-run targets](pending-delivery.md#execution-run-targets).
+A daemon with the bounded Run recovery handler publishes admission epoch 3 only
+after the Home advertises Pending Input V6. The Home requires epoch 3 to admit
+`{ v: 2, kind: 'recover_execution_run' }`, including when the Machine is offline.
+Older daemons receive `session_input_target_update_required` before row creation.
+Ordinary V1 actions and omitted actions keep their established admission epochs.
+See [Execution-run targets](pending-delivery.md#execution-run-targets).
 
 Machine operation-capability stored reads evaluate each declared leaf independently
 through `machines/operationProtocolCapabilitiesV1.ts`. An unknown version or

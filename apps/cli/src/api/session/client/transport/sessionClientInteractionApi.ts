@@ -87,6 +87,7 @@ export type ExecutionRunAdmittedPendingInputV1 = {
 export type ExecutionRunPendingInputBinding = Readonly<{
     recipient: Readonly<{ kind: 'execution_run'; runId: string }>;
     sidechainId: string;
+    recoveryLocalId?: string;
     isCurrent: () => boolean;
     foregroundState: () => PendingClaimForegroundState;
     getMetadataSnapshot: () => Metadata | null;
@@ -680,6 +681,7 @@ export function createSessionClientInteractionApi(
                             signal: deps.signal ?? metadataWaitAbortController.signal,
                             socket, sessionId: deps.sessionId, recipient: target.recipient,
                             sidechainId: target.sidechainId,
+                            ...(target.recoveryLocalId ? { recoveryLocalId: target.recoveryLocalId } : {}),
                             deliveryTiming: deliveryTiming ?? 'after_foreground_ready',
                             foregroundState: target.foregroundState(),
                         });

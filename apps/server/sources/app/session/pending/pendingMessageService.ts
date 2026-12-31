@@ -807,6 +807,11 @@ async function enqueuePendingMessageWithAdmission(
         return { ok: false, error: "invalid-params" };
     }
     const requestedAction = requestedActionResult.data;
+    if (requestedAction.kind === 'recover_execution_run' && (targetExecutionRunId === null
+        || params.resumeWhenAvailable === true || params.followDeliveryV1 !== undefined
+        || (params.messageRole !== undefined && params.messageRole !== 'user'))) {
+        return { ok: false, error: 'invalid-params' };
+    }
     if (params.nextTurnNote !== undefined && (params.nextTurnNote !== 'file_review_note.v1'
         || requestedAction.kind !== 'enqueue' || targetExecutionRunId !== null
         || deliveryMode !== undefined || admissionMode !== undefined || params.resumeWhenAvailable === true
@@ -1015,7 +1020,7 @@ async function enqueuePendingMessageWithAdmission(
                     || targetAccess.machine.operationProtocolCapabilitiesRevision < 1
                     || !supportsMachineSessionInputAdmissionProtocolVersion(
                         targetAccess.machine.operationProtocolCapabilities,
-                        targetExecutionRunId === null ? 1 : 2,
+                        requestedAction.kind === 'recover_execution_run' ? 3 : targetExecutionRunId === null ? 1 : 2,
                     ))
                 ) {
                     return {
@@ -2778,6 +2783,7 @@ export async function updatePendingRequestedAction(params: Readonly<{
         return { ok: false, error: "invalid-params" };
     }
     if (expectedActionResult && !expectedActionResult.success) return { ok: false, error: "invalid-params" };
+    if (requestedActionResult.data.kind === "recover_execution_run") return { ok: false, error: "invalid-params" };
     if (requestedActionResult.data.kind === "reset_start"
         && (targetExecutionRunId !== null || params.resumeWhenAvailable !== undefined)) {
         return { ok: false, error: "invalid-params" };
@@ -2834,6 +2840,7 @@ export async function updatePendingRequestedAction(params: Readonly<{
         );
         if (!currentActionResult.success) return { ok: false, error: "invalid-params" } as const;
         const currentAction = currentActionResult.data;
+        if (currentAction.kind === "recover_execution_run") return { ok: false, error: "action-conflict" };
         if (expectedActionResult?.success && !isDeepStrictEqual(expectedActionResult.data, currentAction)) {
             return { ok: false, error: "action-conflict" } as const;
         }
