@@ -23,6 +23,7 @@ import {
 } from "@/app/account/savedSecrets/savedSecretResourceService";
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
 import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorContext";
+import { registerSavedSecretRevealHistoryRoutes } from "./registerSavedSecretRevealHistoryRoutes";
 
 function copyBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
     const copy = new Uint8Array(bytes.byteLength);
@@ -86,6 +87,7 @@ function savedSecretResourceErrorHttpStatus(
 }
 
 export function registerSavedSecretResourceRoutes(app: Fastify): void {
+    registerSavedSecretRevealHistoryRoutes(app);
     // Personal resource management does not require Teams. The resource owner
     // still gates every Team-derived audience/access arm before admitting it.
     const routes = app;
