@@ -172,7 +172,10 @@ function npmBoundary() {
 
 it('pages Community npm through the real format reader and clears its continuation when the query changes', async () => {
     const { hook, requests } = await setup('npm-paging', { handleExternalRequest: npmBoundary() });
-    await act(async () => { hook.getCurrent().setSelectedDiscoverSourceId(COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1); });
+    await act(async () => {
+        hook.getCurrent().setSelectedDiscoverSourceId(COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1);
+        hook.getCurrent().setActiveView('discover');
+    });
     await waitForHomeGovernance(() => expect(hook.getCurrent().discoverEntries, 'Community npm first page').toHaveLength(1));
     expect(hook.getCurrent().discoverEntries[0]).toMatchObject({ id: 'sample.one', version: '1.0.0', sourceId: COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1 });
     expect(hook.getCurrent().discoverNextCursor).not.toBeNull();
@@ -191,7 +194,10 @@ it('settles the latest selected source while an earlier catalog response is stil
     let release!: () => void;
     hold(new Promise<void>(resolve => { release = resolve; }));
     onTestFinished(() => { release(); });
-    await act(async () => { hook.getCurrent().setSelectedDiscoverSourceId(sourceId); });
+    await act(async () => {
+        hook.getCurrent().setSelectedDiscoverSourceId(sourceId);
+        hook.getCurrent().setActiveView('discover');
+    });
     await act(async () => { hook.getCurrent().setSelectedDiscoverSourceId(COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1); });
     await waitForHomeGovernance(() => expect(hook.getCurrent().discoverEntries).toHaveLength(1));
     expect(hook.getCurrent().discoverEntries[0]?.sourceId).toBe(COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1);
@@ -227,6 +233,8 @@ it('filters the mounted Settings column over Store Browse demand and preserves i
     await actions.clear();
     await waitForHomeGovernance(() => expect(screen.findByTestId(row)).not.toBeNull());
     expect(await actions.get()).toMatchObject({ filters: {}, searchQuery: 'Sample', matchedCount: 1 });
+    await act(async () => { screen.pressByTestId('settings.plugins.management.view:installed'); });
+    expect(await actions.get()).toMatchObject({ errorCode: 'client_surface_unavailable' });
 });
 
 it('renders current registry listings and a single polite status region through the Plugins page', async () => {

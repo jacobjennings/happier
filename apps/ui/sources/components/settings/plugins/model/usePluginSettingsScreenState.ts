@@ -2,6 +2,7 @@ import * as React from 'react';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useSettingsColumnFilterDraft } from '@/components/settings/shell/useSettingsColumnFilter';
 import { storePluginSourceDemand } from './storeColumnAdapter';
+import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { useActivePluginAccountAvailabilityReader, usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 
 import {
@@ -270,6 +271,10 @@ export type PluginSettingsScreenState = Readonly<{
 export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolean }> = {}): PluginSettingsScreenState {
     const activeServer = useActiveServerSnapshot();
     const discoverExecution = useMountedActionExecution(activeServer.serverId, { openOnRequest: true });
+    // Registry pages and listing details have to answer for the same Account.
+    const registryScope = useAccountSettingsScope();
+    const discoverFilterLifetime = discoverExecution.ready && areServerAccountScopesEqual(discoverExecution.binding?.scope, registryScope)
+        ? discoverExecution.binding : null;
     const discoverAccountKey = discoverExecution.binding ? JSON.stringify([
         discoverExecution.binding.scope.serverId, discoverExecution.binding.scope.accountId,
     ]) : null;
@@ -511,7 +516,8 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
         discoverFilters.kind, sourceSelection, marketplaceSourceRegistryAdministration.sources
             .filter(source => source.enabled && source.kinds.includes('plugin')).map(source => source.id),
     ), [discoverFilters.kind, marketplaceSourceRegistryAdministration.sources, sourceSelection]);
-    const discoverDemanded = desiredDiscoverQuery !== null && discoverExecution.ready && params.focused !== false;
+    const discoverDemanded = desiredDiscoverQuery !== null && discoverFilterLifetime !== null
+        && params.focused !== false && (activeView === 'discover' || Boolean(desiredDiscoverQuery.pluginId));
     const registryBrowse = useRegistryItems({ kind: 'plugin',
         ...(registrySourceIds === undefined ? {} : { sourceIds: registrySourceIds }),
         query: desiredDiscoverQuery?.text.trim() ?? '',
@@ -1405,7 +1411,7 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
         installedFilterLifetime: !administrationTargetSelection.selectedTarget || areServerAccountScopesEqual(
             installedExecution.binding?.scope, discoverExecution.binding?.scope,
         ) ? discoverExecution.binding ?? null : null,
-        discoverFilterLifetime: discoverExecution.binding ?? null,
+        discoverFilterLifetime,
         discoverFilterDraft,
         submitDiscoverSearch,
         discoverEntries: discoverExecution.ready && discoverAuthorityKey === discoverDataKey ? discoverEntries : EMPTY_DISCOVER_VALUES,
