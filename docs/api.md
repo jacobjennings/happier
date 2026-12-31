@@ -148,6 +148,11 @@ Auth flows:
   - The strict JSON body is `{ expectedSeq, expectedPendingVersion?, expectedPublisherGeneration? }`.
     Values are non-negative integers. `expectedPublisherGeneration` must be a
     safe integer. Invalid values or unknown body keys return `400`.
+    The POST requires the `X-Happier-Conditional-Stop-Protocol: 2` header.
+    For a valid body with a missing or unsupported protocol header, the relay
+    returns HTTP `501` with `{ error: "conditional_stop_unsupported" }` before
+    deactivating the session. This also protects a relay upgraded after the CLI's
+    capability check.
   - Atomically checks inside one database transaction that the session is
     unarchived, `seq === expectedSeq` with no `SessionMessage` above
     `expectedSeq`, no queued pending messages or unresolved pending counts
@@ -172,7 +177,10 @@ Auth flows:
   - The CLI `happier session conditional-stop <id> --expected-seq <n> [--expected-pending-version <n>] [--expected-publisher-generation <n>] [--json]`
     checks `/v1/features` before posting to the endpoint. A relay without
     `capabilities.session.conditionalStop.protocolVersion >= 2` yields
-    `conditional_stop_unsupported` without a stop POST or daemon call.
+    `conditional_stop_unsupported` without a stop POST or daemon call. Use a v2
+    CLI that sends the protocol header with a relay that requires it. On HTTP
+    `501`, the CLI reports `conditional_stop_unsupported` and skips the daemon
+    call. An explicit `happier session stop` uses its own command path.
   - When a session publisher registers with the relay, the server emits the
     `session-publisher-binding` event with `{ sessionId, publisherGeneration }`
     to the owning runner socket, and the runner reports that generation to its

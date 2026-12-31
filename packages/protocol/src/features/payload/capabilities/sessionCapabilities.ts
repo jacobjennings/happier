@@ -29,6 +29,7 @@ const SessionProtocolCapabilitySchema = lazySchema(() => z.object({
 export const SESSION_CONDITIONAL_ARCHIVE_IDLE_PROTOCOL_VERSION = 1 as const;
 export const SESSION_CONDITIONAL_DELETE_PROTOCOL_VERSION = 1 as const;
 export const SESSION_CONDITIONAL_DELETE_TRANSCRIPT_SNAPSHOT_PROTOCOL_VERSION = 1 as const;
+export const SESSION_CONDITIONAL_STOP_PROTOCOL_HEADER = 'x-happier-conditional-stop-protocol';
 export const SESSION_CONDITIONAL_STOP_PROTOCOL_VERSION = 2 as const;
 
 export const SessionRuntimeActivityCapabilitiesSchema = SessionProtocolCapabilitySchema;

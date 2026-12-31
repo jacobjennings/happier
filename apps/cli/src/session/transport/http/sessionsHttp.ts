@@ -2,6 +2,7 @@ import axios, { type AxiosResponse } from 'axios';
 import {
   projectSessionMetadataForWire,
   SESSION_CONDITIONAL_ARCHIVE_IDLE_PROTOCOL_VERSION,
+  SESSION_CONDITIONAL_STOP_PROTOCOL_HEADER,
   SESSION_CONDITIONAL_STOP_PROTOCOL_VERSION,
   withConnectedServiceReaderSupport,
   type SessionStoredMessageContent,
@@ -785,6 +786,7 @@ export async function conditionalStopSession(params: Readonly<{
       headers: {
         Authorization: `Bearer ${params.token}`,
         'Content-Type': 'application/json',
+        [SESSION_CONDITIONAL_STOP_PROTOCOL_HEADER]: String(SESSION_CONDITIONAL_STOP_PROTOCOL_VERSION),
       },
       timeout: 10_000,
       validateStatus: () => true,

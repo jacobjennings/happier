@@ -1,3 +1,7 @@
+import {
+    SESSION_CONDITIONAL_STOP_PROTOCOL_HEADER,
+    SESSION_CONDITIONAL_STOP_PROTOCOL_VERSION,
+} from "@happier-dev/protocol";
 import { z } from "zod";
 
 import { checkSessionAccess, requireAccessLevel } from "@/app/share/accessControl";
@@ -230,9 +234,15 @@ export function registerSessionConditionalStopRoute(app: Fastify) {
                     publisherGeneration: z.number().int().min(0).safe(),
                     archivedAt: z.number().int().min(0).optional(),
                 }),
+                501: z.object({ error: z.literal("conditional_stop_unsupported") }),
             },
         },
     }, async (request, reply) => {
+        // Protocol v1 shares the body shape and follows a successful POST with an unfenced stop.
+        if (request.headers[SESSION_CONDITIONAL_STOP_PROTOCOL_HEADER] !== String(SESSION_CONDITIONAL_STOP_PROTOCOL_VERSION)) {
+            return reply.code(501).send({ error: "conditional_stop_unsupported" });
+        }
+
         const userId = request.userId;
         const { sessionId } = request.params;
         const { expectedSeq, expectedPendingVersion, expectedPublisherGeneration } = request.body;
