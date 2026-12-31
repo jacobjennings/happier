@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import * as privacyKit from "privacy-kit";
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, AutomationRunCauseSchema, deriveAutomationOccurrenceKeyV1, encodePlainArtifactStoredContent } from "@happier-dev/protocol";
+import { z } from "zod/mini";
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, AutomationRunCauseSchema, deriveAutomationOccurrenceKeyV1, encodePlainArtifactStoredContent, EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from "@happier-dev/protocol";
 import {
     openWorkflowAcceptedSnapshotStoredEnvelopeV1,
     sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
@@ -9,8 +10,11 @@ import {
     type WorkflowDefinitionV1,
 } from "@happier-dev/protocol/workflows";
 import { WorkflowRunSummaryV1Schema } from "@happier-dev/protocol/workflows/workflowProgressV1";
-import { db, initDbMysql, initDbPostgres } from "@/storage/db";
+import { WorkflowRunAutomationSummariesResultV1Schema, WorkflowRunReadStateSetResultV1Schema, WorkflowRunSourceSummariesResultV1Schema } from "@happier-dev/protocol/workflows/actionsV1";
+import { db, initDbMysql, initDbPglite, initDbPostgres, shutdownDbPglite } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { registerWorkflowRunStorageRoutes } from "@/app/api/routes/automations/registerWorkflowRunStorageRoutes";
+import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { encodeAutomationRunCause } from "@/app/automations/automationRunCauseCodec";
 import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAcceptedSnapshot";
 import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
@@ -20,18 +24,30 @@ import { cancelWorkflowRun, getWorkflowRun, resolveAutomationWorkflowAcceptedSna
 
 const provider = process.env.HAPPIER_DB_PROVIDER;
 
-describe.skipIf(provider !== "postgres" && provider !== "mysql")("Scheduled Workflow prospective Team publication", () => {
+const usesDisposablePglite = provider === "pglite" && process.env.HAPPIER_TEST_PGLITE_DATABASE_DIR !== undefined;
+
+describe.skipIf(provider !== "postgres" && provider !== "mysql" && !usesDisposablePglite)("Scheduled Workflow Team publication", () => {
     const accountIds: string[] = [];
     const teamIds: string[] = [];
     let connected = false;
+    let pgliteInitialized = false;
 
     beforeAll(async () => {
-        const disposableUrl = provider === "mysql"
-            ? process.env.HAPPIER_TEST_MYSQL_DATABASE_URL : process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL;
-        if (!disposableUrl || process.env.DATABASE_URL !== disposableUrl) {
-            throw new Error("Use the disposable provider DB-contract harness");
+        if (provider === "pglite") {
+            const directory = process.env.HAPPIER_TEST_PGLITE_DATABASE_DIR;
+            if (!directory || process.env.HAPPIER_SERVER_LIGHT_DB_DIR !== directory || process.env.HAPPY_SERVER_LIGHT_DB_DIR !== directory) {
+                throw new Error("Use the disposable PGlite DB-contract directory");
+            }
+            await initDbPglite();
+            pgliteInitialized = true;
+        } else {
+            const disposableUrl = provider === "mysql"
+                ? process.env.HAPPIER_TEST_MYSQL_DATABASE_URL : process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL;
+            if (!disposableUrl || process.env.DATABASE_URL !== disposableUrl) {
+                throw new Error("Use the disposable provider DB-contract harness");
+            }
+            if (provider === "mysql") await initDbMysql(); else initDbPostgres();
         }
-        if (provider === "mysql") await initDbMysql(); else initDbPostgres();
         await db.$connect();
         connected = true;
     });
@@ -46,7 +62,10 @@ describe.skipIf(provider !== "postgres" && provider !== "mysql")("Scheduled Work
         accountIds.length = 0;
         teamIds.length = 0;
     });
-    afterAll(async () => { if (connected) await db.$disconnect(); });
+    afterAll(async () => {
+        if (pgliteInitialized) await shutdownDbPglite();
+        else if (connected) await db.$disconnect();
+    });
 
     async function fixture() {
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });
@@ -100,6 +119,88 @@ describe.skipIf(provider !== "postgres" && provider !== "mysql")("Scheduled Work
         };
         return { owner, viewer, team, artifact, binding, snapshot, request };
     }
+
+    it("acknowledges the owner's exact failure while preserving a Team-visible invocation hold", async () => {
+        const f = await fixture();
+        const { runId, automationId } = f.request;
+        const { run } = await resolveAutomationWorkflowAcceptedSnapshot({ ...f.request, visibleTeamId: f.team.id });
+        const finishedAt = new Date("2026-10-23T10:00:00.123Z");
+        const failed = await db.automationRun.update({ where: { id: runId }, data: { state: "failed", finishedAt },
+            select: { revision: true, updatedAt: true, finishedAt: true, attentionSeenFailureAt: true } });
+        expect(failed.attentionSeenFailureAt).toBeNull();
+        const failedAt = finishedAt.toISOString();
+        const cursor = async (accountId: string) => (await db.accountChange.findUniqueOrThrow({
+            where: { accountId_kind_entityId: { accountId, kind: "account", entityId: `workflow-run:${runId}` } },
+        })).cursor;
+        const ownerBefore = await cursor(f.owner.id);
+        const viewerBefore = await cursor(f.viewer.id);
+
+        await withAuthenticatedTestApp(registerWorkflowRunStorageRoutes, async app => {
+            const send = (accountId: string, payload: Record<string, unknown>) => app.inject({ method: "POST",
+                url: "/v3/automations/runs/workflow-storage", headers: { "x-test-user-id": accountId }, payload });
+            const read = async (accountId: string, payload: Record<string, unknown>): Promise<unknown> => {
+                const response = await send(accountId, payload);
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json();
+            };
+            const pageByteLimit = EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES;
+            const attention = async (accountId: string) => {
+                const response = await read(accountId, { operation: "list", pageByteLimit,
+                    request: { runId, attention: "required", projection: "membership" } });
+                return z.object({ runs: z.array(WorkflowRunSummaryV1Schema) }).parse(response).runs;
+            };
+            const sourceSummary = async (accountId: string) => WorkflowRunSourceSummariesResultV1Schema.parse(
+                await read(accountId, { operation: "summaries", pageByteLimit,
+                    request: { sourceArtifactIds: [f.artifact.id], recent: 1 } })).summaries[0];
+            const automationSummary = async (accountId: string) => WorkflowRunAutomationSummariesResultV1Schema.parse(
+                await read(accountId, { operation: "summaries", pageByteLimit, request: { automationIds: [automationId] } })).automationSummaries[0];
+
+            expect(await attention(f.owner.id)).toMatchObject([{ id: runId, failureUnseen: true, heldCount: 0 }]);
+            expect(await attention(f.viewer.id)).toEqual([]);
+            expect(await sourceSummary(f.viewer.id)).toMatchObject({ needsYouCount: 0,
+                lastRun: { runId, failureUnseen: false, invocationAttentionRequired: false } });
+            expect(await automationSummary(f.owner.id)).toMatchObject({ lastRun: { id: runId, failureUnseen: true } });
+
+            const invocation = await db.workflowRunInvocation.create({ data: { runId, sequence: 0n, memberOrdinal: 0n,
+                lifecycle: "waiting_for_review", contentEnvelope: "unopened-private-progress" } });
+            const acknowledge = { operation: "read_state.set", runId, revision: run.revision, failedAt };
+            for (const [accountId, payload, status, error] of [
+                [f.viewer.id, acknowledge, 403, "run_access_denied"],
+                [f.owner.id, { ...acknowledge, revision: run.revision + 1 }, 409, "currentness_conflict"],
+                [f.owner.id, { ...acknowledge, failedAt: new Date(0).toISOString() }, 409, "currentness_conflict"],
+            ] as const) {
+                const refusal = await send(accountId, payload);
+                expect(refusal.statusCode, refusal.body).toBe(status);
+                expect(refusal.json()).toEqual({ error });
+            }
+            expect(await attention(f.owner.id)).toMatchObject([{ failureUnseen: true, invocationAttentionRequired: true }]);
+            expect(await cursor(f.owner.id)).toBe(ownerBefore);
+
+            const result = { runId, attentionSeenFailureAt: failedAt };
+            expect(WorkflowRunReadStateSetResultV1Schema.parse(await read(f.owner.id, acknowledge))).toEqual(result);
+            const cursorAfter = await cursor(f.owner.id);
+            expect(cursorAfter).toBeGreaterThan(ownerBefore);
+            expect(await read(f.owner.id, acknowledge)).toEqual(result);
+            expect(await cursor(f.owner.id)).toBe(cursorAfter);
+            expect(await cursor(f.viewer.id)).toBe(viewerBefore);
+            const held = { id: runId, state: "failed", revision: run.revision, attentionRequired: true,
+                failureUnseen: false, invocationAttentionRequired: true, heldCount: 1 };
+            expect(await attention(f.owner.id)).toMatchObject([{ ...held, attentionSeenFailureAt: failedAt }]);
+            expect(await attention(f.viewer.id)).toMatchObject([{ ...held, attentionSeenFailureAt: null }]);
+            expect(await sourceSummary(f.owner.id)).toMatchObject({ needsYouCount: 1, needsYouRunId: runId,
+                lastRun: { runId, failureUnseen: false, invocationAttentionRequired: true } });
+            expect(await automationSummary(f.viewer.id)).toMatchObject({ lastRun: { id: runId,
+                failureUnseen: false, invocationAttentionRequired: true } });
+            expect(await db.workflowRunInvocation.findUniqueOrThrow({ where: { id: invocation.id } })).toEqual(invocation);
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId },
+                select: { revision: true, updatedAt: true, finishedAt: true, attentionSeenFailureAt: true } }))
+                .toEqual({ ...failed, attentionSeenFailureAt: finishedAt });
+
+            await db.workflowRunInvocation.delete({ where: { id: invocation.id } });
+            expect(await attention(f.owner.id)).toEqual([]);
+            expect(await sourceSummary(f.owner.id)).toMatchObject({ needsYouCount: 0, needsYouRunId: null });
+        });
+    });
 
     it.each(["explicit", "omitted", "private"] as const)("resolves and publishes a scheduled snapshot with %s Team choice", async choice => {
         const f = await fixture();
