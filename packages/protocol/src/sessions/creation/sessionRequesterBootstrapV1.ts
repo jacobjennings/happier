@@ -131,8 +131,21 @@ const ManagedControllerCodecPlaintextV1Schema = lazyZodSchema(() => z.strictObje
 /** Nested purpose discriminants select an already parsed closed context arm. */
 
 
-export function isForeignEncryptedManagedAcquisitionV1(root: ExternalActionExecutionAuthorizationV1['binding']): boolean {
-  return root.actionId === 'machines.managed.acquire' && 'authentication' in root
+type ManagedPolicyContinuation = Pick<ExternalActionManagedContinuationV1, 'managedId' | 'creationRequestId' | 'expectedIntentRevision'>;
+
+export function matchesManagedCreationPolicyRootV1(root: ExternalActionExecutionAuthorizationV1['binding'],
+  continuation: ManagedPolicyContinuation): boolean {
+  if (root.actionId === 'machines.managed.acquire') return root.requestId === continuation.creationRequestId;
+  if (root.actionId !== 'machines.managed.bootstrap.retry' || root.managedAdmission?.actionId !== root.actionId) return false;
+  const retry = root.managedAdmission.input;
+  return retry.homeId === root.serverIdentityId && retry.managedId === continuation.managedId
+    && retry.expectedIntentRevision === continuation.expectedIntentRevision;
+}
+
+export function isForeignEncryptedManagedCreationPolicyRootV1(root: ExternalActionExecutionAuthorizationV1['binding']): boolean {
+  return (root.actionId === 'machines.managed.acquire'
+    || root.actionId === 'machines.managed.bootstrap.retry' && root.managedAdmission?.actionId === root.actionId)
+    && 'authentication' in root
     && root.accountEncryptionMode === 'e2ee' && root.accountId !== root.custodianAccountId
     && root.target.kind === 'machine' && root.target.machineId === root.machineId;
 }
@@ -147,7 +160,9 @@ export function isForeignEncryptedManagedCreationPolicyChildV1(root: ExternalAct
 export function sealManagedCreationActionCodecV1(input: Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
   actionId: typeof MANAGED_CREATION_POLICY_CHILD_ACTION_IDS_V1[number];
-  continuation: Pick<ExternalActionManagedContinuationV1, 'managedId' | 'creationRequestId' | 'expectedIntentRevision'>;
+  continuation: ManagedPolicyContinuation;
+  /** Retry gets the acquisition review digest from Home's recipient lookup. */
+  acquireRequestEnvelopeDigest?: string;
   envelope: ExternalActionRequestEnvelopeV2;
   recipient: MachineInstallationPublicIdentityV1;
   material: ManagedControllerCodecMaterial;
@@ -157,8 +172,10 @@ export function sealManagedCreationActionCodecV1(input: Readonly<{
   const root = authorization.binding;
   const envelope = ExternalActionRequestEnvelopeV2Schema.parse(input.envelope);
   const recipient = MachineInstallationPublicIdentityV1Schema.parse(input.recipient);
-  if (!isForeignEncryptedManagedAcquisitionV1(root) || envelope.managedCreationCodec
-    || envelope.requestId !== root.requestId || input.continuation.creationRequestId !== root.requestId
+  const acquireRequestEnvelopeDigest = root.actionId === 'machines.managed.acquire'
+    ? root.requestEnvelopeDigest : input.acquireRequestEnvelopeDigest;
+  if (!isForeignEncryptedManagedCreationPolicyRootV1(root) || !matchesManagedCreationPolicyRootV1(root, input.continuation)
+    || !acquireRequestEnvelopeDigest || envelope.managedCreationCodec || envelope.requestId !== root.requestId
     || envelope.target?.kind !== 'machine' || envelope.target.machineId !== recipient.machineId) {
     throw new Error('managed_creation_codec_root_mismatch');
   }
@@ -167,7 +184,7 @@ export function sealManagedCreationActionCodecV1(input: Readonly<{
     purpose: {
       kind: 'managed_creation_codec', actionId: input.actionId,
       continuation: { ...input.continuation, controller: { machineId: root.machineId, installationId: root.installationId },
-        acquireRequestEnvelopeDigest: root.requestEnvelopeDigest },
+        acquireRequestEnvelopeDigest },
       recipient: { machineId: recipient.machineId, installationId: recipient.installationId },
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
     },
@@ -199,14 +216,15 @@ export function openManagedCreationActionCodecV1(input: Readonly<{
     const parent = plaintext.authorization.binding;
     const { enrollmentIdentity: _homeReview, ...continuation } = root.managedContinuation;
     const purpose = plaintext.purpose;
-    if (!isForeignEncryptedManagedAcquisitionV1(parent) || !('authentication' in parent)
+    if (!isForeignEncryptedManagedCreationPolicyRootV1(parent) || !matchesManagedCreationPolicyRootV1(parent, continuation)
+      || !('authentication' in parent)
       || parent.serverIdentityId !== root.serverIdentityId || parent.accountId !== root.accountId
       || parent.custodianAccountId !== root.custodianAccountId || parent.requestId !== root.requestId
-      || parent.requestId !== continuation.creationRequestId || purpose.actionId !== root.actionId
+      || purpose.actionId !== root.actionId
       || createCanonicalJsonSigningInput(parent.authentication) !== createCanonicalJsonSigningInput(root.authentication)
       || purpose.recipient.machineId !== input.machineId || purpose.recipient.installationId !== input.installationId
       || continuation.controller.machineId !== parent.machineId || continuation.controller.installationId !== parent.installationId
-      || continuation.acquireRequestEnvelopeDigest !== parent.requestEnvelopeDigest
+      || parent.actionId === 'machines.managed.acquire' && continuation.acquireRequestEnvelopeDigest !== parent.requestEnvelopeDigest
       || createCanonicalJsonSigningInput(purpose.continuation) !== createCanonicalJsonSigningInput(continuation)
       || purpose.requestEnvelopeDigest !== computeExternalActionRequestEnvelopeDigestV1(baseEnvelope)) return null;
     return { type: 'dataKey', machineKey: decodeBase64(plaintext.codec.machineKey) };

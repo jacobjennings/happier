@@ -2347,13 +2347,14 @@ describe('executeExternalAction', () => {
 });
 
 
-it.each(['own key', 'foreign codec'] as const)(
+it.each(['own key', 'foreign codec', 'foreign Retry codec'] as const)(
   'executes only sealed managed policy children matching the exact retained Home review (%s)', async method => {
   const serverId = 'srv_home';
   const target = { kind: 'machine' as const, machineId: 'guest' };
   const installationId = 'guest-installation';
   const authentication = { kind: 'account' as const, tokenEpoch: 1 };
-  const foreign = method === 'foreign codec';
+  const foreign = method !== 'own key';
+  const retry = method === 'foreign Retry codec';
   const principal = { accountId: foreign ? 'requester' : 'owner', authentication, authority: 'present_user' as const };
   const keyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
   const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(7) };
@@ -2385,23 +2386,29 @@ it.each(['own key', 'foreign codec'] as const)(
     ['machines.agentIsolation.set', mutation, { ...mutation, enabled: false }],
   ] as const) {
     const run = async (operand: unknown, review: typeof enrollmentIdentity | null = enrollmentIdentity,
-      current = true) => {
-      const binding = { actionId, target, serverIdentityId: serverId, accountId: principal.accountId, authentication, requestId: 'creation' };
+      current = true, retainedDigest = 'a'.repeat(43)) => {
+      const binding = { actionId, target, serverIdentityId: serverId, accountId: principal.accountId, authentication,
+        requestId: retry ? 'retry' : 'creation' };
       const controller = { machineId: 'controller', installationId: 'controller-installation' };
-      const continuation = { managedId: 'managed', creationRequestId: binding.requestId, expectedIntentRevision: 2 };
-      const parentDigest = 'a'.repeat(43);
+      const continuation = { managedId: 'managed', creationRequestId: 'creation', expectedIntentRevision: 2 };
+      const acquireDigest = 'a'.repeat(43);
+      const retryAction = 'machines.managed.bootstrap.retry';
       const base = sealExternalActionRequestV2({ binding, material, input: operand, randomBytes: tweetnacl.randomBytes });
       const parent = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-parent', binding: {
-        ...binding, ...controller, actionId: 'machines.managed.acquire', target: { kind: 'machine', machineId: controller.machineId },
-        custodianAccountId: 'owner', accountEncryptionMode: 'e2ee', requestEnvelopeDigest: parentDigest,
+        ...binding, ...controller, actionId: retry ? retryAction : 'machines.managed.acquire',
+        target: { kind: 'machine', machineId: controller.machineId },
+        custodianAccountId: 'owner', accountEncryptionMode: 'e2ee', requestEnvelopeDigest: retry ? 'b'.repeat(43) : acquireDigest,
+        ...(retry ? { managedAdmission: { actionId: retryAction, input: { homeId: serverId,
+          managedId: continuation.managedId, expectedIntentRevision: continuation.expectedIntentRevision } } } : {}),
       } });
       const envelope = foreign ? sealManagedCreationActionCodecV1({ authorization: parent, actionId, continuation, envelope: base,
+        ...(retry ? { acquireRequestEnvelopeDigest: acquireDigest } : {}),
         recipient: { machineId: target.machineId, installationId, installationPublicKey: Buffer.from(keyPair.publicKey).toString('base64url') },
         material, randomBytes: tweetnacl.randomBytes }) : base;
       const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-fixture', binding: {
         ...binding, machineId: target.machineId, custodianAccountId: 'owner', installationId, accountEncryptionMode: 'e2ee',
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-        managedContinuation: { ...continuation, acquireRequestEnvelopeDigest: parentDigest, controller,
+        managedContinuation: { ...continuation, acquireRequestEnvelopeDigest: retainedDigest, controller,
           ...(review ? { enrollmentIdentity: review } : {}) },
       } });
       const result = await executeExternalAction({ actionId, envelope, principal, currentMachineId: target.machineId,
@@ -2417,6 +2424,8 @@ it.each(['own key', 'foreign codec'] as const)(
     expect(await run(policy, null)).toMatchObject({ kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope' });
     expect(await run(policy, enrollmentIdentity, false)).toMatchObject(foreign
       ? { kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope' } : { ok: false, errorCode: 'not_authenticated' });
+    if (retry) expect(await run(policy, enrollmentIdentity, true, 'c'.repeat(43)))
+      .toMatchObject({ kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope' });
     expect(delivered).toHaveLength(before);
     expect(await run(policy)).toMatchObject({ ok: true });
     expect(delivered.slice(before)).toEqual([actionId]);

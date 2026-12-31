@@ -1820,12 +1820,15 @@ the receiver checks that projection against the opened request before effects.
 Agent text and guest startup instructions remain protected. An offline admission
 receipt contains only the durable managed id, not a manufactured encrypted Action
 result. Exact enrolled-guest continuation uses the same signed dispatcher with
-current creation and guest authority checks. In 0.3 development, a foreign
-encrypted acquisition seals each reviewed administrator or Agent isolation
-child with a fresh key. The controller wraps that key to the public installation
-identity that Home returns for the admitted guest. The guest verifies the signed
-child and matches it against Home's retained review before applying policy. The
-requester keeps its Account keys, and the child result uses the same fresh key.
+current creation and guest authority checks. In 0.3 development, when a foreign
+encrypted Acquire or Retry first enrolls a dedicated-user guest, the controller
+seals each reviewed administrator or Agent isolation Action with a fresh key.
+Home returns the admitted guest's public installation identity and, for Retry,
+the retained acquisition digest. Each Retry child carries the Retry request ID
+alongside the original creation ID and review digest. The guest verifies the
+signed child and matches it against Home's retained review before applying
+policy. The requester keeps its Account keys, and the child result uses the same
+fresh key.
 This path requires matching controller, Home and guest support for the sealed
 carrier. These are source contracts, with installed-runtime verification pending.
 
