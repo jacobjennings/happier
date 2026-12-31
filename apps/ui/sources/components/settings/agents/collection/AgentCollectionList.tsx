@@ -224,9 +224,10 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
     const [query, setQuery] = React.useState('');
     const { collection: queried, inventoryStatus } = useAgentCollection(props.catalog, query);
     const normalizedQuery = query.trim().toLocaleLowerCase();
-    const queriedBackends = React.useMemo(() => customBackends.filter((backend) => isCommandAgentDefinition(backend)
-        && (!normalizedQuery || (backend.title || backend.name).toLocaleLowerCase().includes(normalizedQuery))),
-    [customBackends, normalizedQuery]);
+    const commandBackends = React.useMemo(() => customBackends.filter(isCommandAgentDefinition), [customBackends]);
+    const queriedBackends = React.useMemo(() => normalizedQuery
+        ? commandBackends.filter(backend => (backend.title || backend.name).toLocaleLowerCase().includes(normalizedQuery))
+        : commandBackends, [commandBackends, normalizedQuery]);
     const lifetime = useActiveServerAccountScopeLifetime();
     const { projectionScope, targetSelection } = props.catalog;
     const machineId = projectionScope?.machineId;
@@ -372,7 +373,7 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
         ];
     const firstGroupKey = groups.find((group) => group.rows.length > 0)?.key ?? null;
     const total = collection.total + commandBackends.length;
-    const searchable = total > SEARCH_THRESHOLD;
+    const searchable = total > SEARCH_THRESHOLD || query.length > 0;
     const noMatches = total > 0
         && collection.onMachine.length === 0
         && collection.available.length === 0

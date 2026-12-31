@@ -514,7 +514,7 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
     });
     const registrySourceIds = React.useMemo(() => storePluginSourceDemand(
         discoverFilters.kind, sourceSelection, marketplaceSourceRegistryAdministration.sources
-            .filter(source => source.enabled && source.kinds.includes('plugin')).map(source => source.id),
+            .filter(source => source.enabled).map(source => source.id),
     ), [discoverFilters.kind, marketplaceSourceRegistryAdministration.sources, sourceSelection]);
     const discoverDemanded = desiredDiscoverQuery !== null && discoverFilterLifetime !== null
         && params.focused !== false && (activeView === 'discover' || Boolean(desiredDiscoverQuery.pluginId));
