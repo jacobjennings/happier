@@ -461,7 +461,8 @@ export async function executeExternalAction(input: Readonly<{
     const managedAdmission = projectExternalActionManagedAdmissionV1(actionId.data, decodedInput);
     if (envelope.data.managedAdmission && !sameStrictJsonValue(managedAdmission, envelope.data.managedAdmission)) {
       throw new TypeError('Managed admission input mismatch');
-    } else if (managedAdmission && envelope.data.v === 2 && !envelope.data.managedAdmission) {
+    } else if (managedAdmission && managedAdmission.actionId !== 'machines.managed.bootstrap.retry'
+      && envelope.data.v === 2 && !envelope.data.managedAdmission) {
       throw new TypeError('Missing managed admission projection');
     }
     const recoveryAdmission = executionAuthorization?.success ? executionAuthorization.data.binding.managedAdmission : undefined;

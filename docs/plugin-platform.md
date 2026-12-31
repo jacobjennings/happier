@@ -3020,9 +3020,12 @@ tab refreshes the window when the watch reports a change.
 A retired generation or source stops follow for that selection. The daemon
 also releases the requester's watches when Home reports final Machine access
 loss, including between polls. An Environment-backed watch retains the
-requester's Account change subscription. An invalidation for its Environment,
-a feed reset, or loss of feed continuity ends that watch and drops queued
-digests. Opening again requires a fresh Environment read. The Machine page
+requester's Account change subscription. A matching Environment change or an
+Account-wide access hint prompts a fresh Home Environment read for that watch.
+A successful read preserves the producer and its pending invalidation. If Home
+refuses the read or the feed loses continuity, the Resource owner ends that
+watch and drops queued digests. Opening again requires a fresh Environment
+read. The Machine page
 closes the watch when Services is hidden and checks the selected generation
 again when the tab is shown.
 
@@ -5523,7 +5526,10 @@ revision returns the writer's typed conflict. The receipt confirms storage only.
 A declared secret field stores a Saved Secret reference in the credential. The
 Action can reuse a selected resource at its captured revision, create an owned
 resource for an entered value, or rotate the resource already held by that
-credential. The V4 writer commits resource changes and the credential together.
+credential. When reusing a resource, the client opens the selected revision
+through its Saved Secret material reader and checks the value against the
+declared manual field schema before writing. The V4 writer checks that same
+revision and commits resource changes and the credential together.
 A stale resource or credential revision refuses the save and preserves both
 records. Resource creation and rotation require present-user authority. A
 Saved Secret stays in use while one of its owner's credentials references it.

@@ -32,7 +32,7 @@ import { z } from 'zod/mini';
 import { ApiTokenGrantV1Schema, ApiTokenSessionSpawnAdmissionV1Schema } from '../auth/apiTokenGrant.js';
 import { AuthTokenAuthenticationEvidenceSnapshotV1Schema } from '../auth/authToken.js';
 import { ActionRequiredAuthoritySchema } from './metadata.js';
-import { ManagedAdmissionComputeInputV1Schema, ManagedAcquireInputV1Schema, ManagedPowerInputV1Schema, ManagedDeleteInputV1Schema } from '../machines/managed/actionsV1.js';
+import { ManagedAdmissionComputeInputV1Schema, ManagedAcquireInputV1Schema, ManagedMutationInputV1Schema, ManagedPowerInputV1Schema, ManagedDeleteInputV1Schema } from '../machines/managed/actionsV1.js';
 import { ManagedMachineEnrollmentIdentityV1Schema } from '../machines/managed/enrollmentIdentityV1.js';
 import { ManagedControllerV1Schema } from '../machines/managed/managedMachineV1.js';
 import { AccountEncryptionModeSchema, type AccountEncryptionMode } from '../features/payload/capabilities/encryptionCapabilities.js';
@@ -703,6 +703,14 @@ export const ExternalActionManagedControlAdmissionV1Schema = lazyZodSchema(() =>
   z.strictObject({ actionId: z.literal('machines.managed.delete'), input: ManagedDeleteInputV1Schema }),
 ]));
 export type ExternalActionManagedControlAdmissionV1 = z.infer<typeof ExternalActionManagedControlAdmissionV1Schema>;
+const ExternalActionManagedRetryAdmissionV1Schema = lazyZodSchema(() => z.strictObject({
+  actionId: z.literal('machines.managed.bootstrap.retry'),
+  input: ManagedMutationInputV1Schema,
+}));
+export const ExternalActionManagedRecoveryAdmissionV1Schema = lazyZodSchema(() => z.discriminatedUnion('actionId', [
+  ExternalActionManagedRetryAdmissionV1Schema,
+  ...ExternalActionManagedControlAdmissionV1Schema.def.options,
+]));
 const ExternalActionManagedAcquireAdmissionV1Schema = lazyZodSchema(() => z.strictObject({
   actionId: z.literal('machines.managed.acquire'),
   input: ManagedAdmissionComputeInputV1Schema,
@@ -711,7 +719,7 @@ const ExternalActionManagedAcquireAdmissionV1Schema = lazyZodSchema(() => z.stri
 
 export const ExternalActionManagedAdmissionV1Schema = lazyZodSchema(() => z.discriminatedUnion('actionId', [
   ExternalActionManagedAcquireAdmissionV1Schema,
-  ...ExternalActionManagedControlAdmissionV1Schema.def.options,
+  ...ExternalActionManagedRecoveryAdmissionV1Schema.def.options,
 ]));
 export type ExternalActionManagedAdmissionV1 = z.infer<typeof ExternalActionManagedAdmissionV1Schema>;
 
@@ -719,6 +727,9 @@ export type ExternalActionManagedAdmissionV1 = z.infer<typeof ExternalActionMana
 export function projectExternalActionManagedAdmissionV1(actionId: string, input: unknown): ExternalActionManagedAdmissionV1 | undefined {
   if (actionId === 'machines.managed.power.set' || actionId === 'machines.managed.delete') {
     return ExternalActionManagedControlAdmissionV1Schema.parse({ actionId, input });
+  }
+  if (actionId === 'machines.managed.bootstrap.retry') {
+    return ExternalActionManagedRetryAdmissionV1Schema.parse({ actionId, input });
   }
   if (actionId === 'machines.managed.acquire') {
     const { agentStart, ...compute } = ManagedAcquireInputV1Schema.parse(input);
@@ -1090,7 +1101,7 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     idempotencyKey: z.optional(AutomationManualIdempotencyKeyV1Schema),
     target: ExternalActionTargetV1Schema,
     managedContinuation: z.optional(ExternalActionManagedContinuationV1Schema),
-    managedAdmission: z.optional(ExternalActionManagedControlAdmissionV1Schema),
+    managedAdmission: z.optional(ExternalActionManagedRecoveryAdmissionV1Schema),
     /** Issuer-qualified private Account executor, scoped by the signed control admission. */
     managedAccountExecutor: z.optional(z.strictObject({ enrolledMachineId: ExternalActionTargetIdV1Schema })),
     handoffAdmission: z.optional(ExternalActionHandoffBindingV1Schema),
