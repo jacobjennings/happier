@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from 'zod/mini';
 
+import type { ComposerAttachmentInputV1 } from '../../runtime/input/composerAttachmentV1.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 
 export const SESSION_MEDIA_MESSAGE_META_KIND_V1 = 'session_media.v1' as const;
@@ -404,3 +405,56 @@ export type SessionMediaFailureV1 = z.infer<typeof SessionMediaFailureV1Schema>;
 export type SessionMediaItemV1 = z.infer<typeof SessionMediaItemV1Schema>;
 export type SessionMediaMessagePayloadV1 = z.infer<typeof SessionMediaMessagePayloadV1Schema>;
 export type SessionMediaMessageMetaV1 = z.infer<typeof SessionMediaMessageMetaV1Schema>;
+
+/** Read the durable media envelope proved by the admitted Composer references. */
+export function readComposerSessionMediaReferencesV1(params: Readonly<{
+  meta: Readonly<Record<string, unknown>> | null;
+  prepared: readonly ComposerAttachmentInputV1[];
+}>): Readonly<
+  | { status: 'absent' }
+  | { status: 'invalid' }
+  | { status: 'admitted'; key: 'happier' | 'happierMedia'; envelope: SessionMediaMessageMetaV1; media: readonly SessionMediaItemV1[] }
+> {
+  const mediaRefs = params.prepared.flatMap((attachment) => (
+    attachment.content?.kind === 'sessionMedia' ? [attachment.content.mediaId] : []
+  ));
+  if (mediaRefs.length === 0) return { status: 'absent' };
+
+  const keys = (['happier', 'happierMedia'] as const).filter(key => {
+    const value = params.meta?.[key];
+    return value !== null && typeof value === 'object'
+      && 'kind' in value && value.kind === SESSION_MEDIA_MESSAGE_META_KIND_V1;
+  });
+  const key = keys[0];
+  if (!key || keys.length !== 1) return { status: 'invalid' };
+  const envelope = SessionMediaMessageMetaV1Schema.safeParse(params.meta?.[key]);
+  if (!envelope.success) return { status: 'invalid' };
+
+  const referencedIds = new Set<string>();
+  for (const mediaId of mediaRefs) {
+    if (referencedIds.has(mediaId)) return { status: 'invalid' };
+    referencedIds.add(mediaId);
+  }
+  const mediaById = new Map<string, SessionMediaItemV1>();
+  for (const item of envelope.data.payload.media) {
+    if (
+      mediaById.has(item.id)
+      || item.role !== 'input'
+      || item.category !== 'attachment'
+      || item.origin.source !== 'user-upload'
+      || typeof item.sha256 !== 'string'
+    ) {
+      return { status: 'invalid' };
+    }
+    mediaById.set(item.id, item);
+  }
+  if (mediaById.size !== referencedIds.size) return { status: 'invalid' };
+
+  const media: SessionMediaItemV1[] = [];
+  for (const mediaId of mediaRefs) {
+    const item = mediaById.get(mediaId);
+    if (!item) return { status: 'invalid' };
+    media.push(item);
+  }
+  return { status: 'admitted', key, envelope: envelope.data, media: Object.freeze(media) };
+}

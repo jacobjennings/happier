@@ -9,6 +9,7 @@ import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
  */
 
 import axios from 'axios';
+import { join } from 'node:path';
 import type { AutomationEventSourcesInvalidatedHostEventV1 } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
 import { readConnectedServicesAccountChangeV1, readProviderAccountUsageRefreshRecordIdV1 } from '@happier-dev/protocol/changes';
 import type { QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -1529,6 +1530,7 @@ export class ApiMachineClient {
         this.actionOperationRuntime = createHostActionOperationRuntime({
             serverId: configuration.activeServerId,
             machineId: this.machine.id,
+            rebootCustodyDirectory: join(configuration.happyHomeDir, 'machine-reboot-dispatches'),
             ...(operationInstallation ? { custodyBinding: {
                 serverId: machineRuntimeServerId, installationId: operationInstallation.installationId,
             } } : {}),

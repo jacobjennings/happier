@@ -99,6 +99,7 @@ describe("Artifact document grants (real SQLite)", () => {
 
     it('derives Plain approval selectors at the header CAS and resolves retained unknown state without read repair', async () => {
         const owner = await plainAccount();
+        const outsider = await plainAccount();
         const id = crypto.randomUUID();
         await withAuthenticatedTestApp(artifactsRoutes, async app => {
             const headers = { 'x-test-user-id': owner.id, ...protocolHeaders };
@@ -139,6 +140,19 @@ describe("Artifact document grants (real SQLite)", () => {
                 kinds: '["approval_request.v1"]', approvalStates: '["open"]' }), headers });
             expect(known.json().items.map((row: { id: string }) => row.id)).toEqual([id]);
             expect(known.json().coverage).toEqual({ status: 'complete', unclassifiedCount: 0 });
+
+            const outsiderHeaders = { 'x-test-user-id': outsider.id, ...protocolHeaders };
+            const hidden = await app.inject({ method: 'GET', url: '/v1/artifacts?' + new URLSearchParams({
+                approvalStates: '["open"]', approvalSessionIds: '["session"]',
+            }), headers: outsiderHeaders });
+            expect(hidden.statusCode).toBe(200);
+            expect(hidden.json()).toMatchObject({ items: [], coverage: { status: 'complete', unclassifiedCount: 0 } });
+            const denied = await app.inject({ method: 'POST', url: '/v1/artifacts/query-hints/batch', headers: outsiderHeaders,
+                payload: { items: [{ artifactId: id, kind: 'v1:other:approval_request.v1', approvalState: null, expectedHeaderVersion: 1 }] } });
+            expect(denied.statusCode).toBe(200);
+            expect(denied.json()).toMatchObject({ items: [{ artifactId: id, success: false }] });
+            expect(await db.artifact.findUniqueOrThrow({ where: { id } }))
+                .toMatchObject({ approvalState: 'open', approvalSessionId: 'session', headerVersion: 1 });
         });
     });
 

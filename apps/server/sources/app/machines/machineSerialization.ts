@@ -69,10 +69,8 @@ export function serializeMachineRow(
         && row.operationProtocolCapabilitiesRevision > 0
             ? row.operationProtocolCapabilitiesRevision
             : null;
-    // A capability leaf is recipient-safe only together with the revision that
-    // proves it was an accepted complete projection. Malformed or partial
-    // persistence, or a revoked/replaced Machine, is deliberately
-    // indistinguishable from unsupported.
+    // The stored reader has already omitted unsupported leaves. The remaining
+    // leaves still need an accepted publication revision and a current Machine.
     const completeOperationProtocolCapabilities =
         capabilityProjection.success
         && capabilityRevision !== null

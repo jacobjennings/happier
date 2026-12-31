@@ -25,11 +25,21 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { withAuthenticatedTestApp } from '../../../testkit/sqliteFastify';
 import { registerAccountEncryptionRoutes } from '../../account/registerAccountEncryptionRoutes';
+import { registerSavedSecretResourceRoutes } from '../../account/registerSavedSecretResourceRoutes';
 import { registerAccountSettingsRoutes } from '../../account/registerAccountSettingsRoutes';
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from './registerQualifiedConnectedAccountCredentialRoutesV4';
 import { handleActionsCommand } from '../../../../../../../cli/src/cli/commands/actions';
 import { reloadConfiguration } from '../../../../../../../cli/src/configuration';
-import { writeStoredCredentialsForServerId } from '../../../../../../../cli/src/persistence';
+import {
+    clearDaemonStateForTestTeardown,
+    readStoredCredentialsForServerId,
+    writeDaemonState,
+    writeStoredCredentialsForServerId,
+} from '../../../../../../../cli/src/persistence';
+import { createDaemonControlApp } from '../../../../../../../cli/src/daemon/controlServer';
+import { createDaemonExternalActionTargetResolver } from '../../../../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
+import { SIGNED_ROOT_ACTION_EXECUTE_PATH } from '../../../../../../../cli/src/daemon/externalActions/signedRootActionControl';
+import { createCliActionExecutorFromCredentials } from '../../../../../../../cli/src/session/actions/createCliActionExecutorFromCredentials';
 import { seedTestServerProfile } from '../../../../../../../cli/src/testkit/serverProfiles';
 import { createResolvedContributionRegistry } from '../../../../../../../cli/src/plugins/projection/registry/createResolvedContributionRegistry';
 import { pluginReloadController } from '../../../../../../../cli/src/plugins/runtime/reload/singleton';
@@ -44,6 +54,7 @@ import { installConnectedAccountDescriptorProjection, retireConnectedAccountDesc
 
 const actionId = 'connectedServices.accounts.credentials.save';
 const credentialPath = '/v4/connect/qualified/credential';
+const materialsPath = '/v1/account/saved-secrets/resources/materials';
 const currentnessPath = '/v1/account/encryption/currentness';
 const service = { pluginId: 'example.credential-save', localId: 'fixture' };
 const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse({
@@ -51,11 +62,16 @@ const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse({
     authentication: { defaultModeId: 'manual', modes: [{
         id: 'manual', kind: 'manual', outcomeReconciliation: 'none',
         accountDirectSave: { fieldKeys: { token: 'apiKey' } },
-        fields: [{ id: 'token', title: 'Token', secret: true, schema: { type: 'string', minLength: 1 } }],
+        fields: [{ id: 'token', title: 'Token', secret: true, schema: { type: 'string', minLength: 24 } }],
+    }, {
+        id: 'short-token', kind: 'manual', outcomeReconciliation: 'none',
+        accountDirectSave: { fieldKeys: { token: 'apiKey' } },
+        fields: [{ id: 'token', title: 'Token', secret: true, schema: { type: 'string', maxLength: 8 } }],
     }] },
 });
 
 const homeId = 'srv_credential_save_fixture';
+const cliProfileId = 'fixture-cli';
 const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: homeId } } });
 const issueToken = (accountId: string) => auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user' });
 
@@ -92,11 +108,28 @@ async function readCredentialSecret(accountId: string, ref: string | undefined) 
 
 describe('Account-direct credential save from composed clients', () => {
     let database: LightSqliteHarness;
+    let registryLease: Awaited<ReturnType<typeof pluginReloadController.acquireRuntimeRegistry>>;
 
     beforeAll(async () => {
         database = await createLightSqliteHarness({ tempDirPrefix: 'happier-client-credential-save-', initAuth: true, initEncrypt: true });
+        registryLease = await pluginReloadController.acquireRuntimeRegistry({
+            resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({
+                happyHomeDir: join(database.baseDir, 'cli-plugin-registry'),
+                pluginIds: [],
+                contributes: createResolvedContributionRegistry({ connectedAccountDescriptors: [{
+                    definition: descriptor, pluginId: service.pluginId, provenance: 'external', source: { kind: 'path' },
+                }] }),
+            }),
+        });
     }, 120_000);
-    afterAll(async () => { await database?.close(); });
+    afterAll(async () => {
+        try {
+            await registryLease?.release();
+            await pluginReloadController.shutdown();
+        } finally {
+            await database?.close();
+        }
+    });
 
     it('saves plaintext on the UI Home and refuses a declaration whose Account scope retired', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -104,13 +137,16 @@ describe('Account-direct credential save from composed clients', () => {
         const ref = { service, accountId: 'ui-fixture' };
         const refusedRef = { service, accountId: 'retired-ui-fixture' };
         const value = randomBytes(24).toString('hex');
-        await withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async app => {
+        await withAuthenticatedTestApp(app => {
+            registerQualifiedConnectedAccountCredentialRoutesV4(app);
+            registerSavedSecretResourceRoutes(app);
+        }, async app => {
             const homes = await serveAccountHomes({
                 homes: [{ key: 'intended', serverUrl: 'https://credential-save-ui.test', accountId: account.id,
                     serverIdentityId: homeId, credentials: { token } }],
                 route: async request => {
                     if (request.path === '/v1/features') return Response.json(features);
-                    if (request.path !== credentialPath) return;
+                    if (request.path !== credentialPath && request.path !== materialsPath) return;
                     const response = await app.inject({
                         method: request.method, url: request.url.pathname + request.url.search,
                         headers: Object.fromEntries(request.headers),
@@ -160,6 +196,38 @@ describe('Account-direct credential save from composed clients', () => {
                 const resource = await readCredentialSecret(account.id, payload.secretRefs?.apiKey);
                 expect(resource.storedContent.t === 'plain' && resource.storedContent.v.value === value).toBe(true);
 
+                const selectedRef = { service, accountId: 'ui-selected-fixture' };
+                const mismatchRef = { service, accountId: 'ui-schema-mismatch-fixture' };
+                const saveSelection = (target: typeof ref, modeId: string) => executor.executeConfirmed(actionId, {
+                    account: target, modeId, fields: {},
+                    selectedSecrets: { token: { ref: resource.entry.ref, resourceRevision: resource.entry.revision } },
+                }, { surface: 'ui', serverId: home.id });
+
+                const selectionStart = homes.httpRequests.length;
+                const selected = await saveSelection(selectedRef, 'manual');
+                expect(selected.ok ? null : selected.errorCode).toBe(null);
+                const selectionTraffic = homes.httpRequests.slice(selectionStart);
+                const readIndex = selectionTraffic.findIndex(request => request.method === 'GET' && request.path === materialsPath);
+                const selectionWriteIndex = selectionTraffic.findIndex(request => request.method === 'POST' && request.path === credentialPath);
+                expect(selectionTraffic.filter(request => request.method === 'GET' && request.path === materialsPath).length).toBe(1);
+                expect(readIndex >= 0 && selectionWriteIndex > readIndex).toBe(true);
+                const selectedRow = await app.inject({ method: 'GET', url: readPath(selectedRef), headers: { authorization: `Bearer ${token}` } });
+                expect(selectedRow.statusCode).toBe(200);
+                const selectedContent = parseCredential(selectedRow.body).content;
+                if (selectedContent.t !== 'plain') throw new Error('Expected plaintext Account envelope');
+                const selectionPayload = parseQualifiedConnectedAccountCredentialPlaintextV1({
+                    ref: selectedRef, authenticationModeId: 'manual', plaintext: selectedContent.v,
+                });
+                expect(selectionPayload.secretRefs?.apiKey === resource.entry.ref && Object.keys(selectionPayload.values).length === 0).toBe(true);
+
+                const mismatchStart = homes.httpRequests.length;
+                const mismatch = await saveSelection(mismatchRef, 'short-token');
+                expect(mismatch.ok ? null : mismatch.errorCode).toBe('connected_account_manual_fields_invalid');
+                expect(homes.httpRequests.slice(mismatchStart).some(request => request.method === 'POST' && request.path === credentialPath)).toBe(false);
+                const missingMismatch = await app.inject({ method: 'GET', url: readPath(mismatchRef), headers: { authorization: `Bearer ${token}` } });
+                expect(missingMismatch.statusCode).toBe(404);
+                expect((await readCredentialSecret(account.id, resource.entry.ref)).entry.revision).toBe(resource.entry.revision);
+
                 retireActiveServerAccountScopeLifetime();
                 const afterRetirement = homes.httpRequests.length;
                 const refused = await save(refusedRef);
@@ -174,7 +242,8 @@ describe('Account-direct credential save from composed clients', () => {
         }, { authentication: 'real' });
     }, 120_000);
 
-    it('saves E2EE through the paired-terminal CLI Action and opens the exact Home writer revision', async () => {
+    it.each(['paired-terminal', 'signed-root daemon'] as const)('saves E2EE through the %s CLI Action and opens the exact Home writer revision', async ingress => {
+        const signedRoot = ingress === 'signed-root daemon';
         const secret = randomBytes(32);
         const material = { type: 'legacy' as const, secret };
         const contentPrivateKey = deriveAccountMachineKeyFromRecoverySecret(secret);
@@ -186,16 +255,17 @@ describe('Account-direct credential save from composed clients', () => {
                 payload: { actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { [actionId]: ['cli'] } } },
             }),
         } });
-        // Account-kind CLI credentials enter the daemon's signed-root path.
-        // A paired terminal without a daemon invokes the Account Action locally.
-        const token = await auth.createToken(account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const token = signedRoot ? await issueToken(account.id)
+            : await auth.createToken(account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
         const credentials = { token, encryption: material };
         const ref = { service, accountId: 'cli-fixture' };
         const value = randomBytes(24).toString('hex');
-        const homeDir = join(database.baseDir, 'cli-home');
+        const homeDir = join(database.baseDir, signedRoot ? 'cli-daemon-home' : 'cli-terminal-home');
         const authenticatedRequests: string[] = [];
+        const rootIngress = `POST ${SIGNED_ROOT_ACTION_EXECUTE_PATH}`;
         vi.stubEnv('HAPPIER_HOME_DIR', homeDir);
         vi.stubEnv('HAPPIER_CLI_PRESENT_USER', 'allowed');
+        if (signedRoot) vi.stubEnv('HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID', cliProfileId);
         reloadConfiguration();
         try {
             await withAuthenticatedTestApp(app => {
@@ -206,42 +276,77 @@ describe('Account-direct credential save from composed clients', () => {
                 });
                 registerAccountEncryptionRoutes(app);
                 registerAccountSettingsRoutes(app);
+                registerSavedSecretResourceRoutes(app);
                 registerQualifiedConnectedAccountCredentialRoutesV4(app);
                 app.get('/v1/features', async () => features);
             }, async app => {
                 const endpoint = await app.listen({ host: '127.0.0.1', port: 0 });
-                const profile = await seedTestServerProfile({ id: 'fixture-cli', homeId,
+                const profile = await seedTestServerProfile({ id: cliProfileId, homeId,
                     serverUrl: 'https://credential-save-cli.test', localServerUrl: endpoint });
                 await writeStoredCredentialsForServerId(profile.id, credentials);
-                const lease = await pluginReloadController.acquireRuntimeRegistry({
-                    resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({ happyHomeDir: homeDir,
-                        pluginIds: [], contributes: createResolvedContributionRegistry({ connectedAccountDescriptors: [{
-                            definition: descriptor, pluginId: service.pluginId, provenance: 'external', source: { kind: 'path' },
-                        }] }) }),
-                });
+                let daemon: ReturnType<typeof createDaemonControlApp> | undefined;
                 try {
-                    let output = '';
-                    const previousExit = process.exitCode;
-                    process.exitCode = undefined;
-                    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
-                        output += String(chunk);
-                        const callback = args.find(argument => typeof argument === 'function');
-                        callback?.();
-                        return true;
-                    });
-                    try {
-                        await handleActionsCommand(['invoke', actionId, '--server-id', profile.id, '--input-json',
-                            JSON.stringify({ account: ref, modeId: 'manual', fields: { token: value } }), '--json']);
-                        expect(process.exitCode).toBe(0);
-                    } finally {
-                        stdout.mockRestore();
-                        process.exitCode = previousExit;
+                    if (signedRoot) {
+                        const machineId = 'credential-save-fixture-machine';
+                        const controlToken = randomBytes(24).toString('hex');
+                        const executor = createCliActionExecutorFromCredentials({
+                            credentials, serverId: profile.id, serverIdentityId: homeId, serverApiUrl: endpoint,
+                            readCredentials: () => readStoredCredentialsForServerId(profile.id),
+                        });
+                        daemon = createDaemonControlApp({
+                            getChildren: () => [], machineId, controlToken,
+                            stopSession: async () => ({ status: 'not_found' }),
+                            spawnSession: async () => { throw new Error('Credential save must not spawn a session'); },
+                            requestShutdown: () => {},
+                            onHappySessionWebhook: () => {},
+                            externalActionApi: {
+                                currentServerId: profile.id, currentAccountId: account.id,
+                                terminalPolicyScope: { token, serverHttpBaseUrl: endpoint },
+                                verifyPat: async () => { throw new Error('Expected the private signed-root route'); },
+                                executor,
+                                resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: endpoint }),
+                            },
+                        });
+                        // Observe the HTTP boundary without retaining credentials or request bodies.
+                        daemon.addHook('preHandler', async request => {
+                            if (request.method === 'POST' && request.url === SIGNED_ROOT_ACTION_EXECUTE_PATH
+                                && request.headers['x-happier-daemon-token'] === controlToken) {
+                                authenticatedRequests.push(rootIngress);
+                            }
+                        });
+                        const controlUrl = await daemon.listen({ host: '127.0.0.1', port: 0 });
+                        writeDaemonState({ pid: process.pid, httpPort: Number(new URL(controlUrl).port), controlToken,
+                            startedAt: Date.now(), startedWithCliVersion: 'test', machineId, accountId: account.id });
                     }
+                    const save = async (input: unknown) => {
+                        let output = '';
+                        const previousExit = process.exitCode;
+                        process.exitCode = undefined;
+                        const stdout = vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
+                            output += String(chunk);
+                            const callback = args.find(argument => typeof argument === 'function');
+                            callback?.();
+                            return true;
+                        });
+                        try {
+                            await handleActionsCommand(['invoke', actionId, '--server-id', profile.id, '--input-json',
+                                JSON.stringify(input), '--json']);
+                            return { output, exitCode: process.exitCode };
+                        } finally {
+                            stdout.mockRestore();
+                            process.exitCode = previousExit;
+                        }
+                    };
+                    const { output, exitCode } = await save({ account: ref, modeId: 'manual', fields: { token: value } });
+                    expect(exitCode).toBe(0);
+                    const rootIndex = authenticatedRequests.indexOf(rootIngress);
                     const writeIndex = authenticatedRequests.indexOf(`POST ${credentialPath}`);
-                    expect(writeIndex >= 0 && authenticatedRequests.slice(0, writeIndex).includes(`GET ${currentnessPath}`)).toBe(true);
-                    const stored = await app.inject({ method: 'GET', url: readPath(ref), headers: { authorization: `Bearer ${token}` } });
-                    expect(stored.statusCode).toBe(200);
-                    const row = parseCredential(stored.body);
+                    if (signedRoot) expect(rootIndex).toBeGreaterThanOrEqual(0);
+                    expect(writeIndex > rootIndex
+                        && authenticatedRequests.slice(rootIndex + 1, writeIndex).includes(`GET ${currentnessPath}`)).toBe(true);
+                    const stored = await fetch(endpoint + readPath(ref), { headers: { authorization: `Bearer ${token}` } });
+                    expect(stored.status).toBe(200);
+                    const row = parseCredential(await stored.text());
                     expect(output.includes(value) || output.includes(token)).toBe(false);
                     expect(isDeepStrictEqual(parseJson(output), { v: 1, ok: true, kind: 'actions_invoke',
                         data: { applied: true, account: ref, credentialRevision: row.credentialRevision } })).toBe(true);
@@ -267,9 +372,54 @@ describe('Account-direct credential save from composed clients', () => {
                     } finally {
                         dataKey.fill(0);
                     }
+                    const selectedRef = { service, accountId: 'cli-selected-fixture' };
+                    const mismatchRef = { service, accountId: 'cli-schema-mismatch-fixture' };
+                    const saveSelection = (target: typeof ref, modeId: string) => save({
+                        account: target, modeId, fields: {},
+                        selectedSecrets: { token: { ref: resource.entry.ref, resourceRevision: resource.entry.revision } },
+                    });
+                    const selectionStart = authenticatedRequests.length;
+                    const selection = await saveSelection(selectedRef, 'manual');
+                    expect(selection.exitCode).toBe(0);
+                    const selectionTraffic = authenticatedRequests.slice(selectionStart);
+                    const readIndex = selectionTraffic.indexOf(`GET ${materialsPath}`);
+                    const selectionWriteIndex = selectionTraffic.indexOf(`POST ${credentialPath}`);
+                    expect(selectionTraffic.filter(request => request === `GET ${materialsPath}`).length).toBe(1);
+                    expect(readIndex >= 0 && selectionWriteIndex > readIndex).toBe(true);
+                    if (signedRoot) {
+                        const ingressIndex = selectionTraffic.indexOf(rootIngress);
+                        expect(ingressIndex >= 0 && readIndex > ingressIndex).toBe(true);
+                    }
+                    const selectedRow = await app.inject({ method: 'GET', url: readPath(selectedRef), headers: { authorization: `Bearer ${token}` } });
+                    expect(selectedRow.statusCode).toBe(200);
+                    const selectedSnapshot = parseCredential(selectedRow.body);
+                    const selectedPlaintext = openQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee',
+                        envelope: selectedSnapshot.content, material });
+                    const selectedPayload = parseQualifiedConnectedAccountCredentialPlaintextV1({
+                        ref: selectedRef, authenticationModeId: 'manual', plaintext: selectedPlaintext,
+                    });
+                    expect(selectedPayload.secretRefs?.apiKey === resource.entry.ref && Object.keys(selectedPayload.values).length === 0).toBe(true);
+                    expect(selection.output.includes(value) || selection.output.includes(token)).toBe(false);
+                    expect(isDeepStrictEqual(parseJson(selection.output), { v: 1, ok: true, kind: 'actions_invoke',
+                        data: { applied: true, account: selectedRef, credentialRevision: selectedSnapshot.credentialRevision } })).toBe(true);
+
+                    const mismatchStart = authenticatedRequests.length;
+                    const mismatch = await saveSelection(mismatchRef, 'short-token');
+                    expect(mismatch.exitCode).toBe(1);
+                    expect(mismatch.output.includes(value) || mismatch.output.includes(token)).toBe(false);
+                    expect(mismatch.output.includes('connected_account_manual_fields_invalid')).toBe(true);
+                    expect(authenticatedRequests.slice(mismatchStart).includes(`POST ${credentialPath}`)).toBe(false);
+                    const missingMismatch = await app.inject({ method: 'GET', url: readPath(mismatchRef), headers: { authorization: `Bearer ${token}` } });
+                    expect(missingMismatch.statusCode).toBe(404);
+                    expect((await readCredentialSecret(account.id, resource.entry.ref)).entry.revision).toBe(resource.entry.revision);
                 } finally {
-                    await lease.release();
-                    await pluginReloadController.shutdown();
+                    if (daemon) {
+                        try {
+                            await daemon.close();
+                        } finally {
+                            await clearDaemonStateForTestTeardown({ includeLockFile: false });
+                        }
+                    }
                 }
             }, { authentication: 'real' });
         } finally {

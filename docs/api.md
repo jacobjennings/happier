@@ -1006,7 +1006,11 @@ existing HTTP 409 `target_unavailable` with an id-only
 `managedAdmission:{managedId}` receipt. A daemon operation is exposed only when
 it actually exists. Protected requests carry a strict compute-only
 `managedAdmission` projection, which the receiver compares with the opened
-input before effects; Agent continuation text stays sealed.
+input before effects. Agent continuation text stays sealed. The protected
+bootstrap Retry projection carries only the Home, managed resource, and intent
+revision. Matching 0.3 development producers and readers use it to bind reviewed
+policy continuation to that Retry. Earlier protected Retry envelopes without the
+projection can still perform bootstrap.
 
 The acquiring Account's creation preference is checked by the shared Action
 origination owner before approval or forwarding. An opened
