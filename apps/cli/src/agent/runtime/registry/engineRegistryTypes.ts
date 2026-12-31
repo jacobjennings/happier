@@ -130,6 +130,8 @@ export type NativeAgentSessionInteractionHostBinding = Readonly<{
         | 'enqueueSessionUserMessage'
         | 'enqueueSessionUserMessageWithDisposition'
         | 'bindExecutionRunPendingInput'
+        | 'markPendingProviderInputDispatched'
+        | 'hasPendingProviderInput'
         | 'subscribeExecutionRunPendingTarget'
         | 'listExecutionRunPendingDeliveryStatuses'
         | 'blockExecutionRunPendingDelivery'

@@ -17,7 +17,7 @@ export function resolvePluginResourcePath(params: Readonly<{
   resourcePath: string;
 }>): ResolvedPluginResourcePath | null {
   const pluginRootPath = params.pluginRootPath.trim();
-  const resourcePath = params.resourcePath.trim();
+  const resourcePath = params.resourcePath;
   if (!pluginRootPath || !resourcePath || resourcePath.includes('\0')) {
     return null;
   }
