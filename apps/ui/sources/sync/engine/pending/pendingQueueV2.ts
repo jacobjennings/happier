@@ -3132,7 +3132,7 @@ export async function retryPendingOutboxOperationV2(params: {
     }
 }
 
-type UpdatePendingMessageV2Params = {
+export async function updatePendingMessageV2(params: {
     sessionId: string;
     pendingId: string;
     text: string;
@@ -3156,15 +3156,7 @@ type UpdatePendingMessageV2Params = {
     session?: Session;
     /** Captured owner currentness, checked across every asynchronous mutation boundary. */
     isCurrent?: () => boolean | Promise<boolean>;
-};
-
-export function updatePendingMessageV2(
-    params: UpdatePendingMessageV2Params & { preparedComposerAdmission: PreparedPendingComposerAdmission },
-): Promise<PendingMessageComposerAdmissionAcceptedFactV1>;
-export function updatePendingMessageV2(
-    params: UpdatePendingMessageV2Params,
-): Promise<PendingMessageEditAcceptedFactV1 | undefined>;
-export async function updatePendingMessageV2(params: UpdatePendingMessageV2Params): Promise<PendingMessageEditAcceptedFactV1 | undefined> {
+}): Promise<PendingMessageEditAcceptedFactV1 | undefined> {
     const { sessionId, pendingId, text, encryption, request } = params;
     const isOwnerCurrent = async (): Promise<boolean> => (
         !params.isCurrent || await params.isCurrent()
