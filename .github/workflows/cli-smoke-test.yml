@@ -2,15 +2,17 @@ name: CI — CLI Smoke Test
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, v0.3 ]
     paths:
       - 'apps/cli/**'
       - '.github/workflows/cli-smoke-test.yml'
+      - 'scripts/pipeline/smoke/cli-smoke.mjs'
   pull_request:
-    branches: [ main ]
+    branches: [ main, v0.3 ]
     paths:
       - 'apps/cli/**'
       - '.github/workflows/cli-smoke-test.yml'
+      - 'scripts/pipeline/smoke/cli-smoke.mjs'
   workflow_dispatch:
 
 permissions:

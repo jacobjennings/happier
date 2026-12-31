@@ -3,6 +3,7 @@ import * as React from 'react';
 import { View, type ViewStyle } from 'react-native';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { Icon } from '@/components/ui/icons/Icon';
+import { buildSshHostKeyPromptBody } from '@/components/ssh/buildSshHostKeyPromptBody';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
@@ -33,7 +34,7 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
     operation?: ActionOperationProjection | null;
     /** D53: a failed Set up recovers on this same machine, or is skipped; never re-acquired. */
     setupRecovery?: Readonly<{ retry?: () => void; skip?: () => void }>;
-    /** Answers the installer task's open sign-in consent; Continue lets it sign the guest in, Cancel ends the attempt. */
+    /** Answers the installer task's current question. */
     answerPrompt?: (approved: boolean) => void;
     /** The page's name for this resource (its enrolled Machine's name); the launch name is only what Create was given. */
     title?: string;
@@ -51,6 +52,12 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
     const status = operation ? resolveActionOperationStatus(operation.snapshot, operation.observation) : null;
     const canRetryInstallation = canRetryManagedInstallation(machine, props.operation, props);
     const prompt = readManagedInstallationPrompt(operation);
+    const sshTrust = prompt && 'fingerprint' in prompt ? prompt : null;
+    const replaceHostKey = sshTrust?.kind === 'ssh.replaceHostKey';
+    const promptDescription = sshTrust
+        ? [t(replaceHostKey ? 'settings.remoteHostsReplaceHostKeyTitle' : 'settings.remoteHostsHostTrustTitle'),
+            buildSshHostKeyPromptBody(sshTrust)].join('\n')
+        : prompt?.message;
     const progress = operation?.snapshot.progress;
     // A held Ask is the user's step, not a stage to wait on: say so and open it (QB76 projection).
     const heldAsk = operation?.snapshot.state === 'running' && progress?.kind === 'phase' ? progress.approval ?? null : null;
@@ -126,8 +133,8 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
                         onPress: props.handlers.reinstall, testID: 'managed-machine.installation-retry' }
                         : props.handlers?.checkNow ? { label: t('managedMachines.inspect.checkNow'), onPress: props.handlers.checkNow,
                             testID: 'managed-machine.installation-check' } : undefined} />
-            </SectionContentRow> : <Item title={name} subtitle={prompt ? prompt.message : heldAsk ? t('approvals.waitingForYou')
-                : status ? describeActionOperationStatusLabel(status.label) : lifecycle.line}
+            </SectionContentRow> : <Item title={name} subtitle={promptDescription ?? (heldAsk ? t('approvals.waitingForYou')
+                : status ? describeActionOperationStatusLabel(status.label) : lifecycle.line)}
                 mode="info" showChevron={false} testID="managed-machine.installation" subtitleLines={prompt ? 0 : undefined}
                 accessoryLayout={prompt && props.answerPrompt ? 'adaptive' : undefined}
                 subtitleLeading={!prompt && !heldAsk && status?.tone === 'active' ? <ActivitySpinner size="small"
@@ -137,7 +144,8 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
                 : prompt && props.answerPrompt ? <View style={setupActions}>
                     <RoundButton title={t('common.cancel')} display="inverted" size="small"
                         testID="managed-machine.installation-prompt-decline" onPress={() => props.answerPrompt?.(false)} />
-                    <RoundButton title={t('common.continue')} size="small"
+                    <RoundButton title={t(replaceHostKey ? 'settings.remoteHostsReplaceHostKeyAction'
+                        : sshTrust ? 'setupOnboarding.remoteSshChecklist.trustHostTitle' : 'common.continue')} size="small"
                         testID="managed-machine.installation-prompt-approve" onPress={() => props.answerPrompt?.(true)} />
                 </View> : installationRetry} />}
             {operationTells ? observationRow : null}

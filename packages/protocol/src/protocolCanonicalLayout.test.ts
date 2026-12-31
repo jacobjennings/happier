@@ -5,6 +5,8 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
+import * as externalActionApi from '@happier-dev/protocol/actions/externalActionApi';
+import * as externalActionLimits from '@happier-dev/protocol/actions/externalActionLimits';
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const requireFromTest = createRequire(import.meta.url);
@@ -56,17 +58,13 @@ describe('Protocol package runtime contracts', () => {
         expect(findDuplicateJsonObjectKeys(raw, packageJsonPath)).toEqual([]);
     });
 
-    it('keeps external Action response limits under one browser-safe owner', async () => {
-        const [api, limits] = await Promise.all([
-            import('@happier-dev/protocol/actions/externalActionApi'),
-            import('@happier-dev/protocol/actions/externalActionLimits'),
-        ]);
-        expect(api.EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES)
-            .toBe(limits.EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES);
-        expect(api.measureExternalActionResultResponseEnvelopeUtf8BytesV1)
-            .toBe(limits.measureExternalActionResultResponseEnvelopeUtf8BytesV1);
-        expect(api.isExternalActionResultWithinResponseEnvelopeLimitV1)
-            .toBe(limits.isExternalActionResultWithinResponseEnvelopeLimitV1);
+    it('keeps external Action response limits under one browser-safe owner', () => {
+        expect(externalActionApi.EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES)
+            .toBe(externalActionLimits.EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES);
+        expect(externalActionApi.measureExternalActionResultResponseEnvelopeUtf8BytesV1)
+            .toBe(externalActionLimits.measureExternalActionResultResponseEnvelopeUtf8BytesV1);
+        expect(externalActionApi.isExternalActionResultWithinResponseEnvelopeLimitV1)
+            .toBe(externalActionLimits.isExternalActionResultWithinResponseEnvelopeLimitV1);
     });
 
     it('resolves every published default subpath to its emitted runtime entrypoint', () => {

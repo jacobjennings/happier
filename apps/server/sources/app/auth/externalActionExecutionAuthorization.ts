@@ -450,8 +450,7 @@ async function readCurrentExternalActionPrincipal(
         const continuation = binding.managedContinuation;
         const policyChild = isManagedCreationPolicyChildActionV1(binding.actionId);
         if (!(policyChild || binding.actionId === 'session.spawn_new' || binding.actionId === 'machines.environment.apply')
-            || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId
-            || policyChild && binding.requestId !== continuation.creationRequestId) return null;
+            || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId) return null;
         try {
             const row = await requireCurrentManagedMachineInTx(reader, { homeId: binding.serverIdentityId,
                 managedId: continuation.managedId, requestId: continuation.creationRequestId,
@@ -1717,8 +1716,10 @@ export async function verifyExternalActionDomainExecutionRequest(
             && ['machines.managed.list', 'machines.managed.get', 'machines.managed.cancel', 'machines.managed.setup.skip'].includes(managedRoot.data)
             && path === managedMachineActionEndpointPathV1(managedRoot.data);
         const continuation = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(proof.body);
-        const childPurpose = managedRoot.data === 'machines.managed.acquire' && method === 'POST'
-            && ['session.spawn_new', 'machines.environment.apply', ...MANAGED_CREATION_POLICY_CHILD_ACTION_IDS_V1].some(action =>
+        const childActions = managedRoot.data === 'machines.managed.acquire'
+            ? ['session.spawn_new', 'machines.environment.apply', ...MANAGED_CREATION_POLICY_CHILD_ACTION_IDS_V1]
+            : managedRoot.data === 'machines.managed.bootstrap.retry' ? MANAGED_CREATION_POLICY_CHILD_ACTION_IDS_V1 : [];
+        const childPurpose = method === 'POST' && childActions.some(action =>
                 path === bindExternalActionExecutionAuthorizationHttpPathV1(action)
                 || path === `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${action}`)
             && continuation.success && continuation.data.managedContinuation !== undefined;

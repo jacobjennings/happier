@@ -4314,8 +4314,12 @@ retains its existing wait-only contract.
 
 Current managed bootstrap observations capture the native resource and controller
 installation on the V2 managed operation reference independently of an installer
-task. An actual installer task supplies only its task id and kind. Already-enrolled
-native boot recovery uses the same correlation without inventing a task or replaying
+task. An installer task contributes its id and kind and can project its open
+question. In 0.3 development, the SSH trust and host-key replacement variants
+add the reviewed host, key type and fingerprints. The current reader accepts
+the earlier label-only snapshot, which carries too little evidence for the
+mounted trust controls. Already-enrolled native boot recovery uses the same
+correlation without inventing a task or replaying
 installation and pairing. Detail shows observed progress and Retry only when that
 operation's captured facts match the retained managed row; a later successful retry
 clears the failed diagnostic. Missing capture is unavailable evidence, not permission
@@ -4833,6 +4837,21 @@ refresh already share `buildSessionListRenderableFromCacheEntry` in 0.3. This po
 uses that owner rather than recreating the predecessor's split metadata projection.
 These changes are development-only. Runtime coexistence and native persistence
 checks have not been executed for this increment.
+
+## Project Source ownership (0.3 fork development)
+
+The additive migration initializes the owner of each existing Source from its
+creator. Current writes store the Account or Team owner explicitly. Current
+readers accept older rows without that column value and validate any persisted
+owner before admitting access. Source V1 retains its optional owner field so
+legacy wire results remain readable. An answering client requires that field
+and complete Home inventory before it can prepare a Move review. A Home that
+cannot establish the destination's resource continuity refuses the Source
+revision update. For a live E2EE Environment, Home requires an explicit empty
+stored Saved Secret capture and the exact Artifact revision. A missing,
+malformed, or nonempty capture holds the Move. Recipient readiness is still
+required for every referenced Artifact. Plain Environment content can still
+prove an empty binding inventory when its stored capture is absent.
 
 ## Automated sender attribution (0.3 development)
 

@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { createActionExecutor } from '@happier-dev/protocol';
+import { createActionExecutor, PluginManifestV2Schema } from '@happier-dev/protocol';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 as output, RegistryFetchResponseV1Schema,
     type RegistryFetchRequestV1 } from '@happier-dev/protocol/registries';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -10,8 +10,9 @@ import type { PromptLibraryStackActionPortV1 } from '@happier-dev/protocol/promp
 import { reloadConfiguration } from '@/configuration';
 import { registerMachineRegistriesRpcHandlers } from '@/api/machine/rpcHandlers.registries';
 import type { RpcHandler } from '@/api/rpc/types';
+import { createLocalPathPluginDistributionIdentity, createPluginTrustRecord } from '@/plugins/store/install/trustIdentity';
 import { createPluginRegistryStateStore } from '@/plugins/store/registry/currentState';
-import { writeCommittedLocalPathPluginFixture } from '@/plugins/store/state.testkit';
+import { prepareOwnedImmutablePluginGeneration } from '@/plugins/store/registry/generationStore';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -27,9 +28,17 @@ it('lists and reads installed package apps through the Machine host and checks o
             const pluginId = 'acme.apps';
             const sourceId = `${pluginId}/apps`;
             const root = join(dir, 'plugin');
-            const manifestPath = join(root, '.happier-plugin/plugin.json');
+            const manifestRelativePath = '.happier-plugin/plugin.json';
+            const manifestPath = join(root, manifestRelativePath);
             await mkdir(join(root, '.happier-plugin'), { recursive: true });
             await writeFile(join(root, 'daemon.mjs'), 'export function activate() { throw new Error("Catalog reads do not activate"); }');
+            const registry = createPluginRegistryStateStore({
+                happyHomeDir: home,
+                // No running plugin executor in this fixture. The installation transaction is real.
+                runtimeLifecycle: { prepare: async () => ({ abort: async () => {}, adopt: async () => {} }) },
+            });
+            const distribution = await createLocalPathPluginDistributionIdentity(root);
+            const trust = createPluginTrustRecord({ pluginId, distribution, approvedAtMs: 1 });
             const manifest = createPluginManifestV2Fixture({
                 id: pluginId, contributes: { registrySources: [
                     { id: 'apps', title: 'Packaged apps', format: 'happier-catalog', kinds: ['app'], packageContent: { path: ' apps.json' } },
@@ -43,20 +52,35 @@ it('lists and reads installed package apps through the Machine host and checks o
             const installCatalog = async (apps: readonly unknown[], version = '1.0.0', path = ' apps.json') => {
                 const registrySources = manifest.contributes?.registrySources?.map(source => source.id === 'apps'
                     ? { ...source, packageContent: { path } } : source);
-                await writeFile(manifestPath, JSON.stringify({ ...manifest, version, contributes: { ...manifest.contributes, registrySources } }));
+                const candidate = { ...manifest, version, contributes: { ...manifest.contributes, registrySources } };
+                await writeFile(manifestPath, JSON.stringify(candidate));
                 await writeFile(join(root, path), JSON.stringify({ schemaVersion: 1, apps }));
-                await writeCommittedLocalPathPluginFixture({ happyHomeDir: home, pluginId, sourceRootPath: root, plugin: {
-                    source: { kind: 'path', locator: root, trustPolicy: 'local_trusted', installPolicy: 'link', resolvedPath: root, manifestPath },
-                    compatibility: { status: 'compatible', diagnostics: [] },
-                    install: { mode: 'link', manifestVersion: version, installedPath: null },
-                    state: { enabled: true },
-                } });
+                const preparedGeneration = await prepareOwnedImmutablePluginGeneration({
+                    paths: registry.paths, pluginId, sourceRootPath: root, manifestRelativePath, distribution,
+                    updatePolicy: 'allowed', createdAtMs: Date.now(),
+                });
+                try {
+                    const result = await registry.install({
+                        pluginId, trust, updatePolicy: 'allowed', optionalAccess: [],
+                        approvedAuthorityManifest: PluginManifestV2Schema.parse(candidate), preparedGeneration,
+                        catalogRecord: {
+                            source: { kind: 'path', locator: root, trustPolicy: 'local_trusted', installPolicy: 'link', resolvedPath: root, manifestPath },
+                            compatibility: { status: 'compatible', diagnostics: [] },
+                            install: { mode: 'link', manifestVersion: version, installedPath: null },
+                            state: { enabled: true },
+                        },
+                    });
+                    expect(result.status).toBe('committed');
+                } finally {
+                    await preparedGeneration.cleanup();
+                }
+                const { materializations } = await registry.readAvailabilityInventory();
+                const installation = materializations.find(entry => entry.pluginId === pluginId);
+                if (!installation) throw new Error('Expected a committed package materialization');
+                return installation;
             };
             await writeFile(join(root, 'apps.json'), JSON.stringify({ schemaVersion: 1, apps: [] }));
-            await installCatalog(['steady', 'changed', 'removed'].map(itemId => ({ itemId, app })));
-            const { materializations } = await createPluginRegistryStateStore({ happyHomeDir: home }).readAvailabilityInventory();
-            const installation = materializations.find(entry => entry.pluginId === pluginId);
-            if (!installation) throw new Error('Expected a committed package materialization');
+            const installation = await installCatalog(['steady', 'changed', 'removed'].map(itemId => ({ itemId, app })));
 
             const port: PromptLibraryStackActionPortV1 = {
                 serverId: 'home', assertCurrent: () => {},
@@ -133,7 +157,9 @@ it('lists and reads installed package apps through the Machine host and checks o
                 });
             }
 
-            await installCatalog([{ itemId: 'steady', app }, { itemId: 'changed', app: { ...app, title: 'New title' } }], '1.1.0', 'relocated.json');
+            const replacement = await installCatalog([
+                { itemId: 'steady', app }, { itemId: 'changed', app: { ...app, title: 'New title' } },
+            ], '1.1.0', 'relocated.json');
             const demands = [...pins.keys()].map(environmentId => ({ environmentId, expectedRevision: 1 }));
             const readEnvironment = vi.fn(async ({ environmentId }: { environmentId: string }) => ({
                 content: { template: { templateRef: pins.get(environmentId)! } },
@@ -152,7 +178,9 @@ it('lists and reads installed package apps through the Machine host and checks o
             expect(checked.results.map(({ kind, key, upstream }) => [kind, key, upstream.state])).toEqual([
                 ['app', 'steady', 'current'], ['app', 'changed', 'update_available'], ['app', 'removed', 'removed_from_source'],
             ]);
-            expect(checked.results[1]?.upstream).toMatchObject({ latest: { path: 'relocated.json', pluginVersion: '1.1.0' } });
+            expect(checked.results[1]?.upstream).toMatchObject({ latest: {
+                path: 'relocated.json', pluginVersion: '1.1.0', occurrenceId: replacement.materializationId,
+            } });
             expect(readEnvironment.mock.calls).toEqual(demands.map(demand => [demand]));
             await checker.runBackgroundAutoUpdateCheck();
             expect(readEnvironment).toHaveBeenCalledTimes(3);

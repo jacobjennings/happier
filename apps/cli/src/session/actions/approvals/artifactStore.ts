@@ -33,10 +33,7 @@ import type { SkillActionPortV1 } from '@happier-dev/protocol/prompts/library/sk
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 
 import { admitTargetActionApprovalTransition } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
-import {
-  executionRunHostActionApprovalRequestsEqual,
-  executionRunHostActionApprovalSubjectsEqual,
-} from './executionRunHostActionApprovalSubject';
+import { executionRunHostActionApprovalSubjectsEqual } from '@happier-dev/protocol/approvals/executionRunHostActionApprovalRequestV1';
 
 /** One adaptation of an already-readable Account Artifact for the Prompt owner. */
 export function projectAccountArtifactToPromptLibraryStoredArtifact(artifact: AccountArtifact | null): PromptLibraryStoredArtifact | null {
@@ -298,7 +295,7 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
       if (!existing || !executionRunHostActionApprovalSubjectsEqual(existing, request)) {
         return { ok: false, errorCode: 'subject_mismatch', error: 'execution_run_host_action_approval_subject_mismatch' };
       }
-      if (executionRunHostActionApprovalRequestsEqual(existing, request)) return { ok: true };
+      if (sameStrictJsonValue(existing, request)) return { ok: true };
       if (existing.status !== 'open'
         || (request.status !== 'approved' && request.status !== 'rejected' && request.status !== 'canceled')
         || request.updatedAtMs < existing.updatedAtMs) {
@@ -360,25 +357,31 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
       if (discussionReply) {
         const rejoin = async () => {
           const artifact = await accountArtifactStore.read(artifactId);
-          if (!artifact) return false;
+          if (!artifact) return null;
           const existing = readBuiltInApprovalArtifact(artifact.header, artifact.body);
-          const subject = existing ? readDiscussionReplyApprovalSubject(existing) : null;
-          if (artifact.access !== 'owner' || !subject || !sameStrictJsonValue(subject, discussionReply)) {
+          if (artifact.access !== 'owner' || !existing || !sameStrictJsonValue(readDiscussionReplyApprovalSubject(existing), discussionReply)) {
             throw Object.assign(new Error('approval_request_subject_mismatch'), { code: 'subject_mismatch' });
           }
           await prepareRequesterRecipient(artifactId, request.v === 2 ? request.requesterConfirmation : undefined);
-          return true;
+          // The deferred Workflow publisher can observe the matched receipt
+          // on this same read. Session returns use their original-input ledger.
+          const returned = request.v === 2 ? request.executionOriginV1.discussionReplyReturn : undefined;
+          return returned && 'kind' in returned ? { artifactId, request: existing } : { artifactId };
         };
         // The original answer owns one private intent. A later final message
         // rejoins its captured draft in every lifecycle state, never replacing
         // text the person is reviewing or creating a successor after settlement.
-        if (await rejoin()) return { artifactId };
+        const joined = await rejoin();
+        if (joined) return joined;
         try {
           const created = await accountArtifactStore.create({ artifactId, header, body: JSON.stringify(request) });
           await prepareRequesterRecipient(created.artifactId, request.v === 2 ? request.requesterConfirmation : undefined);
           return { artifactId: created.artifactId };
         } catch (error) {
-          if (error && typeof error === 'object' && Reflect.get(error, 'code') === 'conflict' && await rejoin()) return { artifactId };
+          if (error && typeof error === 'object' && Reflect.get(error, 'code') === 'conflict') {
+            const raced = await rejoin();
+            if (raced) return raced;
+          }
           throw error;
         }
       }

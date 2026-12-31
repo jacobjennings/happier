@@ -219,6 +219,15 @@ export const ManagedMachineBootstrapApprovalPromptV1Schema = lazyZodSchema(() =>
   }),
   z.strictObject({ kind: z.literal('daemon.replaceRemoteBackgroundServices'), message: ActionOperationProgressLabelV1Schema }),
 ]));
+const ManagedBootstrapOperationPromptV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({
+    kind: ActionOperationProgressPhaseV1Schema.check(z.refine(kind => kind !== 'administrator.establish')),
+    message: ActionOperationProgressLabelV1Schema,
+  }),
+  ManagedMachineBootstrapPromptV1Schema,
+]));
+export type ManagedBootstrapOperationPromptV1 = Readonly<z.infer<typeof ManagedBootstrapOperationPromptV1Schema>>;
+
 export const ActionOperationDomainRefV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
     z.strictObject({
     kind: z.literal('deployment'), serverId: ActionOperationIdentifierV1Schema,
@@ -238,7 +247,7 @@ export const ActionOperationDomainRefV1Schema = lazyZodSchema(() => z.discrimina
     bootstrapTask: z.optional(z.strictObject({ id: ActionOperationIdentifierV1Schema,
       taskKind: z.literal('remote.ssh.bootstrapMachine.v1'),
       /** The task's current unanswered question, so the waiting surface can ask it; answered through `tool.systemTasks` `respond`. */
-      prompt: z.optional(z.strictObject({ kind: ActionOperationProgressPhaseV1Schema, message: ActionOperationProgressLabelV1Schema })),
+      prompt: z.optional(ManagedBootstrapOperationPromptV1Schema),
     })),
   }),
   z.strictObject({

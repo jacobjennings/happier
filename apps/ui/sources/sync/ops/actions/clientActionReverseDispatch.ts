@@ -1,6 +1,7 @@
 import {
     UiActionDispatchRequestV1Schema,
     parseClientActionDispatchResult,
+    withoutClientActionInput,
 } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { projectKnownAccountAuthorityRetirementReceipt } from '@happier-dev/protocol/actions/accountAuthorityRetirement';
@@ -19,17 +20,29 @@ export function createUiClientActionReverseHandler(binding: Readonly<{
         const request = UiActionDispatchRequestV1Schema.safeParse(raw);
         if (!request.success) return failure('invalid_action_input');
         if (!binding.isCurrent() || binding.canExecute?.() === false || !context || context.signal.aborted) return failure('target_unavailable');
-        const { actionId, input, context: admitted } = request.data;
+        const { actionId, input, context: admitted, reviewProposal } = request.data;
         const spec = getActionSpec(actionId);
         const readOnly = spec.sideEffectClass === 'read' || spec.sideEffectClass === 'none';
-        const executor = createDefaultActionExecutor({ admittedClientActionId: actionId });
         try {
-            const execution = await executor.execute(actionId, input, {
-                ...admitted,
+            const accountScope = {
                 serverId: binding.serverId,
                 expectedAccountId: binding.accountId,
                 signal: context.signal,
-            });
+            };
+            const execution = reviewProposal
+                ? await (async () => {
+                    if (admitted.externalActionCredential || admitted.externalActionTarget
+                        || (admitted.authority !== 'account_automation'
+                            && !(admitted.surface === 'cli' && admitted.authority === 'present_user'))) {
+                        return failure('admission_unavailable').execution;
+                    }
+                    // The Machine's address and admission can propose an exact
+                    // Action. The local approval decision supplies effect custody.
+                    return await createDefaultActionExecutor().execute(actionId, withoutClientActionInput(input), accountScope);
+                })()
+                : await createDefaultActionExecutor({ admittedClientActionId: actionId }).execute(actionId, input, {
+                    ...admitted, ...accountScope,
+                });
             // Retirement cannot disclose the old Account's data. Only a declared,
             // validated self-retirement keeps its already-known status-only receipt.
             let safeExecution = execution;
