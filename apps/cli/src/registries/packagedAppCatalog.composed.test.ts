@@ -130,7 +130,7 @@ it('lists and reads installed package apps through the Machine host and checks o
             await installCatalog([{ itemId: 'steady', app }, { itemId: 'changed', app: { ...app, title: 'New title' } }], '1.1.0', 'relocated.json');
             const demands = [...pins.keys()].map(environmentId => ({ environmentId, expectedRevision: 1 }));
             const readEnvironment = vi.fn(async ({ environmentId }: { environmentId: string }) => ({
-                environment: { id: environmentId, revision: 1 }, content: { template: { templateRef: pins.get(environmentId)! } },
+                content: { template: { templateRef: pins.get(environmentId)! } },
             }));
             const checker = createRegistryUpdateCheck({ trackers: [], readEnvironment,
                 ctx: host.fetchContext, readSources: host.readSources });

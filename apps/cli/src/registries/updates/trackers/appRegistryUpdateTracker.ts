@@ -4,10 +4,8 @@ import {
     type RegistryUpdateCheckResultV1,
 } from '@happier-dev/protocol/registries';
 import type { DeploymentEnvironmentContentV1 } from '@happier-dev/deployment-protocol';
-import type { DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
 export type RegistryAppUpdateEnvironmentV1 = Readonly<{
-    environment: Pick<DeploymentEnvironmentHeaderV1, 'id' | 'revision'>;
     content: { template?: Pick<NonNullable<DeploymentEnvironmentContentV1['template']>, 'templateRef'> };
 }>;
 
@@ -34,10 +32,10 @@ export async function checkAppRegistryUpdates(input: Readonly<{
     if (!readEnvironment) throw new RegistryFetchErrorV1({ state: 'needs_machine' });
 
     const selected = await Promise.all([...demand].map(async ([key, revision]) => {
-        const { environment, content } = await readEnvironment({ environmentId: key, expectedRevision: revision });
+        const { content } = await readEnvironment({ environmentId: key, expectedRevision: revision });
         input.ctx.signal?.throwIfAborted();
         const pin = content.template?.templateRef;
-        return environment.id === key && environment.revision === revision && pin?.ref.kind === 'packageContent'
+        return pin?.ref.kind === 'packageContent'
             ? { key, provenance: { sourceId: pin.sourceId, itemId: pin.itemId, format: 'happier-catalog' as const, ref: pin.ref } }
             : null;
     }));
