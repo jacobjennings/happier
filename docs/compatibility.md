@@ -4865,7 +4865,11 @@ owner before admitting access. Source V1 retains its optional owner field so
 legacy wire results remain readable. An answering client requires that field
 and complete Home inventory before it can prepare a Move review. A Home that
 cannot establish the destination's resource continuity refuses the Source
-revision update.
+revision update. For a live E2EE Environment, Home requires an explicit empty
+stored Saved Secret capture and the exact Artifact revision. A missing,
+malformed, or nonempty capture holds the Move. Recipient readiness is still
+required for every referenced Artifact. Plain Environment content can still
+prove an empty binding inventory when its stored capture is absent.
 
 ## Automated sender attribution (0.3 development)
 
