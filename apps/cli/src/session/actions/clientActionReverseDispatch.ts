@@ -68,6 +68,10 @@ export function createClientActionReverseDispatcher(
     // still require the App viewing their exact Session, without fallback.
     const spec = getActionSpec(actionId);
     const reviewProposal = spec.originalExecution?.clientOwnsReview && isClientReviewProposalSurface(context.surface);
+    const requester = context.externalActionExecutionAuthorization?.binding;
+    if (reviewProposal && requester && requester.accountId !== requester.custodianAccountId) {
+      return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+    }
     const accountClientAction = isVoiceConversationActionId(actionId) || isSettingsDeclarationActionIdV1(actionId)
       || reviewProposal
       || actionId === 'machines.add.local.start' || actionId === 'machines.managed.bootstrap.respond';
@@ -118,7 +122,9 @@ export function createClientActionReverseDispatcher(
       ...(actionCaller ? { actionCaller } : {}),
       ...(context.actionRequestId ? { actionRequestId: context.actionRequestId } : {}),
       ...(context.externalActionCredential ? { externalActionCredential: context.externalActionCredential } : {}),
-      ...(context.externalActionTarget ? { externalActionTarget: context.externalActionTarget } : {}),
+      // The daemon target has already served ingress. An App proposal names
+      // its own Action operands and carries no daemon continuation target.
+      ...(!reviewProposal && context.externalActionTarget ? { externalActionTarget: context.externalActionTarget } : {}),
     } });
     if (!request.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
     let issued = false;

@@ -166,7 +166,9 @@ describe('Project Source Move in the answering client', () => {
     it.each(['cli', 'mcp', 'agent'] as const)('reviews the %s proposal on the answering client before running its children', async surface => {
         const { serverId, input, homeEffects } = await fixture();
         const pending = await remoteCaller(serverId).execute(actionId, { ...input, clientId: 'answering-app' },
-            { serverId, surface, defaultSessionId: 'background-session', authority: 'account_automation' });
+            { serverId, surface, defaultSessionId: 'background-session',
+                authority: surface === 'cli' ? 'present_user' : 'account_automation',
+                ...(surface === 'cli' ? { externalActionTarget: { kind: 'machine', machineId: 'daemon' } } : {}) });
         expect(pending, JSON.stringify(pending)).toMatchObject({ ok: true });
         if (!pending.ok) throw new Error(pending.errorCode);
         const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(pending.result);
