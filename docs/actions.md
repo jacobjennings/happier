@@ -685,8 +685,9 @@ an Account's saved preference for that exact Action, scope, and invoking
 surface takes precedence over the Account-wide preference. Ask first wins
 when both choices are saved for the same scope and surface. With no matching
 choice, the Account-wide preference and then the Action's confirmation default
-apply. A saved Allowed choice is subject to non-waivable confirmation and
-normal execution authority.
+apply. Editing the Account-wide choice preserves scoped preferences. A saved
+Allowed choice is subject to non-waivable confirmation and normal execution
+authority.
 
 Opening a log watch for an adopted Machine service with UI Ask first creates
 an Action approval before attaching to native logs. Other Machines use their

@@ -8,7 +8,7 @@ import { executeExternalAction } from '@/daemon/externalActions/executeExternalA
 import { createStablePluginUiResourceWatchOwner } from '@/plugins/runtime/invocation/services/uiResourceWatch';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { ActionsSettingsV1Schema, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import type { MachineServiceLogsResourceContinuationV1Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -1454,13 +1454,15 @@ describe('daemon contribution registry projection rpc handler', () => {
         const installation = tweetnacl.sign.keyPair();
         const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(7) };
         const page = (text: string) => ({ kind: 'page' as const, page: { sourceRevision: 'stdout', text, nextCursor: null, truncated: false } });
-        const actionsSettings = ActionsSettingsV1Schema.parse({
-            v: 1,
-            approvalWaivedSurfaces: { [actionId]: ['ui'] },
-            scopedApprovalPreferences: [{
-                actionId, scope: { kind: 'machine', machineId: approvalMachineId },
-                approvalRequiredSurfaces: ['ui'], approvalWaivedSurfaces: [],
-            }],
+        const actionsSettings = setActionApprovalOverride({
+            settings: ActionsSettingsV1Schema.parse({
+                v: 1,
+                scopedApprovalPreferences: [{
+                    actionId, scope: { kind: 'machine', machineId: approvalMachineId },
+                    approvalRequiredSurfaces: ['ui'], approvalWaivedSurfaces: [],
+                }],
+            }),
+            actionId, surface: 'ui', approvalRequired: false,
         });
         const updateApproval = vi.fn(async () => ({ ok: true as const }));
         let finishDisposal!: () => void;
