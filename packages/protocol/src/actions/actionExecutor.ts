@@ -6364,7 +6364,7 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
             }
             const progress = settled.data.progress;
             const expectedPublication = reviewDecision.kind === 'discussion_review' ? progress.outcome?.kind === 'declined'
-              : progress.outcome !== undefined && progress.outcome.kind !== 'declined'
+              : progress.outcome?.kind !== 'declined'
                 && progress.returnPublication?.kind === 'failed'
                 && progress.returnPublication.failure.code === reviewDecision.publication.failure.code
                 && progress.returnPublication.failure.phase === reviewDecision.publication.failure.phase
@@ -6641,7 +6641,7 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
               // cli-v0.2.17 / cli-v0.2.17-preview.1 failures omit the producer
               // fact. Missing proof after dispatch remains unknown.
               const outcomeUnknown = isActionOutcomeUnknownErrorCodeV1(replayFailure.errorCode)
-                || replayDispatched && replayFailure.effectAttempted !== false;
+                || replayDispatched && replayFailure.effectAttempted !== false && replayFailure.errorCode !== 'action_not_admitted';
               // Preserve a definitive refusal; an unconfirmed dispatched call
               // instead requires a receipt before claiming any effect outcome.
               return await settleApprovedFailure(replayFailure, outcomeUnknown);

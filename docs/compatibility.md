@@ -258,6 +258,11 @@ typed publication failure, including `discussion_answer_policy_denied`. Reject/C
 still require the exact Artifact; pending approval metadata cannot carry that decision
 operand. This extends the existing closed development contract and requires matching
 0.3 readers and writers, without changing released approval history or native outcomes.
+The Home records this settlement on the original Session input after matching its
+Discussion, question, participant Session, and accepted turn. A pending approval
+reference, when present, binds the settlement to that Artifact. A non-retryable
+publication failure releases the return even while the native turn is still running.
+The turn owner can record the native outcome afterward without reopening the return.
 The same development-only storage route accepts an optional closed `runId` selector
 on `recovery.list`. Exact return/approval recovery requires the matching reader;
 older requests without it retain broad lifecycle recovery. It changes no stored shape
