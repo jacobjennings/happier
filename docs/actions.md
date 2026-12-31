@@ -569,7 +569,8 @@ its decision route through settlement. Overlapping approvals can acknowledge the
 same delivery, and the Artifact's execution claim permits one effect. If the
 origin cannot read the Artifact while receiving the decision, or Home cannot
 reach the origin, approval returns `approval_context_unavailable`. The Artifact
-keeps the recorded consent so a deciding CLI can retry delivery after reconnect.
+keeps the recorded consent so the Inbox approval detail and the deciding CLI can
+retry delivery after reconnect.
 
 Ordinary public sign-in link Copy, Share, QR and Open, route-only navigation,
 and local draft/result disclosure are client presentation. The public member
@@ -2186,6 +2187,12 @@ at admission. The guest checks opened operands against the same review before
 Action execution. The existing policy owners still apply field comparison and
 check the current Agent isolation plan before applying effects.
 
+When Retry first enrolls the guest, the controller sends the same administrator
+and isolation Actions. Home matches the Retry's signed resource and revision
+to the retained creation. The review digest and guest installation still come
+from that creation. The Agent isolation owner preserves an explicit disable.
+Retries on already enrolled guests leave the creation defaults alone.
+
 Managed installation questions use the development client-placed
 `machines.managed.bootstrap.respond` Action through that same answering-App
 placement. Its strict input identifies the Home profile and identity, managed
@@ -2193,13 +2200,14 @@ resource, creation operation, installer task, exact question and explicit approv
 The client reads that exact resource and operation, checks the retained native
 resource/controller and current unanswered question, and answers the existing
 `tool.systemTasks` task. The managed prompt union covers SSH host trust, host-key
-replacement, Account sign-in and remote background-service replacement. Trust
-questions use the task's host and current/new fingerprints for review. The response
-must match the current question, so a stale trust decision cannot approve a later
-sign-in question on the same task. Managed SSH uses its generated unencrypted
-keyfile; password entry remains with the ordinary SSH setup owner.
-The existing task response also carries the expected question kind, which the
-task owner checks synchronously when accepting the answer.
+replacement, Account sign-in and remote background-service replacement. While
+managed SSH enrollment waits for trust, the Machine detail and
+`action.operations.get` show the host, key type and new fingerprint. A
+replacement also shows the previous fingerprint when available. The Action
+rechecks the exact current key evidence before sending the decision. The task
+accepts the answer only for the expected question kind and, for current managed
+SSH prompts, the expected prompt ID. Managed SSH uses its generated unencrypted
+keyfile. Password entry remains with the ordinary SSH setup owner.
 The Action never accepts a caller-selected controller
 or arbitrary task answer. UI and Agent/MCP use the same executor and configurable
 dangerous-Action approval policy; automation defaults to Ask. Action approval
@@ -4397,9 +4405,25 @@ See [App shell panes](app-shell-panes.md) for visibility and layout ownership.
 
 `discussion.list.view.get/set/reset` reach the focused Discussion list for
 the addressed Home and Account. `settings.column.filter.get/set/clear` reach
-the presented Settings column for that scope. The MCP Servers column supports
-Status, Runs on and search over its loaded rows. Clear resets conditions and
-keeps the search query. Missing or ambiguous mounted owners return
+the presented Settings column for that scope. The development client accepts
+these condition fields and reuses the column's search draft.
+
+| Presented column | Condition fields |
+| --- | --- |
+| Connected Services rail | `service`, `status` |
+| Skills | `source`, `machine` |
+| MCP Servers | `status`, `runsOn` |
+| Agents | `status`, `machine` |
+| Providers | `status`, `source` |
+| Plugins Installed | `status` |
+| Store Browse | `kind`, `source`, `category`, `job`, `verified` |
+
+Store applies kind and source to registry demand. Its Plugin listings carry
+native categories where available. Coverage remains partial while retained
+listings are being refreshed for a new query or source selection. Editorial jobs
+and publisher verification are unknown in this view, so filtering on those
+fields can also return partial coverage. Clear resets conditions and keeps the search query. A missing,
+hidden, retired, wrong-Account or ambiguous owner returns
 `client_surface_unavailable`.
 
 `file.view.preference.set` writes through the answering Account's Settings
@@ -6856,11 +6880,13 @@ reference to the original CLI over its approval observation socket. The CLI open
 the approved Artifact and matches it to its live invocation before resuming with
 its retained input. If Home cannot reach the origin, or the Artifact read before
 the execution claim is unavailable, the unclaimed decision stays approved without
-an execution receipt. If the original CLI is still waiting, repeat
-`approval.request.decide` with `decision: 'approve'` from another CLI after it
-reconnects. If the original CLI has exited without recording retirement, use
-`decision: 'cancel'` on the old approval from the CLI and re-run the command to
-supply fresh input.
+an execution receipt. The Inbox approval detail offers Retry and Cancel for
+that exact request until the execution claim or a terminal receipt takes over.
+Retry calls `approval.request.decide` with `decision: 'approve'` to redeliver
+the recorded consent after reconnect. Cancel uses `decision: 'cancel'` to
+record a no-effect cancellation. The CLI exposes the same decisions. If the
+original CLI has exited without recording retirement, cancel the old approval
+and re-run the command to supply fresh input.
 
 A command interrupted while waiting withdraws an open request as `canceled`.
 If consent already won and execution has yet to be claimed, the originating CLI

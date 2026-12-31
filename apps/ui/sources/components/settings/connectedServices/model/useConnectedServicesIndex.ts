@@ -236,6 +236,7 @@ export function useConnectedServicesIndex(options: Readonly<{ agents: 'load' | '
 
     return {
         indexModel,
+        scope,
         gateways,
         gatewaysKnown,
         gatewaysLoading,

@@ -87,11 +87,12 @@ describe('serializeMachineRow operation protocol capabilities', () => {
             });
     });
 
-    it('projects known stored capabilities and revision while dropping extras', () => {
+    it('preserves valid stored capabilities and revision while dropping extras and unsupported leaves', () => {
         expect(serializeMachineRow({
             ...baseMachineRow,
             operationProtocolCapabilities: {
                 sessionSpawn: { protocolVersions: [1], future: true },
+                sessionFollow: { contextV1: false },
                 futureCapability: { protocolVersions: [1] },
             },
             operationProtocolCapabilitiesRevision: 4,
@@ -103,17 +104,17 @@ describe('serializeMachineRow operation protocol capabilities', () => {
         }));
     });
 
-    it('fails closed for malformed persisted JSON instead of projecting a usable leaf', () => {
+    it('preserves the accepted revision when no stored leaves are supported', () => {
         expect(serializeMachineRow({
             ...baseMachineRow,
             operationProtocolCapabilities: {
                 sessionSpawn: { protocolVersions: [2] },
             },
             operationProtocolCapabilitiesRevision: 4,
-        })).toMatchObject({
-            operationProtocolCapabilities: null,
-            operationProtocolCapabilitiesRevision: null,
-        });
+        })).toEqual(expect.objectContaining({
+            operationProtocolCapabilities: {},
+            operationProtocolCapabilitiesRevision: 4,
+        }));
     });
 
     it.each([

@@ -344,34 +344,39 @@ describe('Account-direct credential save from composed clients', () => {
                     if (signedRoot) expect(rootIndex).toBeGreaterThanOrEqual(0);
                     expect(writeIndex > rootIndex
                         && authenticatedRequests.slice(rootIndex + 1, writeIndex).includes(`GET ${currentnessPath}`)).toBe(true);
-                    const stored = await fetch(endpoint + readPath(ref), { headers: { authorization: `Bearer ${token}` } });
-                    expect(stored.status).toBe(200);
-                    const row = parseCredential(await stored.text());
-                    expect(output.includes(value) || output.includes(token)).toBe(false);
-                    expect(isDeepStrictEqual(parseJson(output), { v: 1, ok: true, kind: 'actions_invoke',
-                        data: { applied: true, account: ref, credentialRevision: row.credentialRevision } })).toBe(true);
-                    expect(row.content.t === 'encrypted').toBe(true);
-                    const plaintext = openQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee',
-                        envelope: row.content, material });
-                    const payload = parseQualifiedConnectedAccountCredentialPlaintextV1({ ref, authenticationModeId: 'manual', plaintext });
-                    expect(Object.keys(payload.values).length).toBe(0);
-                    const resource = await readCredentialSecret(account.id, payload.secretRefs?.apiKey);
-                    if (resource.storedContent.t !== 'encrypted' || !resource.encryptedDataKey) {
-                        throw new Error('Expected sealed Saved Secret material and owner envelope');
-                    }
-                    const dataKey = openEncryptedDataKeyEnvelopeV1({
-                        envelope: new Uint8Array(resource.encryptedDataKey), recipientSecretKeyOrSeed: contentPrivateKey,
-                    });
-                    if (!dataKey) throw new Error('Could not open Saved Secret owner envelope');
-                    try {
-                        const content = openSavedSecretResourceStoredContentV1({
-                            resourceId: resource.resourceId, mode: 'e2ee', storedContent: resource.storedContent,
-                            resourceDataKey: dataKey,
+                    const readSave = async (output: string, entered: string) => {
+                        const stored = await fetch(endpoint + readPath(ref), { headers: { authorization: `Bearer ${token}` } });
+                        expect(stored.status).toBe(200);
+                        const row = parseCredential(await stored.text());
+                        expect(output.includes(entered) || output.includes(value) || output.includes(token)).toBe(false);
+                        expect(isDeepStrictEqual(parseJson(output), { v: 1, ok: true, kind: 'actions_invoke',
+                            data: { applied: true, account: ref, credentialRevision: row.credentialRevision } })).toBe(true);
+                        expect(row.content.t === 'encrypted').toBe(true);
+                        const plaintext = openQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee',
+                            envelope: row.content, material });
+                        const payload = parseQualifiedConnectedAccountCredentialPlaintextV1({ ref, authenticationModeId: 'manual', plaintext });
+                        expect(Object.keys(payload.values).length).toBe(0);
+                        const resource = await readCredentialSecret(account.id, payload.secretRefs?.apiKey);
+                        if (resource.storedContent.t !== 'encrypted' || !resource.encryptedDataKey || resource.entry.revision === null) {
+                            throw new Error('Expected sealed Saved Secret material and owner envelope');
+                        }
+                        const dataKey = openEncryptedDataKeyEnvelopeV1({
+                            envelope: new Uint8Array(resource.encryptedDataKey), recipientSecretKeyOrSeed: contentPrivateKey,
                         });
-                        expect(content?.value === value).toBe(true);
-                    } finally {
-                        dataKey.fill(0);
-                    }
+                        if (!dataKey) throw new Error('Could not open Saved Secret owner envelope');
+                        try {
+                            const content = openSavedSecretResourceStoredContentV1({
+                                resourceId: resource.resourceId, mode: 'e2ee', storedContent: resource.storedContent,
+                                resourceDataKey: dataKey,
+                            });
+                            expect(content?.value === entered).toBe(true);
+                        } finally {
+                            dataKey.fill(0);
+                        }
+                        return { credentialRevision: row.credentialRevision, resource, resourceRevision: resource.entry.revision };
+                    };
+                    const created = await readSave(output, value);
+                    const { resource } = created;
                     const selectedRef = { service, accountId: 'cli-selected-fixture' };
                     const mismatchRef = { service, accountId: 'cli-schema-mismatch-fixture' };
                     const saveSelection = (target: typeof ref, modeId: string) => save({
@@ -412,6 +417,25 @@ describe('Account-direct credential save from composed clients', () => {
                     const missingMismatch = await app.inject({ method: 'GET', url: readPath(mismatchRef), headers: { authorization: `Bearer ${token}` } });
                     expect(missingMismatch.statusCode).toBe(404);
                     expect((await readCredentialSecret(account.id, resource.entry.ref)).entry.revision).toBe(resource.entry.revision);
+
+                    if (!signedRoot) {
+                        const replacement = randomBytes(24).toString('hex');
+                        const rotationStart = authenticatedRequests.length;
+                        const rotation = await save({
+                            account: ref, modeId: 'manual', fields: { token: replacement },
+                            expectedCredentialRevision: created.credentialRevision,
+                        });
+                        expect(rotation.exitCode).toBe(0);
+                        const rotationTraffic = authenticatedRequests.slice(rotationStart);
+                        const writeIndex = rotationTraffic.indexOf(`POST ${credentialPath}`);
+                        const readsBeforeWrite = rotationTraffic.slice(0, writeIndex);
+                        expect(writeIndex >= 0 && readsBeforeWrite.includes(`GET ${currentnessPath}`)
+                            && readsBeforeWrite.includes(`GET ${materialsPath}`)).toBe(true);
+                        const rotated = await readSave(rotation.output, replacement);
+                        expect(rotated.credentialRevision !== created.credentialRevision).toBe(true);
+                        expect(rotated.resource.resourceId === resource.resourceId).toBe(true);
+                        expect(rotated.resourceRevision).toBe(created.resourceRevision + 1);
+                    }
                 } finally {
                     if (daemon) {
                         try {

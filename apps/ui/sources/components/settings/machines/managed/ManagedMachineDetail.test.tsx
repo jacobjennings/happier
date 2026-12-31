@@ -1786,13 +1786,18 @@ describe('managed Machine detail', () => {
         expect(inspections).toHaveLength(2);
         await screen.unmount();
     });
-    it('asks the installer task\'s pending sign-in consent on the waiting row and answers only through the user', async () => {
+    it.each([
+        { kind: 'auth.approveRemoteProvisioning', message: 'Sign this managed machine into your Account for Account-wide automation?' },
+        { kind: 'ssh.trustHost', message: 'Trust this SSH host?', host: 'guest.test',
+            keyType: 'ssh-ed25519', fingerprint: 'SHA256:new', existingFingerprint: null },
+        { kind: 'ssh.replaceHostKey', message: 'Replace the saved SSH host key?', host: 'guest.test',
+            keyType: 'ssh-ed25519', fingerprint: 'SHA256:new', existingFingerprint: 'SHA256:previous' },
+    ] as const)('asks the managed installer question $kind on the waiting row', async consent => {
         const machine: ManagedMachineV1 = { id: 'consent-managed', homeId: 'consent-home', custodianAccountId: 'owner',
             launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Design sandbox', choices: {} },
             controller: { machineId: 'controller', installationId: 'installation' }, allocation: 'bound', creationState: 'active',
             resource: { contributionRef: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, value: { resourceId: 'existing' } },
             desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
-        const consent = { kind: 'auth.approveRemoteProvisioning', message: 'Sign this managed machine into your Account for Account-wide automation?' };
         const domainRef = { kind: 'managedMachine' as const, id: machine.id, resource: machine.resource, controller: machine.controller,
             bootstrapTask: { id: 'bootstrap', taskKind: 'remote.ssh.bootstrapMachine.v1' as const } };
         const snapshot: ActionOperationSnapshotV1 = {
@@ -1806,11 +1811,24 @@ describe('managed Machine detail', () => {
         const screen = await renderScreen(<ManagedCreationProgress {...{ machine, operation, answerPrompt }} />);
         // No open question: the row keeps reporting the task's stage and offers nothing to answer.
         expect(screen.findByTestId('managed-machine.installation-prompt-approve')).toBeNull();
+        if ('fingerprint' in consent) {
+            const labelOnly = { ...operation, snapshot: { ...snapshot, domainRef: { ...domainRef,
+                bootstrapTask: { ...domainRef.bootstrapTask, prompt: { kind: consent.kind, message: consent.message } } } } };
+            await act(async () => screen.tree.update(<ManagedCreationProgress {...{ machine, operation: labelOnly, answerPrompt }} />));
+            expect(screen.findByTestId('managed-machine.installation-prompt-approve')).toBeNull();
+        }
         const asking = { ...operation, snapshot: { ...snapshot, revision: 2, domainRef: { ...domainRef,
             bootstrapTask: { ...domainRef.bootstrapTask, prompt: consent } } } };
         await act(async () => screen.tree.update(<ManagedCreationProgress {...{ machine, operation: asking, answerPrompt }} />));
-        expect(screen.tree.findAll(node => node.props?.testID === 'managed-machine.installation'
-            && node.props.subtitle === consent.message).length).toBeGreaterThan(0);
+        const rendered = screen.getTextContent();
+        if ('fingerprint' in consent) {
+            expect(rendered).toContain(consent.host);
+            expect(rendered).toContain(consent.keyType);
+            expect(rendered).toContain(consent.fingerprint);
+            if (consent.existingFingerprint) expect(rendered).toContain(consent.existingFingerprint);
+        } else {
+            expect(rendered).toContain(consent.message);
+        }
         expect(answers).toEqual([]);
         const press = async (testID: string) => {
             const button = screen.tree.findAll(node => node.props?.testID === testID && typeof node.props.onPress === 'function')[0];

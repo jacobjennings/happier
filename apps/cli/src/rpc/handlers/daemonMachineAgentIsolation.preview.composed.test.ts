@@ -61,9 +61,10 @@ async function installedPreview() {
 }
 
 describe('installed Machine isolation preview admission', () => {
-  it.each(['linux', 'darwin'] as const)('uses the installed isolation effects owner on %s', async platform => {
+  it.each([['linux', false], ['darwin', false], ['linux', true]] as const)(
+    'uses the installed isolation effects owner on %s with stored disable=%s', async (platform, storedDisable) => {
     let metadata: unknown = { host: 'fixture', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/happier',
-      happyHomeDir: '/home/happier/.happier' };
+      happyHomeDir: '/home/happier/.happier', ...(storedDisable ? { agentIsolation: { enabled: false } } : {}) };
     const f = await createInstalledFilesystemMachineFixture({ initialPublication: {
       metadata: MachinePublishedMetadataV1Schema.parse(metadata),
       metadataVersion: 3, daemonState: { status: 'running' }, daemonStateVersion: 1,
@@ -112,7 +113,7 @@ describe('installed Machine isolation preview admission', () => {
     const callerInputAuthorization = { v: 1, token: 'verified-by-home', binding: {
       machineId: f.machineId, installationId: f.installation.installationId, custodianAccountId: 'requester',
       accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 1 },
-      accountEncryptionMode: 'plain', actionId, requestId: 'creation', requestEnvelopeDigest: 'a'.repeat(43),
+      accountEncryptionMode: 'plain', actionId, requestId: 'retry', requestEnvelopeDigest: 'a'.repeat(43),
       target: { kind: 'machine', machineId: f.machineId }, serverIdentityId: f.homeServerIdentityId,
       managedContinuation: { managedId: 'managed', creationRequestId: 'creation', expectedIntentRevision: 0,
         controller: { machineId: 'controller', installationId: 'controller-installation' }, acquireRequestEnvelopeDigest: 'b'.repeat(43),
@@ -139,9 +140,16 @@ describe('installed Machine isolation preview admission', () => {
     }, {
       rpcContext: { machineAdmission, verifyMachineAdmissionCurrent: async () => true,
         callerInputAuthorization: { ...callerInputAuthorization, binding: { ...callerInputAuthorization.binding, actionId: setActionId } } },
-      localActionContext: { actionRequestId: 'creation' },
+      localActionContext: { actionRequestId: 'retry' },
     });
-    expect(response).toMatchObject({ kind: 'accepted', operationId: 'creation', metadataVersion: 4,
+    if (storedDisable) {
+      expect(response).toEqual({ kind: 'conflict', policy: { enabled: false }, metadataVersion: 3 });
+      expect(f.machine.getMachineMetadataSnapshot()).toMatchObject({ metadata: { agentIsolation: { enabled: false } } });
+      expect(published).toEqual([]);
+      expect(observedSteps.size).toBe(0);
+      return;
+    }
+    expect(response).toMatchObject({ kind: 'accepted', operationId: 'retry', metadataVersion: 4,
       status: { kind: 'applying', phase: 'runtime_replacement' } });
     expect(published).toEqual([
       expect.objectContaining({ agentIsolation: { kind: 'applying', phase: 'account' } }),

@@ -707,7 +707,6 @@
     "src/server/reachability/serverUrlReachabilityHint.ts",
     "src/server/serverCapabilities.ts",
     "src/server/serverTest.ts",
-    "src/session/actions/approvals/executionRunHostActionApprovalSubject.ts",
     "src/session/actions/approvals/executionRunHostActionCurrentIntent.ts",
     "src/session/actions/cliActionDeps/resolveSpawnMcpServersPreviewInventory.ts",
     "src/session/actions/externalSessions/actionConfiguration.ts",

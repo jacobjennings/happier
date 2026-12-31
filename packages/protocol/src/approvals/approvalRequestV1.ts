@@ -743,6 +743,15 @@ export const ApprovalRequestSchema = lazyZodSchema(() => z.discriminatedUnion('v
   ApprovalRequestV2Schema,
 ]));
 export type ApprovalRequest = z.infer<typeof ApprovalRequestSchema>;
+
+/** Consent is recorded and no executor has claimed or settled the effect. */
+export function isApprovalAwaitingExecution(request: ApprovalRequest): boolean {
+  return request.status === 'approved' && request.decision?.kind === 'approve' && !request.execution;
+}
+
+export function isApprovalCanceledBeforeExecution(execution: ApprovalExecutionV1 | ApprovalExecutionV2 | undefined): boolean {
+  return execution?.ok === false && execution.errorCode === 'approval_canceled' && execution.effectAttempted === false;
+}
 export const StoredApprovalRequestSchema = createStoredReadSchema(ApprovalRequestSchema);
 
 /**
@@ -888,4 +897,5 @@ export {
   isLiveCliApprovalOriginMethod,
   liveCliApprovalUnavailable,
   readLiveCliApprovalOriginScope,
+  requiresLiveCliApprovalOrigin,
 } from './liveCliOrigin.js';
