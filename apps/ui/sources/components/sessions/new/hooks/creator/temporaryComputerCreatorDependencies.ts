@@ -266,7 +266,7 @@ export function createTemporaryComputerCreatorDependencies(facts: Readonly<{
             const sources = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.list'].parse(sourcesResult.result).sources;
             const matches: ExpectedMarketplaceListingV1[] = [];
             for (const source of sources) {
-                if (!source.enabled || !source.kinds.includes('plugin')
+                if (!source.enabled || 'packageContent' in source || !source.kinds.includes('plugin')
                     || source.format !== 'happier-catalog' && source.format !== 'happier-npm') continue;
                 const result = await execution.execute('registries.items.read', { kind: 'plugin', sourceId: source.id,
                     itemId: source.format === 'happier-npm' ? distribution.packageName : agentTarget.identity.pluginId,

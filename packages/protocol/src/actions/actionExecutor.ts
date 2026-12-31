@@ -64,7 +64,7 @@ import { createApprovalReplay } from './executor/approvalReplay.js';
 import { createBlockingApprovalDecisionResolver } from './executor/blockingApprovalDecision.js';
 import { approvalReadFailure as approvalContextUnavailable } from './executor/approvalRead.js';
 import { readApprovalReplayResult } from './executor/approvalResults.js';
-import { requiresLiveCliApprovalOrigin } from '../approvals/liveCliOrigin.js';
+import { liveCliApprovalUnavailable, requiresLiveCliApprovalOrigin } from '../approvals/liveCliOrigin.js';
 import { readPluginPublicationApprovalSubject } from '../approvals/creation.js';
 import { ProjectOrganizationUpdateInputV1Schema, ProjectOrganizationUpdateOutputV1Schema } from '../projects/projectOrganizationV1.js';
 import { deriveWorkflowDiscussionReplyLocalIdV1, deriveWorkflowReplacementId } from '../workflows/workflowInvocationIdentityV1.js';
@@ -6214,6 +6214,9 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
         const existingParsed = StoredApprovalRequestSchema.safeParse(existingRaw);
         if (!existingParsed.success) return { ok: false, errorCode: 'approval_invalid', error: 'approval_invalid' };
         const existing = existingParsed.data;
+        if (decision === 'approve' && requiresLiveCliApprovalOrigin(existing) && !isPresentUserHostInvocation(ctx)) {
+          return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
+        }
         const admission = await admitApprovalRequesterDecisionV1({ request: existing, context: ctx });
         if (!admission.ok) return admission;
         if (existing.v === 2) {
@@ -6345,11 +6348,12 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
           if (!settleOriginal) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.message.reply' };
           const correlation = { discussionId: publication.data.discussionId, messageId: publication.data.replyTarget.messageId,
             ...(returned.acceptedTurnId ? { acceptedTurnId: returned.acceptedTurnId } : {}) };
-          const reviewDecision = (existing.discussionDraftReview === true
-            ? { kind: 'discussion_review', ...correlation, decision }
-            : { kind: 'discussion_publication', ...correlation, approvalArtifactId: artifactId, publication: { kind: 'failed',
-                failure: { code: decision === 'reject' ? 'approval_rejected' : 'approval_canceled',
-                  phase: 'action_admission', retryable: false } } }) satisfies Extract<SessionMessageReplyAccountMutationV1,
+          const failure = { code: decision === 'reject' ? 'approval_rejected' : 'approval_canceled',
+            phase: 'action_admission', retryable: false } as const;
+          const reviewDecision = (existing.discussionDraftReview === true && executionOrigin.caller.kind !== 'host'
+            ? { kind: 'discussion_review', ...correlation, decision, approvalArtifactId: artifactId }
+            : { kind: 'discussion_publication', ...correlation, approvalArtifactId: artifactId,
+                publication: { kind: 'failed', failure } }) satisfies Extract<SessionMessageReplyAccountMutationV1,
                     { kind: 'discussion_review' | 'discussion_publication' }>;
           settleDiscussionReview = async () => {
             const response = await settleOriginal({ context: ctx, sessionId, requestLocalId: returned.requestLocalId,
@@ -6363,11 +6367,12 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
               return { ok: false, errorCode, error: errorCode };
             }
             const progress = settled.data.progress;
-            const expectedPublication = reviewDecision.kind === 'discussion_review' ? progress.outcome?.kind === 'declined'
-              : progress.outcome?.kind !== 'declined'
+            const expectedPublication = reviewDecision.kind === 'discussion_review' && progress.outcome?.kind === 'declined'
+              || progress.outcome?.kind !== 'declined'
                 && progress.returnPublication?.kind === 'failed'
-                && progress.returnPublication.failure.code === reviewDecision.publication.failure.code
-                && progress.returnPublication.failure.phase === reviewDecision.publication.failure.phase
+                && (reviewDecision.kind === 'discussion_publication' || progress.returnPublication.approvalArtifactId === artifactId)
+                && progress.returnPublication.failure.code === failure.code
+                && progress.returnPublication.failure.phase === failure.phase
                 && !progress.returnPublication.failure.retryable;
             if (progress.disposition !== 'released' || !expectedPublication
               || progress.discussion?.discussionId !== reviewDecision.discussionId
@@ -6651,7 +6656,7 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
         }
 
         if (liveCliOrigin) {
-          return await settleApprovedFailure({ ok: false, errorCode: 'approval_origin_unavailable', error: 'approval_origin_unavailable' });
+          return await settleApprovedFailure(liveCliApprovalUnavailable());
         }
 
         if (isBlockingApprovalRequest(approvedRequest)) {

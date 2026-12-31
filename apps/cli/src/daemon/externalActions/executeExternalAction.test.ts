@@ -2359,7 +2359,7 @@ it('executes only sealed managed policy children matching the exact retained Hom
   const adminPolicy = { version: 1, mode: 'ask', administratorUsername: 'operator' } as const;
   const admin = { serverId, machineId: target.machineId, comparison: 'field', expectedMetadataVersion: 0,
     expectedAdminAccess: { version: 1, mode: 'none' }, adminAccess: adminPolicy } as const;
-  const preview = { serverId, machineId: target.machineId, enabled: true } as const;
+  const preview = { serverId, machineId: target.machineId, enabled: true, memberProvisioning: 'linuxUsersV1' } as const;
   const mutation = { ...preview, expectedPolicy: { enabled: false }, expectedMetadataVersion: 0, expectedPlanDigest: 'reviewed-plan' };
   const delivered: string[] = [];
   const executor = createActionExecutor({ ...createUnavailableHostActionDeps(),
@@ -2378,7 +2378,7 @@ it('executes only sealed managed policy children matching the exact retained Hom
   });
   for (const [actionId, policy, changed] of [
     ['machines.setup.adminAccess.set', admin, { ...admin, adminAccess: { ...adminPolicy, administratorUsername: 'other' } }],
-    ['machines.agentIsolation.preview', preview, { ...preview, enabled: false }],
+    ['machines.agentIsolation.preview', preview, { serverId, machineId: target.machineId, enabled: true }],
     ['machines.agentIsolation.set', mutation, { ...mutation, enabled: false }],
   ] as const) {
     const run = async (operand: unknown, review: typeof enrollmentIdentity | null = enrollmentIdentity,

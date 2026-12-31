@@ -2565,6 +2565,7 @@ export function sessionUpdateHandler(
                             publisherAuthority,
                             targetExecutionRunId: targetRequest?.success ? targetRequest.data.recipient.runId : null,
                             expectedSidechainId: targetRequest?.success ? targetRequest.data.sidechainId : null,
+                            recoveryLocalId: targetRequest?.success ? targetRequest.data.recoveryLocalId : undefined,
                             tx,
                         });
                     const publisher = trustedSessionPublisher;

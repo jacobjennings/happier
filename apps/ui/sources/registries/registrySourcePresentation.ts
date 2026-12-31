@@ -67,8 +67,10 @@ export function registrySourceKindLabel(
 
 /** The link without its scheme ("github.com/acme/agent-plugins"), the row's second line. */
 export function registrySourceLocation(
-  source: Pick<RegistrySourceDescriptorV1, 'url' | 'path'>,
+  source: Pick<Extract<RegistrySourceDescriptorV1, { url: string }>, 'url' | 'path'>
+    | Pick<Extract<RegistrySourceDescriptorV1, { packageContent: unknown }>, 'packageContent'>,
 ): string {
+  if ('packageContent' in source) return source.packageContent.path;
   const bare = source.url
     .replace(/^https?:\/\//, '')
     .replace(/\/$/, '')

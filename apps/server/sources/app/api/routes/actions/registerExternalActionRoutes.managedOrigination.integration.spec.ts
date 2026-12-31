@@ -1352,10 +1352,10 @@ describe('ordinary Account managed Action origination', () => {
             const policyRequest = { serverId: homeId, machineId: guest.id, expectedMetadataVersion: 0, comparison: 'field',
                 expectedAdminAccess: { version: 1, mode: 'none' },
                 adminAccess: { version: 1, mode: 'ask', administratorUsername: 'reviewed-admin' } };
-            const isolation = { serverId: homeId, machineId: guest.id, enabled: true };
+            const isolation = { serverId: homeId, machineId: guest.id, enabled: true, memberProvisioning: 'linuxUsersV1' } as const;
             for (const [actionId, input, changed] of [
                 ['machines.setup.adminAccess.set', policyRequest, { ...policyRequest, adminAccess: { version: 1, mode: 'preauthorized' } }],
-                ['machines.agentIsolation.preview', isolation, { ...isolation, enabled: false }],
+                ['machines.agentIsolation.preview', isolation, { serverId: homeId, machineId: guest.id, enabled: true }],
                 ['machines.agentIsolation.set', { ...isolation, expectedMetadataVersion: 0, expectedPolicy: { enabled: false },
                     expectedPlanDigest: 'reviewed-plan' }, { ...isolation, enabled: false, expectedMetadataVersion: 0,
                     expectedPolicy: { enabled: false }, expectedPlanDigest: 'reviewed-plan' }],
