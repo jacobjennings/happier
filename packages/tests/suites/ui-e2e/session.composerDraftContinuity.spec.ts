@@ -2,7 +2,12 @@ import { test, expect, type Browser, type BrowserContext, type Page } from '@pla
 import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { SESSION_PENDING_QUEUE_HOLD_MAX_TTL_MS, writeSessionPendingQueueHoldV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionPendingQueueHoldV1';
+import { createPlainSessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol';
+import {
+    readSessionPendingQueueHoldV1FromMetadata,
+    SESSION_PENDING_QUEUE_HOLD_MAX_TTL_MS,
+    writeSessionPendingQueueHoldV1ToMetadata,
+} from '@happier-dev/protocol/sessions/metadata/sessionPendingQueueHoldV1';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { createTestAuthMtls } from '../../src/testkit/auth';
@@ -10,7 +15,7 @@ import type { StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { fetchJson } from '../../src/testkit/http';
 import { applyTrustedLocalPluginFixture } from '../../src/testkit/externalSessionLiveLifecycleFixture';
 import { buildCurrentManagedStackNativePublicSource } from '../../src/testkit/pluginPlatform/currentManagedStackPluginUiQa';
-import { fetchSessionV2, patchSessionMetadataWithRetry } from '../../src/testkit/sessions';
+import { fetchSessionV2, patchSessionMetadataEnvelopeTupleV1 } from '../../src/testkit/sessions';
 import { spawnSessionFromDaemon } from '../../src/testkit/uiE2e/spawnSessionFromDaemon';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
@@ -733,15 +738,29 @@ test.describe('ui e2e: session composer draft continuity', () => {
         await fillAndFlushDraft(page, composer, draft);
 
         const localId = randomUUID();
-        const { metadata, metadataVersion } = await fetchSessionV2(baseUrl, token, sessionId);
-        const now = Date.now();
-        // Keep the queue intact through the normal accepted close, when the mounted edit clears its own hold.
-        await patchSessionMetadataWithRetry({
-            baseUrl, token, sessionId, expectedVersion: metadataVersion, maxAttempts: 1,
-            ciphertext: JSON.stringify(writeSessionPendingQueueHoldV1ToMetadata(JSON.parse(metadata), {
+        // Keep the queue intact through accepted close, when the mounted editor clears its own hold.
+        await expect(async () => {
+            const row = await fetchSessionV2(baseUrl, token, sessionId);
+            const owner = SessionOwnerMetadataEnvelopeV1Schema.parse(row.ownerMetadata);
+            if (owner.t !== 'plain') throw new Error('The custody fixture requires a plaintext Session');
+            const now = Date.now();
+            const hold = readSessionPendingQueueHoldV1FromMetadata(writeSessionPendingQueueHoldV1ToMetadata(owner.v.runtime, {
                 holdId: 'e2e-pending-custody', localId, updatedAtMs: now, expiresAtMs: now + SESSION_PENDING_QUEUE_HOLD_MAX_TTL_MS,
-            })),
-        });
+            }));
+            if (!hold) throw new Error('fixture Pending hold was not created');
+            await patchSessionMetadataEnvelopeTupleV1({
+                baseUrl, token, sessionId,
+                patch: {
+                    mode: 'owner', metadataLayoutVersion: 1,
+                    expectedOwnerMetadata: owner,
+                    ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1({
+                        ...owner.v, runtime: { ...owner.v.runtime, sessionPendingQueueHoldV1: hold },
+                    }),
+                    sharedMetadata: { ciphertext: row.metadata, expectedVersion: row.metadataVersion },
+                    agentState: { ciphertext: row.agentState, expectedVersion: row.agentStateVersion },
+                },
+            });
+        }).toPass({ timeout: 30_000 });
         const pendingPath = `/v2/sessions/${sessionId}/pending`;
         const pendingUrl = `${baseUrl}${pendingPath}`;
         const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
