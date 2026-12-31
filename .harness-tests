@@ -192,6 +192,13 @@
       "command": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" HAPPIER_FEATURE_POLICY_ENV= node scripts/ci/run-with-pinned-node.mjs --label machine-service-logs:suite -- sh -ec 'HAPPIER_TEST_SYSTEMD_JOURNAL=1 ./apps/stack/bin/hstack-exec --cwd=apps/cli --local -- pnpm exec vitest run src/daemon/local/services/launch/journalNativeSource.composed.test.ts src/rpc/handlers/daemonContributionRegistryProjection.test.ts src/daemon/startup/startDaemonSessionControlRuntime.machineActions.composed.test.ts src/daemon/startup/startDaemonSessionControlRuntime.machineAccessLoss.composed.test.ts src/plugins/runtime/invocation/services/uiResourceWatch.test.ts; HAPPIER_TEST_SYSTEMD_JOURNAL=1 ./apps/stack/bin/hstack-exec --cwd=apps/ui --local -- pnpm exec vitest run sources/components/machines/services/MachineServicesTab.composed.test.tsx sources/components/plugins/surfaces/pluginSurfaceResourceWatch.test.ts'"
     },
     {
+      "name": "managed-enrollment-routes",
+      "host": "wb1",
+      "git_history": true,
+      "setup": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" node scripts/ci/run-with-pinned-node.mjs --label managed-enrollment-routes:setup -- sh -ec 'npm_config_prefix=\"$PWD/.harness-toolchain\" node scripts/ci/setup-pnpm.mjs; CI=1 HAPPIER_INSTALL_SCOPE=ui SHARP_IGNORE_GLOBAL_LIBVIPS=1 ONNXRUNTIME_NODE_INSTALL_CUDA=skip REDISMS_DISABLE_POSTINSTALL=1 pnpm install --frozen-lockfile --prefer-offline; node packages/protocol/scripts/generate-embedded-feature-policies.mjs; node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir=\"$PWD\"; pnpm --dir packages/tests exec playwright install chromium'",
+      "command": "PATH=\"$PWD/.harness-toolchain/bin:$PATH\" CI=1 HAPPIER_FEATURE_POLICY_ENV= node scripts/ci/run-with-pinned-node.mjs --label managed-enrollment-routes:suite -- sh -ec 'git rev-parse HEAD; ./apps/stack/bin/hstack-exec --local -- pnpm --dir packages/tests run test:ui:e2e suites/ui-e2e/machine.managedEnrollment.routes.spec.ts'"
+    },
+    {
       "name": "machine-service-logs-browser",
       "host": "wb1",
       "git_history": true,

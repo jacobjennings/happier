@@ -224,9 +224,14 @@ export function readManagedInstallationPrompt(operation: ActionOperationProjecti
     return prompt?.kind === 'auth.approveRemoteProvisioning' ? { ...prompt, taskId: id } : null;
 }
 
+/** Enrollment can outlive the resource. Ended creations keep their managed detail. */
+export function managedMachineEnrolledDetailId(machine: ManagedMachineV1): string | undefined {
+    if (machine.creationState !== 'active' || machine.archivedAt !== undefined || isManagedMachineResourceAbsent(machine)) return undefined;
+    return machine.enrolledMachineId;
+}
+
 /** A durable managed deep link becomes an ordinary Machine destination only after verified binding. */
 export function managedMachineDestination(machine: ManagedMachineV1, serverId: string): string | null {
-    return machine.enrolledMachineId
-        ? machinePageHref({ door: 'rail', target: { machineId: machine.enrolledMachineId, serverId } })
-        : null;
+    const machineId = managedMachineEnrolledDetailId(machine);
+    return machineId ? machinePageHref({ door: 'rail', target: { machineId, serverId } }) : null;
 }
