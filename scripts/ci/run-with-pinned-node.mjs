@@ -56,9 +56,9 @@ try {
   env[pathKey] = [dirname(node), env[pathKey]].filter(Boolean).join(delimiter);
   if (label.endsWith(':setup') && process.platform === 'linux') {
     if (headersRoot) {
-      // node-linux-x64 includes matching headers alongside its runtime.
-      // Using them skips node-gyp's ownership-restoring archive extraction.
-      env.npm_package_config_node_gyp_nodedir = headersRoot;
+      // Use the bundled headers to skip node-gyp's archive extraction.
+      // pnpm preserves npm_config_nodedir but rebuilds npm_package_* for each package.
+      env.npm_config_nodedir = headersRoot;
       process.stderr.write(`[pinned-node:${label}] Bundled Node headers (${headersRoot})\n`);
     }
     // GNU tar lifecycle scripts also need to extract as the build user on

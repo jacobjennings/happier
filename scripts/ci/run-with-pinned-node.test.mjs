@@ -47,7 +47,7 @@ async function fixture(t, mode, version = pin) {
     ...process.env,
     npm_execpath: npmCli,
     npm_config_cache: npmCache,
-    npm_package_config_node_gyp_nodedir: '',
+    npm_config_nodedir: '',
     TAR_OPTIONS: '--warning=no-unknown-keyword',
   };
   return {
@@ -67,7 +67,7 @@ const linuxX64 = process.platform === 'linux' && process.arch === 'x64';
 
 test('setup and suite use the pinned Node without deleting the incomplete npm exec cache', { skip: !linuxX64 }, async (t) => {
   const { run, runtimeRoot, oldCacheIsPreserved } = await fixture(t, 'installed');
-  const inspectEnvironment = ['sh', '-ec', 'node --version; printf "%s\\n" "$npm_package_config_node_gyp_nodedir" "$TAR_OPTIONS"'];
+  const inspectEnvironment = ['sh', '-ec', 'node --version; printf "%s\\n" "$npm_config_nodedir" "$TAR_OPTIONS"'];
   const setup = run('release-web-capture:setup', inspectEnvironment);
   assert.equal(setup.status, 0, setup.stderr);
   assert.match(setup.stderr, /\[pinned-node:release-web-capture:setup\] Node v24\.99\.9/);
