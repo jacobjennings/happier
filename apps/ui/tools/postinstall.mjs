@@ -153,6 +153,22 @@ if (wants('verify-vendored-legend-patch')) {
     }
 }
 
+function installVendoredMarkdownWasm(sourcePath, targetPath) {
+    const targetDirectory = path.dirname(targetPath);
+    fs.mkdirSync(targetDirectory, { recursive: true });
+    // pnpm can hardlink the existing file to its store. Publish a new inode
+    // without writing through the installed file into other checkouts.
+    const stagingDirectory = fs.mkdtempSync(path.join(targetDirectory, '.md4c-'));
+    const stagingFile = path.join(stagingDirectory, 'md4c.js');
+    try {
+        fs.copyFileSync(sourcePath, stagingFile);
+        fs.renameSync(stagingFile, targetPath);
+    } finally {
+        fs.rmSync(stagingFile, { force: true });
+        fs.rmdirSync(stagingDirectory);
+    }
+}
+
 function prepareEnrichedMarkdownOutputs() {
     if (wants('install-react-native-enriched-markdown-web-wasm')) {
         const packageDirs = findReactNativeEnrichedMarkdownPackageDirs({ expoAppDir });
@@ -170,10 +186,8 @@ function prepareEnrichedMarkdownOutputs() {
         for (const packageDir of packageDirs) {
             const sourceTargetPath = path.resolve(packageDir, 'src', 'web', 'wasm', 'md4c.js');
             const builtTargetPath = path.resolve(packageDir, 'lib', 'module', 'web', 'wasm', 'md4c.js');
-            fs.mkdirSync(path.dirname(sourceTargetPath), { recursive: true });
-            fs.mkdirSync(path.dirname(builtTargetPath), { recursive: true });
-            fs.copyFileSync(vendoredWasmModulePath, sourceTargetPath);
-            fs.copyFileSync(vendoredWasmModulePath, builtTargetPath);
+            installVendoredMarkdownWasm(vendoredWasmModulePath, sourceTargetPath);
+            installVendoredMarkdownWasm(vendoredWasmModulePath, builtTargetPath);
         }
     }
 

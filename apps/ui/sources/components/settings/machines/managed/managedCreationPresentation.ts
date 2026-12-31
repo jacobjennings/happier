@@ -147,9 +147,11 @@ export function canRetryManagedInstallation(machine: ManagedMachineV1, operation
     // and must not erase its same-resource Retry install affordance.
     if (snapshot.actionId !== 'machines.managed.acquire'
         && snapshot.actionId !== 'machines.managed.bootstrap.retry') return !machine.enrolledMachineId;
-    return operation?.observation === 'available' && !operation.isUnavailableProjection
-        && snapshot?.state === 'failed' && snapshot.scope.machineId === machine.controller.machineId
-        && (snapshot.actionId === 'machines.managed.acquire' || snapshot.actionId === 'machines.managed.bootstrap.retry')
+    // Retry checks the retained guest before first enrollment can continue after an unconfirmed effect.
+    const interruptedEnrollment = !machine.enrolledMachineId && snapshot.state === 'running'
+        && snapshot.observation?.kind === 'outcome_uncertain' && snapshot.observation.code === 'action_outcome_unknown';
+    return operation.observation === 'available' && !operation.isUnavailableProjection
+        && (snapshot.state === 'failed' || interruptedEnrollment) && snapshot.scope.machineId === machine.controller.machineId
         && snapshot.domainRef?.kind === 'managedMachine' && snapshot.domainRef.id === machine.id;
 }
 
@@ -225,9 +227,14 @@ export function readManagedInstallationPrompt(operation: ActionOperationProjecti
     return prompt && 'fingerprint' in prompt ? { ...prompt, taskId: id } : null;
 }
 
+/** Enrollment can outlive the resource. Ended creations keep their managed detail. */
+export function managedMachineEnrolledDetailId(machine: ManagedMachineV1): string | undefined {
+    if (machine.creationState !== 'active' || machine.archivedAt !== undefined || isManagedMachineResourceAbsent(machine)) return undefined;
+    return machine.enrolledMachineId;
+}
+
 /** A durable managed deep link becomes an ordinary Machine destination only after verified binding. */
 export function managedMachineDestination(machine: ManagedMachineV1, serverId: string): string | null {
-    return machine.enrolledMachineId
-        ? machinePageHref({ door: 'rail', target: { machineId: machine.enrolledMachineId, serverId } })
-        : null;
+    const machineId = managedMachineEnrolledDetailId(machine);
+    return machineId ? machinePageHref({ door: 'rail', target: { machineId, serverId } }) : null;
 }

@@ -335,9 +335,12 @@ export function readActionCatalog(repoRoot, recordInput = () => {}, readSource =
         const declaration = node.declarationList.declarations.find(n => ts.isIdentifier(n.name) && n.name.text === name);
         if (declaration) return { path, node: declaration.initializer };
       }
-      if (ts.isImportDeclaration(node) && node.importClause?.namedBindings && ts.isNamedImports(node.importClause.namedBindings)) {
-        const binding = node.importClause.namedBindings.elements.find(n => n.name.text === name);
-        if (binding) return definition(resolve(dirname(path), node.moduleSpecifier.text.replace(/\.js$/u, '.ts')), (binding.propertyName ?? binding.name).text);
+      if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+        const bindings = ts.isImportDeclaration(node) ? node.importClause?.namedBindings : node.exportClause;
+        if (!node.moduleSpecifier || !bindings || (!ts.isNamedImports(bindings) && !ts.isNamedExports(bindings))) continue;
+        const binding = bindings.elements.find(n => n.name.text === name);
+        if (binding) return definition(resolve(dirname(path), node.moduleSpecifier.text.replace(/\.js$/u, '.ts')),
+          (binding.propertyName ?? binding.name).text);
       }
     }
     throw Error(`Unresolved Action catalog declaration: ${name}`);

@@ -2,6 +2,7 @@ import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/pro
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import {
+    DeploymentActionFailureV1Schema,
     DeploymentActionInputSchemasV1,
     DeploymentActionOutputSchemasV1,
     type DeploymentActionInputV1,
@@ -30,6 +31,10 @@ export function createDeploymentInventoryActions(account: LazyActionAccountConte
         const result = await requestHomeDomain<DeploymentActionOutputV1>({
             scope: account.accountLifetime.scope, path: bound.path, method: bound.method, input: bound.body,
             schema: DeploymentActionOutputSchemasV1[actionId], effect: 'read', signal: context.signal, requestAuthority: account,
+            errorSchema: { safeParse: value => {
+                const parsed = DeploymentActionFailureV1Schema.safeParse({ ok: false, error: value });
+                return parsed.success ? { success: true, data: parsed.data.error } : { success: false };
+            } },
         });
         return result.ok ? result.value : failure(homeDomainFailureCode(result.failure));
     };

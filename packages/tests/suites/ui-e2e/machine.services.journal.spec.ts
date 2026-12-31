@@ -8,7 +8,7 @@ import { createTestAuth } from '../../src/testkit/auth';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { startTestDaemon } from '../../src/testkit/daemon/daemon';
 import { startServerLight } from '../../src/testkit/process/serverLight';
-import { resolveUiWebBeforeAllTimeoutMs, startUiWeb } from '../../src/testkit/process/uiWeb';
+import { resolveUiWebBeforeAllTimeoutMs, startExistingUiWebExport, startUiWeb } from '../../src/testkit/process/uiWeb';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { buildAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/buildAuthBootstrapStorageSnapshot';
 import { gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl, waitForAuthenticatedHomeUi } from '../../src/testkit/uiE2e/pageNavigation';
@@ -53,11 +53,15 @@ esac
         await installAuthBootstrapStorageSnapshot(page, buildAuthBootstrapStorageSnapshot({
             serverUrl: server.baseUrl, auth, mode: 'dataKey', storageScope, serverIdentityId,
         }));
-        ui = await startUiWeb({ testDir, env: {
+        const uiEnv = {
             ...process.env,
             EXPO_PUBLIC_HAPPY_SERVER_URL: server.baseUrl,
             EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: storageScope,
-        } });
+        };
+        const existingUiDistDir = process.env.HAPPIER_E2E_UI_WEB_EXISTING_DIST_DIR?.trim();
+        ui = existingUiDistDir
+            ? await startExistingUiWebExport({ testDir, env: uiEnv, distDir: existingUiDistDir })
+            : await startUiWeb({ testDir, env: uiEnv });
         const uiBaseUrl = normalizeLoopbackBaseUrl(ui.baseUrl);
         daemon = await startTestDaemon({ testDir, happyHomeDir: cliHome, env: {
             ...process.env,

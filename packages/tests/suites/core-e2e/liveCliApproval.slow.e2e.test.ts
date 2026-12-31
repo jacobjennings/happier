@@ -16,12 +16,13 @@ import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'live-cli-approval' });
 
-it('preserves one live execution across origin read failures and disconnects before the claim, and refuses a retired origin', async () => {
+it('recovers a disconnected origin, retires a failed pre-claim continuation, and cancels an abrupt exit', async () => {
     const testDir = run.testDir('account-action');
     const server = await startServerLight({ testDir, dbProvider: 'sqlite' });
     let liveArtifactPath: string | undefined;
     let failOriginReads = false;
-    let readsUntilReceiptOutage: number | undefined;
+    let beforeClaimRead: (() => void | Promise<void>) | undefined;
+    let readsUntilBeforeClaim = 0;
     let heldOriginRead: Promise<void> | undefined;
     let originReadReached = false;
     let releaseOriginRead = () => {};
@@ -35,8 +36,10 @@ it('preserves one live execution across origin read failures and disconnects bef
             rewrite: () => { throw new Error('Injected approval Artifact read outage'); },
         },
         delayRequestMs: async request => {
-            if (request.method === 'GET' && request.path === liveArtifactPath && readsUntilReceiptOutage !== undefined) {
-                if (--readsUntilReceiptOutage === 0) throw new Error('Injected pre-claim receipt read outage');
+            if (request.method === 'GET' && request.path === liveArtifactPath && beforeClaimRead && --readsUntilBeforeClaim === 0) {
+                const intercept = beforeClaimRead;
+                beforeClaimRead = undefined;
+                await intercept();
             }
             if (request.method === 'GET' && request.path === liveArtifactPath && heldOriginRead) {
                 originReadReached = true;
@@ -221,39 +224,74 @@ it('preserves one live execution across origin read failures and disconnects bef
         await expect(interruptedDecision).resolves.toMatchObject({ ok: false });
 
         originProxy.setWebSocketAvailable(true);
-        const receiptOutage = invoke(['secrets', 'create', 'Unreadable receipt', '--kind', 'token'], cliHome, privateValue);
-        await waitFor(async () => {
-            const listed = await read('approval.request.list', { actionId: 'secrets.create', status: 'open' });
-            const { items } = z.object({ items: z.array(z.object({ artifactId: z.string() })) }).parse(listed.data);
-            const [item] = items;
-            if (items.length !== 1 || !item) return false;
-            liveArtifactPath = `/v1/artifacts/${encodeURIComponent(item.artifactId)}`;
-            return completedOriginReads() >= 2;
-        }, { timeoutMs: 60_000, context: 'the receipt-outage origin has connected' });
-        const receiptArtifactId = decodeURIComponent(liveArtifactPath.slice('/v1/artifacts/'.length));
-        const receiptDecision = { artifactId: receiptArtifactId, decision: 'approve' };
-        failOriginReads = true;
-        expect(await read('approval.request.decide', receiptDecision))
-            .toMatchObject({ ok: false, error: { code: 'approval_context_unavailable' } });
-        await waitFor(() => originProxy.entries().every(request => request.method !== 'GET'
-            || request.path !== liveArtifactPath || request.endedAtMs !== null),
-        { timeoutMs: 60_000, context: 'the approval invalidation read has drained' });
-        failOriginReads = false;
-        claimReached = false;
-        // A repeated Approve has no Artifact update. Its first GET is delivery
-        // validation, and the next is the continuation's read before the claim.
-        readsUntilReceiptOutage = 2;
+        async function startApprovedOrigin(name: string) {
+            const origin = invoke(['secrets', 'create', name, '--kind', 'token'], cliHome, privateValue);
+            let artifactId = '';
+            await waitFor(async () => {
+                const listed = await read('approval.request.list', { actionId: 'secrets.create', status: 'open' });
+                const { items } = z.object({ items: z.array(z.object({ artifactId: z.string() })) }).parse(listed.data);
+                const [item] = items;
+                if (items.length !== 1 || !item) return false;
+                artifactId = item.artifactId;
+                liveArtifactPath = `/v1/artifacts/${encodeURIComponent(artifactId)}`;
+                return completedOriginReads() >= 2;
+            }, { timeoutMs: 60_000, context: `${name} origin has connected` });
+            const decision = { artifactId, decision: 'approve' };
+            failOriginReads = true;
+            expect(await read('approval.request.decide', decision))
+                .toMatchObject({ ok: false, error: { code: 'approval_context_unavailable' } });
+            await waitFor(() => originProxy.entries().every(request => request.method !== 'GET'
+                || request.path !== liveArtifactPath || request.endedAtMs !== null),
+            { timeoutMs: 60_000, context: 'the approval invalidation read has drained' });
+            failOriginReads = false;
+            return { origin, artifactId, decision };
+        }
+        const { origin: receiptOutage, artifactId: receiptArtifactId, decision: receiptDecision } =
+            await startApprovedOrigin('Unreadable receipt');
+        const approvedReceipt = await fetchArtifactViaApi({ baseUrl: server.baseUrl, token: auth.token, artifactId: receiptArtifactId });
+        // Repeated Approve writes no consent update. The first GET validates
+        // delivery and the next comes from the live continuation before claim.
+        readsUntilBeforeClaim = 2;
+        beforeClaimRead = () => { throw new Error('Injected pre-claim receipt read outage'); };
         expect(await read('approval.request.decide', receiptDecision))
             .toMatchObject({ ok: true, data: { status: 'approved' } });
+        const retiredReceipt = { code: 'approval_stale', details: { reason: 'live_invocation_unavailable' } };
         expect(JSON.parse((await receiptOutage.done).stdout))
-            .toMatchObject({ ok: false, error: { code: 'approval_context_unavailable' } });
+            .toMatchObject({ ok: false, error: retiredReceipt });
         expect(originProxy.entries()).toContainEqual(expect.objectContaining({
             method: 'GET', path: liveArtifactPath, statusCode: 502, error: 'Injected pre-claim receipt read outage',
         }));
+        expect((await read('approval.request.get', { artifactId: receiptArtifactId })).data)
+            .toMatchObject({ request: { status: 'failed', execution: { effectAttempted: false, errorCode: 'approval_stale' } } });
+        expect(await read('approval.request.decide', receiptDecision)).toMatchObject({ ok: false, error: retiredReceipt });
+        const settledReceipt = await fetchArtifactViaApi({ baseUrl: server.baseUrl, token: auth.token, artifactId: receiptArtifactId });
+        expect(settledReceipt.bodyVersion).toBe(approvedReceipt.bodyVersion + 1);
+
+        const { origin: abrupt, artifactId: abruptArtifactId, decision: abruptDecision } = await startApprovedOrigin('Abandoned secret');
+        claimReached = false;
+        originReadReached = false;
+        const heldBeforeClaim = new Promise<void>(resolve => { releaseOriginRead = resolve; });
+        readsUntilBeforeClaim = 2;
+        beforeClaimRead = () => {
+            originReadReached = true;
+            return heldBeforeClaim;
+        };
+        expect(await read('approval.request.decide', abruptDecision)).toMatchObject({ ok: true, data: { status: 'approved' } });
+        await waitFor(() => originReadReached, { timeoutMs: 60_000, context: 'abandoned origin is at its pre-claim read' });
+        expect(abrupt.child.kill('SIGKILL')).toBe(true);
+        await abrupt.done;
+        expect(abrupt.child.signalCode).toBe('SIGKILL');
+        releaseOriginRead();
         expect(claimReached).toBe(false);
-        const unreadable = await read('approval.request.get', { artifactId: receiptArtifactId });
-        expect(unreadable.data).toMatchObject({ request: { status: 'approved' } });
-        expect(unreadable.data).not.toHaveProperty('request.execution');
+        expect(await read('approval.request.decide', abruptDecision))
+            .toMatchObject({ ok: false, error: { code: 'approval_context_unavailable' } });
+        const abandoned = await read('approval.request.get', { artifactId: abruptArtifactId });
+        expect(abandoned.data).toMatchObject({ request: { status: 'approved' } });
+        expect(abandoned.data).not.toHaveProperty('request.execution');
+        expect(await read('approval.request.decide', { artifactId: abruptArtifactId, decision: 'cancel' }))
+            .toMatchObject({ ok: true, data: { status: 'failed', execution: { effectAttempted: false, errorCode: 'approval_canceled' } } });
+        expect((await read('approval.request.get', { artifactId: abruptArtifactId })).data)
+            .toMatchObject({ request: { status: 'failed', execution: { effectAttempted: false, errorCode: 'approval_canceled' } } });
         const inventory = await read('secrets.list', {});
         const { secrets } = z.object({ secrets: z.array(z.object({ name: z.string() })) }).parse(inventory.data);
         expect(secrets.map(secret => secret.name)).toEqual(['Live secret']);

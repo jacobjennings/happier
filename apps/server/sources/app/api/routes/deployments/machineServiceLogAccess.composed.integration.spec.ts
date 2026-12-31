@@ -89,7 +89,7 @@ describe('Environment log watch access through Home and the daemon', () => {
         const address = app.server.address();
         if (!address || typeof address === 'string') throw new Error('Expected the HTTP listener');
         origin = `http://127.0.0.1:${address.port}`;
-    });
+    }, 120_000);
 
     afterAll(async () => {
         try { await app?.close(); } finally { eventRouter.clearIo(); await harness?.close(); }
@@ -120,7 +120,7 @@ describe('Environment log watch access through Home and the daemon', () => {
         const [withdrawn, retained] = await Promise.all([createPeer(), createPeer()]);
         const grant = (peer: typeof retained) => ({ principal: { kind: 'account' as const, accountId: peer.id }, level: 'view' as const });
         const audience = [grant(withdrawn), grant(retained)];
-        const project = await db.projectSource.create({ data: { name: 'Log fixture', createdByAccountId: accountId, audience, attachments: [],
+        const project = await db.projectSource.create({ data: { name: 'Log fixture', createdByAccountId: accountId, ownerAccountId: accountId, audience, attachments: [],
             repository: {
                 provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                 repository: { nameWithOwner: 'fixture/logs', cloneUrl: 'https://github.com/fixture/logs.git', visibility: 'private' },

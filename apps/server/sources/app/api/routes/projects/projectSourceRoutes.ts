@@ -8,6 +8,8 @@ import {
     ProjectSourcesDeleteInputV1Schema, ProjectSourcesDeleteOutputV1Schema,
     ProjectSourcesFailureV1Schema,
 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { ProjectDeploymentDefaultsReadInputV1Schema, ProjectDeploymentDefaultsOutputV1Schema } from '@happier-dev/protocol/projects/projectDeploymentDefaultsV1';
+import { readProjectDeploymentDefaultsInTx } from '@/app/projects/projectDeploymentDefaultsService';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { createProjectSourceInTx, readProjectSourceInTx, listProjectSourcesInTx, updateProjectSourceInTx, deleteProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
@@ -27,6 +29,20 @@ function resultStatus(result: { ok: boolean; error?: string }): 200 | 400 | 403 
 
 /** Metadata-only front doors share one admission, membership and CAS owner. */
 export function projectSourceRoutes(app: Fastify): void {
+    const defaults = ProjectDeploymentDefaultsOutputV1Schema;
+    app.get('/v1/projects/:projectSourceId/deployment-defaults', {
+        preHandler: app.authenticate, attachValidation: true,
+        schema: {
+            params: z.pick(ProjectDeploymentDefaultsReadInputV1Schema, { projectSourceId: true }),
+            querystring: z.pick(ProjectDeploymentDefaultsReadInputV1Schema, { serverId: true }),
+            response: { 200: defaults, 400: defaults, 404: defaults, 503: defaults },
+        },
+    }, async (request, reply) => {
+        if (request.validationError) return reply.code(400).send({ ok: false, error: 'project_defaults_invalid' });
+        const result = await inReadSnapshot(tx => readProjectDeploymentDefaultsInTx(tx, request.userId,
+            { ...request.params, ...request.query }, readTeamOperationAuthenticationFromRequest(request)));
+        return reply.code(result.ok ? 200 : result.error === 'project_defaults_content_unavailable' ? 503 : 404).send(result);
+    });
     const readResponse = { 200: ProjectSourcesReadOutputV1Schema, 400: ProjectSourcesReadOutputV1Schema, 403: ProjectSourcesReadOutputV1Schema, 404: ProjectSourcesReadOutputV1Schema, 409: ProjectSourcesFailureV1Schema, 503: ProjectSourcesFailureV1Schema };
     app.get('/v1/projects/sources', { preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true, schema: {
         querystring: extend(omit(ProjectSourcesListInputV1Schema, { audience: true, limit: true }), { audience: z.optional(z.string()), limit: z.optional(z.coerce.number().check(z.int(), z.positive())) }),

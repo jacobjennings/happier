@@ -86,7 +86,37 @@ function CurrentSourceNativeSurface({ context }: Readonly<{ context: RenderConte
     return <Status tone="info" testID={`qa-current-source-targeted-${QA_REVISION}`} label={`Current source targeted ${QA_REVISION}`} />;
   }
   if (mount.kind === 'embedded') {
-    return <Status tone="info" testID="qa-current-source-composer-region" label="Current source Composer region mounted" />;
+    const mountedComposer = composer.current();
+    return (
+      <Stack gap="small">
+        <Status tone="info" testID="qa-current-source-composer-region" label="Current source Composer region mounted" />
+        {mountedComposer?.ref.kind === 'pendingMessage' ? (
+          <Button testID="qa-pending-composer-pick-image" title="Attach fixture image" onPress={async () => {
+            const handle = await mountedComposer.content.pickMedia({ attachmentLocalId: 'qa-item', kinds: ['image'] });
+            let attached = false;
+            try {
+              const read = await mountedComposer.read();
+              if (read.status !== 'ready') return;
+              const result = await mountedComposer.apply({
+                expectedRevision: read.snapshot.revision,
+                operations: [{
+                  kind: 'attachment.add',
+                  attachmentLocalId: 'qa-item',
+                  value: {
+                    key: `qa-${QA_REVISION}`, value: { qaId: QA_REVISION },
+                    presentation: { label: handle.name },
+                  },
+                  content: { kind: 'stagedMedia', handle },
+                }],
+              });
+              attached = result.status === 'applied';
+            } finally {
+              if (!attached) await mountedComposer.content.release(handle);
+            }
+          }} />
+        ) : null}
+      </Stack>
+    );
   }
 
   const targeted = context.surface.targetedContributions
