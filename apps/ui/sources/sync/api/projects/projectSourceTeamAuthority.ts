@@ -2,7 +2,7 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, AccountApiTokensListActionOutputV1Schema,
     AccountApiTokensServerErrorV1Schema, type AccountApiTokenSummaryV1 } from '@happier-dev/protocol/auth/accountApiTokens';
-import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { isApiTokenGrantActionAllowedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
 import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
@@ -13,14 +13,14 @@ export type ProjectSourceTeamTokenAccount = Pick<LazyActionAccountContext, 'requ
 
 /** The existing token owner supplies complete non-secret summaries for one reviewed Move. */
 export async function readProjectSourceTeamApiTokens(input: Readonly<{
-    account: ProjectSourceTeamTokenAccount; environmentIds: readonly string[]; context: ActionExecutorContext;
+    account: ProjectSourceTeamTokenAccount; hasDeployments: boolean; context: ActionExecutorContext;
 }>): Promise<Readonly<{ kind: 'ready'; tokens: AccountApiTokenSummaryV1[] }> | ActionExecuteFailure> {
     const fail = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
     const { account, context } = input;
     try {
         context.signal?.throwIfAborted();
         account.assertCurrent();
-        if (input.environmentIds.length === 0) return { kind: 'ready', tokens: [] };
+        if (!input.hasDeployments) return { kind: 'ready', tokens: [] };
         const response = await requestHomeDomain({
             scope: account.accountLifetime.scope, path: ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1,
             input: { includeChildren: true }, schema: AccountApiTokensListActionOutputV1Schema, effect: 'read', signal: context.signal,
@@ -33,8 +33,10 @@ export async function readProjectSourceTeamApiTokens(input: Readonly<{
         context.signal?.throwIfAborted();
         account.assertCurrent();
         if (!response.ok) return fail(homeDomainFailureCode(response.failure));
-        return { kind: 'ready', tokens: response.value.tokens.filter(token => !token.hasUnattendedTeamAccess && input.environmentIds.some(environmentId =>
-            evaluateApiTokenGrantV1({ grant: token.grant, actionId: 'deployments.deploy', environmentId }).ok)) };
+        // The fork's grant has no Environment selector. A token with deploy
+        // authority is a continuity dependency until its placement can be resolved.
+        return { kind: 'ready', tokens: response.value.tokens.filter(token => !token.hasUnattendedTeamAccess
+            && isApiTokenGrantActionAllowedV1(token.grant, 'deployments.deploy')) };
     } catch (error) {
         if (context.signal?.aborted) return fail('cancelled');
         if (error instanceof Error && 'code' in error && error.code === 'action_account_scope_changed') {

@@ -9,6 +9,8 @@ import { DeploymentDomainListResultV1Schema, DeploymentEnvironmentGetResultV1Sch
     type DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { ProjectDeploymentDefaultsOutputV1Schema } from '@happier-dev/protocol/projects/projectDeploymentDefaultsV1';
 import { WorkflowTriggerListResultV1Schema, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { isDeploymentActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { MachineAccessGrantsListResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployment-protocol/v1';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -28,7 +30,6 @@ export class ProjectSourceTeamMoveReadFailure extends Error {
 
 type MachineRole = 'runtime' | 'build' | 'controller' | 'edge' | 'data' | 'backup' | 'cleanup';
 const refuse: (code: string) => never = (code) => { throw new ProjectSourceTeamMoveReadFailure(moveFailure(code)); };
-const isArray: (value: unknown) => value is readonly unknown[] = Array.isArray;
 
 /** Both admission and dispatch use the same exact Source and revision contract. */
 export async function readProjectSourceTeamMoveSource(account: LazyActionAccountContext,
@@ -188,7 +189,7 @@ export async function readProjectSourceTeamMoveInventory(account: LazyActionAcco
         if (access.machineId !== machineId || !access.canManage) return refuse('access_denied');
         return { machineId, roles: [...roles], withdrawDirectGrant: access.ownDirectGrant && access.custodian.accountId !== account.accountId };
     }));
-    const tokens = await readProjectSourceTeamApiTokens({ account, environmentIds: headers.map(header => header.id), context });
+    const tokens = await readProjectSourceTeamApiTokens({ account, hasDeployments: headers.length > 0, context });
     if ('errorCode' in tokens) throw new ProjectSourceTeamMoveReadFailure(tokens);
     const triggerSets: WorkflowTriggerSetV1[] = [];
     if (headers.length) {
@@ -199,14 +200,16 @@ export async function readProjectSourceTeamMoveInventory(account: LazyActionAcco
         triggerSets.push(...WorkflowTriggerListResultV1Schema.parse(triggerResponse).sets);
     }
     if (triggerSets.some(set => set.health !== 'available')) refuse('source_unavailable');
-    const environmentIds = new Set(headers.map(header => header.id));
-    const triggers = triggerSets.flatMap(set => (set.context?.actionApprovals ?? []).filter(approval => approval.operation.steps.some(step => {
-        const operand = step.actionId === 'action.invoke' && typeof step.input.input === 'object' && step.input.input !== null
-            && !isArray(step.input.input) ? step.input.input : step.input;
-        return typeof operand.environmentId === 'string' && environmentIds.has(operand.environmentId)
-            && typeof operand.serverId === 'string' && areServerProfileIdentifiersEquivalent(operand.serverId, input.serverId);
-    })).map(approval => ({ automationId: set.automationId, triggerId: approval.triggerId, revision: set.revision,
-        approvedByAccountId: approval.operation.approvedBy.accountId, steps: approval.operation.steps })));
+    // This fork exposes authored trigger sets, without the upstream child review receipt.
+    // Inline workflows can rule themselves out. A referenced workflow or deployment
+    // Action needs continuity evidence before a transfer may proceed.
+    const triggers = triggerSets.flatMap(set => {
+        if (!set.triggers.length) return [];
+        const definition = set.context?.inlineDefinition;
+        if (definition && !walkWorkflowBlocks(definition.blocks).some(block => block.kind === 'workflow'
+            || block.kind === 'action' && isDeploymentActionIdV1(block.actionId))) return [];
+        return set.triggers.map(trigger => ({ automationId: set.automationId, triggerId: trigger.id, revision: set.revision }));
+    });
     account.assertCurrent();
     context.signal?.throwIfAborted();
     return { input, source, environments: details, artifacts, machines: machineAccess, usedSecrets: [...usedSecrets.values()],
