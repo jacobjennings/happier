@@ -4686,8 +4686,12 @@ In 0.3 development, the Saved Secrets settings row can reveal a shared value aft
 the person confirms the named secret. The mounted row opens material only when
 the current Home response permits management at the selected revision. The
 client-only `secrets.shared.reveal` Action carries the reference and revision and
-returns a display receipt. The row holds the displayed value until it is hidden,
-the row is left, or its Account lifetime ends.
+returns a display receipt. An explicit UI **Ask First** preference keeps the
+original invocation and its display callback active while the row presents the
+approval. The approval record contains the reference, revision, and value-free
+settlement. Dismissing the approval or retiring the row withdraws the pending
+invocation. The row holds the displayed value until it is hidden, the row is
+left, or its Account lifetime ends.
 
 Deleting a shared Saved Secret runs the same owner-side reference census first. The Home cannot
 semantically inspect an E2EE owner's Settings, so the owner client refuses the delete while its own

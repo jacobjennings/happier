@@ -179,6 +179,7 @@ export type RuntimeProviderAccountModelProjectionContext = Readonly<{
 export type RuntimeProviderModelManagementServices = Readonly<{
   probe: RuntimeProviderServices['probe'];
   probeDraft: RuntimeProviderServices['probeDraft'];
+  refreshUsage: RuntimeProviderServices['refreshUsage'];
   models: RuntimeProviderServices['models'];
   summary: RuntimeProviderServices['summary'];
   resolveCatalogContext: RuntimeProviderServices['resolveCatalogContext'];
@@ -1711,6 +1712,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
   return Object.freeze({
     probe: sharedRuntime.probe,
     probeDraft: sharedRuntime.probeDraft,
+    refreshUsage: sharedRuntime.refreshUsage,
     models: sharedRuntime.models,
     summary: sharedRuntime.summary,
     resolveCatalogContext: sharedRuntime.resolveCatalogContext,

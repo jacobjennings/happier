@@ -374,6 +374,7 @@ function createObservation(scope: Scope): SharedObservation {
                         publishConnectedAccounts({ resetQuotaSchedule: true });
                         if (result.status === 'cursor-gone') {
                             followCursor = result.currentCursor;
+                            followCursorAcknowledged = true;
                             resetInventory = true;
                             resetEnvironmentAccess = true;
                         } else {

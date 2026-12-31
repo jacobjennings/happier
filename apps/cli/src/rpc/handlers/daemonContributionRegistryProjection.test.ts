@@ -1,5 +1,8 @@
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
-import type { RequesterEnvironmentAccessObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { acquireRequesterAccountEncryptionCurrentness, type RequesterEnvironmentAccessObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { observeMachineServiceLogEnvironmentAccess } from '@/daemon/local/services/launch/machineServiceLogEnvironmentAccess';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
 import { createStablePluginUiResourceWatchOwner } from '@/plugins/runtime/invocation/services/uiResourceWatch';
@@ -1450,35 +1453,28 @@ describe('daemon contribution registry projection rpc handler', () => {
         const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, scopedApprovalPreferences: [{
             actionId, scope: { kind: 'machine', machineId }, approvalRequiredSurfaces: [], approvalWaivedSurfaces: ['ui'],
         }] });
+        const requireApprovalSettings = ActionsSettingsV1Schema.parse({ v: 1, scopedApprovalPreferences: [{
+            actionId, scope: { kind: 'machine', machineId }, approvalRequiredSurfaces: ['ui'], approvalWaivedSurfaces: [],
+        }] });
+        let requireApproval = false;
+        const updateApproval = vi.fn(async () => ({ ok: true as const }));
         let finishDisposal!: () => void;
         const disposal = new Promise<void>(resolve => { finishDisposal = resolve; });
         const disposed = vi.fn().mockImplementationOnce(() => disposal);
-        let observation: NonNullable<NonNullable<import('@happier-dev/protocol/actions').ActionExecutorContext['machineServiceLogsResource']>['observation']> | undefined;
+        type Observation = NonNullable<NonNullable<import('@happier-dev/protocol/actions').ActionExecutorContext['machineServiceLogsResource']>['observation']>;
+        const observed: { observation: Observation | undefined } = { observation: undefined };
         let replaceSourceDuringOpen = false;
-        let environmentBacked = false;
-        let publishEnvironmentAccess: ((event: RequesterEnvironmentAccessObservation) => void) | undefined;
-        const releaseRequester = vi.fn(async () => {});
-        const environmentFeed = {
-            retain: () => releaseRequester,
-            subscribeEnvironmentAccess(listener: (event: RequesterEnvironmentAccessObservation) => void) {
-                publishEnvironmentAccess = listener;
-                listener({ kind: 'reset' });
-                return () => { publishEnvironmentAccess = undefined; };
-            },
-            async waitForEnvironmentAccessBaseline() {
-                publishEnvironmentAccess?.({ kind: 'changes', environmentIds: ['environment'] });
-            },
-        };
+        let environmentFeed: Parameters<typeof observeMachineServiceLogEnvironmentAccess>[0] | undefined;
         const nativeRead = vi.fn(async ({ context }: Parameters<NonNullable<import('@happier-dev/protocol/actions/actionExecutor').ActionExecutorDeps['machineServiceLogsRead']>>[0]) => {
             if (context.machineServiceLogsResource?.expectedGeneration !== 'current') {
                 return { ok: false as const, errorCode: 'service_generation_changed', error: 'service_generation_changed' };
             }
-            observation = context.machineServiceLogsResource.observation;
-            if (observation && environmentBacked) {
-                const observed = observation;
-                const stopAccess = await observeMachineServiceLogEnvironmentAccess(environmentFeed, 'environment', observed.signal,
-                    () => observed.emit({ kind: 'unavailable', reason: 'denied' }));
-                observed.accept({ async dispose() { await stopAccess(); await disposed(); } });
+            const observation = context.machineServiceLogsResource.observation;
+            observed.observation = observation;
+            if (observation && environmentFeed) {
+                const stopAccess = await observeMachineServiceLogEnvironmentAccess(environmentFeed, 'environment', observation.signal,
+                    () => observation.emit({ kind: 'unavailable', reason: 'denied' }));
+                observation.accept({ async dispose() { await stopAccess(); await disposed(); } });
             } else observation?.accept({ dispose: disposed });
             if (replaceSourceDuringOpen && observation) {
                 observation.emit({ kind: 'source-changed', sourceRevision: 'replacement' });
@@ -1489,9 +1485,20 @@ describe('daemon contribution registry projection rpc handler', () => {
         const executor = createActionExecutor({
             ...createUnavailableActionTransportDeps(), machineServiceScope: async () => ({ kind: 'machine', machineId }),
             machineServiceLogsRead: nativeRead,
+            // Artifact storage and the remote approver are the external ports.
+            approvalsCreate: async ({ request }) => {
+                expect(request).toMatchObject({ v: 2, actionId, status: 'open' });
+                expect(nativeRead).not.toHaveBeenCalled();
+                return { artifactId: 'service-logs-approval', request };
+            },
+            approvalsWaitForDecision: async ({ request, signal }) => {
+                expect(signal?.aborted).toBe(false);
+                return { decision: 'reject', request };
+            },
+            approvalsUpdate: updateApproval,
         });
         const requester = { execute: (...[id, value, context]: Parameters<typeof executor.execute>) =>
-            executor.execute(id, value, { ...context, actionsSettings }) };
+            executor.execute(id, value, { ...context, actionsSettings: requireApproval ? requireApprovalSettings : actionsSettings }) };
         const watches = createStablePluginUiResourceWatchOwner({ isPluginConsumerCurrent: () => false, readPluginOccurrenceId: () => null });
         const rpc = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain', logger: () => {} });
         const runtime = createRuntimeRegistry(createResolvedContributionRegistry({}), { hostResourceWatches: watches });
@@ -1528,28 +1535,36 @@ describe('daemon contribution registry projection rpc handler', () => {
                 : execution.response.v === 1 ? execution.response.execution : null;
         };
         try {
+            requireApproval = true;
+            await expect(run({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, params }))
+                .resolves.toMatchObject({ ok: false, errorCode: 'approval_rejected' });
+            expect(updateApproval).toHaveBeenCalledWith(expect.objectContaining({
+                artifactId: 'service-logs-approval', request: expect.objectContaining({ status: 'rejected' }),
+            }));
+            expect(nativeRead).not.toHaveBeenCalled();
+            requireApproval = false;
             await expect(run({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN,
                 params: { ...params, resource: { ...resource, expectedGeneration: 'old' } } }))
                 .resolves.toMatchObject({ ok: false, errorCode: 'service_generation_changed' });
-            expect(observation).toBeUndefined();
+            expect(observed.observation).toBeUndefined();
             await expect(run({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ, params: { machineId, resource } }))
                 .resolves.toMatchObject({ ok: true, result: { resource, bytesBase64: Buffer.from(JSON.stringify(page('redacted line'))).toString('base64') } });
             await expect(run({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, params }))
                 .resolves.toMatchObject({ ok: true, result: { ok: true, subscriptionId } });
-            observation?.emit(page('next line'));
+            observed.observation?.emit(page('next line'));
             await expect(run({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT, params }))
                 .resolves.toMatchObject({ ok: true, result: { status: 'event', event: { kind: 'invalidated' } } });
             await expect(run({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT,
                 params: { ...params, resource: { ...resource, expectedGeneration: 'other' } } }))
                 .resolves.toMatchObject({ ok: false, errorCode: 'plugin_resource_subscription_unknown' });
-            observation?.retire();
+            observed.observation?.retire();
             const retiredPoll = watches.next({ hostAccountId: principal.accountId, subscriptionId, resource });
             await expect(run({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, params }))
                 .resolves.toMatchObject({ ok: true, result: { ok: true, subscriptionId } });
             finishDisposal();
             await expect(retiredPoll)
                 .resolves.toMatchObject({ status: 'event', event: { kind: 'error', code: 'expired_resource' } });
-            observation?.retire();
+            observed.observation?.retire();
             await expect(run({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT, params }))
                 .resolves.toMatchObject({ ok: true, result: { status: 'event', event: { kind: 'error', code: 'expired_resource' } } });
             expect(disposed).toHaveBeenCalledTimes(2);
@@ -1558,24 +1573,64 @@ describe('daemon contribution registry projection rpc handler', () => {
                 .resolves.toMatchObject({ ok: false, errorCode: 'expired_resource' });
 
             replaceSourceDuringOpen = false;
-            environmentBacked = true;
-            await expect(run({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, params }))
-                .resolves.toMatchObject({ ok: true, result: { ok: true, subscriptionId } });
-            expect(publishEnvironmentAccess).toBeDefined();
-            publishEnvironmentAccess?.({ kind: 'changes', environmentIds: ['other-environment'] });
-            observation?.emit(page('before withdrawal'));
-            await expect(run({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT, params }))
-                .resolves.toMatchObject({ ok: true, result: { status: 'event', event: { kind: 'invalidated' } } });
-            const disposalCalls = disposed.mock.calls.length;
-            observation?.emit(page('queued when access changes'));
-            publishEnvironmentAccess?.({ kind: 'changes', environmentIds: ['environment'] });
-            observation?.emit(page('after withdrawal'));
-            expect(observation?.signal.aborted).toBe(true);
-            await expect(run({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT, params }))
-                .resolves.toMatchObject({ ok: true, result: { status: 'event', event: { kind: 'error', code: 'unavailable', diagnostics: ['denied'] } } });
-            expect(disposed).toHaveBeenCalledTimes(disposalCalls + 1);
-            expect(releaseRequester).toHaveBeenCalledTimes(1);
-            expect(publishEnvironmentAccess).toBeUndefined();
+            const channel = await createRequesterCurrentnessSocketHarness();
+            const accountChanges = acquireRequesterAccountEncryptionCurrentness({
+                accountId: principal.accountId, token: 'service-log-requester', serverBaseUrl: 'https://service-home.invalid',
+            });
+            const change = (environmentId: string, cursor: number) => ({
+                ...buildDeploymentAccountChangeV1({ environmentId, revision: cursor }), cursor, changedAt: cursor,
+            });
+            const changes = [change('environment', 1)];
+            const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/encryption/currentness') {
+                    return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode }) };
+                }
+                if (path !== '/v2/changes') throw new Error(`Unexpected Home read: ${path}`);
+                expect(config?.headers?.Authorization).toBe('Bearer service-log-requester');
+                const after = Number(config?.params?.after);
+                // A fresh watch can admit from Home's new baseline after pruning.
+                if (after === 0 && mode === 'e2ee') {
+                    return { status: 410, data: { error: 'cursor-gone', currentCursor: 1 } };
+                }
+                return { status: 200, data: { changes: changes.filter(row => row.cursor > after), nextCursor: changes.length } };
+            });
+            const releaseRequester = vi.fn(async () => {});
+            const delivered: RequesterEnvironmentAccessObservation[] = [];
+            try {
+                await accountChanges.read();
+                environmentFeed = {
+                    retain: () => releaseRequester,
+                    waitForEnvironmentAccessBaseline: accountChanges.waitForEnvironmentAccessBaseline,
+                    subscribeEnvironmentAccess: listener => accountChanges.subscribeEnvironmentAccess(event => {
+                        listener(event);
+                        delivered.push(event);
+                    }),
+                };
+                await expect(run({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, params }))
+                    .resolves.toMatchObject({ ok: true, result: { ok: true, subscriptionId } });
+                changes.push(change('other-environment', 2));
+                await channel.hintAccountChange(2);
+                await vi.waitFor(() => expect(delivered).toContainEqual({ kind: 'changes', environmentIds: ['other-environment'] }));
+                observed.observation?.emit(page('before withdrawal'));
+                await expect(run({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT, params }))
+                    .resolves.toMatchObject({ ok: true, result: { status: 'event', event: { kind: 'invalidated' } } });
+                const disposalCalls = disposed.mock.calls.length;
+                observed.observation?.emit(page('queued when access changes'));
+                changes.push(change('environment', 3));
+                await channel.hintAccountChange(3);
+                await vi.waitFor(() => expect(observed.observation?.signal.aborted).toBe(true));
+                observed.observation?.emit(page('after withdrawal'));
+                await expect(run({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT, params }))
+                    .resolves.toMatchObject({ ok: true, result: { status: 'event', event: { kind: 'error', code: 'unavailable', diagnostics: ['denied'] } } });
+                expect(disposed).toHaveBeenCalledTimes(disposalCalls + 1);
+                expect(releaseRequester).toHaveBeenCalledTimes(1);
+            } finally {
+                await watches.close({ hostAccountId: principal.accountId, subscriptionId, resource });
+                await accountChanges.dispose();
+                get.mockRestore();
+                await channel.close();
+            }
         } finally {
             finishDisposal();
             watches.retire();

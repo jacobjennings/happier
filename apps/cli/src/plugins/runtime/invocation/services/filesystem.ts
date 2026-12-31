@@ -8,6 +8,7 @@ import { type FileSystemService } from '@happier-dev/plugin-sdk/fs';
 import { type PluginPath } from '@happier-dev/plugin-sdk';
 import { readPortablePathSegmentViolation } from '@happier-dev/protocol/filesystem/portablePathSegment';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
+import { observeMachinePath } from './machinePathObservation';
 
 const MAX_IO_BYTES = 16 * 1024 * 1024;
 const MAX_LIST_ITEMS = 100;
@@ -161,6 +162,7 @@ function validateReadLimit(maxBytes: number | undefined): number {
 export function createPluginFileSystemService(params: Readonly<{
   roots: PluginFileSystemRoots;
   scopes: readonly PluginFileSystemScope[];
+  machineNative?: boolean;
   signal: AbortSignal;
   isOccurrenceCurrent(): boolean;
   recordDisclosureMismatch?(mismatch: PluginFileSystemDisclosureMismatch): void;
@@ -234,6 +236,26 @@ export function createPluginFileSystemService(params: Readonly<{
     return candidate;
   }
   const implementation: FileSystemService = {
+    async observeMachinePath(input, emit, options) {
+      guard(options?.signal);
+      if (params.machineNative !== true) fail('plugin_fs_machine_context_required', 'Native filesystem observation requires Machine execution');
+      if (!isAbsolute(input.absolutePath)) fail('plugin_fs_path_denied', 'Native filesystem observation requires an absolute path');
+      const absolutePath = resolve(input.absolutePath);
+      const read = () => withStableFileSystemErrors(async () => {
+        guard(options?.signal);
+        const info = await nodeStat(absolutePath, { bigint: true }).catch((error: unknown) => {
+          if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') return null;
+          throw error;
+        });
+        guard(options?.signal);
+        if (!info) return null;
+        if (!info.isFile()) fail('plugin_fs_unsupported_kind', 'Native identity observation requires a file');
+        if (info.size > BigInt(Number.MAX_SAFE_INTEGER)) fail('plugin_fs_invalid_limit', 'Native file size cannot be represented');
+        return { identity: `${info.dev}:${info.ino}`, size: Number(info.size), mtimeNs: info.mtimeNs };
+      });
+      const signal = options?.signal ? AbortSignal.any([params.signal, options.signal]) : params.signal;
+      return await observeMachinePath({ absolutePath, signal, read, emit });
+    },
     async readFile(path, options) {
       guard(options?.signal);
       const target = resolveOperationPath(path, 'read');
@@ -333,6 +355,7 @@ export function createPluginFileSystemService(params: Readonly<{
     },
   };
   const service: FileSystemService = {
+    observeMachinePath: (input, emit, options) => withStableFileSystemErrors(() => implementation.observeMachinePath(input, emit, options)),
     readFile: (path, options) => withStableFileSystemErrors(() => implementation.readFile(path, options)),
     writeFile: (path, data, options) => withStableFileSystemErrors(() => implementation.writeFile(path, data, options)),
     stat: (path, options) => withStableFileSystemErrors(() => implementation.stat(path, options)),

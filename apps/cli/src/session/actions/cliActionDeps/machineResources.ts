@@ -24,14 +24,6 @@ import { createMachineServiceControlAction } from './machineServiceControl';
 import { observeMachineServiceLogEnvironmentAccess } from '@/daemon/local/services/launch/machineServiceLogEnvironmentAccess';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 
-function unsupportedManagedCreationPolicy(context: ActionExecutorContext): CliProjectAdmissionFailure | null {
-  // The v0.3 Home admits managed creation continuations only for Session
-  // start and environment apply. Policy changes need the retained review owner.
-  return context.externalActionExecutionAuthorization?.binding.managedContinuation
-    ? { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' }
-    : null;
-}
-
 export function createCliMachineResourceActionDeps(
   params: Pick<CliActionDepsParams, 'credentials' | 'isCredentialCurrent' | 'token' | 'machineActionDirectTargetTransport' | 'machineGuardAction' | 'savedSecretOperationContext' | 'serverHttpBaseUrl'>,
   { projectHomeAdmission, callMachineAction, assertProjectRequesterCurrent, projectAccountAdmission, withProjectHome, projectHomeId, deploymentStorage, executionRunActionFailure }: Readonly<{
@@ -199,7 +191,7 @@ export function createCliMachineResourceActionDeps(
     },
     machineAgentIsolationAction: async ({ actionId, input, context, signal }) => {
       const serverId = input.serverId ?? context.serverId ?? projectHomeId;
-      const denied = unsupportedManagedCreationPolicy(context) ?? await projectAccountAdmission(serverId, context);
+      const denied = await projectAccountAdmission(serverId, context);
       if (denied) return denied;
       return withProjectHome(async () => {
         const request = MACHINE_AGENT_ISOLATION_ACTION_INPUT_SCHEMAS[actionId].parse(input);
@@ -342,8 +334,7 @@ export function createCliMachineResourceActionDeps(
     },
     machineAdminAccessAction: async ({ actionId, input, context, signal }) => {
       const serverId = input.serverId ?? context.serverId ?? projectHomeId;
-      const denied = (actionId === 'machines.setup.adminAccess.set' ? unsupportedManagedCreationPolicy(context) : null)
-        ?? await projectAccountAdmission(serverId, context);
+      const denied = await projectAccountAdmission(serverId, context);
       if (denied) return denied;
       return withProjectHome(async () => {
         return executeCapturedMachineAction({ actionId, assertCurrent: async () => {
