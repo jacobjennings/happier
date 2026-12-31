@@ -26,7 +26,7 @@ import { normalizeConnectedAccountConfigurationV1, normalizeConnectedAccountConf
 export { normalizeConnectedAccountConfigurationV1, normalizeConnectedAccountConfiguredOrigin, replaceConnectedServiceConfigurationCatalogV1 } from './connectedServiceConfigurationCatalogV1.js';
 export type { ConnectedServiceConfigurationCatalogHostV1, ConnectedServiceConfigurationCatalogWriteV1 } from './connectedServiceConfigurationCatalogV1.js';
 
-import { isAccountDirectConnectedAccountModeV1, type PluginConnectedAccountAuthenticationModeV2 } from './pluginConnectedAccountAuthenticationV2.js';
+import { isAccountDirectConnectedAccountModeV1, readConnectedAccountDirectExportContractV1, type PluginConnectedAccountAuthenticationModeV2 } from './pluginConnectedAccountAuthenticationV2.js';
 import type { SharedSavedSecretReferenceSelectionV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '../plugins/actions/jsonSchemaValidation.js';
 
@@ -58,7 +58,11 @@ export type ConnectedServiceConfigurationActionHostV1 = Readonly<{
   readSetupCatalog?(): Promise<ReturnType<(typeof outputs)['connectedServices.catalog.list']['parse']>>;
   configurationCatalog?: ConnectedServiceConfigurationCatalogHostV1;
   credentialSave?: Readonly<{
-    resolveMode(target: Readonly<{ service: QualifiedConnectedAccountRef['service']; modeId: string }>): Promise<PluginConnectedAccountAuthenticationModeV2 | null>;
+    resolveMode(target: Readonly<{ service: QualifiedConnectedAccountRef['service']; modeId: string }>): Promise<Readonly<{
+      mode: PluginConnectedAccountAuthenticationModeV2;
+      /** The exact contribution occurrence that supplied this mode, when the host can admit it. */
+      contribution?: Readonly<{ version: string; isCurrent(): boolean }>;
+    }> | null>;
     seal(payload: ReturnType<typeof projectQualifiedConnectedAccountCredentialPlaintextV1>): Promise<StoredJsonContentEnvelope>;
   }>;
   /** Authenticated transport for the invocation's exact Home. */
@@ -167,7 +171,8 @@ export async function executeConnectedServiceConfigurationActionV1(
       const args = inputs[actionId].parse(input);
       const owner = host.credentialSave;
       if (!owner) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
-      const mode = await owner.resolveMode({ service: args.account.service, modeId: args.modeId });
+      const resolved = await owner.resolveMode({ service: args.account.service, modeId: args.modeId });
+      const mode = resolved?.mode;
       host.assertCurrent();
       if (!isAccountDirectConnectedAccountModeV1(mode) || mode.id !== args.modeId) {
         const code = 'connected_account_configuration_target_unavailable';
@@ -193,9 +198,16 @@ export async function executeConnectedServiceConfigurationActionV1(
         ref: args.account, authenticationModeId: args.modeId, payload: payload.data, now: Date.now(),
       }));
       host.assertCurrent();
+      const declaredExport = readConnectedAccountDirectExportContractV1(mode);
+      const contribution = resolved?.contribution;
+      const exportProvenance = declaredExport && contribution?.isCurrent()
+        ? { directExportContract: declaredExport, contributionContractVersion: contribution.version }
+        // V4 otherwise retains this flag on same-mode replacement.
+        : { directExportContract: null };
       const mutation = QualifiedConnectedAccountCredentialMutationV4Schema.parse({
         ref: args.account, authenticationModeId: args.modeId, content,
         metadata: { scopes: [], ...(args.displayName ? { displayName: args.displayName } : {}) },
+        ...exportProvenance,
         expectedCredentialRevision: args.expectedCredentialRevision ?? null,
         ...(args.expectedCredentialRevision === undefined ? {} : { expectedConfigurationRevision: null }),
       });

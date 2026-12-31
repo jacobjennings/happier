@@ -42,7 +42,7 @@ async function homeRequest(home: string, token: string, path: string, data?: obj
 
 async function exactSummary(home: string, token: string, runId: string) {
   const payload = await homeRequest(home, token, storagePath, {
-    operation: 'list', request: { runId, projection: 'membership' }, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
+    operation: 'list', request: { runId }, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
   });
   expect(payload.runs).toHaveLength(1);
   return WorkflowRunSummaryV1Schema.parse(payload.runs[0]);
@@ -127,18 +127,29 @@ test('acknowledges a presented owner failure through the same Home and keeps its
       return { context, page, acknowledgements };
     }
 
-    async function openFromInbox(page: Page, failure: Failure) {
+    async function loadInboxRow(page: Page, failure: Failure) {
       const view = failure.holdId === null ? 'updates' : 'needs_you';
       await gotoDomContentLoadedWithRetries(page, `${uiUrl}/inbox?view=${view}`);
-      await page.getByTestId(`inbox.run.${failure.runId}`).click();
-      await expect(page.getByTestId('workflow-run-outcome')).toContainText(/failed/i);
+      const row = page.getByTestId(`inbox.run.${failure.runId}`);
+      await expect(row).toBeVisible();
+      return row;
+    }
+
+    async function expectVisibleFailure(page: Page, withinPeek = false) {
+      const outcome = withinPeek
+        ? page.getByTestId('workflow-run-peek').getByTestId('workflow-run-outcome')
+        : page.getByTestId('workflow-run-outcome');
+      await expect(outcome).toBeVisible();
+      await expect(outcome).toContainText(/failed/i);
     }
 
     // Use a fresh browser Account session for the granted reader. Confirm the owner notice is still unseen
     // after the reader has actually opened the failed Run and the viewer's browser has closed.
     const team = await openBrowser(viewer, 390);
     expect(await exactSummary(home, viewer.token, shared.runId)).toMatchObject({ id: shared.runId, ownerAccountId: owner.id });
-    await openFromInbox(team.page, shared);
+    const teamRow = await loadInboxRow(team.page, shared);
+    await teamRow.click();
+    await expectVisibleFailure(team.page);
     await team.context.close();
     expect(team.acknowledgements).toEqual([]);
     expect(await exactSummary(home, owner.token, shared.runId)).toMatchObject({ failureUnseen: true, attentionSeenFailureAt: null });
@@ -147,13 +158,15 @@ test('acknowledges a presented owner failure through the same Home and keeps its
     await gotoDomContentLoadedWithRetries(passive.page, `${uiUrl}/session/${sessionId}`);
     await passive.page.getByTestId('session-action-rail:agents').click();
     await passive.page.getByTestId(`session-work-row:run:${peek.runId}`).click();
-    await expect(passive.page.getByTestId('workflow-run-peek').getByTestId('workflow-run-outcome')).toContainText(/failed/i);
+    await expectVisibleFailure(passive.page, true);
     await passive.context.close();
     expect(passive.acknowledgements).toEqual([]);
     expect(await exactSummary(home, owner.token, peek.runId)).toMatchObject({ failureUnseen: true, attentionSeenFailureAt: null });
 
     for (const failure of [shared, beforeSnapshot]) {
       const active = await openBrowser(owner, 390);
+      const row = await loadInboxRow(active.page, failure);
+      expect(active.acknowledgements).toEqual([]);
       expect(await exactSummary(home, owner.token, failure.runId)).toMatchObject({
         revision: failure.revision, finishedAt: failure.failedAt, failureUnseen: true, attentionSeenFailureAt: null,
       });
@@ -167,7 +180,11 @@ test('acknowledges a presented owner failure through the same Home and keeps its
         return body.runs?.some((row: { id: string; attentionSeenFailureAt?: string }) =>
           row.id === failure.runId && row.attentionSeenFailureAt === failure.failedAt) === true;
       });
-      const [, write, read] = await Promise.all([openFromInbox(active.page, failure), acknowledged, refreshed]);
+      const [, write, read] = await Promise.all([
+        row.click().then(() => expectVisibleFailure(active.page)),
+        acknowledged,
+        refreshed,
+      ]);
       expect(write.status()).toBe(200);
       expect(await write.json()).toEqual({ runId: failure.runId, attentionSeenFailureAt: failure.failedAt });
       const summary = { id: failure.runId, revision: failure.revision, finishedAt: failure.failedAt,
