@@ -19,6 +19,11 @@ import { isVoiceConversationActionId } from './voiceConversationActionFamily.js'
 import type { SocketRpcAnsweringClientCandidateV1 } from '../rpc/socket.js';
 export { withoutClientActionInput } from './clientActionInput.js';
 
+/** Remote origins whose Account proposal can be reviewed on an answering App. */
+export function isClientReviewProposalSurface(surface: unknown): surface is 'cli' | 'agent' | 'mcp' {
+  return surface === 'cli' || surface === 'agent' || surface === 'mcp';
+}
+
 /** One deterministic recovery contract for every client-placed Action family. */
 export function clientActionAmbiguous(clients: readonly SocketRpcAnsweringClientCandidateV1[] = []): Readonly<{
   ok: false; errorCode: 'client_ambiguous'; error: string;
@@ -87,6 +92,8 @@ export const UiActionDispatchRequestV1Schema = lazyZodSchema(() => z.strictObjec
   v: z.literal(1),
   actionId: ActionIdSchema,
   input: z.unknown(),
+  // Opt in explicitly so a legacy continuation cannot open a second review.
+  reviewProposal: z.optional(z.literal(true)),
   context: z.strictObject({
     surface: z.keyof(ActionSurfaceSchema),
     authority: ActionRequiredAuthoritySchema,
@@ -108,6 +115,9 @@ export const UiActionDispatchRequestV1Schema = lazyZodSchema(() => z.strictObjec
   const input = spec.inputSchema.safeParse(request.input);
   if (!Object.hasOwn(request, 'input') || !input.success || resolveActionExecutionPlacementForInput(spec, input.data) !== 'client') {
     ctx.addIssue({ code: 'custom', message: 'Invalid client Action', path: ['input'] });
+  }
+  if (request.reviewProposal && (!spec.originalExecution?.clientOwnsReview || !isClientReviewProposalSurface(request.context.surface))) {
+    ctx.addIssue({ code: 'custom', message: 'Invalid client review proposal', path: ['reviewProposal'] });
   }
 })));
 export type UiActionDispatchRequestV1 = z.infer<typeof UiActionDispatchRequestV1Schema>;
