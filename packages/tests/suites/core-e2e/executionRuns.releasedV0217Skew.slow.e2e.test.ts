@@ -67,7 +67,10 @@ describe.skipIf(releaseRoot === undefined)('core e2e: Run recovery with stable 0
       const pendingVersion = features.data.capabilities?.session?.pendingInput?.protocolVersion;
       if (released === 'home') {
         expect(pendingVersion).toBe(2);
-        proxy = await startHttpRequestRecordingProxy({ targetBaseUrl: baseUrl });
+        proxy = await startHttpRequestRecordingProxy({
+          targetBaseUrl: baseUrl,
+          captureRequestBody: request => request.method === 'POST' && request.path.startsWith('/v1/updates/'),
+        });
       } else {
         expect(pendingVersion).toBeGreaterThanOrEqual(6);
       }
@@ -81,6 +84,8 @@ describe.skipIf(releaseRoot === undefined)('core e2e: Run recovery with stable 0
         HAPPIER_DISABLE_CAFFEINATE: '1',
         HAPPIER_HOME_DIR: cliHome,
         HAPPIER_SERVER_URL: daemonUrl,
+        // Keep Socket.IO packets visible to the observation-only HTTP proxy.
+        ...(proxy ? { HAPPIER_SOCKET_TRANSPORTS: 'polling' } : {}),
         HAPPIER_WEBAPP_URL: baseUrl,
         HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath(),
         HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeClaudeLog,
@@ -100,6 +105,9 @@ describe.skipIf(releaseRoot === undefined)('core e2e: Run recovery with stable 0
           },
         } : {}),
       });
+      if (released === 'daemon') {
+        expect(daemon.state.startedWithCliVersion).toBe(release.version);
+      }
       const spawned = await daemonControlPostJson<{ success: boolean; sessionId?: string }>({
         port: daemon.state.httpPort,
         path: '/spawn-session',
@@ -117,6 +125,7 @@ describe.skipIf(releaseRoot === undefined)('core e2e: Run recovery with stable 0
       if (!sessionId) throw new Error('Daemon did not return a Session ID');
       const machineId = await waitForDaemonMachineIdFromCliSettings({ cliHomeDir: cliHome });
       const machine = await fetchMachineIdentity({ baseUrl, token: auth.token, machineId });
+      expect(machine.installationId).toEqual(expect.any(String));
       expect(machine.operationProtocolCapabilities ?? null).toBeNull();
       expect(machine.operationProtocolCapabilitiesRevision ?? null).toBeNull();
 
@@ -151,13 +160,19 @@ describe.skipIf(releaseRoot === undefined)('core e2e: Run recovery with stable 0
       };
       const runQueueUrl = (runId: string) =>
         `${baseUrl}/v2/sessions/${sessionId}/execution-runs/${encodeURIComponent(runId)}/pending`;
-      if (released === 'home') {
-        expect(proxy?.entries()).toEqual(expect.arrayContaining([expect.objectContaining({
-          method: 'GET', path: '/v1/features', statusCode: 200,
-        })]));
+      if (proxy) {
+        const observed = proxy.entries();
+        expect(observed.some(({ method, path, statusCode }) =>
+          method === 'GET' && path === '/v1/features' && statusCode === 200)).toBe(true);
+        // The pre-contract adapter omits provider delivery opt-in. Witness what
+        // the current Session sent to the released Home after feature discovery.
+        expect(observed.some(({ body, statusCode }) => statusCode === 200 && body?.complete
+          && body.text.split('\x1e').some(packet => /^42\d*\["pending-materialize-next",\{/u.test(packet)
+            && packet.includes(`"sid":${JSON.stringify(sessionId)}`)
+            && packet.includes('"deliveryState":"provider"')))).toBe(true);
         const unsupported = await fetchJson<unknown>(runQueueUrl('unsupported'), { headers });
         expect(unsupported.status).toBe(404);
-        console.info('Current daemon read released Home Pending V2. That Home has no Run-target Pending route.');
+        console.info('Current daemon used provider Pending materialization on released Home V2. That Home has no Run-target Pending route.');
         return;
       }
 
@@ -184,7 +199,9 @@ describe.skipIf(releaseRoot === undefined)('core e2e: Run recovery with stable 0
           schema: ExecutionRunGetResponseSchema, timeoutMs: 10_000,
         })).run;
 
-      const failed = await startRun('bounded', 'HAPPIER_E2E_RUN_FAIL_released');
+      const failingText = 'HAPPIER_E2E_RUN_FAIL_released';
+      const failed = await startRun('bounded', failingText);
+      await waitForFakeClaudeUserText(fakeClaudeLog, text => text.includes(failingText), { timeoutMs: 60_000 });
       await waitFor(async () => (await readRun(failed.runId)).status === 'failed', {
         timeoutMs: 60_000, context: 'released daemon bounded Run failed',
       });
