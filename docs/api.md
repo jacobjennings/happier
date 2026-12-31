@@ -1009,8 +1009,12 @@ it actually exists. Protected requests carry a strict compute-only
 input before effects. Agent continuation text stays sealed. The protected
 bootstrap Retry projection carries only the Home, managed resource, and intent
 revision. Matching 0.3 development producers and readers use it to bind reviewed
-policy continuation to that Retry. Earlier protected Retry envelopes without the
-projection can still perform bootstrap.
+policy continuation to that Retry. First enrollment by a foreign encrypted
+Retry uses the enrolled installation's sealed carrier for the three policy
+Actions. Home's recipient response for Retry includes the retained acquisition
+digest, and each child uses the Retry request ID with the original creation
+correlation. Earlier protected Retry envelopes without the projection can still
+perform bootstrap.
 
 The acquiring Account's creation preference is checked by the shared Action
 origination owner before approval or forwarding. An opened

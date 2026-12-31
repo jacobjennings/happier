@@ -13,6 +13,7 @@ import {
 import { hasUnplacedRetainedDeploymentLink, isRetainedDeploymentLink, readCompletedRetainedDeploymentLinkIdsInTx, readDeploymentAcceptedExecution, readDeploymentDomainPlacements } from '@/app/deployments/deploymentInventoryFacts';
 import { listMachineAccessGrantsInTx } from '@/app/machines/machineAccess';
 import { readProjectDeploymentDefaultsReferenceInTx } from '@/app/projects/projectDeploymentDefaultsReference';
+import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { readResourceGrantPrincipalAudienceInTx } from '@/app/teams/resourceGrantAccess';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -30,6 +31,8 @@ export async function hasProjectSourceOwnerContinuityInTx(tx: Tx, input: Readonl
             include: { targetLinks: { include: { machines: true } }, deployments: true, domains: true } }),
     ]);
     if (!defaults.ok) return false;
+    const homeIdentity = environments.some(environment => environment.domains.length)
+        ? await readCurrentServerIdentityId(process.env, tx) : null;
     const machines = new Map<string, Set<string>>();
     function requireMachine(machineId: string | null, installationId?: string | null) {
         if (!machineId) return;
@@ -64,7 +67,7 @@ export async function hasProjectSourceOwnerContinuityInTx(tx: Tx, input: Readonl
         for (const domain of environment.domains) {
             if (!targetLinkIds.has(domain.targetLinkId)) return false;
             references.push({ reference: domain, kind: DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1 });
-            const placements = readDeploymentDomainPlacements(domain, serverId);
+            const placements = homeIdentity ? readDeploymentDomainPlacements(domain, homeIdentity) : null;
             if (!placements) return false;
             for (const { placement, content, environmentContent, targetLinkContent } of placements) {
                 if (!targetLinkIds.has(placement.targetLinkId)) return false;
