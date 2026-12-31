@@ -20,6 +20,7 @@ export const QualifiedConnectedServiceCredentialStoredMetadataV4Schema =
             CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1,
         )),
         contributionContractVersion: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(512))),
+        savedSecretResourceIds: z.optional(z.array(z.string())),
         values: QualifiedConnectedAccountCredentialMetadataV4Schema,
         health: z.optional(ConnectedServiceCredentialHealthV1Schema),
     });

@@ -101,10 +101,17 @@ Action. The daemon binds it to the current custodian and the requested Home,
 Machine and installation. Active work or incomplete maintenance observations
 can block the action. The installed Linux systemd effect uses the Machine's
 administrator policy and retains its dispatch in the existing Action operation
-store. Machines configured to ask for an administrator password return
-`needs_attendance` and reopen admission. An accepted receipt records
-acknowledgement from the native reboot scheduler. If the
-dispatch acknowledgement is lost, the operation records an uncertain outcome.
+store. For a Machine configured to ask, opt in with `attendInApp: true` on
+the reviewed `machines.reboot` Action. Open the reboot in the App's Activity
+to enter the named administrator's password or choose **Stop**. This requires
+an end-to-end encrypted Machine connection and a signed-in custodian. The
+password goes to the live question on the reviewed installation over the
+Machine RPC, outside the stored operation and approval. With no attendance
+opt-in or no encrypted connection, the daemon returns `needs_attendance`
+and reopens admission. Cancellation or an administrator refusal also
+reopens admission. An accepted receipt records acknowledgement from the
+native reboot scheduler. If that acknowledgement is lost, the operation
+records an uncertain outcome.
 
 The v0.3 fork returns `action_disabled` at CLI and daemon Action admission for
 Provider usage refresh, managed installation prompt responses and local computer
@@ -549,6 +556,14 @@ with `unavailable` / `noClient`; a rejected draft revision reports
 `session_draft_conflict`. A lost deletion response or failed cleanup reports
 `outcome_uncertain`: inspect the exact draft before requesting another deletion.
 Homes without draft synchronization retain local-only deletion.
+
+In 0.3 development, another authenticated client can approve an Account Action
+whose private input is held by a standalone CLI. The original invocation keeps
+its decision route through settlement. Overlapping approvals can acknowledge the
+same delivery, and the Artifact's execution claim permits one effect. If the
+origin cannot read the Artifact while receiving the decision, approval returns
+`approval_context_unavailable` and the person can retry. A missing route with
+an unchanged, unclaimed approval can settle with `live_invocation_unavailable`.
 
 Ordinary public sign-in link Copy, Share, QR and Open, route-only navigation,
 and local draft/result disclosure are client presentation. The public member
@@ -2131,13 +2146,15 @@ it as successful completion. Replacement and undo retain the existing Home
 enrollment endpoints and their HTTP refusal results.
 
 The development “This computer” Add flow uses `machines.add.local.start` on the
-answering desktop App. Its only public input is the focused `serverId`; the
-existing local setup owner captures the Home, signed-in Account and native
-setup prompts privately and retains its task in the ordinary Add draft. It
+answering desktop App. The public input names the focused `serverId` and can
+request that the App ask who manages the CLI again with `reconsiderCli`. The
+local setup owner captures the Home, signed-in Account and native setup prompts
+privately and retains the enrollment task in the ordinary Add draft. It
 uses dangerous-Action approval (Ask first by default), preserving the separate
 exact Account-move confirmation and native setup consent. UI and Agent/MCP
-consume that same client-placed Action; an absent answering App is unavailable,
-and standalone CLI, RPC and Voice execution are not advertised.
+consume that same client-placed Action. An absent answering App returns
+`unavailable` / `noClient`. An App without desktop setup support returns
+`machine_enroll_unavailable`.
 
 The development SSH add flow uses `machines.add.ssh.start/status/respond/cancel`
 at its existing client task owner. Start accepts a direct target or a saved-host
@@ -2166,12 +2183,12 @@ check the current Agent isolation plan before applying effects.
 Managed installation questions use the development client-placed
 `machines.managed.bootstrap.respond` Action through that same answering-App
 placement. Its strict input identifies the Home profile and identity, managed
-resource, creation operation, installer task, exact projected question and explicit approval or refusal.
+resource, creation operation, installer task, exact question and explicit approval or refusal.
 The client reads that exact resource and operation, checks the retained native
 resource/controller and current unanswered question, and answers the existing
 `tool.systemTasks` task. The managed prompt union covers SSH host trust, host-key
 replacement, Account sign-in and remote background-service replacement. Trust
-questions retain the host and current/new fingerprints for review. The response
+questions use the task's host and current/new fingerprints for review. The response
 must match the current question, so a stale trust decision cannot approve a later
 sign-in question on the same task. Managed SSH uses its generated unencrypted
 keyfile; password entry remains with the ordinary SSH setup owner.
@@ -3446,6 +3463,13 @@ details remain `unavailable`. The app-shell host derives Account bindings from
 the existing credential owner and cancels uncommitted navigation on retirement.
 The keyboard reference is generated from the same command registry.
 
+`session.pending.edit` addresses one loaded queued input by Session and local
+id. The answering client uses the captured Account's Pending writer. An edit
+with an issued Session attachment goes through daemon preparation. An empty
+selection clears ordinary attachments. A queued input with existing Composer
+media refuses edits that would change that media's custody. The result carries
+the Home-acknowledged local id, admitted structured input and settlement status.
+
 ### Detached Run responses (development)
 
 `execution.run.permission.respond` answers an exact detached Run request with
@@ -4364,6 +4388,19 @@ typed unavailable results. The family remains a reversible view operation with i
 default approval policy; user Action settings can still require approval. Arrangement is the
 declared `appearance.paneArrangement` setting through `settings.get/set`, not another Action family.
 See [App shell panes](app-shell-panes.md) for visibility and layout ownership.
+
+`discussion.list.view.get/set/reset` reach the focused Discussion list for
+the addressed Home and Account. `settings.column.filter.get/set/clear` reach
+the presented Settings column for that scope. The MCP Servers column supports
+Status, Runs on and search over its loaded rows. Clear resets conditions and
+keeps the search query. Missing or ambiguous mounted owners return
+`client_surface_unavailable`.
+
+`file.view.preference.set` writes through the answering Account's Settings
+owner. Its receipt includes the acknowledged settings version. An optional
+expected version makes a stale write fail with a typed conflict.
+`links.openExternal` uses the answering client's platform opener and reports
+`external_link_unavailable` if that opener refuses.
 
 Client-placed Actions operate on the answering client's current owners, not an
 arbitrary remote window. In 0.3 development, an admitted Agent, MCP or other

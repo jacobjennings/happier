@@ -2,6 +2,7 @@ import type { CliActionDepsParams } from './types';
 import type { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ManagedMachineActionIdV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { isManagedCreationPolicyChildActionV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { isManagedControllerCodecActionV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
 import type { isServerProfileHomeIdentity } from '@/server/serverProfiles';
@@ -166,6 +167,12 @@ export function createCliMachineActionTransport(
     const requester = readRequesterAccountActionContext(input.context?.externalActionExecutionAuthorization);
     const admittedLocalRequester = requester?.authorization.binding.machineId === input.machineId;
     const managedBinding = input.context?.externalActionExecutionAuthorization?.binding;
+    // The installed executor already opened and verified this exact policy child.
+    // A generic self-RPC would lose its retained-creation marker at the relay.
+    const admittedEnrollmentPolicy = admittedLocalRequester && managedBinding?.managedContinuation !== undefined
+      && isManagedCreationPolicyChildActionV1(managedBinding.actionId)
+      && managedBinding.actionId === input.effectActionId
+      && getActionSpec(managedBinding.actionId).bindings?.rpcMethod === input.method;
     const managedAdmission = input.context?.machineAdmission;
     // This in-process admission was installed only after opening the exact
     // controller codec and rechecking Home. Reuse it for the two scoped reads;
@@ -191,6 +198,7 @@ export function createCliMachineActionTransport(
       && input.method.startsWith('scm.') && resolveSocketRpcSessionAuthorization(input.method) !== null;
     if (!requiresScmSessionIngress && direct?.machineId === input.machineId && (!externalRequest || admittedLocalRequester || admittedLocalManaged)
       && (!authenticatedMachineIngressMethods.has(input.method) || admittedProcessRead
+        || admittedEnrollmentPolicy
         || admittedLocalRequester && input.method === RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH)) {
       const localActionContext: RpcLocalActionContext = {
         ...(admittedProcessRead ? { processEnvironmentRead: input.processEnvironmentRead } : {}),

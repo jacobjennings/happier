@@ -8,13 +8,14 @@ import {
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 
-const NONE: readonly McpPluginItemMetadataV1[] = [];
+type PluginMcpServerItemsSnapshot = Readonly<{
+  items: readonly McpPluginItemMetadataV1[];
+  coverage: 'complete' | 'partial' | 'unavailable';
+}>;
+const UNAVAILABLE: PluginMcpServerItemsSnapshot = Object.freeze({ items: [], coverage: 'unavailable' });
 
-/**
- * The MCP servers active plugins declare (T8), from the same `mcp.servers.list` Action every caller uses:
- * read once per open of the page. Plugin rows are read-only here; they leave with their plugin.
- */
-export function usePluginMcpServerItems(): readonly McpPluginItemMetadataV1[] {
+/** The MCP servers active plugins declare (T8), from the same `mcp.servers.list` Action every caller uses. */
+export function usePluginMcpServerItemsSnapshot(): PluginMcpServerItemsSnapshot {
   const activeScope = useAccountSettingsScope();
   const homeId = activeScope?.serverId;
   const accountId = activeScope?.accountId;
@@ -23,8 +24,10 @@ export function usePluginMcpServerItems(): readonly McpPluginItemMetadataV1[] {
     [homeId, accountId],
   );
   const { execute, ready } = useMountedActionExecution(scope);
-  const [items, setItems] =
-    React.useState<readonly McpPluginItemMetadataV1[]>(NONE);
+  const [snapshot, setSnapshot] = React.useState<Readonly<{
+    scope: NonNullable<typeof scope>;
+    value: PluginMcpServerItemsSnapshot;
+  }> | null>(null);
 
   React.useEffect(() => {
     if (!scope || !ready) return;
@@ -40,12 +43,15 @@ export function usePluginMcpServerItems(): readonly McpPluginItemMetadataV1[] {
         (parsed.data.status !== 'ready' && parsed.data.status !== 'partial')
       )
         return;
-      const next = parsed.data.catalog.servers.flatMap((server) => {
+      const items = parsed.data.catalog.servers.flatMap((server) => {
         const plugin = McpPluginItemMetadataV1Schema.safeParse(server);
         return plugin.success ? [plugin.data] : [];
       });
-      setItems((current) =>
-        next.length === 0 && current.length === 0 ? current : next,
+      const coverage = parsed.data.status === 'ready' ? 'complete' : 'partial';
+      setSnapshot((current) =>
+        current?.scope === scope && current.value.coverage === coverage
+          && items.length === 0 && current.value.items.length === 0
+          ? current : { scope, value: { items, coverage } },
       );
     })();
     return () => {
@@ -53,5 +59,9 @@ export function usePluginMcpServerItems(): readonly McpPluginItemMetadataV1[] {
     };
   }, [execute, ready, scope]);
 
-  return items;
+  return snapshot && snapshot.scope === scope ? snapshot.value : UNAVAILABLE;
+}
+
+export function usePluginMcpServerItems(): readonly McpPluginItemMetadataV1[] {
+  return usePluginMcpServerItemsSnapshot().items;
 }

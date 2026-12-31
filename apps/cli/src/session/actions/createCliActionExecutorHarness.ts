@@ -96,10 +96,7 @@ export function createCliActionExecutorHarness(
     id === 'discussion.invite' && ctx.actionCaller?.kind === 'workflowRun'
       && ctx.actionCaller.discussionModelReservation !== undefined && ctx.actionsSettings !== undefined;
   const isActionEnabled: NonNullable<ActionExecutorDeps['isActionEnabled']> = (id, ctx) =>
-    // These restored declarations have no executable owner on this fork.
-    // Decide before approval, operation creation, RPC or reverse client dispatch.
-    id !== 'machines.managed.bootstrap.respond' && id !== 'machines.add.local.start'
-    && isActionEnabledWithSessionMemory(id, params.sessionMemoryEnabled)
+    isActionEnabledWithSessionMemory(id, params.sessionMemoryEnabled)
     && (!hasAcceptedReservationPolicy(id, ctx) || isActionEnabledByActionsSettings(id, ctx.actionsSettings!, {
       surface: ctx.surface ?? 'cli', placement: ctx.placement ?? null,
     })) && isActionEnabledByActionsSettings(
@@ -165,6 +162,9 @@ export function createCliActionExecutorHarness(
       const originScope = params.credentials && params.isCredentialCurrent && hasStoredSessionCredentialProvenance(params.credentials)
         ? readLiveCliApprovalOriginScope(args.request) : null;
       const originMethod = originScope ? `${originScope}:${LIVE_CLI_APPROVAL_DECIDE_METHOD}` : null;
+      let releaseLiveOrigin: (() => Promise<void>) | undefined;
+      const readUnavailable = { ok: false, errorCode: 'approval_context_unavailable',
+        error: 'approval_context_unavailable', effectAttempted: false } as const;
       const result = await timeWebLatencyPhase('approval.wait', () => coordinator.waitForDecision({
         artifactId: args.artifactId,
         request: args.request,
@@ -172,7 +172,6 @@ export function createCliActionExecutorHarness(
         signal: args.signal,
         subscribeChanges: (onChange, onError) => {
           let pendingDelivery: Promise<ActionExecuteResult> | undefined;
-          let pendingAck: Promise<void> | undefined;
           const observation = observeAccountChanges({
             // The Artifact store uses Account credentials; the Session transport
             // bearer cannot subscribe to the Account's decision invalidations.
@@ -199,26 +198,39 @@ export function createCliActionExecutorHarness(
                 const socketId = socket.id;
                 pendingDelivery ??= (async (): Promise<ActionExecuteResult> => {
                   const request = await readRequest();
-                  if (!request || 'kind' in request || readLiveCliApprovalOriginScope(request) !== originScope
+                  if (!request) return readUnavailable;
+                  if ('kind' in request || readLiveCliApprovalOriginScope(request) !== originScope
                     || !await params.isCredentialCurrent?.() || args.signal?.aborted
                     || !socket.connected || socket.id !== socketId) return liveCliApprovalUnavailable();
                   const { resolved } = await coordinator.resolveBlockingDecision({
                     artifactId: args.artifactId, request, decision: 'approve', decisionAuthority: callerAuthority,
                   });
                   return resolved ? { ok: true, result: { ok: true, status: 'approved' } } : liveCliApprovalUnavailable();
-                })().catch(() => liveCliApprovalUnavailable());
-                pendingAck = pendingDelivery.then(reply).finally(() => { pendingDelivery = undefined; });
+                })().catch(() => readUnavailable);
+                void pendingDelivery.then(result => {
+                  if (!result.ok) pendingDelivery = undefined;
+                  reply(result);
+                });
               });
             } } : {}),
           });
+          const dispose = () => {
+            args.signal?.removeEventListener('abort', abort);
+            return observation.dispose();
+          };
+          const abort = () => { void dispose(); };
           return { dispose: async () => {
-            // The waiter retires synchronously on claim. Give its ACK to the
-            // relay before closing the same socket that observed the decision.
-            await pendingAck;
-            await observation.dispose();
+            if (!(await pendingDelivery)?.ok) return await dispose();
+            // The waiter owns delivery. The invocation keeps the same route
+            // available until its Artifact claim and receipt are settled.
+            releaseLiveOrigin = dispose;
+            args.signal?.addEventListener('abort', abort, { once: true });
+            if (args.signal?.aborted) abort();
           } };
         },
-        readRequest,
+        // Live approval needs an authenticated delivery even after an
+        // invalidation. Keep the waiter available through an unavailable read.
+        readRequest: originMethod ? () => readRequest().catch(() => null) : readRequest,
       }), undefined, () => ({ artifactId: args.artifactId,
         ...(args.request.v === 2 ? { executionRequestId: args.request.executionOriginV1.requestId } : {}),
         ...(lifetime && 'operationId' in lifetime ? { operationId: lifetime.operationId } : {}),
@@ -228,6 +240,9 @@ export function createCliActionExecutorHarness(
         detachedWaiterCount: coordinator.getDetachedWaiterCount(args.artifactId),
       }));
       const decision = { ...result, request: StoredApprovalRequestSchema.parse(result.request) };
+      if (result.decision === 'approve' && releaseLiveOrigin) {
+        Object.defineProperty(decision, 'releaseLiveOrigin', { value: releaseLiveOrigin, enumerable: false });
+      }
       if (result.decision === 'approve' && result.tokenExecution) {
         Object.defineProperty(decision, 'tokenExecution', { value: result.tokenExecution, enumerable: false });
       }

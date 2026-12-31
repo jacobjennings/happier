@@ -1,3 +1,7 @@
+import type { InteractiveSystemTaskContext } from '@happier-dev/cli-common/systemTasks/interactiveTaskKinds';
+import { MachineSudoPasswordPromptV1Schema } from '@happier-dev/protocol';
+import { assertMachineSystemTaskResponseCurrent } from '@/capabilities/service';
+import { getLiveSystemTasksRunnerAdapter } from '@/capabilities/systemTasks/liveSystemTasksRunner';
 import type { ActionExecutorDeps, MachineRebootResultV1 } from '@happier-dev/protocol/actions';
 import { doesMachineRpcTargetMatchAdmission } from '@/api/machine/machineRpcAuthorization';
 import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
@@ -24,6 +28,11 @@ export type MachineRebootRuntime = Readonly<{
     operations: HostActionOperationRuntime;
     captureElevation: (target: MachineRebootTarget) => Omit<MachineElevationDependencies, 'verifyCurrent' | 'prompt' | 'emit'>;
 }>;
+
+function readAdministratorUsername(data: unknown): string {
+    return data && typeof data === 'object' && 'administratorUsername' in data && typeof data.administratorUsername === 'string'
+        ? data.administratorUsername : '';
+}
 
 const failure = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
 const unavailable = (reason: Extract<MachineRebootResultV1, { kind: 'unavailable' }>['reason']) =>
@@ -73,9 +82,10 @@ export function createMachineRebootAction(runtime: MachineRebootRuntime): NonNul
                     const bootedAt = runtime.readBootedAt();
                     if (bootedAt === null) return unavailable('required_fact_unavailable');
 
-                    const publishTarget = () => {
+                    const publishTarget = (task?: { id: string; taskKind: 'machine.reboot.v1'; prompt: ReturnType<typeof MachineSudoPasswordPromptV1Schema.parse> }) => {
                         owner.update({ domainRef: { kind: 'machineReboot', serverId: input.serverId,
                             machineId: target.machineId, installationId: target.installationId,
+                            ...(task ? { task } : {}),
                             ...(possiblyDispatched ? { basis: { bootedAt, dispatchStarted: true } } : {}) } });
                     };
                     publishTarget();
@@ -89,7 +99,7 @@ export function createMachineRebootAction(runtime: MachineRebootRuntime): NonNul
                     let finalBlockers: typeof blockers = [];
                     try {
                         stopForShutdown();
-                        outcome = await runElevatedMachineReboot({
+                        const elevate = (taskContext?: InteractiveSystemTaskContext) => runElevatedMachineReboot({
                             machineId: target.machineId, operationId, signal: effectSignal,
                             onRebootDispatch: async () => {
                                 possiblyDispatched = true;
@@ -98,8 +108,17 @@ export function createMachineRebootAction(runtime: MachineRebootRuntime): NonNul
                                 await operations.publishCurrentSnapshot(scope, operationId).catch(() => {});
                             },
                         }, {
-                            // The fork has no reboot prompt client. Let the elevation owner return needs_attendance.
                             ...runtime.captureElevation(target),
+                            ...(taskContext ? { prompt: question => taskContext.prompt({
+                                ...question,
+                                data: { promptId: operationId, administratorUsername: readAdministratorUsername(question.data) },
+                                validateResponse: async authorization => {
+                                    await assertMachineSystemTaskResponseCurrent(authorization, {
+                                        admission, verifyCurrent: async () => !effectSignal.aborted && await remainsCurrent(),
+                                    });
+                                    await question.validateResponse?.(authorization);
+                                },
+                            }) } : {}),
                             verifyCurrent: async boundary => {
                                 if (effectSignal.aborted || !await remainsCurrent()) return false;
                                 if (boundary !== 'reboot_dispatch') return true;
@@ -107,6 +126,30 @@ export function createMachineRebootAction(runtime: MachineRebootRuntime): NonNul
                                 return !finalBlockers.length && !effectSignal.aborted && await remainsCurrent();
                             },
                         });
+                        if (input.attendInApp && admission.encryptionMode === 'e2ee' && context.authority === 'present_user') {
+                            const tasks = getLiveSystemTasksRunnerAdapter();
+                            let elevated: typeof outcome | undefined;
+                            const task = await tasks.startAdmitted({ run: async taskContext => {
+                                elevated = await elevate(taskContext);
+                                return { operationId };
+                            } }, 'machine.reboot.v1', {
+                                started: () => {},
+                                prompt: ({ taskId }, question) => {
+                                    const parsed = MachineSudoPasswordPromptV1Schema.safeParse({
+                                        kind: question?.kind, adminUsername: readAdministratorUsername(question?.data),
+                                    });
+                                    publishTarget(parsed.success ? { id: taskId, taskKind: 'machine.reboot.v1', prompt: parsed.data } : undefined);
+                                },
+                            });
+                            const cancel = () => { void tasks.cancel(task); };
+                            effectSignal.addEventListener('abort', cancel, { once: true });
+                            if (effectSignal.aborted) cancel();
+                            try { await tasks.wait(task); }
+                            finally { effectSignal.removeEventListener('abort', cancel); }
+                            outcome = elevated ?? { outcome: 'not_applied', reasonCode: effectSignal.aborted ? 'cancelled' : 'denied' };
+                        } else {
+                            outcome = await elevate();
+                        }
                     } finally { unsubscribe(); }
 
                     if (outcome.outcome === 'not_applied') {

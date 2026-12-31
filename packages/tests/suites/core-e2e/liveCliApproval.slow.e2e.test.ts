@@ -8,6 +8,7 @@ import { decodeEncryptedArtifactJsonBase64ForCliAccessKey, fetchArtifactViaApi }
 import { createTestAuth } from '../../src/testkit/auth';
 import { accountScopedCryptoMaterialFromCliAccessKey, readCliAccessKey } from '../../src/testkit/cliAccessKey';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
+import { startHttpRequestRecordingProxy } from '../../src/testkit/httpRequestRecordingProxy';
 import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { startServerLight } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -15,15 +16,34 @@ import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'live-cli-approval' });
 
-it('delivers approval to one live CLI and refuses an approval after its origin exits', async () => {
+it('preserves one live execution across a read failure and overlapping approvals, and refuses a retired origin', async () => {
     const testDir = run.testDir('account-action');
     const server = await startServerLight({ testDir, dbProvider: 'sqlite' });
+    let liveArtifactPath: string | undefined;
+    let failOriginReads = false;
+    let claimReached = false;
+    let releaseClaim = () => {};
+    const heldClaim = new Promise<void>(resolve => { releaseClaim = resolve; });
+    const originProxy = await startHttpRequestRecordingProxy({
+        targetBaseUrl: server.baseUrl,
+        rewriteResponseBody: {
+            when: request => failOriginReads && request.method === 'GET' && request.path === liveArtifactPath,
+            rewrite: () => { throw new Error('Injected approval Artifact read outage'); },
+        },
+        delayRequestMs: async request => {
+            if (request.method === 'POST' && request.path === liveArtifactPath) {
+                claimReached = true;
+                await heldClaim;
+            }
+            return 0;
+        },
+    });
     const children = new Set<ReturnType<typeof spawn>>();
     try {
         const auth = await createTestAuth(server.baseUrl);
         const cliHome = join(testDir, 'cli-home');
         const decidingCliHome = join(testDir, 'deciding-cli-home');
-        await seedCliAuthForTestAccount({ cliHome, serverUrl: server.baseUrl, auth, mode: 'dataKey' });
+        await seedCliAuthForTestAccount({ cliHome, serverUrl: originProxy.baseUrl, auth, mode: 'dataKey' });
         await seedCliAuthForTestAccount({ cliHome: decidingCliHome, serverUrl: server.baseUrl, auth, mode: 'dataKey' });
         const cliAccessKey = await readCliAccessKey(cliHome);
         if (!cliAccessKey) throw new Error('Missing fixture CLI credentials');
@@ -41,7 +61,8 @@ it('delivers approval to one live CLI and refuses an approval after its origin e
         function invoke(args: string[], homeDir: string, stdin?: string, terminalPolicy: 'allowed' | 'disallowed' = 'allowed') {
             const child = spawn(launch.command, [...launch.args, ...args, '--json'], {
                 cwd: launch.cwd,
-                env: { ...env, ...launch.env, HAPPIER_HOME_DIR: homeDir, HAPPIER_CLI_PRESENT_USER: terminalPolicy },
+                env: { ...env, ...launch.env, HAPPIER_HOME_DIR: homeDir, HAPPIER_CLI_PRESENT_USER: terminalPolicy,
+                    HAPPIER_SERVER_URL: homeDir === cliHome ? originProxy.baseUrl : server.baseUrl },
                 stdio: 'pipe',
             });
             children.add(child);
@@ -94,15 +115,44 @@ it('delivers approval to one live CLI and refuses an approval after its origin e
         expect([...ids.keys()].sort()).toEqual(['Live secret', 'Retired secret']);
 
         const liveArtifactId = ids.get('Live secret');
+        if (!liveArtifactId) throw new Error('Missing live approval');
+        liveArtifactPath = `/v1/artifacts/${encodeURIComponent(liveArtifactId)}`;
+        // The initial read and the connect invalidation bracket the route
+        // registration, which the CLI emits before handling the connect wake.
+        await waitFor(() => originProxy.count(request => request.method === 'GET'
+            && request.path === liveArtifactPath && request.statusCode === 200) >= 2,
+        { timeoutMs: 60_000, context: 'origin has connected and reopened the approval Artifact' });
         const liveDecision = { artifactId: liveArtifactId, decision: 'approve' };
         expect(await read('approval.request.decide', liveDecision, 'disallowed'))
             .toMatchObject({ ok: false, error: { code: 'present_user_required' } });
         expect((await read('approval.request.get', { artifactId: liveArtifactId })).data)
             .toMatchObject({ request: { status: 'open' } });
-        expect(await read('approval.request.decide', liveDecision)).toMatchObject({ ok: true });
+        failOriginReads = true;
+        expect(await read('approval.request.decide', liveDecision))
+            .toMatchObject({ ok: false, error: { code: 'approval_context_unavailable' } });
+        expect(originProxy.entries()).toContainEqual(expect.objectContaining({
+            method: 'GET', path: liveArtifactPath, statusCode: 502, error: 'Injected approval Artifact read outage',
+        }));
+        expect((await read('approval.request.get', { artifactId: liveArtifactId })).data)
+            .toMatchObject({ request: { status: 'approved' } });
+        failOriginReads = false;
+
+        const firstDecision = read('approval.request.decide', liveDecision);
+        try {
+            await expect(firstDecision).resolves.toMatchObject({ ok: true, data: { status: 'approved' } });
+            await waitFor(() => claimReached, { timeoutMs: 60_000, context: 'the original CLI reached the execution claim' });
+            expect(await read('approval.request.decide', liveDecision))
+                .toMatchObject({ ok: true, data: { status: 'approved' } });
+            expect((await read('approval.request.get', { artifactId: liveArtifactId })).data)
+                .toMatchObject({ request: { status: 'approved' } });
+        } finally {
+            releaseClaim();
+        }
         const completed = await live.done;
         expect(JSON.parse(completed.stdout)).toMatchObject({ ok: true });
         expect(completed.code).toBe(0);
+        expect(await read('approval.request.decide', liveDecision))
+            .toMatchObject({ ok: true, data: { status: 'executed', execution: { ok: true } } });
         expect((await read('approval.request.get', { artifactId: ids.get('Retired secret') })).data)
             .toMatchObject({ request: { status: 'open' } });
 
@@ -113,14 +163,16 @@ it('delivers approval to one live CLI and refuses an approval after its origin e
             details: { reason: 'live_invocation_unavailable' } } });
         const settled = await read('approval.request.get', { artifactId: ids.get('Retired secret') });
         expect(settled.data).toMatchObject({ request: { status: 'failed', execution: { effectAttempted: false } } });
-        const amount = await read('secrets.list', {});
-        expect(JSON.stringify(amount)).toContain('Live secret');
-        expect(JSON.stringify(amount)).not.toContain('Retired secret');
+        const inventory = await read('secrets.list', {});
+        const { secrets } = z.object({ secrets: z.array(z.object({ name: z.string() })) }).parse(inventory.data);
+        expect(secrets.map(secret => secret.name)).toEqual(['Live secret']);
     } finally {
+        releaseClaim();
         await Promise.all([...children].map(child => new Promise<void>(resolve => {
             child.once('close', () => resolve());
             child.kill();
         })));
+        await originProxy.stop();
         await server.stop();
     }
 }, 240_000);

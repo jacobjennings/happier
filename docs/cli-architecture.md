@@ -3645,6 +3645,16 @@ wait selects that exact profile without focusing it until successful enrollment.
 Both lifetimes use the credential owner's same managed registration-before-save
 policy and emit only non-secret bootstrap completion facts.
 
+After a dedicated daemon user enrolls, the controller uses the original
+creation authorization to send the reviewed administrator policy to the
+installed guest. It previews Agent isolation on that guest and uses the
+returned policy, metadata version and plan digest for the apply. The guest
+publishes typed isolation status in its Machine daemon state. An unavailable
+preview lets creation continue and records the prerequisite that was missing.
+Native readiness still governs isolated Agent launch. On the 0.3 development
+line, plain Machine publication requires a Home that recognizes this field.
+Stored-state readers accept records that predate it.
+
 In current 0.3 development, ordinary `auth wait` success returns authentication
 and Machine facts without the saved bearer. Default API-token creation output
 contains token metadata only; the existing documented `--encryption` option
