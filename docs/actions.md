@@ -569,7 +569,8 @@ its decision route through settlement. Overlapping approvals can acknowledge the
 same delivery, and the Artifact's execution claim permits one effect. If the
 origin cannot read the Artifact while receiving the decision, or Home cannot
 reach the origin, approval returns `approval_context_unavailable`. The Artifact
-keeps the recorded consent so a deciding CLI can retry delivery after reconnect.
+keeps the recorded consent so the Inbox approval detail and the deciding CLI can
+retry delivery after reconnect.
 
 Ordinary public sign-in link Copy, Share, QR and Open, route-only navigation,
 and local draft/result disclosure are client presentation. The public member
@@ -6877,13 +6878,22 @@ For an eligible standalone CLI Account Action, a person can approve from another
 client signed in to the same Account on the same Home. Home delivers the approval
 reference to the original CLI over its approval observation socket. The CLI opens
 the approved Artifact and matches it to its live invocation before resuming with
-its retained input. If Home cannot reach the origin, or the Artifact read before
-the execution claim is unavailable, the unclaimed decision stays approved without
-an execution receipt. If the original CLI is still waiting, repeat
-`approval.request.decide` with `decision: 'approve'` from another CLI after it
-reconnects. If the original CLI has exited without recording retirement, use
-`decision: 'cancel'` on the old approval from the CLI and re-run the command to
-supply fresh input.
+its retained input. If Home cannot deliver the decision, consent stays recorded
+and the original invocation can receive it on a later retry. The Inbox approval
+detail offers Retry and Cancel for that exact request until the execution claim
+or a terminal receipt takes over.
+Retry calls `approval.request.decide` with `decision: 'approve'` to redeliver
+the recorded consent after reconnect. Cancel uses `decision: 'cancel'` to
+record a no-effect cancellation. The CLI exposes the same decisions. If the
+original CLI has exited without recording retirement, cancel the old approval
+and re-run the command to supply fresh input.
+
+If the original CLI receives the decision but its next Artifact read fails
+before the claim, it retires the invocation. Its settlement can record a
+no-effect refusal only after the Artifact writer verifies the same approval is
+still unclaimed and commits against that revision. Repeat Approve reads the
+refusal. If the outage also prevents settlement, the person can cancel the
+unclaimed approval and re-run the original command.
 
 A command interrupted while waiting withdraws an open request as `canceled`.
 If consent already won and execution has yet to be claimed, the originating CLI

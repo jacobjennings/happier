@@ -34,7 +34,7 @@ import { SESSION_TRANSCRIPT_ACTION_ID_SET, delegatesApprovalClassificationToReso
 import { resolveSessionIdFromInput, resolveExecutionRunScope, withoutExecutionRunScope, projectSessionReferenceFailure, resolveServerIdForSession, resolveServerIdForExecutionRunScope } from './executor/sessionScope.js';
 import { projectActionExecutionObservation, projectActionObservationInput, readUnavailableApprovalReplayOrigin, buildApprovalDecisionResult, buildActionExecuteResultFromRecordedApprovalExecution, projectApprovalRequestPluginCaller, classifyApprovalExecutionOriginCurrentness } from './executor/approvalResults.js';
 export { buildActionExecuteResultFromRecordedApprovalExecution, classifyApprovalExecutionOriginCurrentness } from './executor/approvalResults.js';
-import { mapApprovalCreatedBySurface, buildApprovalSummary, buildApprovalPreviewSummary, projectPreparedActionOperation, resolveComputerActionSelection, readDeploymentPreparation, prepareApprovalRequest } from './executor/approvalPreparation.js';
+import { mapApprovalCreatedBySurface, buildApprovalSummary, buildApprovalPreviewSummary, computeApprovalRequestInputDigest, projectPreparedActionOperation, resolveComputerActionSelection, readDeploymentPreparation, prepareApprovalRequest } from './executor/approvalPreparation.js';
 export { buildApprovalPreviewSummary } from './executor/approvalPreparation.js';
 import { resolveApprovalOriginForRequest, projectActionApprovalOrigin, projectActionObservationContext, resolvePolicyApprovalRequestingSessionId, projectApprovalExecutionOriginCaller, buildApprovalExecutionOriginV1, resolveExplicitApprovalRequestingSessionId, isApprovalActionId, isApprovalRequestActionReplayAdmitted, isBlockingApprovalRequest } from './executor/approvalOrigins.js';
 import { resolveMachineServiceLogsApprovalLifetime } from './executor/approvalOrigins.js';
@@ -342,7 +342,7 @@ import { SearchConversationsInputV1Schema } from './actionSpecs.js';
 import { resolveSubagentLaunchStructuredSend } from '../messages/structured/subagentLaunchV1.js';
 import { resolveSubagentCommandStructuredSend } from '../messages/structured/subagentCommandV1.js';
 import { ParticipantRecipientRoutingIdentityV1Schema } from '../messages/structured/participantMessageV1.js';
-import { ApprovalExecutionOriginV1Schema, StoredApprovalRequestSchema, requiresExactDaemonApprovalReplay, resolveApprovalRequestAppExecutionPlacement, isSessionDiscussionApprovalPublicationV1, readApprovalRequesterDecisionV1, admitApprovalRequesterDecisionV1, resolveApprovalRequesterConfirmationV1, APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1, type ApprovalRequest, type ApprovalRequestV1, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
+import { ApprovalExecutionOriginV1Schema, StoredApprovalRequestSchema, requiresExactDaemonApprovalReplay, resolveApprovalRequestAppExecutionPlacement, isSessionDiscussionApprovalPublicationV1, readApprovalRequesterDecisionV1, admitApprovalRequesterDecisionV1, resolveApprovalRequesterConfirmationV1, APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1, isApprovalAwaitingExecution, isApprovalCanceledBeforeExecution, type ApprovalRequest, type ApprovalRequestV1, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { projectApprovalExecutionFailureV2 } from '../approvals/approvalExecutionFailure.js';
 import { resolveApprovalRequestExecutionInput, settleApprovalRequestReplayInputs } from '../approvals/approvalRequestTransition.js';
 import { ProviderConnectionIdSchema } from '../providers/ids.js';
@@ -1384,7 +1384,15 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
         ? await deps.approvalsGet({ artifactId: args.artifactId, serverId: args.artifactServerId })
         : null;
     } catch {
-      if (liveCliOrigin) return approvalContextUnavailable();
+      if (liveCliOrigin) {
+        if (args.liveOnlyActionArgs !== undefined && isApprovalAwaitingExecution(args.request)) {
+          // The authenticated continuation is exiting with its process-local input.
+          // The write re-reads the exact subject and consent and only settles an
+          // unclaimed revision. A failed observation cannot retire a remote origin.
+          return await persistExecutionFailure(args.request, liveCliApprovalUnavailable());
+        }
+        return approvalContextUnavailable();
+      }
       // An unreadable receipt cannot rule out another executor's claim.
       // The normal CAS writer either records that uncertainty or reports its
       // own persistence failure; it never publishes a false no-effect fact.
@@ -1527,7 +1535,7 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
             }
             return executionOutcomeUnknown();
           }
-          if (persisted.status === 'approved' && persisted.decision?.kind === 'approve' && !persisted.execution
+          if (isApprovalAwaitingExecution(persisted)
             && sameStrictJsonValue(persisted, JSON.parse(JSON.stringify(request)))) {
             // A returned HTTP failure and a thrown/lost acknowledgement have
             // the same pre-effect recovery only when the exact approved input
@@ -3234,7 +3242,7 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
           ...(requestedSurface ? { requestedSurface } : {}),
           ...(approvalOrigin ? { origin: approvalOrigin } : {}),
           executionOriginV1,
-          requestInputDigest: computeActionInputApprovalDigestV1(actionId, admittedInput),
+          requestInputDigest: computeApprovalRequestInputDigest(actionId, admittedInput, approvalActionArgs),
           ...(requesterConfirmation ? { requesterConfirmation } : {}),
           ...(discussionDraftReviewRequired ? { discussionDraftReview: true as const } : {}),
           approval: {
@@ -3431,6 +3439,16 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
             }, runApproved);
           }
           return await runApproved();
+        }
+        if (res.request && actionId === 'discussion.reply' && ctx.discussionReplyReturn && 'kind' in ctx.discussionReplyReturn) {
+          // The Artifact store matched the original Workflow publication.
+          // Observing a settled result here never claims or replays its effect.
+          const recorded = buildActionExecuteResultFromRecordedApprovalExecution(request);
+          if (recorded) return recorded;
+          if (request.status === 'rejected' || request.status === 'canceled') {
+            const errorCode = request.status === 'rejected' ? 'approval_rejected' : 'approval_canceled';
+            return { ok: false, errorCode, error: errorCode };
+          }
         }
         return {
           ok: true,
@@ -6155,7 +6173,7 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
           ...(requestedSurface ? { requestedSurface } : {}),
           ...(approvalOrigin ? { origin: approvalOrigin } : {}),
           executionOriginV1,
-          requestInputDigest: computeActionInputApprovalDigestV1(targetActionId, targetArgs),
+          requestInputDigest: computeApprovalRequestInputDigest(targetActionId, targetArgs, approvalActionArgs),
           ...(requesterConfirmation ? { requesterConfirmation } : {}),
           approval: { flow: approvalRouting.flow, result: approvalRouting.result },
           actionId: targetActionId,
@@ -6356,12 +6374,9 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
           });
           if (replay !== null) return replay;
         }
-        const isRecoverableApproved = decision === 'approve'
-          && existing.status === 'approved'
-          && existing.decision?.kind === 'approve'
-          && !existing.execution;
-        const isCancelableApproved = decision === 'cancel' && existing.v === 2
-          && existing.status === 'approved' && existing.decision?.kind === 'approve' && !existing.execution;
+        const awaitingExecution = isApprovalAwaitingExecution(existing);
+        const isRecoverableApproved = decision === 'approve' && awaitingExecution;
+        const isCancelableApproved = decision === 'cancel' && existing.v === 2 && awaitingExecution;
 
         let settleDiscussionReview: (() => Promise<ActionExecuteFailure | null>) | undefined;
         if (decision !== 'approve' && existing.v === 2 && existing.actionId === 'discussion.reply'
@@ -6434,8 +6449,7 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
           return buildApprovalDecisionResult(existing);
         }
         if (decision === 'cancel' && (existing.status === 'canceled'
-          || existing.status === 'failed' && existing.execution?.errorCode === 'approval_canceled'
-            && existing.v === 2 && existing.execution.effectAttempted === false)) {
+          || existing.v === 2 && existing.status === 'failed' && isApprovalCanceledBeforeExecution(existing.execution))) {
           const settlementFailure = await settleDiscussionReview?.();
           return settlementFailure ?? buildApprovalDecisionResult(existing);
         }

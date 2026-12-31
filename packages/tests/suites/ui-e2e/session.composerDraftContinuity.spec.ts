@@ -784,25 +784,30 @@ test.describe('ui e2e: session composer draft continuity', () => {
             expect(response.status).toBe(200);
             return response.data.pending;
         }
+        function missingStageFile(error: NodeJS.ErrnoException): null {
+            if (error.code === 'ENOENT') return null;
+            throw error;
+        }
+
         async function readStages() {
             // Read the real daemon's transfer stage manifests. The fixture daemon has a private Home.
             const paths = (await readdir(cliHomeDir, { recursive: true }))
                 .filter(path => /(^|[/\\])composer-media-stages[/\\]completed[/\\][^/\\]+[/\\]manifest\.json$/u.test(path));
             const stages = await Promise.all(paths.map(async path => {
-                try {
-                    const manifest = JSON.parse(await readFile(join(cliHomeDir, path), 'utf8')) as {
-                        handle: { id: string; name: string; owner: { pluginId: string } };
-                        custody?: string;
-                    };
-                    if (manifest.handle.owner.pluginId !== pluginId) return null;
-                    const claimant = JSON.parse(await readFile(join(cliHomeDir, dirname(path), 'claim.json'), 'utf8')) as {
-                        composer: { localId?: string }; attachmentInstanceId: string;
-                    };
-                    return { ...manifest, claimant };
-                } catch (error) {
-                    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-                    throw error;
-                }
+                const manifestBytes = await readFile(join(cliHomeDir, path), 'utf8').catch(missingStageFile);
+                if (manifestBytes === null) return null;
+                const manifest = JSON.parse(manifestBytes) as {
+                    handle: { id: string; name: string; owner: { pluginId: string } };
+                    custody?: string;
+                };
+                if (manifest.handle.owner.pluginId !== pluginId) return null;
+                const claimBytes = await readFile(join(cliHomeDir, dirname(path), 'claim.json'), 'utf8')
+                    .catch(missingStageFile);
+                const claimant = claimBytes === null ? null : JSON.parse(claimBytes) as {
+                    composer: { kind: string; sessionId: string; localId?: string };
+                    attachmentInstanceId: string;
+                };
+                return { ...manifest, claimant };
             }));
             return stages.filter(stage => stage !== null);
         }
@@ -835,7 +840,7 @@ test.describe('ui e2e: session composer draft continuity', () => {
 
         await page.getByTestId(`pendingMessages.edit:${localId}`).click();
         const original = await pickImage('first-custody.png');
-        expect(original.claimant?.composer.localId).toBe(localId);
+        expect(original.claimant?.composer).toEqual({ kind: 'pendingMessage', sessionId, localId });
         const firstText = 'First media edit';
         await composer.fill(firstText);
         const firstPatchUrl = `**${pendingPath}/${localId}`;
@@ -895,9 +900,26 @@ test.describe('ui e2e: session composer draft continuity', () => {
 
         await page.getByTestId(`pendingMessages.edit:${textSuccessor}`).click();
         const closingStage = await pickImage('closing-custody.png');
-        expect(closingStage.claimant?.composer.localId).toBe(textSuccessor);
+        expect(closingStage.claimant?.composer).toEqual({ kind: 'pendingMessage', sessionId, localId: textSuccessor });
+        const closingPatchUrl = `**${pendingPath}/${textSuccessor}`;
+        let closingStages: Awaited<ReturnType<typeof readStages>> | undefined;
+        await page.route(closingPatchUrl, async route => {
+            if (route.request().method() !== 'PATCH') return await route.continue();
+            closingStages = await readStages();
+            await route.continue();
+        });
         const finalId = await acceptedId(textSuccessor);
+        await page.unroute(closingPatchUrl);
         expect(finalId).not.toBe(textSuccessor);
+        expect(closingStages).toHaveLength(2);
+        expect(closingStages).toContainEqual(closingStage);
+        const closingFork = closingStages?.find(stage => stage.custody === 'submission');
+        expect(closingFork?.handle.id).toEqual(expect.any(String));
+        expect(closingFork?.handle.id).not.toBe(closingStage.handle.id);
+        expect(closingFork?.claimant).toEqual({
+            composer: { kind: 'session', sessionId },
+            attachmentInstanceId: closingStage.claimant?.attachmentInstanceId,
+        });
         await expect(composer).toHaveValue(draft);
         await expect.poll(readStages, { timeout: 30_000 }).toEqual([]);
         const final = await readOnlyRow(finalId, newerText);

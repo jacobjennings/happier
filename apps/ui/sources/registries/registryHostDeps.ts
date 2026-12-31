@@ -1,6 +1,7 @@
 import { createRegistryHostV1, listRegistrySourcesV1, RegistryFetchErrorV1,
     RegistryFetchRequestV1Schema, RegistryFetchResponseV1Schema, REGISTRY_ACTION_INPUT_SCHEMAS_V1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1,
     type RegistrySourceDescriptorV1, type RegistryFetchRequestV1, type RegistryActionIdV1,
+    type RegistryContentRefV1,
 } from '@happier-dev/protocol/registries';
 import { readPromptLibraryCatalogRecordV1, updatePromptLibraryRegistrySourcesV1,
     type PromptLibraryStackActionPortV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
@@ -11,7 +12,27 @@ import { createUiRegistryHttpV1 } from './registryHttpV1';
 import { projectPluginRegistrySources } from './pluginRegistrySources';
 import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { invalidatePromptLibraryCatalogAfterAcknowledgedMutation } from '@/sync/engine/settings/promptLibraryCatalogEngine';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveUiAccountActionFallbackMachineId } from '@/sync/ops/actions/accountActionDeps';
+
+function readPluginSources(scope: ServerAccountScope) {
+    return projectPluginRegistrySources(readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true }));
+}
+
+/** Prefer the pin's materialization while it is still advertised. After replacement,
+ * only Machines supplying the same packaged source can check its upstream catalog. */
+export function resolveUiPackagedAppSupplier(scope: ServerAccountScope,
+    input: Readonly<{ sourceId: string; ref: Extract<RegistryContentRefV1, { kind: 'packageContent' }> }>) {
+    const { sources, packageSupplies } = readPluginSources(scope);
+    const source = sources.find(candidate => candidate.id === input.sourceId && 'packageContent' in candidate);
+    if (!source || !('packageContent' in source) || source.packageContent.pluginId !== input.ref.pluginId) return null;
+    const pinned = packageSupplies[source.id]?.filter(([, materializationId, occurrenceId]) =>
+        (materializationId ?? occurrenceId) === input.ref.occurrenceId);
+    return resolveUiAccountActionFallbackMachineId(scope, {
+        candidateMachineIds: pinned?.length ? pinned.map(([machineId]) => machineId) : source.origin.suppliers,
+        allowUnreachableFallback: true,
+    });
+}
 
 type RegistrySessionMemo = { values: Map<string, unknown>; pending: Map<string, Readonly<{ account: LazyActionAccountContext; signal?: AbortSignal; promise: Promise<unknown> }>>;
     refreshReads: Set<string>; rateLimitedUntil: Map<string, number>; sourceSignature: string | null };
@@ -55,8 +76,7 @@ export async function createUiRegistryHostV1(account: LazyActionAccountContext, 
         account.assertCurrent(); context.signal?.throwIfAborted();
         const read = readPromptLibraryCatalogRecordV1({ ...projection, key: 'registry-sources' });
         if (read.status !== 'ready' || read.record.key !== 'registry-sources') throw new RegistryFetchErrorV1({ state: 'invalid_source' });
-        const { sources: pluginSources, packageSupplies } = projectPluginRegistrySources(
-            readCurrentAppShellPluginUiProjection({ scope: account, declarationsOnly: true }));
+        const { sources: pluginSources, packageSupplies } = readPluginSources(account);
         return { sources: listRegistrySourcesV1({ record: read.record.value, pluginSources }), packageSupplies };
     };
     const readSources = async () => (await readSourceSnapshot()).sources;

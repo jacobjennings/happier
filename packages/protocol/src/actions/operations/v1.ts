@@ -220,8 +220,11 @@ export const ManagedMachineBootstrapApprovalPromptV1Schema = lazyZodSchema(() =>
   z.strictObject({ kind: z.literal('daemon.replaceRemoteBackgroundServices'), message: ActionOperationProgressLabelV1Schema }),
 ]));
 const ManagedBootstrapOperationPromptV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ kind: ActionOperationProgressPhaseV1Schema, message: ActionOperationProgressLabelV1Schema }),
-  ManagedMachineBootstrapApprovalPromptV1Schema,
+  z.strictObject({
+    kind: ActionOperationProgressPhaseV1Schema.check(z.refine(kind => kind !== 'administrator.establish')),
+    message: ActionOperationProgressLabelV1Schema,
+  }),
+  ManagedMachineBootstrapPromptV1Schema,
 ]));
 export type ManagedBootstrapOperationPromptV1 = Readonly<z.infer<typeof ManagedBootstrapOperationPromptV1Schema>>;
 
