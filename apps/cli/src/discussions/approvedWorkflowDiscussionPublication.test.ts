@@ -18,15 +18,16 @@ import { DurableWorkflowCoordinatorStore } from '@/daemon/workflows/production';
 import { workflowInvocationKey } from '@/daemon/workflows/coordinator';
 import { createCredentialedWorkflowAcceptedAuthorizationCurrentness } from '@/daemon/workflows/daemonRuntime';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
-import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
+import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
+import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createDiscussionReplyReturnPublisher } from './discussionReplyReturnPublisher';
-import { readApprovedWorkflowDiscussionPublication } from './approvedDiscussionPublication';
 
-it.each(['publish', 'stable_delivery', 'stable_replay_home', 'foreign_delivery', 'unknown_delivery', 'revoked', 'observation'] as const)('rejoins one configured-Ask Workflow approval and reopens its exact accepted typed result (%s)', async mode => {
+it.each(['publish', 'causal_requester', 'missing_requester', 'settled', 'stable_delivery', 'stable_replay_home',
+  'foreign_delivery', 'unknown_delivery', 'revoked', 'observation'] as const)('reopens the exact accepted Workflow result under configured Ask (%s)', async mode => {
   const accountId = 'account';
   const machineId = 'machine';
   const serverId = 'profile';
@@ -36,6 +37,9 @@ it.each(['publish', 'stable_delivery', 'stable_replay_home', 'foreign_delivery',
   const credentials: StoredCredentials = { token, encryption: null };
   const workflow = { runId: 'run', invocationRecordId: 'leaf', invocationAttempt: '0' };
   const authorization = { principal: { kind: 'api' as const, accountId, principalId: accountId, credentialId: tokenId }, admittedPermissionCeiling: 'default' as const };
+  const requester = { serverId: serverIdentityId, accountId };
+  const starter = { requestRef: 'authenticated-start', requester };
+  const cause = { requestRef: 'accepted-input', requester, persona: { serverId: serverIdentityId, sessionId: 'source-session' }, origin: null };
   const origin = { discussion: { serverId, discussionId: 'discussion' }, messageId: 'question', throughSeq: 1 };
   const delivery = { ...origin, discussion: { ...origin.discussion, serverId: mode === 'stable_delivery' ? serverIdentityId
     : mode === 'foreign_delivery' ? 'srv_foreign_home' : mode === 'unknown_delivery' ? 'unknown-profile' : serverId } };
@@ -110,7 +114,9 @@ it.each(['publish', 'stable_delivery', 'stable_replay_home', 'foreign_delivery',
     blocks: [{ kind: 'step', id: 'check', document: { text: 'Check', references: [], attachments: [] }, input: [],
       result: { kind: 'json', schema: { type: 'object', properties: { checked: { type: 'boolean' } }, required: ['checked'], additionalProperties: false } } }] },
     context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'detached_run' },
-      workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } }, origin: { kind: 'direct', discussion: delivery },
+      workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+      origin: { kind: 'direct', discussion: delivery, ...(mode === 'missing_requester' ? {}
+        : mode === 'causal_requester' ? { actionRequestAttributionV1: cause } : { authenticatedStarterV1: starter }) },
       resultDelivery: { kind: 'originating_discussion', ...delivery }, authorization }, admission: { kind: 'user' },
     effects: { resolveTargetAvailability: async () => true } });
   if (!materialized.ok) throw new Error(JSON.stringify(materialized.error));
@@ -142,20 +148,39 @@ it.each(['publish', 'stable_delivery', 'stable_replay_home', 'foreign_delivery',
   if (!currentness) throw new Error('Missing bound approval currentness');
   const store = createCliApprovalsArtifactStore({ credentials, serverId, serverHttpBaseUrl: serverUrl });
   const sent: DiscussionWorkflowPostPublicationV1[] = [];
-  const rejectedVariants: Awaited<ReturnType<typeof readApprovedWorkflowDiscussionPublication>>[] = [];
+  const replayServerId = mode === 'stable_replay_home' ? serverIdentityId : serverId;
+  const publishApproved = createApprovedWorkflowDiscussionPublisher({
+    credentials, machineId, serverId: replayServerId, serverUrl, callerAuthority: 'present_user',
+    isApprovalExecutionOriginCurrent: currentness,
+    executeSourceAction: async (actionId, input, context) => actionId === 'workflow.run.invocations.get'
+      ? { ok: true, result: await owner.execute({ actionId, input: WorkflowInvocationGetRequestV1Schema.parse(input), context }) }
+      : { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' },
+    resolveCurrentMachineExecutionOriginContext: createCurrentMachineExecutionOriginContextResolver({
+      serverUrl, resolveCurrentMachineId: () => machineId,
+    }),
+    getClient: () => ({ postAgentDiscussionMessage: async publication => {
+      if (!('producer' in publication)) throw new Error('Expected a sealed Workflow invocation publication');
+      sent.push(publication);
+      return { v: 1, ok: true, value: { messageSeq: 2, message: { id: 'answer', discussionId: 'discussion', localId: publication.request.localId,
+        seq: 2, authorAccountId: accountId, accountActor: { v: 1, accountId, profile: null }, producerV1: publication.producer,
+        content: publication.request.content, mentionedAccountIds: [], replyTarget: publication.request.replyTarget, createdAt: 2 } } };
+    } }),
+  });
+  const rejectedVariants: Awaited<ReturnType<typeof publishApproved>>[] = [];
   let verificationFailure: unknown;
-  const verify = async (input: Parameters<typeof readApprovedWorkflowDiscussionPublication>[0]) => {
-    try { return await readApprovedWorkflowDiscussionPublication(input); }
-    catch (error) { verificationFailure = error; throw error; }
-  };
   const publisher = createDiscussionReplyReturnPublisher({ credentials, machineId, serverId, serverHttpBaseUrl: serverUrl,
-    signal: new AbortController().signal, workflowAuthorization: authorization, isCurrent: () => acceptedCurrent({ authorization }),
+    signal: new AbortController().signal, acceptedWorkflow: materialized.snapshot, isCurrent: () => acceptedCurrent({ authorization }),
     actionsSettingsProvider: { getAccountSettings: () => accountSettingsParse({}), getActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
       actions: { 'discussion.reply': { approvalRequiredSurfaces: ['agent'] } } }) },
     postWorkflowMessage: async () => { throw new Error('Ask must not publish'); } });
   const publication = { kind: 'workflow_invocation' as const, serverId, workflow, discussion: origin, producer, content,
     ...(mode === 'observation' ? { expectedParentRevision: observedRevision } : {}) };
   expect(await publisher(publication)).toMatchObject({ ok: false, error: 'discussions_unavailable' });
+  if (mode === 'missing_requester') {
+    expect(artifacts.size).toBe(0);
+    expect(resourceWrites).toBe(0);
+    return;
+  }
   expect(artifacts.size).toBe(1);
   expect(await publisher(publication)).toMatchObject({ ok: false, error: 'discussions_unavailable' });
   expect(artifacts.size).toBe(1);
@@ -164,55 +189,52 @@ it.each(['publish', 'stable_delivery', 'stable_replay_home', 'foreign_delivery',
   expect(requiresExactDaemonApprovalReplay(captured)).toBe(true);
   expect(captured.executionOriginV1).toMatchObject({ accountId, machineId, serverIdentityId,
     caller: { kind: 'workflowRun', runId: workflow.runId, authorization } });
+  if (captured.executionOriginV1.caller.kind !== 'workflowRun') throw new Error('Expected Workflow caller');
+  expect(captured.executionOriginV1.caller.authenticatedStarterV1).toEqual(mode === 'causal_requester' ? undefined : starter);
+  expect(captured.executionOriginV1.actionRequestAttributionV1).toEqual(mode === 'causal_requester' ? cause : undefined);
   const approved = ApprovalRequestV2Schema.parse({ ...captured, status: 'approved', updatedAtMs: captured.updatedAtMs + 1,
     decision: { kind: 'approve', authority: 'present_user', decidedAtMs: captured.updatedAtMs + 1 } });
   expect(await runWithServerHttpBaseUrl(serverUrl, () => store.approvalsUpdate({ artifactId, request: approved }))).toEqual({ ok: true });
   if (mode === 'observation') await storage.execute({ operation: 'transition', runId: workflow.runId,
     expectedRevision: observedRevision, state: 'interrupted', checkpointEnvelope: 'refreshed-root-progress' });
-  const { executor } = createCliActionExecutorHarness({ token, credentials, sessionId: '', mode: 'plain', ctx: null,
-    serverId, serverIdentityId, serverHttpBaseUrl: serverUrl, postWorkflowDiscussionMessage: async (request, options) => {
-      const replayArtifactId = options.context.approvedActionReplay?.artifactId;
-      if (!replayArtifactId) throw new Error('Expected admitted approval replay');
-      const verification = { artifactId: replayArtifactId,
-        request, content: options.content, credentials, machineId, serverId: mode === 'stable_replay_home' ? serverIdentityId : serverId, serverUrl,
-        // The deciding ingress is present-user; replay context retains the
-        // original automation authority, exactly as the daemon composition does.
-        callerAuthority: 'present_user', isApprovalExecutionOriginCurrent: currentness,
-        executeSourceAction: async (actionId, input, context) => actionId === 'workflow.run.invocations.get'
-          ? { ok: true, result: await owner.execute({ actionId, input: WorkflowInvocationGetRequestV1Schema.parse(input), context }) }
-          : { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' } } satisfies Parameters<typeof readApprovedWorkflowDiscussionPublication>[0];
-      rejectedVariants.push(await verify({ ...verification,
-        request: { ...request, request: { ...request.request, localId: 'forged-identity' } } }));
-      rejectedVariants.push(await verify({ ...verification,
-        request: { ...request, request: { ...request.request, replyTarget: { kind: 'message', messageId: 'another-question' } } } }));
-      rejectedVariants.push(await verify({ ...verification,
-        request: { ...request, request: { ...request.request, content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'FORGED' }] } } } } }));
-      const accepted = await verify(verification);
-      if (!accepted.ok) return accepted;
-      const publication = accepted.value;
-      sent.push(publication);
-      return { v: 1, ok: true, value: { messageSeq: 2, message: { id: 'answer', discussionId: 'discussion', localId: publication.request.localId,
-        seq: 2, authorAccountId: accountId, accountActor: { v: 1, accountId, profile: null }, producerV1: publication.producer,
-        content: publication.request.content, mentionedAccountIds: [], replyTarget: publication.request.replyTarget, createdAt: 2 } } };
-    } }, { isApprovalExecutionOriginCurrent: currentness });
+  if (mode === 'settled') {
+    await storage.execute({ operation: 'transition', runId: workflow.runId,
+      expectedRevision: observedRevision, state: 'succeeded', custodyState: 'settled', checkpointEnvelope: 'settled-root-progress' });
+    expect(storage.run()).toMatchObject({ state: 'succeeded', workflowCustodyState: 'settled' });
+  }
+  const executor = createCliActionExecutor({ token, credentials, sessionId: '', mode: 'plain', ctx: null,
+    serverId, serverIdentityId, serverHttpBaseUrl: serverUrl, isApprovalExecutionOriginCurrent: currentness,
+    postWorkflowDiscussionMessage: async (request, options) => {
+      try {
+        rejectedVariants.push(await publishApproved({ ...request,
+          request: { ...request.request, localId: 'forged-identity' } }, options));
+        rejectedVariants.push(await publishApproved({ ...request,
+          request: { ...request.request, replyTarget: { kind: 'message', messageId: 'another-question' } } }, options));
+        rejectedVariants.push(await publishApproved({ ...request,
+          request: { ...request.request, content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'FORGED' }] } } } }, options));
+        return await publishApproved(request, options);
+      } catch (error) { verificationFailure = error; throw error; }
+    } });
   tokenCurrent = mode !== 'revoked';
-  const replay = () => runWithServerHttpBaseUrl(serverUrl, () => executor.replayApprovedApprovalRequest({ artifactId, callerAuthority: 'present_user' }));
+  const replay = () => executor.replayApprovedApprovalRequest({ artifactId, callerAuthority: 'present_user' });
   const replayed = await replay();
-  if (mode === 'revoked') {
-    expect(replayed).toMatchObject({ ok: true, result: { status: 'failed', execution: { errorCode: 'approval_stale' } } });
-    expect(sent).toEqual([]);
-  } else if (mode === 'foreign_delivery' || mode === 'unknown_delivery') {
-    expect(replayed).toMatchObject({ ok: true, result: { status: 'failed' } });
+  const refusedDelivery = mode === 'foreign_delivery' || mode === 'unknown_delivery';
+  if (mode !== 'revoked') {
     expect(rejectedVariants).toMatchObject([
       { ok: false, errorCode: 'discussion_replay_local_id_mismatch' },
       { ok: false, errorCode: 'discussion_replay_reply_target_mismatch' },
-      { ok: false, errorCode: 'discussion_replay_sealed_content_mismatch' },
+      { ok: false, errorCode: refusedDelivery ? 'discussion_replay_delivery_mismatch' : 'discussion_replay_sealed_content_mismatch' },
     ]);
+  }
+  if (mode === 'revoked') {
+    expect(replayed).toMatchObject({ ok: true, result: { status: 'failed', execution: { errorCode: 'approval_stale' } } });
+    expect(sent).toEqual([]);
+  } else if (refusedDelivery) {
+    expect(replayed).toMatchObject({ ok: true, result: { status: 'failed' } });
     expect(sent).toEqual([]);
   } else {
     expect(replayed, JSON.stringify({ replayed, verificationFailure: String(verificationFailure) }))
       .toMatchObject({ ok: true, result: { status: 'executed' } });
-    expect(rejectedVariants).toEqual([null, null, null]);
     if (mode === 'observation') {
       expect(storage.run().revision).toBeGreaterThan(observedRevision);
       expect(sent[0]?.expectedParentRevision).toBe(storage.run().revision);

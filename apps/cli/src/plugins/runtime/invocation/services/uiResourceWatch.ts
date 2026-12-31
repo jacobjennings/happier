@@ -85,6 +85,8 @@ export type PluginUiResourceWatchOwner = Readonly<{
         /** Omitted only for owner-local cleanup, which discloses no Resource data. */
         resource?: z.infer<typeof PluginUiMachineServiceLogsReadReferenceV1Schema>;
     }>): boolean | Promise<boolean>;
+    listHostRequesterAccounts(): readonly string[];
+    retireHostRequester(accountId: string): Promise<void>;
     /** Retire subscriptions owned by the named plugin occurrences. */
     retirePlugins(pluginIds: readonly string[]): void;
     /** Retire every subscription when the registry shuts down. */
@@ -547,6 +549,22 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
                 return (watch.cleanup ?? Promise.resolve()).then(() => true);
             }
             return true;
+        },
+        listHostRequesterAccounts() {
+            return [...new Set([...watches.values()].flatMap(watch =>
+                !watch.closed && watch.hostAccountId !== undefined ? [watch.hostAccountId] : []))];
+        },
+        async retireHostRequester(accountId) {
+            const cleanup: Promise<void>[] = [];
+            for (const watch of [...watches.values()]) {
+                if (watch.hostAccountId !== accountId) continue;
+                releaseWatch(watch, {
+                    status: 'event',
+                    event: terminalErrorEvent(watch.subscriptionId, 'denied', []),
+                });
+                if (watch.cleanup) cleanup.push(watch.cleanup);
+            }
+            await Promise.all(cleanup);
         },
         retirePlugins(pluginIds) {
             const retiredPluginIds = new Set(pluginIds);

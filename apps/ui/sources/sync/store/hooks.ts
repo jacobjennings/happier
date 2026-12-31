@@ -5,6 +5,7 @@ export {
   useSettings,
   useSettingsSelector,
   useSettingsVersion,
+  useSettingsReady,
   useSetting,
   useLocalSettings,
   useLocalSetting,

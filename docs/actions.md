@@ -110,8 +110,13 @@ Machine RPC, outside the stored operation and approval. With no attendance
 opt-in or no encrypted connection, the daemon returns `needs_attendance`
 and reopens admission. Cancellation or an administrator refusal also
 reopens admission. An accepted receipt records acknowledgement from the
-native reboot scheduler. If that acknowledgement is lost, the operation
-records an uncertain outcome.
+native reboot scheduler. The daemon saves the dispatch under the original
+Action request ID before asking the scheduler to reboot. After reconnect or
+daemon replacement, replaying the same request with the same inputs returns
+the original receipt or the retained uncertain outcome. Replay sends no
+second request to the native scheduler. An acknowledgement confirms scheduling.
+Confirm a completed reboot separately from the Machine's boot identity after
+it reconnects.
 
 The v0.3 fork returns `action_disabled` at CLI and daemon Action admission for
 Provider usage refresh, managed installation prompt responses and local computer
@@ -2146,13 +2151,15 @@ it as successful completion. Replacement and undo retain the existing Home
 enrollment endpoints and their HTTP refusal results.
 
 The development “This computer” Add flow uses `machines.add.local.start` on the
-answering desktop App. Its only public input is the focused `serverId`; the
-existing local setup owner captures the Home, signed-in Account and native
-setup prompts privately and retains its task in the ordinary Add draft. It
+answering desktop App. The public input names the focused `serverId` and can
+request that the App ask who manages the CLI again with `reconsiderCli`. The
+local setup owner captures the Home, signed-in Account and native setup prompts
+privately and retains the enrollment task in the ordinary Add draft. It
 uses dangerous-Action approval (Ask first by default), preserving the separate
 exact Account-move confirmation and native setup consent. UI and Agent/MCP
-consume that same client-placed Action; an absent answering App is unavailable,
-and standalone CLI, RPC and Voice execution are not advertised.
+consume that same client-placed Action. An absent answering App returns
+`unavailable` / `noClient`. An App without desktop setup support returns
+`machine_enroll_unavailable`.
 
 The development SSH add flow uses `machines.add.ssh.start/status/respond/cancel`
 at its existing client task owner. Start accepts a direct target or a saved-host
@@ -2181,12 +2188,12 @@ check the current Agent isolation plan before applying effects.
 Managed installation questions use the development client-placed
 `machines.managed.bootstrap.respond` Action through that same answering-App
 placement. Its strict input identifies the Home profile and identity, managed
-resource, creation operation, installer task, exact projected question and explicit approval or refusal.
+resource, creation operation, installer task, exact question and explicit approval or refusal.
 The client reads that exact resource and operation, checks the retained native
 resource/controller and current unanswered question, and answers the existing
 `tool.systemTasks` task. The managed prompt union covers SSH host trust, host-key
 replacement, Account sign-in and remote background-service replacement. Trust
-questions retain the host and current/new fingerprints for review. The response
+questions use the task's host and current/new fingerprints for review. The response
 must match the current question, so a stale trust decision cannot approve a later
 sign-in question on the same task. Managed SSH uses its generated unencrypted
 keyfile; password entry remains with the ordinary SSH setup owner.
