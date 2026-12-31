@@ -1,9 +1,10 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
-import { ExecutionRunStartResponseSchema, SessionExecutionRunPendingEnqueueRequestV1Schema, buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol';
+import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema, SessionExecutionRunPendingEnqueueRequestV1Schema, buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, withParticipantRecipientV1 } from '@happier-dev/protocol';
 import { getActionSpec } from '@happier-dev/protocol/actions';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 
@@ -18,7 +19,7 @@ import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
 import { callLegacyEncryptedSessionRpc } from '../../src/testkit/sessionRpc';
 import { decryptLegacyBase64, encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
-import { fetchSessionV2 } from '../../src/testkit/sessions';
+import { fetchAllMessages, fetchAllSidechainMessages, fetchSessionV2 } from '../../src/testkit/sessions';
 import { fetchJson } from '../../src/testkit/http';
 import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { waitForDaemonMachineIdFromCliSettings } from '../../src/testkit/uiE2e/daemonMachineId';
@@ -88,7 +89,7 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
 
   it('surfaces a permission request and completes the parent-session approval round trip', async () => {
     const testDir = run.testDir(`execution-runs-parent-session-permission-${randomUUID()}`);
-    server = await startServerLight({ testDir });
+    server = await startServerLight({ testDir, dbProvider: 'sqlite' });
     const auth = await createTestAuth(server.baseUrl);
 
     const daemonHomeDir = resolve(join(testDir, 'daemon-home'));
@@ -102,45 +103,37 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
     const fakeClaudePath = fakeClaudeFixturePath();
     const fakeClaudeLog = resolve(join(testDir, 'fake-claude.jsonl'));
 
-    daemon = await startTestDaemon({
+    const environmentVariables = {
+      HAPPIER_VARIANT: 'dev',
+      HAPPIER_DISABLE_CAFFEINATE: '1',
+      HAPPIER_HOME_DIR: daemonHomeDir,
+      HAPPIER_SERVER_URL: server.baseUrl,
+      HAPPIER_WEBAPP_URL: server.baseUrl,
+      HAPPIER_CLAUDE_PATH: fakeClaudePath,
+      HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeClaudeLog,
+      HAPPIER_E2E_FAKE_CLAUDE_SCENARIO: 'permission-prompt-write',
+    };
+    const bootDaemon = () => startTestDaemon({
       testDir,
       happyHomeDir: daemonHomeDir,
-      env: {
-        ...process.env,
-        CI: '1',
-        HAPPIER_VARIANT: 'dev',
-        HAPPIER_DISABLE_CAFFEINATE: '1',
-        HAPPIER_HOME_DIR: daemonHomeDir,
-        HAPPIER_SERVER_URL: server.baseUrl,
-        HAPPIER_WEBAPP_URL: server.baseUrl,
-        HAPPIER_CLAUDE_PATH: fakeClaudePath,
-        HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeClaudeLog,
-        HAPPIER_E2E_FAKE_CLAUDE_SCENARIO: 'permission-prompt-write',
-      },
+      env: { ...process.env, CI: '1', ...environmentVariables },
     });
-    const controlToken = (daemon.state as any)?.controlToken as string | undefined;
-
-    const spawnRes = await daemonControlPostJson<{ success: boolean; sessionId?: string }>({
-      port: daemon.state.httpPort,
-      path: '/spawn-session',
-      controlToken,
-      body: {
-        directory: workspaceDir,
-        backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
-        terminal: { mode: 'plain' },
-        environmentVariables: {
-          HAPPIER_HOME_DIR: daemonHomeDir,
-          HAPPIER_SERVER_URL: server.baseUrl,
-          HAPPIER_WEBAPP_URL: server.baseUrl,
-          HAPPIER_VARIANT: 'dev',
-          HAPPIER_DISABLE_CAFFEINATE: '1',
-          HAPPIER_CLAUDE_PATH: fakeClaudePath,
-          HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeClaudeLog,
-          HAPPIER_E2E_FAKE_CLAUDE_SCENARIO: 'permission-prompt-write',
+    const spawn = (runningDaemon: StartedDaemon, existingSessionId?: string) =>
+      daemonControlPostJson<{ success: boolean; sessionId?: string }>({
+        port: runningDaemon.state.httpPort,
+        path: '/spawn-session',
+        controlToken: runningDaemon.state.controlToken,
+        body: {
+          directory: workspaceDir,
+          backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+          terminal: { mode: 'plain' },
+          environmentVariables,
+          ...(existingSessionId ? { existingSessionId } : {}),
         },
-      },
-    });
-
+        timeoutMs: 120_000,
+      });
+    daemon = await bootDaemon();
+    const spawnRes = await spawn(daemon);
     expect(spawnRes.status).toBe(200);
     expect(spawnRes.data.success).toBe(true);
     const sessionId = spawnRes.data.sessionId;
@@ -225,32 +218,33 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
       };
       await assertTargetSummary(0, 0);
 
-      const assertRecoveryUnavailable = async (phase: 'online' | 'offline') => {
-        const localId = randomUUID();
-        const recipient = { kind: 'execution_run', runId: started.runId };
-        const requestedAction = { v: 2, kind: 'recover_execution_run' };
-        const message = 'Recover this Run';
-        const sendAction = getActionSpec('session.message.send');
-        const actionInput = { sessionId, recipient, localId, message };
-        expect(sendAction.inputSchema.safeParse({ ...actionInput, requestedAction }).success, phase).toBe(false);
-        expect(sendAction.inputSchema.safeParse({
-          ...actionInput, requestedAction: { v: 1, kind: 'enqueue' },
-        }).success, phase).toBe(true);
+      const requestedAction = { v: 2, kind: 'recover_execution_run' } as const;
+      const sendAction = getActionSpec('session.message.send');
+      const actionInput = { sessionId, localId: randomUUID(), message: 'Recover this Run', requestedAction };
+      expect(sendAction.inputSchema.safeParse(actionInput).success).toBe(false);
+      expect(sendAction.inputSchema.safeParse({
+        ...actionInput, recipient: { kind: 'execution_run', runId: started.runId },
+      }).success).toBe(true);
 
-        const rejected = await fetchJson(pendingUrl, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            v: 1, localId, targetMachineId, messageRole: 'user', requestedAction,
-            content: { t: 'encrypted', c: encryptLegacyBase64({ role: 'user', content: { type: 'text', text: message } }, secret) },
-          }),
+      const baseUrl = server.baseUrl;
+      const runPendingUrl = (runId: string) =>
+        `${baseUrl}/v2/sessions/${sessionId}/execution-runs/${encodeURIComponent(runId)}/pending`;
+      const createRunInput = (runId: string, localId: string, text: string, recovery = true) => {
+        const recipient = { kind: 'execution_run', runId } as const;
+        return JSON.stringify({
+          v: 1, localId, targetMachineId,
+          ...(recovery ? {} : { messageRole: 'user' }),
+          requestedAction: recovery ? requestedAction : { v: 1, kind: 'enqueue' },
+          content: { t: 'encrypted', c: encryptLegacyBase64({
+            role: 'user', content: { type: 'text', text },
+            meta: withParticipantRecipientV1({ source: 'ui' }, recipient),
+          }, secret) },
         });
-        expect(rejected.status, phase).toBe(400);
-        await assertTargetSummary(0, 0);
-        const transcript = await fetchJson(`${server!.baseUrl}/v2/sessions/${sessionId}/messages/by-local-id/${localId}`, { headers });
-        expect(transcript.status, phase).toBe(404);
       };
-      await assertRecoveryUnavailable('online');
+      const sendRunInput = (runId: string, body: string) =>
+        fetchJson<{ code?: string; pendingVersion?: number }>(runPendingUrl(runId), { method: 'POST', headers, body });
+      const transcriptByLocalId = (localId: string) =>
+        fetchJson(`${baseUrl}/v2/sessions/${sessionId}/messages/by-local-id/${localId}`, { headers });
 
       for (const automated of [true, false]) {
         const localId = randomUUID();
@@ -313,9 +307,131 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
         : {};
       expect(finalCompletedRequests[resolvedPermissionRequest.requestId]).toMatchObject({ status: 'approved' });
 
+      const ordinaryLocalId = randomUUID();
+      const ordinaryText = 'HAPPIER_E2E_RUN_ORDINARY_live';
+      expect((await sendRunInput(started.runId, createRunInput(started.runId, ordinaryLocalId, ordinaryText, false))).status).toBe(200);
+      await waitFor(async () => (await transcriptByLocalId(ordinaryLocalId)).status === 200,
+        { timeoutMs: 45_000, intervalMs: 250 });
+
+      const startFailedBoundedRun = async (phase: string) => {
+        const run = await callLegacyEncryptedSessionRpc({
+          ui, sessionId, secret,
+          method: SESSION_RPC_METHODS.EXECUTION_RUN_START,
+          req: {
+            intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+            instructions: `HAPPIER_E2E_RUN_FAIL_${phase}`, permissionMode: 'read_only',
+            retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming',
+          },
+          schema: ExecutionRunStartResponseSchema, timeoutMs: 45_000,
+        });
+        await waitFor(async () => {
+          const observed = await callLegacyEncryptedSessionRpc({
+            ui, sessionId, secret,
+            method: SESSION_RPC_METHODS.EXECUTION_RUN_GET, req: { runId: run.runId },
+            schema: ExecutionRunGetResponseSchema, timeoutMs: 10_000,
+          });
+          return observed.run.status === 'failed' && observed.run.lifecycle?.state === 'recoverable_with_input';
+        }, { timeoutMs: 60_000, intervalMs: 250 });
+        return run;
+      };
+
+      const assertRecoveryDelivery = async (
+        target: { runId: string; sidechainId: string },
+        localId: string,
+        marker: string,
+      ) => {
+        await waitFor(async () => {
+          const rows = await fetchAllSidechainMessages({ baseUrl, token: auth.token, sessionId, sidechainId: target.sidechainId });
+          const anchor = rows.find(row => row.localId === localId && row.messageRole === 'user');
+          const output = rows.find(row => row.messageRole === 'agent'
+            && JSON.stringify(decryptLegacyBase64(row.content.c, secret)).includes(marker));
+          if (!anchor || !output) return false;
+          expect(rows.filter(row => row.localId === localId)).toHaveLength(1);
+          expect(output.seq).toBeGreaterThan(anchor.seq);
+          return true;
+        }, { timeoutMs: 60_000, intervalMs: 250 });
+        const main = await fetchAllMessages(baseUrl, auth.token, sessionId);
+        expect(main.some(row => row.localId === localId)).toBe(false);
+        const providerInputs = (await readFile(fakeClaudeLog, 'utf8')).split('\n')
+          .filter(line => line.includes('"type":"guarded_run_input"'))
+          .map(line => JSON.parse(line) as { marker: string; sessionId: string });
+        const failed = providerInputs.find(input => input.marker === marker.replace('_RECOVER_', '_FAIL_'));
+        expect(failed?.sessionId).toBeTypeOf('string');
+        const delivered = providerInputs.filter(input => input.marker === marker);
+        expect(delivered).toHaveLength(1);
+        expect(delivered[0]?.sessionId).toBe(failed?.sessionId);
+      };
+
+      const online = await startFailedBoundedRun('online');
+      const onlineId = randomUUID();
+      const onlineMarker = 'HAPPIER_E2E_RUN_RECOVER_online';
+      const onlineBody = createRunInput(online.runId, onlineId, onlineMarker);
+      const duplicate = await Promise.all([sendRunInput(online.runId, onlineBody), sendRunInput(online.runId, onlineBody)]);
+      expect(duplicate.map(result => result.status)).toEqual([200, 200]);
+      await assertRecoveryDelivery(online, onlineId, onlineMarker);
+      expect((await sendRunInput(online.runId, onlineBody)).status).toBe(200);
+
+      const offline = await startFailedBoundedRun('offline');
       await daemon.stop();
       daemon = null;
-      await assertRecoveryUnavailable('offline');
+      await waitFor(async () => !(await fetchSessionV2(baseUrl, auth.token, sessionId)).active,
+        { timeoutMs: 60_000, intervalMs: 250 });
+
+      const offlineId = randomUUID();
+      const offlineMarker = 'HAPPIER_E2E_RUN_RECOVER_offline';
+      const acceptedOffline = await sendRunInput(offline.runId, createRunInput(offline.runId, offlineId, offlineMarker));
+      expect(acceptedOffline.status).toBe(200);
+      expect((await transcriptByLocalId(offlineId)).status).toBe(404);
+      const queuedOffline = await fetchJson<{ pendingVersion: number; pending: { localId: string }[] }>(
+        runPendingUrl(offline.runId), { headers },
+      );
+      expect(queuedOffline.data.pendingVersion).toBe(acceptedOffline.data.pendingVersion);
+      expect(queuedOffline.data.pending.map(row => row.localId)).toEqual([offlineId]);
+
+      const competingId = randomUUID();
+      const competingMarker = 'HAPPIER_E2E_RUN_RECOVER_competing';
+      expect((await sendRunInput(offline.runId, createRunInput(offline.runId, competingId, competingMarker))).status).toBe(200);
+
+      daemon = await bootDaemon();
+      const reopened = await spawn(daemon, sessionId);
+      expect(reopened.data).toMatchObject({ success: true, sessionId });
+      await assertRecoveryDelivery(offline, offlineId, offlineMarker);
+      await waitFor(async () => {
+        const target = await fetchJson<{ pending: { localId: string; deliveryState?: string; recovery?: { canSendAsNew: boolean } }[] }>(
+          runPendingUrl(offline.runId), { headers },
+        );
+        const competing = target.data.pending.find(row => row.localId === competingId);
+        if (competing?.deliveryState !== 'blocked') return false;
+        expect(competing.recovery).toEqual({ canSendAsNew: false });
+        return true;
+      }, { timeoutMs: 45_000, intervalMs: 250 });
+      expect((await transcriptByLocalId(competingId)).status).toBe(404);
+      expect(await readFile(fakeClaudeLog, 'utf8')).not.toContain(competingMarker);
+      const withdrawn = await fetchJson(`${runPendingUrl(offline.runId)}/${competingId}`, { method: 'DELETE', headers });
+      expect(withdrawn.status).toBe(200);
+      const legacyTarget = await startFailedBoundedRun('legacy');
+      await daemon.stop();
+      daemon = null;
+
+      // Supply the exact persisted projection an old daemon publishes. Home
+      // and all transport, admission and storage code remain real.
+      const db = new DatabaseSync(join(server.dataDir, 'happier-server-light.sqlite'));
+      try {
+        const result = db.prepare(`UPDATE "Machine"
+          SET "operationProtocolCapabilities" = json_set("operationProtocolCapabilities",
+            '$.sessionInputAdmission.protocolVersions', json('[1,2]')),
+              "operationProtocolCapabilitiesRevision" = "operationProtocolCapabilitiesRevision" + 1
+          WHERE id = ? AND "operationProtocolCapabilitiesRevision" > 0`).run(targetMachineId);
+        expect(result.changes).toBe(1);
+      } finally {
+        db.close();
+      }
+      const oldDaemonId = randomUUID();
+      const refused = await sendRunInput(legacyTarget.runId, createRunInput(legacyTarget.runId, oldDaemonId, 'Incompatible recovery'));
+      expect(refused).toMatchObject({ status: 400, data: { code: 'session_input_target_update_required' } });
+      const refusedQueue = await fetchJson<{ pending: unknown[] }>(runPendingUrl(legacyTarget.runId), { headers });
+      expect(refusedQueue.data.pending).toEqual([]);
+      expect((await transcriptByLocalId(oldDaemonId)).status).toBe(404);
     } finally {
       ui.disconnect();
       await daemon?.stop().catch(() => {});
@@ -323,5 +439,5 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
       daemon = null;
       server = null;
     }
-  }, 360_000);
+  }, 480_000);
 });

@@ -24,7 +24,7 @@ description: Contribution families that a plugin can declare for projection and 
 | `scmBackends` | Local repository and working-tree integration | `scmBackends.<id>.runtime` |
 | `settings` | Typed settings descriptors | `context.services.settings` in invoked handlers |
 | `workflows` | Reusable, read-only Workflow definitions shown under From plugins | `workflows.<id>`: `title`, optional `description`, and `definition` |
-| `registrySources` | Data-only catalogs shown alongside built-in and personal sources | `registrySources.<id>`: `title`, `format`, `kinds`, `url`, optional `path` and `ref` |
+| `registrySources` | Data-only catalogs shown alongside built-in and personal sources | `registrySources.<id>`: `title`, `format`, `kinds`, and either `url` or `packageContent.path` |
 | `languageServers` | Machine-side language-server declarations | `languageServers.<id>`: static language mapping, declared executable and initialization/configuration data |
 | `skills` | Packaged, read-only skills in the Skills library | `skills.<id>`: `directory` |
 | `openableContentViewers` | Declarative matching for host-opened content and its plugin-owned viewer | direct same-plugin `contributes.ui.views` destination |
@@ -294,12 +294,19 @@ Settings, UI surfaces, managed dependencies, notification categories, agent runt
 ### Registry sources in development
 
 In **0.3 development / Developer Preview authoring**, `definePlugin` accepts a
-`registrySources` record keyed by plugin-local id. Each declaration supplies a
+`registrySources` record keyed by plugin-local id. A remote declaration supplies a
 `title`, credential-free HTTPS `url`, `format`, and nonempty, format-compatible
 `kinds` array.
 Formats are `git`, `claude-marketplace`, `mcp-registry`, `acp-registry`, or
 `happier-catalog`; item kinds are `skill`, `mcpServer`, `agent`, or `plugin`.
 Git declarations may additionally select `path` and `ref`.
+
+For an app catalog shipped inside the plugin package, use
+`format: 'happier-catalog'`, `kinds: ['app']`, and
+`packageContent: { path: 'resources/registry/apps.json' }`. Include the JSON file
+in the package with the shape `{ schemaVersion: 1, apps: [{ itemId, app }] }`,
+where each `app` is a deployment template descriptor. The Machine with the
+installation reads the file relative to the package root.
 
 These are descriptors, not executable adapters: there is no activation callback
 or registry registration API. The host projects admitted declarations through
