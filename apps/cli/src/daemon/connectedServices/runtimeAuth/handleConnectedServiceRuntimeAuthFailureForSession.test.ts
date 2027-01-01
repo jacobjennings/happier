@@ -42,6 +42,23 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
         expect(tracker.countRecordedSwitchesInWindow({ ...key, windowMs: 3_600_000 })).toBe(1);
         expect(tracker.resolveSwitchesThisTurn({ ...key, sessionId: 'other', reportedSwitchesThisTurn: 0 })).toBe(1);
     });
+    it('preserves switch attempts recorded after an older completed turn observation timestamp', () => {
+        let nowMs = 1_000;
+        const tracker = new ConnectedServiceRuntimeAuthSwitchAttemptTracker({ nowMs: () => nowMs, windowMs: 60_000 });
+        const keyA = { sessionId: 'session', serviceId: 'happier.agent.codex/openai-codex', groupId: 'pool', profileId: 'primary' };
+        const keyB = { sessionId: 'session', serviceId: 'happier.agent.codex/openai-codex', groupId: 'pool', profileId: 'backup' };
+        tracker.recordSwitchResult({ ...keyA, resultStatus: 'switched' });
+        nowMs = 1_250;
+        tracker.recordSwitchResult({ ...keyB, resultStatus: 'switched' });
+        tracker.recordTurnLifecycle({
+            sessionId: 'session',
+            event: 'assistant_message_end',
+            terminalStatus: 'completed',
+            observedAtMs: 1_100,
+        });
+        expect(tracker.resolveSwitchesThisTurn({ ...keyA, reportedSwitchesThisTurn: 0 })).toBe(0);
+        expect(tracker.resolveSwitchesThisTurn({ ...keyB, reportedSwitchesThisTurn: 0 })).toBe(1);
+    });
     it('qualifies evidence-only native failure against the current registered Session member, never stale launch auth', async () => {
         const serviceId = 'happier.agent.claude/claude-subscription';
         const tracked = { startedBy: 'daemon' as const, pid: 111, happySessionId: 'session', spawnOptions: {

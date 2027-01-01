@@ -199,9 +199,7 @@ function isPublishedShimCurrent(existing, contents, { executable, platform }) {
   if (!existing || existing.contents !== contents) {
     return false;
   }
-  // Windows/NTFS synthesizes POSIX execute bits solely from executable
-  // filename extensions (.exe/.cmd/.bat/.com); extensionless shell shims
-  // always stat as 0o100666 even after chmod(0o755).
+  // Node's Windows stat does not report POSIX execute bits, even after chmod.
   if (executable && platform !== 'win32') {
     return (existing.mode & 0o111) !== 0;
   }
@@ -265,10 +263,6 @@ async function publishShimFileAtomically(
 
           if (retry >= maxRetries) {
             throw error;
-          }
-
-          if (current && (current.mode & 0o200) === 0) {
-            await chmodImpl(targetPath, 0o666).catch(() => {});
           }
 
           await waitImpl(

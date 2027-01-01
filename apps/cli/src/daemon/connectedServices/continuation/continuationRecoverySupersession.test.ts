@@ -19,5 +19,18 @@ describe('createConnectedServiceRecoverySupersessionCleaner', () => {
       sessionId: 'session-1',
       updatedBeforeMs: 123,
     });
+
+    const shouldRemove = () => true;
+    await cleaner({
+      sessionId: 'session-1',
+      event: { kind: 'turn_lifecycle', event: 'turn_cancelled' },
+      updatedBeforeMs: 456,
+      shouldRemove,
+    });
+    expect(removeReportOutboxItemsForSession).toHaveBeenLastCalledWith({
+      sessionId: 'session-1',
+      updatedBeforeMs: 456,
+      shouldRemove,
+    });
   });
 });
