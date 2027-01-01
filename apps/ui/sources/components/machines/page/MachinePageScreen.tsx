@@ -3,7 +3,9 @@ import { RefreshControl, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { useHappierCollectionLayout } from '@happier-dev/plugin-ui/presentation';
 
-import { Stack, useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { Redirect, Stack, useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { machineCollectionHref } from '@/components/settings/machines/collection/machineCollectionModel';
+import { managedMachineEnrolledDetailId } from '@/components/settings/machines/managed/managedCreationPresentation';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useManagedEnrolledMachine, useManagedMachineHeaderIdentity } from '@/components/settings/machines/managed/ManagedMachineSections';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -32,6 +34,7 @@ import { MachineResourcesAskBlock } from '@/components/machines/resources/ask/Ma
 import { MachinePageTabBodies } from './MachinePageTabBodies';
 import type { MachinePageTabId, MachinePageTabParams } from './machinePageTabQuery';
 import { useMachinePageTarget } from './useMachinePageTarget';
+import { useMachinesDoor } from './machinesDoor';
 
 const styles = StyleSheet.create(() => ({
     // The tab strip is the one divider between the identity and the tab's body: the same breath above and below it,
@@ -62,6 +65,7 @@ const styles = StyleSheet.create(() => ({
  */
 export function MachinePageScreen() {
     const target = useMachinePageTarget();
+    const door = useMachinesDoor();
     const router = useRouter();
     const routeParams = useLocalSearchParams<Record<string, string>>();
     const { machine, machineId, serverId } = target;
@@ -124,6 +128,11 @@ export function MachinePageScreen() {
     const online = target.online;
     const tabBody = React.useMemo(() => ({ serverId, machineId, machineName, online, setParams: setTabParams }),
         [machineId, machineName, online, serverId, setTabParams]);
+
+    if (managedEnrolled.machine && !managedMachineEnrolledDetailId(managedEnrolled.machine)) {
+        return <Redirect href={machineCollectionHref({ kind: 'managed', managedId: managedEnrolled.machine.id,
+            serverId: managedEnrolled.serverId }, door) as never} />;
+    }
 
     if (!machine) {
         // The page keeps its identity while the machine loads or when it no longer exists: the same

@@ -60,6 +60,7 @@ export const MachineActivityPage = React.memo(function MachineActivityPage(props
     const groups = React.useMemo(() => list ? groupGuardActivityByDay(list.entries) : [], [language, list]);
     const counts = all.list?.counts ?? null;
     const total = counts ? counts.stopped + counts.cleanedUp + counts.needsLook : null;
+    const nothingYet = total === 0;
     const filterCount = (id: Filter) => !counts ? null : id === 'all' ? total : id === 'stopped' ? counts.stopped : id === 'cleaned_up' ? counts.cleanedUp : counts.needsLook;
 
     return (
@@ -71,8 +72,8 @@ export const MachineActivityPage = React.memo(function MachineActivityPage(props
                     <MachineFreshnessChip testID={`machine-activity-${freshness.kind}`} freshness={freshness} />
                 </View>
             </MachineTabSubHead>
-            {all.list ? <ActivitySummary list={all.list} /> : null}
-            <ItemGroup surface="none" header="none">
+            {all.list && !nothingYet ? <ActivitySummary list={all.list} /> : null}
+            {nothingYet ? null : <ItemGroup surface="none" header="none">
                 <View style={[styles.controls, layout.compact ? styles.controlsCompact : null]}>
                     {layout.compact ? (
                         <PolicyValueSelect testID="machine-activity-filter" label={t('machineGuard.activity.filters.label')}
@@ -90,8 +91,8 @@ export const MachineActivityPage = React.memo(function MachineActivityPage(props
                         choices={RANGES.map(id => ({ id, title: t(`machineGuard.activity.ranges.${id}`) }))}
                         onSelect={id => setRange(id as Range)} />
                 </View>
-            </ItemGroup>
-            {!list ? (
+            </ItemGroup>}
+            {!list && !nothingYet ? (
                 status === 'error' || status === 'not_reported' ? (
                     <ItemGroup>
                         <SurfaceStateCard testID="machine-activity-error" kind="error" size="line" title={t('machineGuard.activity.error')}
@@ -104,10 +105,10 @@ export const MachineActivityPage = React.memo(function MachineActivityPage(props
               reason={t('machineGuard.states.offlineReason')} />
                     </ItemGroup>
                 ) : <ActivityLoading />
-            ) : groups.length === 0 ? (
+            ) : nothingYet || groups.length === 0 ? (
                 <ItemGroup>
                     <SurfaceStateCard testID="machine-activity-empty" kind="empty" size="line" iconName="clock"
-                        title={filter === 'all' && total === 0 ? t('machineGuard.activity.empty', { machine: props.machineName }) : t('machineGuard.activity.noMatches')} />
+                        title={nothingYet ? t('machineGuard.activity.empty', { machine: props.machineName }) : t('machineGuard.activity.noMatches')} />
                 </ItemGroup>
             ) : groups.map(group => (
                 <ItemGroup key={group.dayStart} title={formatActivityDay(group.dayStart)}
@@ -121,7 +122,7 @@ export const MachineActivityPage = React.memo(function MachineActivityPage(props
                     ))}
                 </ItemGroup>
             ))}
-            {list ? (
+            {list || nothingYet ? (
                 <ItemGroup surface="none" header="none">
                     <View style={styles.footer}>
                         {LONGER[range] ? <TextLinkButton testID="machine-activity-earlier" tone="strong" label={t('machineGuard.activity.showEarlier')}

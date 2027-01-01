@@ -54,9 +54,8 @@ import { useMachineStorageScan } from '@/sync/domains/machines/storage/useMachin
 import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMachineStorageSummary';
 import { getPreferredLanguage, t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
-import { useAllSessionListRenderables, useAuthoringMemoryField, useProjectAccountRows } from '@/sync/store/hooks';
+import { useProjectAccountRows } from '@/sync/store/hooks';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
-import { useStableRecentPathsForMachine } from '@/utils/sessions/useStableRecentPathsForMachine';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -114,8 +113,6 @@ const MARK_ICONS: Readonly<Record<StorageDiskMark, IconName>> = {
   reserved: 'circle-half',
 };
 const LARGE_MIN_BYTES = [10_000_000, 100_000_000, 1_000_000_000] as const;
-/** Shortcuts are a few quick ways in, beside "Choose a folder…" which reaches every other folder. */
-const RECENT_FOLDER_SHORTCUTS = 4;
 const OLD_MONTHS = [3, 6, 12] as const;
 const OLD_AGE_GROUPS = ['year', 'months6', 'months3', 'recent', 'unknown'] as const;
 const DAY_MS = 86_400_000;
@@ -702,7 +699,7 @@ function ScanProgress(
               theme={pluginTheme}
               label={t('machineStorage.disk.progressLabel')}
               value={progress.sizedBytes}
-              capacity={Math.max(1, progress.usedBytes)}
+              capacity={progress.usedBytes}
               size="inline"
               showCaption={false}
               color={pluginTheme.colors.accent}
@@ -1099,9 +1096,8 @@ function folderName(path: string): string {
 }
 
 /**
- * Quick ways into the same folder scan, beside "Choose a folder…": the machine's home folder and the folders
- * Happier has worked in there (the recent folders every path picker offers). Each starts the one daemon scan
- * on that folder. Nothing here when the machine reports neither.
+ * Quick ways into the same folder scan: the machine's home folder, daemon-reported folders,
+ * and workspace roots for this machine and Home.
  */
 function ScanFolderShortcuts(
   props: Readonly<{
@@ -1114,10 +1110,7 @@ function ScanFolderShortcuts(
   }>,
 ) {
   usePreferredLanguage();
-  const sessions = useAllSessionListRenderables();
   const projects = useProjectAccountRows();
-  const recentMachinePaths = useAuthoringMemoryField('recentMachinePaths');
-  const recent = useStableRecentPathsForMachine({ machineId: props.machineId, recentMachinePaths, sessions });
   const places = React.useMemo(() => {
     const out: { path: string; title: string; icon: IconName }[] = [];
     if (props.homeDir) out.push({ path: props.homeDir, title: t('machineStorage.disk.shortcutHome'), icon: 'house' });
@@ -1131,14 +1124,8 @@ function ScanFolderShortcuts(
         || out.some(place => place.path === project.rootPath)) continue;
       out.push({ path: project.rootPath, title: project.label || folderName(project.rootPath), icon: 'folder' });
     }
-    const firstRecent = out.length;
-    for (const path of recent) {
-      if (out.length - firstRecent >= RECENT_FOLDER_SHORTCUTS) break;
-      if (out.some((place) => place.path === path)) continue;
-      out.push({ path, title: folderName(path), icon: 'folder' });
-    }
     return out;
-  }, [props.homeDir, props.shortcuts, props.serverId, props.machineId, projects, recent]);
+  }, [props.homeDir, props.shortcuts, props.serverId, props.machineId, projects]);
   if (places.length === 0) return null;
   return (
     <ItemGroup
