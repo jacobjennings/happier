@@ -2867,8 +2867,16 @@ function LegendListTranscriptRendererInner<TItem>(
             item,
             toSourceIndex(index, dataLength, projectChronologicalIndex),
         ),
-        keyboardDismissMode: props.frame.rendererOptions.interaction.keyboardDismissMode,
-        keyboardShouldPersistTaps: props.frame.rendererOptions.interaction.keyboardShouldPersistTaps,
+        // `@legendapp/list/react-native` resolves on web to `react-native.web.js`, whose
+        // `ListComponentScrollView` spreads unrecognized props directly onto a plain DOM `<div>`.
+        // Omit native-only ScrollView keyboard props on web so React DOM does not warn while
+        // preserving native keyboard behavior unchanged.
+        ...(!isWebFrame
+            ? {
+                keyboardDismissMode: props.frame.rendererOptions.interaction.keyboardDismissMode,
+                keyboardShouldPersistTaps: props.frame.rendererOptions.interaction.keyboardShouldPersistTaps,
+            }
+            : {}),
         // Shell header/footer are FRAME LIST-SPACE slots (FlashList semantics). On newest-first
         // frames FlashList renders inverted, so the shell `header` slot (data-start) appears at
         // the VISUAL BOTTOM — that is where callers put the composer keyboard-inset spacer and
@@ -2901,11 +2909,17 @@ function LegendListTranscriptRendererInner<TItem>(
             requestHeldIntentSettle();
             props.onLoad?.(info);
         },
-        onMomentumScrollBegin: handleLegendMomentumScrollBegin,
+        // Native-only ScrollView drag-end/momentum-begin callbacks are not stripped by
+        // `@legendapp/list`'s web `<div>` scroller and never fire in browsers; keep them native-only.
+        ...(!isWebFrame
+            ? {
+                onMomentumScrollBegin: handleLegendMomentumScrollBegin,
+                onScrollEndDrag: handleLegendScrollEndDrag,
+            }
+            : {}),
         onMomentumScrollEnd: handleLegendMomentumScrollEnd,
         onScroll: handleLegendScroll,
         onScrollBeginDrag: handleLegendScrollBeginDrag,
-        onScrollEndDrag: handleLegendScrollEndDrag,
         onStartReached: handleLegendStartReached,
         onStartReachedThreshold: props.onStartReachedThreshold,
         onViewableItemsChanged: handleLegendViewableItemsChanged,
