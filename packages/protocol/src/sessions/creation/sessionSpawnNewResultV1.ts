@@ -56,6 +56,12 @@ export function projectSessionSectionPlacementV1(
   return { sectionId: placement.folderId, tagIds: placement.tagIds };
 }
 
+export function readSessionSectionPlacementV1(
+  placement: z.infer<typeof SessionSectionPlacementV1Schema>,
+): SessionOrganizationPlacementV1 {
+  return { folderId: placement.sectionId, tagIds: placement.tagIds };
+}
+
 export const SessionSpawnNewInitialInputDispositionV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('notRequested') }),
   z.strictObject({
@@ -232,7 +238,5 @@ export function projectSessionSpawnNewActionResultV1(result: SessionSpawnNewResu
 
 export function readSessionSpawnNewActionResultV1(result: SessionSpawnNewActionResultV1): SessionSpawnNewResultV1 {
   if (result.type !== 'success') return result;
-  return { ...result, organizationPlacement: {
-    folderId: result.organizationPlacement.sectionId, tagIds: result.organizationPlacement.tagIds,
-  } };
+  return { ...result, organizationPlacement: readSessionSectionPlacementV1(result.organizationPlacement) };
 }

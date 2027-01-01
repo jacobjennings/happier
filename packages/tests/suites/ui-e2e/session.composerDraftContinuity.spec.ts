@@ -2,7 +2,14 @@ import { test, expect, type Browser, type BrowserContext, type Page } from '@pla
 import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { createPlainSessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol';
+import {
+    buildAccountStoredContentCompatibilityHttpHeadersV1,
+    createPlainSessionOwnerMetadataEnvelopeV1,
+    createSessionOwnerMetadataV1,
+    CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+    projectSessionSharedMetadataV1,
+    SessionOwnerMetadataEnvelopeV1Schema,
+} from '@happier-dev/protocol';
 import {
     readSessionPendingQueueHoldV1FromMetadata,
     SESSION_PENDING_QUEUE_HOLD_MAX_TTL_MS,
@@ -15,7 +22,7 @@ import type { StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { fetchJson } from '../../src/testkit/http';
 import { applyTrustedLocalPluginFixture } from '../../src/testkit/externalSessionLiveLifecycleFixture';
 import { buildCurrentManagedStackNativePublicSource } from '../../src/testkit/pluginPlatform/currentManagedStackPluginUiQa';
-import { fetchSessionV2, patchSessionMetadataEnvelopeTupleV1 } from '../../src/testkit/sessions';
+import { createSessionWithCiphertexts, fetchSessionV2, patchSessionMetadataEnvelopeTupleV1 } from '../../src/testkit/sessions';
 import { spawnSessionFromDaemon } from '../../src/testkit/uiE2e/spawnSessionFromDaemon';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
@@ -30,10 +37,6 @@ const IDENTITY_HEADERS = {
     issuer: 'CN=Example Root CA',
     fingerprint: 'sha256:session-composer-draft-continuity',
 } as const;
-
-type SessionCreateResponse = Readonly<{
-    session?: Readonly<{ id?: unknown }>;
-}>;
 
 type MessageCreateResponse = Readonly<{
     didWrite?: unknown;
@@ -71,41 +74,38 @@ function requireString(value: unknown, context: string): string {
     throw new Error(`Missing ${context}`);
 }
 
+function fixtureAccountHeaders(token: string): Record<string, string> {
+    return {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+    };
+}
+
 async function createPlainSession(params: Readonly<{
     baseUrl: string;
     token: string;
     title: string;
 }>): Promise<SeededSession> {
     const tag = `composer-draft-${randomUUID()}`;
-    const response = await fetchJson<SessionCreateResponse>(`${params.baseUrl}/v1/sessions`, {
-        method: 'POST',
-        headers: {
-            Authorization: `Bearer ${params.token}`,
-            'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-            tag,
-            metadata: JSON.stringify({
-                v: 1,
-                name: params.title,
-                path: `/tmp/${tag}`,
-                flavor: 'claude',
-            }),
-            agentState: null,
-            dataEncryptionKey: null,
-            encryptionMode: 'plain',
-        }),
-        timeoutMs: 20_000,
-    });
-
-    if (response.status !== 200) {
-        throw new Error(`Failed to create seeded session ${params.title} (status=${response.status})`);
-    }
-
-    return {
-        id: requireString(response.data?.session?.id, `session id for ${params.title}`),
-        title: params.title,
+    const metadata = {
+        v: 1,
+        name: params.title,
+        path: `/tmp/${tag}`,
+        flavor: 'claude',
     };
+    const owner = createSessionOwnerMetadataV1({ metadata });
+    if (!owner.ok) throw new Error(`Invalid owner metadata for ${params.title}`);
+    const { sessionId } = await createSessionWithCiphertexts({
+        baseUrl: params.baseUrl,
+        token: params.token,
+        tag,
+        metadataLayoutOne: {
+            sharedMetadataCiphertext: JSON.stringify(projectSessionSharedMetadataV1({ metadata })),
+            ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata),
+        },
+    });
+    return { id: sessionId, title: params.title };
 }
 
 async function postPlainUserMessage(params: Readonly<{
@@ -117,11 +117,7 @@ async function postPlainUserMessage(params: Readonly<{
     const localId = `composer-history-${randomUUID()}`;
     const response = await fetchJson<MessageCreateResponse>(`${params.baseUrl}/v2/sessions/${params.sessionId}/messages`, {
         method: 'POST',
-        headers: {
-            Authorization: `Bearer ${params.token}`,
-            'Content-Type': 'application/json',
-            'Idempotency-Key': localId,
-        },
+        headers: { ...fixtureAccountHeaders(params.token), 'Idempotency-Key': localId },
         body: JSON.stringify({
             localId,
             content: {
@@ -210,10 +206,7 @@ async function readDraft(params: Readonly<{
 }>): Promise<DraftReadResponse> {
     const response = await fetchJson<DraftReadResponse>(`${params.baseUrl}/v1/account/session-drafts/read`, {
         method: 'POST',
-        headers: {
-            Authorization: `Bearer ${params.token}`,
-            'Content-Type': 'application/json',
-        },
+        headers: fixtureAccountHeaders(params.token),
         body: JSON.stringify({ address: params.address }),
         timeoutMs: 20_000,
     });
@@ -616,7 +609,7 @@ test.describe('ui e2e: session composer draft continuity', () => {
         const instanceId = 'retained-image';
         const mediaId = 'stored-image';
         const pendingUrl = `${server.baseUrl}/v2/sessions/${session.id}/pending`;
-        const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+        const headers = fixtureAccountHeaders(token);
         const text = 'Queued with an image';
         const metadata = {
             happierStructuredInputV1: { v: 1, composerAttachments: [{
@@ -763,7 +756,7 @@ test.describe('ui e2e: session composer draft continuity', () => {
         }).toPass({ timeout: 30_000 });
         const pendingPath = `/v2/sessions/${sessionId}/pending`;
         const pendingUrl = `${baseUrl}${pendingPath}`;
-        const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+        const headers = fixtureAccountHeaders(token);
         const originalText = 'Original queued text';
         expect((await fetchJson(pendingUrl, {
             method: 'POST', headers, body: JSON.stringify({ localId, messageRole: 'user',

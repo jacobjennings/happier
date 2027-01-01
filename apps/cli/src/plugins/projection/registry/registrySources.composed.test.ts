@@ -12,7 +12,7 @@ import { loadPluginsFromState } from '@/plugins/discovery/load/installed';
 import { PluginStateFileV1Schema } from '@/plugins/store/state';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { projectLoadedPluginContributes } from './fullProjection';
-import { createResolvedContributionRegistry } from './createResolvedContributionRegistry';
+import { createMergedContributionRegistry, createResolvedContributionRegistry } from './createResolvedContributionRegistry';
 import { buildPluginProjectionV2 } from './projection/v2';
 import { normalizePluginInstalledUiDeclarations, normalizePluginUiProjection } from '../../../../../ui/sources/sync/domains/plugins/ui/projection';
 import { unionPluginUiProjections } from '../../../../../ui/sources/sync/domains/plugins/ui/projectionUnion';
@@ -52,7 +52,12 @@ describe('declarative registry sources', () => {
 
   it('composes authored sources into strict daemon and Account projections, keeps all suppliers, and retires removed sources', async () => {
     const pluginId = 'com.acme.skills';
-    const authored = definePlugin({ id: pluginId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' }, registrySources: {
+    const authored = definePlugin({ id: pluginId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' }, machineRecipes: {
+      fonts: {
+        revision: '1', title: 'Fonts', inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+        steps: [{ id: 'fonts', kind: 'package', manager: 'apt', packages: [{ name: 'fonts-dejavu-core' }] }],
+      },
+    }, registrySources: {
       apps: { title: 'Packaged apps', format: 'happier-catalog', kinds: ['app'], packageContent: { path: 'apps.json' } },
       team: { title: 'Team skills', format: 'git', kinds: ['skill'], url: 'https://github.com/acme/skills' },
     } });
@@ -77,9 +82,12 @@ describe('declarative registry sources', () => {
     expect(loadResult.diagnosticsByPluginId[pluginId]).toEqual([]);
     expect(loadResult.loadedPlugins[0]?.manifest).toEqual(manifest);
     const inputs = projectLoadedPluginContributes({ loadResult, provenance: 'external' });
-    const registry = createResolvedContributionRegistry({ ...inputs, occurrenceIdsByPluginId: { [pluginId]: createPluginRuntimeOccurrenceId(pluginId) } });
+    const registry = createMergedContributionRegistry({
+      ...inputs, occurrenceIdsByPluginId: { [pluginId]: createPluginRuntimeOccurrenceId(pluginId) },
+    }, {});
     const projection = PluginProjectionV2Schema.parse(buildPluginProjectionV2({ registry, generation: 1 }));
     expect(projection.familiesById.registrySources?.entriesById[`${pluginId}/team`]?.definition).toMatchObject({ id: 'team', format: 'git' });
+    expect(projection.familiesById.machineRecipes?.entriesById[`${pluginId}/fonts`]?.definition).toMatchObject({ id: 'fonts', revision: '1' });
     expect(projection.installedPackagesById[pluginId]?.enabled).toBe(true);
     const origin = (machineId: string) => PluginMachineMaterializationExecutionOriginV1Schema.parse({ serverIdentityId: 'srv_registry_sources',
       materializationRef: { machineId, materializationId: `${machineId}:install`, pluginId } });
@@ -114,6 +122,7 @@ describe('declarative registry sources', () => {
     expect(createResolvedContributionRegistry(disabled).registrySources).toEqual([]);
     const uninstalled = projectLoadedPluginContributes({ loadResult: await loadPluginsFromState({ ...state, plugins: {} }), provenance: 'external' });
     const removed = PluginProjectionV2Schema.parse(buildPluginProjectionV2({ registry: createResolvedContributionRegistry(uninstalled), generation: 2 }));
+    expect(removed.familiesById.machineRecipes?.entriesById[`${pluginId}/fonts`]).toBeUndefined();
     expect(projectPluginRegistrySources(unionPluginUiProjections([{ ...member('supplier-a'), projection: normalizePluginUiProjection(removed) }]).pluginUiProjection).sources).toEqual([]);
   });
 });

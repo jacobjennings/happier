@@ -671,8 +671,13 @@ export function registerExternalActionRoutes(
                     ? mintInput.authentication.kind === 'account'
                         ? { ...mintInput, authentication: mintInput.authentication }
                         : { ...mintInput, authentication: mintInput.authentication }
-                    : mintInput, { input: body.data.envelope.v === 1 ? body.data.envelope.input : body.data.envelope.sessionSpawnAdmission ?? managedAdmission?.input,
-                    resolveCurrentSessionMachine: app.resolveCurrentSessionMachine });
+                    : mintInput, {
+                    input: body.data.envelope.v === 1 ? body.data.envelope.input : body.data.envelope.sessionSpawnAdmission ?? managedAdmission?.input,
+                    ...(actionId.data === 'session.spawn_new' && body.data.envelope.v === 1 && !continuation && !handoffContinuation
+                        ? { sessionSpawnInputKind: 'public_api' as const }
+                        : {}),
+                    resolveCurrentSessionMachine: app.resolveCurrentSessionMachine,
+                });
                 const managedFiniteWake = Object.hasOwn(PROJECT_FINITE_ACTION_RPC_METHODS_V1, authorization.binding.actionId)
                     ? await inTx(tx => readCurrentManagedFiniteWakeCustodyInTx(tx, { actionOrigin: authorization })) : null;
                 return reply.header("cache-control", "no-store").send(managedFiniteWake

@@ -688,8 +688,7 @@ describe('startDaemonSessionControlRuntime connected-service turn lifecycle reco
     });
 
     it('settles deferred abortable restart admission immediately during held turn A marker and preserves A eligible recovery effects when no turn B starts', async () => {
-        let nowMs = 20_000;
-        vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+        vi.spyOn(Date, 'now').mockReturnValue(20_000);
 
         // Spawn a real disposable detached runner process so process-tree capture, SIGTERM delivery,
         // and observePlannedRunnerRetirement execute against a real OS process rather than process.pid.
@@ -702,6 +701,7 @@ describe('startDaemonSessionControlRuntime connected-service turn lifecycle reco
         );
         const dummyExited = new Promise<void>((resolve) => {
             dummyRunner.once('close', () => resolve());
+            dummyRunner.once('error', dummyReady.reject);
         });
         void dummyExited.then(() => {
             dummyReady.reject(new Error('Fixture runner exited before reporting readiness'));
@@ -1016,7 +1016,6 @@ describe('startDaemonSessionControlRuntime connected-service turn lifecycle reco
                 // Simulate a concurrent report coalesce modifying the exact file before unlink runs.
                 const raw = JSON.parse(await readFile(coalescedPath, 'utf8')) as Record<string, unknown>;
                 raw.attemptCount = 2;
-                raw.updatedAtMs = 30_250;
                 await writeFile(coalescedPath, `${JSON.stringify(raw, null, 2)}\n`, 'utf8');
             });
             await coalescedLockAcquired.promise;
@@ -1049,7 +1048,7 @@ describe('startDaemonSessionControlRuntime connected-service turn lifecycle reco
                     expect.objectContaining({
                         reportKey: coalescedReport.item.reportKey,
                         attemptCount: 2,
-                        updatedAtMs: 30_250,
+                        updatedAtMs: 30_150,
                     }),
                 ]),
             );

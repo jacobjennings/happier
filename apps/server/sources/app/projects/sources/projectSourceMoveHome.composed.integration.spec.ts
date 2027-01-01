@@ -180,7 +180,8 @@ describe('Answering client against fork Home Source receivers', () => {
             } });
             const detachedAt = new Date();
             const detachedLink = await db.deploymentTargetLink.create({ data: {
-                environmentId: environment.id, createdByAccountId: account.id, role: 'runtime', state: 'detached',
+                // The fork stores detachment in detachedAt, with a separate V1 link state.
+                environmentId: environment.id, createdByAccountId: account.id, role: 'runtime', state: 'none',
                 sourceKind: 'host', hostTargetId: 'ownServer', targetKind: 'ownServer', detachedAt,
                 machines: { create: { machineId: machine.id, installationId: machine.installationId!, position: 0, state: 'active' } },
                 contentArtifactId: link.contentArtifactId, contentHeaderVersion: link.contentHeaderVersion,

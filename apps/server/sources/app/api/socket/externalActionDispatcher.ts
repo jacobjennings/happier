@@ -657,8 +657,13 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 ...(request.managedContinuation ? { managedContinuation: request.managedContinuation } : {}),
                 ...(request.sessionActionSource ? { sessionActionSource: request.sessionActionSource } : {}),
             };
-            const context = { input: request.envelope.v === 1 ? request.envelope.input : request.envelope.sessionSpawnAdmission ?? managedAdmission?.input,
-                ...(request.sessionActionSource ? { resolveCurrentSessionMachine: resolveSessionMachine } : {}) };
+            const context = {
+                input: request.envelope.v === 1 ? request.envelope.input : request.envelope.sessionSpawnAdmission ?? managedAdmission?.input,
+                ...(request.actionId === 'session.spawn_new' && request.envelope.v === 1 && !request.managedContinuation
+                    ? { sessionSpawnInputKind: 'public_api' as const }
+                    : {}),
+                ...(request.sessionActionSource ? { resolveCurrentSessionMachine: resolveSessionMachine } : {}),
+            };
             const principal = request.principal;
             if ('authentication' in principal) {
                 const { authority: _authority, authentication, ...provenance } = principal;
