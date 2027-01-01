@@ -4604,13 +4604,12 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         providerActivityRecorderCapture.record.mockClear();
         markerSpy.mockClear();
 
-        // Pending admission samples the runner's current turn but does not supply
-        // the identity of a new turn. It must not erase fallback correlation.
+        // Pending steer sampling an active fallback turn must not erase fallback correlation.
         await turnLifecycleHandler({
           sessionId: 'sess-current-on-update',
           event: 'prompt_or_steer',
-          requestedAction: { v: 1, kind: 'send_now' },
-          activeTurnId: null,
+          requestedAction: { v: 1, kind: 'steer_if_active' },
+          activeTurnId: 'turn-2',
         });
 
         // Delayed older typed terminal, delayed fallback terminal, and delayed completely ID-less terminal
@@ -4654,6 +4653,105 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         })).resolves.toEqual({
           status: 'continue',
           turnCustody: { status: 'ignored_missing_exact_turn', activeTurnId: null },
+        });
+        expect((await statusHandler({ sessionId: 'sess-current-on-update' })).plannedRestart.disabledReason).not.toBe('turn_in_progress');
+
+        // Pending admission with activeTurnId: null while daemon still knows Turn 3 must reject
+        // delayed earlier terminals until Turn 4 starts and finishes (hap-ve9).
+        await expect(turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'prompt_or_steer',
+          turnId: 'turn-3',
+        })).resolves.toEqual({
+          status: 'continue',
+          turnCustody: { status: 'recorded', activeTurnId: 'turn-3' },
+        });
+        await turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'prompt_or_steer',
+          requestedAction: { v: 1, kind: 'enqueue' },
+          activeTurnId: null,
+        });
+        // A steer sample is not a new turn boundary. Even a different sampled ID must not
+        // let its terminal release the restart before the admitted prompt starts.
+        await turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'prompt_or_steer',
+          requestedAction: { v: 1, kind: 'steer_if_active' },
+          activeTurnId: 'turn-1',
+        });
+        await expect(turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'assistant_message_end',
+          terminalStatus: 'completed',
+          turnId: 'turn-1',
+        })).resolves.toEqual({
+          status: 'continue',
+          turnCustody: { status: 'ignored_turn_mismatch', activeTurnId: null },
+        });
+        // Late Turn 3 exact terminal clears stale disk custody without releasing Pending admission.
+        await expect(turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'assistant_message_end',
+          terminalStatus: 'completed',
+          turnId: 'turn-3',
+        })).resolves.toEqual({
+          status: 'continue',
+          turnCustody: { status: 'recorded', activeTurnId: null },
+        });
+        expect((await statusHandler({ sessionId: 'sess-current-on-update' })).plannedRestart.disabledReason).toBe('turn_in_progress');
+        // Late Turn 1 and ID-less terminals are also rejected before Turn 4 starts.
+        await expect(turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'assistant_message_end',
+          terminalStatus: 'completed',
+          turnId: 'turn-1',
+        })).resolves.toEqual({
+          status: 'continue',
+          turnCustody: { status: 'ignored_turn_mismatch', activeTurnId: null },
+        });
+        await expect(turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'assistant_message_end',
+          terminalStatus: 'completed',
+        })).resolves.toEqual({
+          status: 'continue',
+          turnCustody: { status: 'ignored_turn_mismatch', activeTurnId: null },
+        });
+        expect((await statusHandler({ sessionId: 'sess-current-on-update' })).plannedRestart.disabledReason).toBe('turn_in_progress');
+        // New Turn 4 starts and finishes -> clears turn_in_progress once.
+        await expect(turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'prompt_or_steer',
+          turnId: 'turn-4',
+        })).resolves.toEqual({
+          status: 'continue',
+          turnCustody: { status: 'recorded', activeTurnId: 'turn-4' },
+        });
+        await expect(turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'assistant_message_end',
+          terminalStatus: 'completed',
+          turnId: 'turn-4',
+        })).resolves.toEqual({
+          status: 'continue',
+          turnCustody: { status: 'recorded', activeTurnId: null },
+        });
+        expect((await statusHandler({ sessionId: 'sess-current-on-update' })).plannedRestart.disabledReason).not.toBe('turn_in_progress');
+
+        // Cancelled Pending admission clears turn_in_progress without leaving restarts deferred.
+        await turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'prompt_or_steer',
+          requestedAction: { v: 1, kind: 'send_now' },
+          activeTurnId: null,
+        });
+        expect((await statusHandler({ sessionId: 'sess-current-on-update' })).plannedRestart.disabledReason).toBe('turn_in_progress');
+        await turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'turn_cancelled',
+          requestedAction: { v: 1, kind: 'send_now' },
+          activeTurnId: null,
         });
         expect((await statusHandler({ sessionId: 'sess-current-on-update' })).plannedRestart.disabledReason).not.toBe('turn_in_progress');
 

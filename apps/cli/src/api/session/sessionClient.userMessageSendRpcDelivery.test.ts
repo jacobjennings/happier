@@ -1971,4 +1971,122 @@ describe('ApiSessionClient session.userMessage.send delivery', () => {
     expect(received).toHaveLength(1);
     expect(received[0]?.content?.text).toBe('hello');
   });
+
+  it('cancels an unstarted Pending admission after blocking delivery and does not cancel active or started turns', async () => {
+    sessionSocketStub = createApiSessionSocketStub({
+      connected: true,
+      emitWithAckResult: { ok: true, id: 'm-cancel', seq: 1, localId: 'pending-cancel-local' },
+    });
+    userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
+
+    const originalArgv = process.argv.slice();
+    try {
+      process.argv = [...originalArgv, '--started-by', 'daemon'];
+      const client = new ApiSessionClient('tok', createPlainSessionFixture({ id: 's1' }));
+      await waitForCurrentPendingInputContract(client);
+      const received: any[] = [];
+      client.onUserMessage((message) => received.push(message));
+
+      // Case 1: Idle Pending admission blocked before provider effect cancels the admission after block settles.
+      const order: string[] = [];
+      blockPendingQueueV2DeliveryMock.mockImplementationOnce(async () => {
+        order.push('block_server');
+        return {
+          pendingQueueState: { known: true, pendingCount: 1, pendingBlockedCount: 1, pendingVersion: 2 },
+        };
+      });
+      notifyDaemonConnectedServiceTurnLifecycleMock.mockImplementation(async (input: { event?: string }) => {
+        order.push(`lifecycle:${input.event ?? 'unknown'}`);
+        return { status: 'continue', turnCustody: { status: 'ignored_missing_exact_turn', activeTurnId: null } };
+      });
+      await (client as any).enqueueSessionUserMessage({
+        text: 'will be rejected before provider effect',
+        localId: 'pending-cancel-local',
+        meta: { source: 'ui', sentFrom: 'ios' },
+        requestedAction: { v: 1, kind: 'send_now' },
+      });
+      await (client as any).daemonTurnLifecycleNotifyTail;
+      await expect(client.blockPendingMessageDelivery({
+        localIds: ['pending-cancel-local'],
+        reason: 'provider_rejected_before_acceptance',
+        providerEffect: 'none',
+      })).resolves.toBe(true);
+      await (client as any).daemonTurnLifecycleNotifyTail;
+
+      expect(order).toEqual(['lifecycle:prompt_or_steer', 'block_server', 'lifecycle:turn_cancelled']);
+      expect(notifyDaemonConnectedServiceTurnLifecycleMock).toHaveBeenNthCalledWith(1, {
+        sessionId: 's1',
+        event: 'prompt_or_steer',
+        requestedAction: { v: 1, kind: 'send_now' },
+        activeTurnId: null,
+      });
+      expect(notifyDaemonConnectedServiceTurnLifecycleMock).toHaveBeenNthCalledWith(2, {
+        sessionId: 's1',
+        event: 'turn_cancelled',
+        requestedAction: { v: 1, kind: 'send_now' },
+        activeTurnId: null,
+      });
+
+      // Case 2: Blocking a Pending steer admitted while a turn is already active must NOT emit turn_cancelled.
+      notifyDaemonConnectedServiceTurnLifecycleMock.mockClear();
+      blockPendingQueueV2DeliveryMock.mockResolvedValueOnce({
+        pendingQueueState: { known: true, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 3 },
+      });
+      const turn = await client.sessionTurnLifecycle.beginTurn({ provider: 'codex' });
+      await (client as any).daemonTurnLifecycleNotifyTail;
+      notifyDaemonConnectedServiceTurnLifecycleMock.mockClear();
+
+      await (client as any).enqueueSessionUserMessage({
+        text: 'conditional steer while turn active',
+        localId: 'pending-steer-local',
+        meta: { source: 'ui', sentFrom: 'ios' },
+        requestedAction: { v: 1, kind: 'steer_if_active' },
+      });
+      await (client as any).daemonTurnLifecycleNotifyTail;
+      await expect(client.blockPendingMessageDelivery({
+        localIds: ['pending-steer-local'],
+        reason: 'steering_unavailable',
+        providerEffect: 'none',
+      })).resolves.toBe(true);
+      await (client as any).daemonTurnLifecycleNotifyTail;
+
+      expect(notifyDaemonConnectedServiceTurnLifecycleMock).toHaveBeenCalledExactlyOnceWith({
+        sessionId: 's1',
+        event: 'prompt_or_steer',
+        requestedAction: { v: 1, kind: 'steer_if_active' },
+        activeTurnId: turn.turnId,
+      });
+      await client.sessionTurnLifecycle.completeTurn({ provider: 'codex' });
+      await (client as any).daemonTurnLifecycleNotifyTail;
+
+      // Case 3: Once a real turn starts after idle Pending admission, a later block must NOT emit turn_cancelled.
+      notifyDaemonConnectedServiceTurnLifecycleMock.mockClear();
+      blockPendingQueueV2DeliveryMock.mockResolvedValueOnce({
+        pendingQueueState: { known: true, pendingCount: 1, pendingBlockedCount: 1, pendingVersion: 4 },
+      });
+      await (client as any).enqueueSessionUserMessage({
+        text: 'starts a turn before late block',
+        localId: 'pending-started-local',
+        meta: { source: 'ui', sentFrom: 'ios' },
+        requestedAction: { v: 1, kind: 'enqueue' },
+      });
+      await (client as any).daemonTurnLifecycleNotifyTail;
+      await client.sessionTurnLifecycle.beginTurn({ provider: 'codex' });
+      await (client as any).daemonTurnLifecycleNotifyTail;
+      await expect(client.blockPendingMessageDelivery({
+        localIds: ['pending-started-local'],
+        reason: 'provider_rejected_before_acceptance',
+        providerEffect: 'none',
+      })).resolves.toBe(true);
+      await (client as any).daemonTurnLifecycleNotifyTail;
+
+      expect(
+        notifyDaemonConnectedServiceTurnLifecycleMock.mock.calls.some(
+          ([payload]) => (payload as { event?: string } | undefined)?.event === 'turn_cancelled',
+        ),
+      ).toBe(false);
+    } finally {
+      process.argv = originalArgv;
+    }
+  });
 });

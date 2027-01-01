@@ -15,6 +15,7 @@ import {
 } from '@legendapp/list/react-native';
 
 import { LayoutCommitObserver } from '@/components/ui/lists/flashListCompat/FlashListCompat';
+import { filterLegendWebScrollViewProps } from '@/components/ui/lists/flashListCompat/filterLegendWebScrollViewProps';
 import {
     resolveWebTranscriptScrollMetrics,
     type WebTranscriptScrollMetrics,
@@ -2826,7 +2827,7 @@ function LegendListTranscriptRendererInner<TItem>(
         onTouchStart: handleLegendTouchStart,
         onWheel: isWebFrame ? handleLegendWheel : props.platformInteractionProps?.onWheel,
     };
-    const legendProps: LegendListProps<TItem> = {
+    const legendProps: LegendListProps<TItem> = filterLegendWebScrollViewProps<LegendListProps<TItem>>({
         ...legendPlatformInteractionProps,
         style: LEGEND_LIST_STYLE,
         alignItemsAtEnd: true,
@@ -2902,10 +2903,10 @@ function LegendListTranscriptRendererInner<TItem>(
             props.onLoad?.(info);
         },
         onMomentumScrollBegin: handleLegendMomentumScrollBegin,
+        onScrollEndDrag: handleLegendScrollEndDrag,
         onMomentumScrollEnd: handleLegendMomentumScrollEnd,
         onScroll: handleLegendScroll,
         onScrollBeginDrag: handleLegendScrollBeginDrag,
-        onScrollEndDrag: handleLegendScrollEndDrag,
         onStartReached: handleLegendStartReached,
         onStartReachedThreshold: props.onStartReachedThreshold,
         onViewableItemsChanged: handleLegendViewableItemsChanged,
@@ -2916,7 +2917,7 @@ function LegendListTranscriptRendererInner<TItem>(
         renderItem,
         scrollEventThrottle: props.frame.rendererOptions.interaction.scrollEventThrottle,
         viewabilityConfig: props.viewabilityConfig,
-    };
+    }, { isWeb: isWebFrame });
 
     return (
         <View

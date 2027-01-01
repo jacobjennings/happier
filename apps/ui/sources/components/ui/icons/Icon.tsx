@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import type { StyleProp, ViewStyle } from 'react-native';
 
 import { HugeiconsIcon } from '@hugeicons/react-native';
@@ -124,6 +124,18 @@ export const Icon = React.memo((props: IconProps) => {
     const nominal = props.size ?? DEFAULT_SIZE_PX;
     const scale = ICON_INK_SCALE[props.name] ?? 1;
 
+    // Both HugeIcons and Phosphor forward unknown props straight onto `react-native-svg`'s `<Svg>`,
+    // which on web renders a DOM `<svg>` without React Native Web's prop filtering. Map decorative
+    // and labelled semantics onto WAI-ARIA attributes on web while preserving native iOS/Android
+    // accessibility props verbatim.
+    const a11yProps = Platform.OS === 'web'
+        ? (props.accessibilityLabel
+            ? { 'aria-label': props.accessibilityLabel, role: 'img' as const }
+            : { 'aria-hidden': true as const })
+        : (props.accessibilityLabel
+            ? { accessibilityLabel: props.accessibilityLabel, accessible: true }
+            : { accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' as const });
+
     // HugeIcons draws outline only. `fill` is a Phosphor capability, so a filled request always goes
     // there regardless of the chosen family — and so does any concept HugeIcons has no glyph for.
     const hugeGlyph = props.weight === 'fill' || PHOSPHOR_PINNED.has(props.name)
@@ -142,9 +154,7 @@ export const Icon = React.memo((props: IconProps) => {
                     color={props.color ?? theme.colors.text.secondary}
                     strokeWidth={hugeStrokeUnitsForSize(strokeWidth, Math.round(nominal * scale))}
                     testID={props.testID}
-                    {...(props.accessibilityLabel
-                        ? { accessibilityLabel: props.accessibilityLabel, accessible: true }
-                        : { accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' as const })}
+                    {...a11yProps}
                     />
             </View>
         );
@@ -172,9 +182,7 @@ export const Icon = React.memo((props: IconProps) => {
             mirrored={props.mirrored}
             style={props.style}
             testID={props.testID}
-            {...(props.accessibilityLabel
-                ? { accessibilityLabel: props.accessibilityLabel, accessible: true }
-                : { accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' as const })}
+            {...a11yProps}
             />
     );
 });
