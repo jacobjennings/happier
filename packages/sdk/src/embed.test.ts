@@ -191,6 +191,7 @@ describe('SDK embed helpers', () => {
 
   it('reuses the spawn owner and its retry identity with all grant bounds', async () => {
     const spawns: Array<Record<string, unknown>> = [];
+    const actionPlacement = { sectionId: 'leads', tagIds: ['inbound', 'hot'] };
     const model = { agentTargetKey: grant.create.agentTargetKey, providerConnectionId: null, modelId: 'model-safe' };
     const nativeDefault = { ...model, modelId: 'default' };
     const otherAgentModel = {
@@ -213,7 +214,7 @@ describe('SDK embed helpers', () => {
         spawns.push(body);
         result = { type: 'success', disposition: spawns.length === 1 ? 'created' : 'rejoined',
           sessionId: 'session-1', executionTarget: { serverId: 'home', machineId: 'machine-1' },
-          organizationPlacement: config.organization, initialInput: refuseInitialInput
+          organizationPlacement: actionPlacement, initialInput: refuseInitialInput
             ? { status: 'rejected', code: 'session_input_archived' } : { status: 'accepted', localId: 'first' } };
       }
       return json({ v: 1, actionId, requestId: body.requestId, execution: { ok: true, result } });
@@ -225,7 +226,7 @@ describe('SDK embed helpers', () => {
       expect((await client.embed.createSession(input, { requestId: 'lead-creation' })).id).toBe('session-1');
       expect(spawns[0]).toEqual({ v: 1, requestId: 'lead-creation', target: { kind: 'machine', machineId: 'machine-1' },
         input: { directory: { kind: 'managed' },
-          organizationPlacement: config.organization, permissionMode: 'default', connectedServices,
+          organizationPlacement: actionPlacement, permissionMode: 'default', connectedServices,
           modelSelection: { v: 1, ref: model, updatedAt: 0 },
           title: 'Lead', initialInput: { text: 'Analyse this lead' },
           agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } });

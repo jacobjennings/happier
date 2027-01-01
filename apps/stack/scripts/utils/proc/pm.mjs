@@ -18,6 +18,7 @@ export { resolveDependencyInstallRoot } from './dependency_refresh.mjs';
 import { ensureUiPostinstallOutputs as prepareUiPostinstallOutputs, inspectUiPostinstallOutputs } from './ui_postinstall.mjs';
 import { createWorkspaceBuildWaitNotifier } from './workspaceBuildWaitNotifier.mjs';
 import { resolveWorkspaceToolBinDirs } from './workspace_tool_bins.mjs';
+import { appendPathEntry, normalizeEnvPath, prependPathEntry, readEnvPath, writeEnvPath } from './env_path.mjs';
 import { resolvePackageManagerCachePaths } from './package_manager_cache.mjs';
 import { probeCliDistRuntimeImport, readCliDistIntegrity } from '../cli/cliDistIntegrity.mjs';
 export { isCliDistBuildLockActive } from './cliDistBuildLock.mjs';
@@ -308,49 +309,6 @@ async function repairCorruptedCliPkgrollInstallIfNeeded(cliDir, { quiet = false,
   }
 
   return true;
-}
-
-function readEnvPath(env) {
-  const key = Object.keys(env).find((candidate) => candidate.toLowerCase() === 'path');
-  return key ? String(env[key] ?? '') : '';
-}
-
-function writeEnvPath(env, value) {
-  for (const key of Object.keys(env)) {
-    if (key !== 'PATH' && key.toLowerCase() === 'path') {
-      delete env[key];
-    }
-  }
-  env.PATH = value;
-}
-
-function normalizeEnvPath(env) {
-  writeEnvPath(env, readEnvPath(env));
-  return env;
-}
-
-function prependPathEntry(env, entry) {
-  const candidate = String(entry ?? '').trim();
-  if (!candidate) return env;
-  const delimiter = process.platform === 'win32' ? ';' : ':';
-  const current = readEnvPath(env)
-    .split(delimiter)
-    .map((value) => String(value ?? '').trim())
-    .filter(Boolean);
-  writeEnvPath(env, [candidate, ...current.filter((value) => value !== candidate)].join(delimiter));
-  return env;
-}
-
-function appendPathEntry(env, entry) {
-  const candidate = String(entry ?? '').trim();
-  if (!candidate) return env;
-  const delimiter = process.platform === 'win32' ? ';' : ':';
-  const current = readEnvPath(env)
-    .split(delimiter)
-    .map((value) => String(value ?? '').trim())
-    .filter(Boolean);
-  writeEnvPath(env, [...current.filter((value) => value !== candidate), candidate].join(delimiter));
-  return env;
 }
 
 function prioritizePackageManagerRuntimePath(env, { commandPath, nodeBinDir }) {

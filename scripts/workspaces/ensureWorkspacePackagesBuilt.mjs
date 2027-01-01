@@ -21,9 +21,10 @@ import { createWorkspaceBuildWaitNotifier } from '../../apps/stack/scripts/utils
 import { run } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { collectWorkspacePackageJsonPaths } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
 import { resolveWorkspaceToolBinDirs } from '../../apps/stack/scripts/utils/proc/workspace_tool_bins.mjs';
+import { normalizeEnvPath, prependPathEntry } from '../../apps/stack/scripts/utils/proc/env_path.mjs';
 import { assertNoMissingLocalImports } from './distLocalImports.mjs';
 import { resolvePnpmCommandInvocation } from './execPnpmCommand.mjs';
-import { withWorkspaceOutputScriptArgs } from './workspaceOutputScriptArgs.mjs';
+import { usesStagedPluginUiManifest, withWorkspaceOutputScriptArgs } from './workspaceOutputScriptArgs.mjs';
 import { resolveTypeScriptCliInvocation, requiresTypeScriptAdmission } from './resolveTypeScriptCliInvocation.mjs';
 import {
   WORKSPACE_PACKAGE_BUILD_INPUT_RECORD as BUILD_INPUT_RECORD,
@@ -434,9 +435,17 @@ function isBundledPluginUiWorkspacePackage(packageJson, { monorepoRoot, packageD
     && readBundledPluginPackageNames(monorepoRoot).includes(packageName);
 }
 
+function requiresPackagedPluginUiManifestPreparation(packageJson, context) {
+  // Packages whose build:ui consumes the freshly staged ./manifest export do
+  // not read .happier-plugin/plugin.json during workspace compilation; the
+  // downstream bundled-plugin publisher owns that serialized artifact.
+  return isBundledPluginUiWorkspacePackage(packageJson, context)
+    && !usesStagedPluginUiManifest(packageJson);
+}
+
 function buildEntersWorkspaceBundleLock(packageJson, context) {
   return hasBundledWorkspaceDependencies(packageJson)
-    || isBundledPluginUiWorkspacePackage(packageJson, context);
+    || requiresPackagedPluginUiManifestPreparation(packageJson, context);
 }
 
 function collectExpectedPackageOutputTargets(packageJson) {
@@ -921,19 +930,9 @@ async function inspectWorkspacePackageOutput(packageDir, packageJson, {
   };
 }
 
-function prependPathEntry(env, entry) {
-  const candidate = String(entry ?? '').trim();
-  if (!candidate) return;
-  const delimiter = process.platform === 'win32' ? ';' : ':';
-  const current = String(env.PATH ?? '')
-    .split(delimiter)
-    .map((value) => value.trim())
-    .filter(Boolean);
-  env.PATH = [candidate, ...current.filter((value) => value !== candidate)].join(delimiter);
-}
-
 async function prepareWorkspaceBuildEnv(packageDir, envIn) {
   const env = { ...(envIn && typeof envIn === 'object' ? envIn : process.env) };
+  if (process.platform === 'win32') normalizeEnvPath(env);
   env.REDISMS_DISABLE_POSTINSTALL ??= '1';
   prependPathEntry(env, dirname(process.execPath));
   const workspaceToolBinDirs = await resolveWorkspaceToolBinDirs(packageDir);
@@ -1003,7 +1002,9 @@ export const defaultWorkspaceBuildBoundary = {
 };
 
 async function captureWorkspacePackage({ monorepoRoot, packageDir, dependencyDirs, env }) {
-  const directory = await mkdtemp(join(tmpdir(), 'happier-workspace-capture-'));
+  const configuredCaptureRoot = env.HAPPIER_WORKSPACE_CAPTURE_ROOT;
+  if (configuredCaptureRoot) await mkdir(configuredCaptureRoot, { recursive: true, mode: 0o700 });
+  const directory = await mkdtemp(join(configuredCaptureRoot || tmpdir(), 'happier-workspace-capture-'));
   const repoDir = join(directory, 'repo');
   const capturedDirs = [packageDir, ...dependencyDirs];
   try {
@@ -1098,7 +1099,7 @@ async function consumeWorkspacePackageBuildInputs({
 }) {
   const packageJson = await readJson(packageJsonPath);
   let preparedInputFingerprint = null;
-  if (isBundledPluginUiWorkspacePackage(packageJson, { monorepoRoot, packageDir })) {
+  if (requiresPackagedPluginUiManifestPreparation(packageJson, { monorepoRoot, packageDir })) {
     // Joint admission owns dependency, publication and package custody before
     // the canonical writer prepares the package-root input consumed by capture.
     const { prepareBundledPluginUiManifestForWorkspaceBuild } = await import(
@@ -1497,7 +1498,12 @@ async function ensureWorkspacePackageBuilt(packageDir, {
   return await withWorkspaceBuildResources(resources, publish);
 }
 
-async function ensureWorkspacePackageNamesBuilt(monorepoRoot, packageNames, options) {
+async function ensureWorkspacePackageNamesBuilt(monorepoRoot, packageNames, { env, ...options }) {
+  // Resolve the caller's override before package workers start in their own directories.
+  const configuredCaptureRoot = env.HAPPIER_WORKSPACE_CAPTURE_ROOT;
+  const buildEnv = configuredCaptureRoot
+    ? { ...env, HAPPIER_WORKSPACE_CAPTURE_ROOT: resolve(configuredCaptureRoot) }
+    : env;
   const built = [];
   const refreshed = [];
   const pluginFailures = [];
@@ -1505,6 +1511,7 @@ async function ensureWorkspacePackageNamesBuilt(monorepoRoot, packageNames, opti
   return await withSingleTrailingBuildPass({
     run: async (trailing) => await ensureWorkspacePackageNamesBuiltPass(monorepoRoot, packageNames, {
       ...options,
+      env: buildEnv,
       trailingPass: trailing,
       // Preserve explicit force for packages not reached before drift, while
       // completed siblings go through ordinary declaration admission again.
@@ -1579,6 +1586,7 @@ async function ensureWorkspacePackageNamesBuiltPass(monorepoRoot, packageNames, 
       : scheduleConcurrentPackageBuild(operation)
   );
 
+  let terminalFailure = null;
   const buildWorkspaceClosure = (packageDir, ancestors = new Set()) => {
     const resolvedPackageDir = resolve(packageDir);
     if (ancestors.has(resolvedPackageDir)) return Promise.resolve(false);
@@ -1589,6 +1597,8 @@ async function ensureWorkspacePackageNamesBuiltPass(monorepoRoot, packageNames, 
     const nextAncestors = new Set(ancestors);
     nextAncestors.add(resolvedPackageDir);
     const buildPromise = (async () => {
+      signal?.throwIfAborted();
+      if (terminalFailure) throw terminalFailure;
       const packageJsonPath = join(resolvedPackageDir, 'package.json');
       if (!existsSync(packageJsonPath)) return false;
 
@@ -1655,35 +1665,60 @@ async function ensureWorkspacePackageNamesBuiltPass(monorepoRoot, packageNames, 
       let result;
       const queuedAt = performance.now();
       let startedAt = queuedAt;
+      let started = false;
       try {
         result = await schedulePackageBuild(packageJson, resolvedPackageDir, async () => {
           signal?.throwIfAborted();
+          if (terminalFailure) throw terminalFailure;
+          started = true;
           startedAt = performance.now();
-          return await ensureWorkspacePackageBuilt(resolvedPackageDir, {
-            monorepoRoot,
-            quiet,
-            env,
-            force: forced.has(packageName),
-            timeoutMs,
-            onPackageBuildStart,
-            onPackageBuildDone,
-            workspaceBuildBoundary,
-            publicationMode,
-            buildMode,
-            trailingPass,
-            dependencyDirs,
-            signal,
-            inheritedAdmission,
-          });
+          try {
+            return await ensureWorkspacePackageBuilt(resolvedPackageDir, {
+              monorepoRoot,
+              quiet,
+              env,
+              force: forced.has(packageName),
+              timeoutMs,
+              onPackageBuildStart,
+              onPackageBuildDone,
+              workspaceBuildBoundary,
+              publicationMode,
+              buildMode,
+              trailingPass,
+              dependencyDirs,
+              signal,
+              inheritedAdmission,
+            });
+          } catch (error) {
+            // Record non-isolated terminal failures before the concurrency
+            // limiter releases this slot so queued siblings do not launch.
+            if (!signal?.aborted && !(error instanceof BuildInputDriftError)) {
+              if (!isolatePluginFailures || publicationMode === 'artifact' || !packageName.startsWith('@happier-dev/plugins-')) {
+                terminalFailure ??= error;
+              } else {
+                try {
+                  pluginFailures.push(createBundledPluginPublicationFailure({
+                    repoRoot: monorepoRoot, packageName, error,
+                  }));
+                  return { built: false, isolatedPluginFailure: true };
+                } catch (fatalPluginError) {
+                  terminalFailure ??= fatalPluginError;
+                  throw fatalPluginError;
+                }
+              }
+            }
+            throw error;
+          }
         });
       } catch (error) {
+        if (!started && error === terminalFailure) throw error;
         await onPackageBuildResult?.({ packageDir: resolvedPackageDir, packageName, reason: 'failed',
           elapsedMs: performance.now() - startedAt, queueWaitMs: startedAt - queuedAt });
-        if (signal?.aborted || error instanceof BuildInputDriftError) throw error;
-        if (!isolatePluginFailures || publicationMode === 'artifact' || !packageName.startsWith('@happier-dev/plugins-')) throw error;
-        pluginFailures.push(createBundledPluginPublicationFailure({
-          repoRoot: monorepoRoot, packageName, error,
-        }));
+        throw error;
+      }
+      if (result?.isolatedPluginFailure) {
+        await onPackageBuildResult?.({ packageDir: resolvedPackageDir, packageName, reason: 'failed',
+          elapsedMs: performance.now() - startedAt, queueWaitMs: startedAt - queuedAt });
         return false;
       }
       await onPackageBuildResult?.({ packageDir: resolvedPackageDir, packageName, ...result,

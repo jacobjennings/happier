@@ -69,30 +69,72 @@ describe('API token grant admission', () => {
     expect(facts).not.toHaveProperty('initialInput');
     expect(facts).not.toHaveProperty('agentSessionStartupInstructionsV1');
   });
-  it('admits projected API creation against the verified pre-open Machine target without weakening execution checks', () => {
-    const projected = projectSessionSpawnNewApiRequest(spawn);
+  it('admits projected API creation with public section placement against the verified pre-open Machine target without weakening execution checks', () => {
+    const actionSpawn = {
+      ...spawn,
+      organizationPlacement: { sectionId: create.placement.folderId, tagIds: [...create.placement.tagIds] },
+    };
+    const projected = projectSessionSpawnNewApiRequest(actionSpawn);
     const creationGrant = grant({ create });
     const request = {
       grant: creationGrant, actionId: 'session.spawn_new',
       target: projected.target, spawnInput: projected.input,
     };
-    expect(evaluate({ ...request, contributedActionAdmission: 'pre_open' })).toEqual({ ok: true });
-    expect(evaluate(request)).toEqual({ ok: false, reason: 'create_not_granted' });
-    expect(evaluate({ ...request, target: { kind: 'machine', machineId: 'm2' },
-      contributedActionAdmission: 'pre_open' })).toEqual({ ok: false, reason: 'create_not_granted' });
-    expect(evaluate({ ...request, spawnInput: { ...projected.input,
-      organizationPlacement: { folderId: 'other', tagIds: [] } },
+    expect(evaluate({ ...request, contributedActionAdmission: 'pre_open', sessionSpawnInputKind: 'public_api' }))
+      .toEqual({ ok: true });
+    // Execution stage requires the host-bound executionTarget while still matching public sectionId placement.
+    expect(evaluate({ ...request, sessionSpawnInputKind: 'public_api' }))
+      .toEqual({ ok: false, reason: 'create_not_granted' });
+    expect(evaluate({ ...request, spawnInput: actionSpawn, sessionSpawnInputKind: 'public_api' }))
+      .toEqual({ ok: true });
+    // Canonical mode keeps folderId + executionTarget strict and refuses public sectionId or pre-open omission.
+    expect(evaluate({ ...request, contributedActionAdmission: 'pre_open' }))
+      .toEqual({ ok: false, reason: 'create_not_granted' });
+    expect(evaluate({ ...request, spawnInput: actionSpawn }))
+      .toEqual({ ok: false, reason: 'create_not_granted' });
+    expect(evaluate({ ...request, spawnInput: { ...spawn, executionTarget: undefined },
       contributedActionAdmission: 'pre_open' })).toEqual({ ok: false, reason: 'create_not_granted' });
     expect(evaluate({ ...request, spawnInput: { ...spawn,
-      executionTarget: { serverId: 'home', machineId: 'm2' } },
-      contributedActionAdmission: 'pre_open' })).toEqual({ ok: false, reason: 'create_not_granted' });
+      organizationPlacement: { folderId: 'leads', sectionId: 'leads', tagIds: ['inbound'] } } }))
+      .toEqual({ ok: false, reason: 'create_not_granted' });
+    // Tag set equivalence and null sectionId hold on the public API placement contract too.
+    const multiTagGrant = grant({ create: { ...create, placement: { folderId: 'leads', tagIds: ['hot', 'inbound'] } } });
+    expect(evaluate({
+      grant: multiTagGrant, actionId: 'session.spawn_new', target: projected.target,
+      spawnInput: { ...projected.input, organizationPlacement: { sectionId: 'leads', tagIds: ['inbound', 'hot'] } },
+      contributedActionAdmission: 'pre_open', sessionSpawnInputKind: 'public_api',
+    })).toEqual({ ok: true });
+    const unfiledGrant = grant({ create: { ...create, placement: { folderId: null, tagIds: [] } } });
+    expect(evaluate({
+      grant: unfiledGrant, actionId: 'session.spawn_new', target: projected.target,
+      spawnInput: { ...projected.input, organizationPlacement: { sectionId: null, tagIds: [] } },
+      contributedActionAdmission: 'pre_open', sessionSpawnInputKind: 'public_api',
+    })).toEqual({ ok: true });
+    expect(evaluate({ ...request, target: { kind: 'machine', machineId: 'm2' },
+      contributedActionAdmission: 'pre_open', sessionSpawnInputKind: 'public_api' }))
+      .toEqual({ ok: false, reason: 'create_not_granted' });
     for (const deniedInput of [
       { ...projected.input, executionTarget: null },
+      { ...projected.input, executionTarget: undefined },
+      { ...actionSpawn, executionTarget: { serverId: 'home', machineId: 'm2' } },
+      { ...projected.input, organizationPlacement: { sectionId: 'other', tagIds: ['inbound'] } },
+      { ...projected.input, organizationPlacement: { sectionId: null, tagIds: ['inbound'] } },
+      { ...projected.input, organizationPlacement: { sectionId: 'leads', tagIds: [] } },
+      { ...projected.input, organizationPlacement: { sectionId: 'leads', tagIds: ['other'] } },
+      { ...projected.input, organizationPlacement: { sectionId: 'leads', tagIds: ['inbound', 'inbound'] } },
+      { ...projected.input, organizationPlacement: { folderId: 'leads', tagIds: ['inbound'] } },
+      { ...projected.input, organizationPlacement: { sectionId: 'leads', folderId: 'leads', tagIds: ['inbound'] } },
+      { ...projected.input, organizationPlacement: { sectionId: 'leads', folderId: 'other', tagIds: ['inbound'] } },
+      { ...projected.input, organizationPlacement: { sectionId: '   ', tagIds: ['inbound'] } },
+      { ...projected.input, organizationPlacement: { sectionId: 'leads', tagIds: 'inbound' } },
+      { ...projected.input, organizationPlacement: null },
+      { ...projected.input, organizationPlacement: undefined },
       { ...projected.input, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
       { ...projected.input, directory: { kind: 'path', path: '/other' } },
     ]) {
       expect(evaluate({ ...request, spawnInput: deniedInput,
-        contributedActionAdmission: 'pre_open' })).toEqual({ ok: false, reason: 'create_not_granted' });
+        contributedActionAdmission: 'pre_open', sessionSpawnInputKind: 'public_api' }))
+        .toEqual({ ok: false, reason: 'create_not_granted' });
     }
   });
   it('chooses only models for the requested agent and refuses an empty agent-specific grant', () => {

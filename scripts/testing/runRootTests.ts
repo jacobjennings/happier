@@ -88,14 +88,18 @@ export async function runRootTests(lane: string, args: readonly string[] = [], r
     for (const label of packages) {
       if (!available.has(label)) throw new Error(`Unsupported Gate unit package ${label}.`);
     }
-    if (packages.includes('plugins')) {
-      const report = await discoverPluginWorkspaceTestPackageReport(rootDir);
-      if (report.issues.length > 0) throw new Error(`Plugin workspace test selection failed:\n${report.issues.join('\n')}`);
-    }
     const selected = new Set(packages);
+    const pluginDirectories = new Set<string>();
+    if (selected.has('plugins')) {
+      const report = await discoverPluginWorkspaceTestPackageReport(rootDir, 'test', manifests);
+      if (report.issues.length > 0) throw new Error(`Plugin workspace test selection failed:\n${report.issues.join('\n')}`);
+      for (const plugin of report.packages) pluginDirectories.add(plugin.workspaceDirectory);
+      process.stdout.write(`Gate unit selected ${pluginDirectories.size} plugin workspaces.\n`);
+    }
     const { runWorkspaceUnitProjects } = await import('./runWorkspaceUnitProjects.ts');
     await runWorkspaceUnitProjects({ rootDir, filters, workspaces: manifests.filter((workspace) => {
       const label = resolveGatePackageForWorkspaceDirectory(workspace.workspaceDirectory);
+      if (label === 'plugins') return pluginDirectories.has(workspace.workspaceDirectory);
       return label !== null && selected.has(label);
     }) });
     return;

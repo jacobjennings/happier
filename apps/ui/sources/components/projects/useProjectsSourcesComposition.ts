@@ -88,8 +88,8 @@ export function useProjectsSourcesComposition(openedSourceIds: ReadonlySet<strin
     }, [accountScope, openSource, router, sources.state.rows, teamName]);
 
     const saved = React.useMemo((): Readonly<{ items: readonly ProjectsTreeSavedItem[]; onOpen: (key: string) => void }> | null => {
-        if (!accountScope) return null;
-        const unopened = sources.state.rows.filter((source) => source.createdByAccountId === accountScope.accountId && !openedSourceIds.has(source.id));
+        if (!addSources) return null;
+        const unopened = addSources.yours.filter((source) => !openedSourceIds.has(source.id));
         return {
             items: unopened.map((source) => ({ key: source.id, title: source.name, subtitle: describeProjectSourceRow(source) })),
             onOpen: (key: string) => {
@@ -97,7 +97,7 @@ export function useProjectsSourcesComposition(openedSourceIds: ReadonlySet<strin
                 if (source) openSource(source);
             },
         };
-    }, [accountScope, openSource, openedSourceIds, sources.state.rows]);
+    }, [addSources, openSource, openedSourceIds]);
 
     const cloneRepository = React.useCallback(() => {
         const lifetime = captureActiveServerAccountScopeLifetime();
