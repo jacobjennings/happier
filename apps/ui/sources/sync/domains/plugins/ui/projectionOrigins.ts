@@ -298,6 +298,7 @@ function retainCanonicalSupply(previous: PluginUiContributionSupplyV1, next: Plu
         && previous.serverIdentityId === next.serverIdentityId && previous.unavailableReasonCode === next.unavailableReasonCode
         && previous.interactionEnabled === next.interactionEnabled && previous.phase === next.phase
         && previous.occurrenceId === next.occurrenceId && previous.pluginVersion === next.pluginVersion
+        && previous.packageMaterializationId === next.packageMaterializationId
         && previous.executionTargetDefault === next.executionTargetDefault && previous.executionTargetAutoPick === next.executionTargetAutoPick
         && previous.resourceCapability?.readable === next.resourceCapability?.readable
         && previous.resourceCapability?.dynamic === next.resourceCapability?.dynamic) return previous;

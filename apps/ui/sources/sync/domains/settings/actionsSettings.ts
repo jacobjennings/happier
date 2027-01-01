@@ -66,12 +66,19 @@ export function isActionApprovalRequiredByAccountSettings(
     actionId: ActionSettingsActionId,
     accountSettings: Readonly<{ scmRemoteConfirmPolicy?: unknown; actionsSettingsV1?: unknown }> | null | undefined,
     ctx: ApprovalContext,
-    options?: Readonly<{ defaultSafety?: Parameters<typeof isApprovalRequiredByActionsSettings>[3]; defaultUiConfirmation?: boolean; contributedApprovalDefault?: boolean; input?: unknown; approvalScope?: ActionApprovalScopeV1 }>,
+    options?: Readonly<{
+        defaultSafety?: Parameters<typeof isApprovalRequiredByActionsSettings>[3];
+        defaultUiConfirmation?: boolean;
+        contributedApprovalDefault?: boolean;
+        input?: unknown;
+        approvedOperation?: Parameters<typeof isApprovalRequiredByActionsSettings>[8];
+        approvalScope?: ActionApprovalScopeV1;
+    }>,
 ): boolean {
     return isApprovalRequiredByActionsSettings(
         actionId, resolveActionsSettingsV1FromState({ settings: accountSettings }), ctx,
         options?.defaultSafety, options?.contributedApprovalDefault, options?.input, options?.defaultUiConfirmation,
-        undefined, undefined, options?.approvalScope,
+        undefined, options?.approvedOperation, options?.approvalScope,
     ) || scmRemotePreferenceAsks(actionId, accountSettings, ctx);
 }
 

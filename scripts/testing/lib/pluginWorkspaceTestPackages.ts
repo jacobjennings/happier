@@ -1,20 +1,16 @@
-import { readFile } from 'node:fs/promises';
-
-import { collectWorkspacePackageJsonPaths } from '../../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
+import { discoverTestFiles } from './discoverTestFiles.ts';
 import {
-  collectWorkspaceManifests,
+  discoverWorkspaceManifests,
+  resolveOwningWorkspaceDirectory,
   type WorkspaceManifest,
-  type WorkspacePackageJsonInput,
 } from './workspaceManifests.ts';
 
-const PLUGIN_WORKSPACE_PREFIX = 'packages/plugins/';
+const PLUGIN_WORKSPACE_ROOT = 'packages/plugins';
 
 export interface PluginWorkspaceTestPackage {
   packageName: string;
   workspaceDirectory: string;
 }
-
-export type PluginWorkspaceTestPackageManifest = WorkspacePackageJsonInput;
 
 export interface PluginWorkspaceTestPackageReport {
   packages: readonly PluginWorkspaceTestPackage[];
@@ -39,23 +35,18 @@ function describeInvalidManifest(manifest: WorkspaceManifest): string | null {
 }
 
 export function collectPluginWorkspaceTestPackageReport(params: Readonly<{
-  rootDir: string;
-  workspacePackageManifests: readonly PluginWorkspaceTestPackageManifest[];
+  workspaces: readonly WorkspaceManifest[];
+  testFilePaths: readonly string[];
+  scriptName?: PluginWorkspaceScriptName;
 }>): PluginWorkspaceTestPackageReport {
   const issues: string[] = [];
   const packages: PluginWorkspaceTestPackage[] = [];
   const packageNames = new Set<string>();
-  let pluginWorkspaceCount = 0;
-
-  const manifests = collectWorkspaceManifests({
-    rootDir: params.rootDir,
-    workspacePackageJsons: params.workspacePackageManifests,
-  });
+  const manifests = params.workspaces.filter((manifest) => manifest.workspaceDirectory.startsWith(`${PLUGIN_WORKSPACE_ROOT}/`));
+  const directories = manifests.map((manifest) => manifest.workspaceDirectory);
+  const testOwners = new Set(params.testFilePaths.map((filePath) => resolveOwningWorkspaceDirectory(filePath, directories)));
 
   for (const manifest of manifests) {
-    if (!manifest.workspaceDirectory.startsWith(PLUGIN_WORKSPACE_PREFIX)) continue;
-    pluginWorkspaceCount += 1;
-
     const invalidMessage = describeInvalidManifest(manifest);
     if (invalidMessage !== null) {
       issues.push(invalidMessage);
@@ -65,27 +56,33 @@ export function collectPluginWorkspaceTestPackageReport(params: Readonly<{
       issues.push(`Plugin workspace ${manifest.workspaceDirectory} must declare a non-empty package name.`);
       continue;
     }
-    if (manifest.scripts.test === undefined) {
-      issues.push(`Plugin workspace ${manifest.workspaceDirectory} must define a non-empty test script.`);
-      continue;
-    }
-    if (manifest.scripts.typecheck === undefined) {
-      issues.push(`Plugin workspace ${manifest.workspaceDirectory} must define a non-empty typecheck script.`);
-      continue;
-    }
     if (packageNames.has(manifest.packageName)) {
       issues.push(`Plugin workspace package name ${manifest.packageName} is declared more than once.`);
       continue;
     }
     packageNames.add(manifest.packageName);
+
+    const ownsTests = testOwners.has(manifest.workspaceDirectory);
+    if (ownsTests && manifest.scripts.test === undefined) {
+      issues.push(`Plugin workspace ${manifest.workspaceDirectory} must define a non-empty test script.`);
+      continue;
+    }
+    if (ownsTests && manifest.scripts.typecheck === undefined) {
+      issues.push(`Plugin workspace ${manifest.workspaceDirectory} must define a non-empty typecheck script.`);
+      continue;
+    }
+    if (params.scriptName === 'typecheck' ? manifest.scripts.typecheck === undefined : !ownsTests) continue;
+
     packages.push({
       packageName: manifest.packageName,
       workspaceDirectory: manifest.workspaceDirectory,
     });
   }
 
-  if (pluginWorkspaceCount === 0) {
+  if (manifests.length === 0) {
     issues.push('No plugin workspace packages were found from root workspace metadata.');
+  } else if (packages.length === 0 && issues.length === 0) {
+    issues.push(`No executable plugin workspace packages were selected for ${params.scriptName ?? 'test'}.`);
   }
 
   return {
@@ -96,15 +93,14 @@ export function collectPluginWorkspaceTestPackageReport(params: Readonly<{
 
 export async function discoverPluginWorkspaceTestPackageReport(
   rootDir: string = process.cwd(),
+  scriptName: PluginWorkspaceScriptName = 'test',
+  workspaces?: readonly WorkspaceManifest[],
 ): Promise<PluginWorkspaceTestPackageReport> {
-  const packageJsonPaths = await collectWorkspacePackageJsonPaths(rootDir);
-  const workspacePackageManifests = await Promise.all(
-    packageJsonPaths.map(async (packageJsonPath) => ({
-      packageJsonPath,
-      packageJsonText: await readFile(packageJsonPath, 'utf8'),
-    })),
-  );
-  return collectPluginWorkspaceTestPackageReport({ rootDir, workspacePackageManifests });
+  return collectPluginWorkspaceTestPackageReport({
+    workspaces: workspaces ?? await discoverWorkspaceManifests(rootDir),
+    testFilePaths: discoverTestFiles({ rootDir, searchRoots: [PLUGIN_WORKSPACE_ROOT] }),
+    scriptName,
+  });
 }
 
 export function buildPluginWorkspaceTestInvocations(

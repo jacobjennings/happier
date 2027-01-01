@@ -7,7 +7,9 @@ import {
     QualifiedConnectedAccountCredentialSnapshotV4Schema,
     QualifiedConnectedAccountRefSchema,
     encodeQualifiedConnectedAccountV4StructuredQueryValue,
+    sameQualifiedConnectedAccountRef,
 } from '@happier-dev/protocol';
+import { CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
 import { PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { parseQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -184,9 +186,11 @@ describe('Account-direct credential save from composed clients', () => {
                 expect(stored.statusCode).toBe(200);
                 const row = parseCredential(stored.body);
                 expect(result.ok).toBe(true);
-                expect(result.ok && isDeepStrictEqual(result.result, {
-                    applied: true, account: ref, credentialRevision: row.credentialRevision,
-                })).toBe(true);
+                const receipt = CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1[actionId]
+                    .safeParse(result.ok ? result.result : null);
+                if (!receipt.success) throw new Error('Invalid UI credential save receipt');
+                expect(sameQualifiedConnectedAccountRef(receipt.data.account, ref)).toBe(true);
+                expect(receipt.data.credentialRevision === row.credentialRevision).toBe(true);
                 expect(row.content.t === 'plain').toBe(true);
                 if (row.content.t !== 'plain') throw new Error('Expected plaintext Account envelope');
                 const payload = parseQualifiedConnectedAccountCredentialPlaintextV1({
