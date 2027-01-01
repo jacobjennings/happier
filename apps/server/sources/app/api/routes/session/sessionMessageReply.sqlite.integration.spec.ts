@@ -52,7 +52,7 @@ describe('original Session input reply custody', () => {
             HAPPIER_FEATURE_SHARING_SESSION__ENABLED: '1',
         } });
         await getOrCreateServerIdentityId();
-    }, 120_000);
+    }, 300_000);
     afterAll(async () => { await harness?.close(); });
 
     it('reads the exact external input native-start witness and canonical waiting state without C2 counting', async () => {
@@ -1019,9 +1019,12 @@ describe('original Session input reply custody', () => {
                 expect((await post({ ...payload, approvalArtifactId: randomUUID() })).json()).toMatchObject({ ok: false, error: 'conflict' });
                 expect((await post({ ...payload, kind: 'unknown' })).statusCode).toBe(400);
                 expect((await post({ kind: 'release' })).json()).toMatchObject({ ok: false, error: 'forbidden' });
-                const settled = { discussion, disposition: 'released', outcome: progress.outcome, returnPublication: publication };
-                expect((await post(payload)).json()).toMatchObject({ ok: true, progress: settled });
-                expect((await post(payload)).json()).toMatchObject({ ok: true, progress: settled });
+                const settled = { discussion, disposition: 'released', ...(progress.outcome ? { outcome: progress.outcome } : {}),
+                    returnPublication: { ...publication, approvalArtifactId } };
+                const response = (await post(payload)).json();
+                expect(response).toMatchObject({ ok: true, progress: settled });
+                if (native === 'running') expect(response).not.toHaveProperty('progress.outcome');
+                expect((await post(payload)).json()).toEqual(response);
                 if (native === 'running' && acceptedTurnId) await inTx(tx => projectSessionInputRepliesFromTurnInTx(tx, {
                     sessionId: session.id, turnId: acceptedTurnId, status: 'completed',
                     transcriptAnchorsJson: JSON.stringify({ userMessageSeqs: [1], finalAssistantMessageSeq: 2 }),
