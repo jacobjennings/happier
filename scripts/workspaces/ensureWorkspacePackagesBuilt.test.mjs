@@ -4644,7 +4644,7 @@ test('Stack workspace build boundary propagates timeoutMs to the package-manager
   );
 });
 
-test('defaultWorkspaceBuildBoundary.prepareEnv preserves Windows Path entries and emits one PATH key', async (t) => {
+test('defaultWorkspaceBuildBoundary.prepareEnv preserves inherited PATH with the host casing rules', async (t) => {
   const repoRoot = mkdtempSync(join(tmpdir(), 'happier-workspace-env-path-'));
   t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
 
@@ -4654,15 +4654,17 @@ test('defaultWorkspaceBuildBoundary.prepareEnv preserves Windows Path entries an
 
   const npmGlobalDir = join(repoRoot, 'npm-global');
   const systemBinDir = join(repoRoot, 'system-bin');
+  const inheritedPath = `${npmGlobalDir}${delimiter}${systemBinDir}`;
+  const isWindows = process.platform === 'win32';
   const inputEnv = {
-    Path: `${npmGlobalDir}${delimiter}${systemBinDir}`,
+    ...(isWindows ? { Path: inheritedPath } : { PATH: inheritedPath, Path: 'separate-value' }),
     OTHER_FLAG: 'keep',
   };
 
   const prepared = await defaultWorkspaceBuildBoundary.prepareEnv(packageDir, inputEnv);
   assert.deepEqual(
     Object.keys(prepared).filter((key) => key.toLowerCase() === 'path'),
-    ['PATH'],
+    isWindows ? ['PATH'] : ['PATH', 'Path'],
   );
   const entries = prepared.PATH.split(delimiter);
   assert.ok(entries.includes(dirname(process.execPath)));
@@ -4671,8 +4673,8 @@ test('defaultWorkspaceBuildBoundary.prepareEnv preserves Windows Path entries an
   assert.ok(entries.indexOf(dirname(process.execPath)) < entries.indexOf(npmGlobalDir));
   assert.ok(entries.indexOf(npmGlobalDir) < entries.indexOf(systemBinDir));
   assert.equal(prepared.OTHER_FLAG, 'keep');
-  assert.equal(Object.prototype.hasOwnProperty.call(inputEnv, 'PATH'), false);
-  assert.equal(inputEnv.Path, `${npmGlobalDir}${delimiter}${systemBinDir}`);
+  assert.equal(inputEnv.PATH, isWindows ? undefined : inheritedPath);
+  assert.equal(inputEnv.Path, isWindows ? inheritedPath : 'separate-value');
 
   const overrideDir = join(repoRoot, 'override-bin');
   const mixedCaseEnv = {
@@ -4682,15 +4684,16 @@ test('defaultWorkspaceBuildBoundary.prepareEnv preserves Windows Path entries an
   const preparedOverride = await defaultWorkspaceBuildBoundary.prepareEnv(packageDir, mixedCaseEnv);
   assert.deepEqual(
     Object.keys(preparedOverride).filter((key) => key.toLowerCase() === 'path'),
-    ['PATH'],
+    isWindows ? ['PATH'] : ['Path', 'PATH'],
   );
+  if (!isWindows) assert.equal(preparedOverride.Path, systemBinDir);
   const overrideEntries = preparedOverride.PATH.split(delimiter);
   assert.ok(overrideEntries.includes(overrideDir));
   assert.ok(overrideEntries.includes(systemBinDir));
   assert.ok(overrideEntries.indexOf(overrideDir) < overrideEntries.indexOf(systemBinDir));
 });
 
-test('ensureWorkspacePackagesBuiltByName resolves pnpm from a Windows-style Path key when npm_execpath is absent', async (t) => {
+test('ensureWorkspacePackagesBuiltByName resolves pnpm from the inherited search path when npm_execpath is absent', async (t) => {
   const repoRoot = mkdtempSync(join(tmpdir(), 'happier-workspace-windows-path-pnpm-'));
   t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
 
@@ -4735,27 +4738,25 @@ test('ensureWorkspacePackagesBuiltByName resolves pnpm from a Windows-style Path
     'utf8',
   );
 
-  const binDir = join(repoRoot, 'npm-global');
-  mkdirSync(binDir, { recursive: true });
-  const pnpmCommandPath = join(binDir, process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm');
-  writeFileSync(
-    pnpmCommandPath,
-    process.platform === 'win32'
-      ? `@${JSON.stringify(process.execPath)} ${JSON.stringify(pnpmEntrypointPath)} %*\r\n`
+  const isWindows = process.platform === 'win32';
+  const { binDir } = writeFakeBin({
+    root: repoRoot,
+    binDirName: 'npm-global',
+    name: isWindows ? 'pnpm.cmd' : 'pnpm',
+    content: isWindows
+      ? `@"${process.execPath}" "${pnpmEntrypointPath}" %*\r\n`
       : `#!${process.execPath}\nrequire(${JSON.stringify(pnpmEntrypointPath)});\n`,
-    'utf8',
-  );
-  chmodSync(pnpmCommandPath, 0o755);
+  });
 
   const native = await installWorkspaceAdmissionProcessFixture(t, repoRoot);
   const inheritedPath = typeof native.env.PATH === 'string'
     ? native.env.PATH
     : (Object.entries(native.env).find(([key, value]) => key.toLowerCase() === 'path' && typeof value === 'string')?.[1] ?? '');
-  const env = { ...native.env, npm_execpath: '' };
+  const env = { ...native.env, npm_execpath: '', HAPPIER_WORKSPACE_BUILD_MODE: 'strict' };
   for (const key of Object.keys(env)) {
     if (key.toLowerCase() === 'path') delete env[key];
   }
-  env.Path = `${binDir}${delimiter}${inheritedPath}`;
+  env[isWindows ? 'Path' : 'PATH'] = `${binDir}${delimiter}${inheritedPath}`;
 
   const result = await ensureWorkspacePackagesBuiltByName(repoRoot, ['@fixture/win-path'], {
     quiet: true,

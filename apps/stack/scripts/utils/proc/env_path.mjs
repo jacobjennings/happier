@@ -23,30 +23,21 @@ export function normalizeEnvPath(env) {
   return writeEnvPath(env, readEnvPath(env));
 }
 
-export function prependPathEntry(env, entry, { platform = process.platform } = {}) {
+function insertPathEntry(env, entry, prepend, delimiter) {
   const candidate = String(entry ?? '').trim();
   if (!candidate) return env;
-  const delimiter = platform === 'win32' ? ';' : ':';
-  const current = readEnvPath(env)
+  const current = String(env.PATH ?? '')
     .split(delimiter)
-    .map((value) => String(value ?? '').trim())
-    .filter(Boolean);
-  const isSameEntry = platform === 'win32'
-    ? (value) => value.toLowerCase() === candidate.toLowerCase()
-    : (value) => value === candidate;
-  return writeEnvPath(env, [candidate, ...current.filter((value) => !isSameEntry(value))].join(delimiter));
+    .map((value) => value.trim())
+    .filter((value) => value && value !== candidate);
+  env.PATH = (prepend ? [candidate, ...current] : [...current, candidate]).join(delimiter);
+  return env;
+}
+
+export function prependPathEntry(env, entry, { platform = process.platform } = {}) {
+  return insertPathEntry(env, entry, true, platform === 'win32' ? ';' : ':');
 }
 
 export function appendPathEntry(env, entry, { platform = process.platform } = {}) {
-  const candidate = String(entry ?? '').trim();
-  if (!candidate) return env;
-  const delimiter = platform === 'win32' ? ';' : ':';
-  const current = readEnvPath(env)
-    .split(delimiter)
-    .map((value) => String(value ?? '').trim())
-    .filter(Boolean);
-  const isSameEntry = platform === 'win32'
-    ? (value) => value.toLowerCase() === candidate.toLowerCase()
-    : (value) => value === candidate;
-  return writeEnvPath(env, [...current.filter((value) => !isSameEntry(value)), candidate].join(delimiter));
+  return insertPathEntry(env, entry, false, platform === 'win32' ? ';' : ':');
 }

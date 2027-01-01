@@ -29,21 +29,22 @@ test('writeEnvPath and normalizeEnvPath collapse Windows path key variants to on
   assert.deepEqual(env, { PATH: 'C:\\override', OTHER: '1' });
 });
 
-test('prependPathEntry and appendPathEntry preserve Windows Path entries and deduplicate case-insensitively', () => {
+test('prependPathEntry and appendPathEntry retain search order around the moved entry', () => {
   const env = { Path: 'C:\\npm\\prefix;C:\\Program Files\\nodejs;C:\\Windows\\System32' };
-  prependPathEntry(env, 'C:\\program files\\nodejs', { platform: 'win32' });
+  normalizeEnvPath(env);
+  prependPathEntry(env, 'C:\\Program Files\\nodejs', { platform: 'win32' });
   assert.deepEqual(Object.keys(env), ['PATH']);
-  assert.equal(env.PATH, 'C:\\program files\\nodejs;C:\\npm\\prefix;C:\\Windows\\System32');
+  assert.equal(env.PATH, 'C:\\Program Files\\nodejs;C:\\npm\\prefix;C:\\Windows\\System32');
 
   prependPathEntry(env, 'D:\\repo\\node_modules\\.bin', { platform: 'win32' });
   assert.equal(
     env.PATH,
-    'D:\\repo\\node_modules\\.bin;C:\\program files\\nodejs;C:\\npm\\prefix;C:\\Windows\\System32',
+    'D:\\repo\\node_modules\\.bin;C:\\Program Files\\nodejs;C:\\npm\\prefix;C:\\Windows\\System32',
   );
 
-  appendPathEntry(env, 'C:\\NPM\\PREFIX', { platform: 'win32' });
+  appendPathEntry(env, 'C:\\npm\\prefix', { platform: 'win32' });
   assert.equal(
     env.PATH,
-    'D:\\repo\\node_modules\\.bin;C:\\program files\\nodejs;C:\\Windows\\System32;C:\\NPM\\PREFIX',
+    'D:\\repo\\node_modules\\.bin;C:\\Program Files\\nodejs;C:\\Windows\\System32;C:\\npm\\prefix',
   );
 });

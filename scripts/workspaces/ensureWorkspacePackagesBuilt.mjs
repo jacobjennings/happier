@@ -924,7 +924,7 @@ async function inspectWorkspacePackageOutput(packageDir, packageJson, {
 
 async function prepareWorkspaceBuildEnv(packageDir, envIn) {
   const env = { ...(envIn && typeof envIn === 'object' ? envIn : process.env) };
-  normalizeEnvPath(env);
+  if (process.platform === 'win32') normalizeEnvPath(env);
   env.REDISMS_DISABLE_POSTINSTALL ??= '1';
   prependPathEntry(env, dirname(process.execPath));
   const workspaceToolBinDirs = await resolveWorkspaceToolBinDirs(packageDir);
