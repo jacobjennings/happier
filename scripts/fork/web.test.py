@@ -82,5 +82,62 @@ Path(sys.argv[-1]).write_bytes(b'complete export')
                 self.assertFalse((root / 'unexpected-transfer').exists())
 
 
+class DeployBuildGate(unittest.TestCase):
+    def test_deploy_invokes_harness_gate_and_refuses_without_green_build(self):
+        sha = 'a' * 40
+        args = type('Args', (), {'command': 'deploy', 'ready_timeout': 120})()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            creds = root / 'creds.json'
+            creds.write_text(json.dumps({'token': 'test-token'}))
+            harness = root / 'harness'
+            harness.write_text('''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+Path(os.environ['GATE_CALL']).write_text(json.dumps(sys.argv[1:]))
+print('deploy refused: requested commit has no current green build', file=sys.stderr)
+sys.exit(1)
+''')
+            harness.chmod(0o755)
+            real_run = web.run
+
+            def fake_run(cmd, **kwargs):
+                if cmd[:2] == ['jj', 'git']:
+                    return type('Result', (), {'stdout': ''})()
+                if cmd[:2] == ['jj', 'log']:
+                    return type('Result', (), {'stdout': sha + '\n'})()
+                if cmd[:2] == ['jj', 'diff']:
+                    return type('Result', (), {'stdout': ''})()
+                if cmd[:1] == ['scp']:
+                    return type('Result', (), {'stdout': ''})()
+                return real_run(cmd, **kwargs)
+
+            base_env = {
+                'PATH': str(root) + os.pathsep + os.environ['PATH'],
+                'HAPPIER_DEPLOY_URL': 'https://happier.example.invalid',
+                'HAPPIER_DEPLOY_SSH': 'deploy@example.invalid',
+                'HAPPIER_DEPLOY_CREDENTIALS': str(creds),
+                'GATE_CALL': str(root / 'gate.json'),
+                'HARNESS_BUILD_COMMIT': '',
+            }
+            with patch.object(web, 'run', side_effect=fake_run), patch.object(web, 'sessions', return_value=set()) as mock_sessions, patch.object(web, 'harness_artifact') as mock_artifact, patch.object(web, 'remote') as mock_remote, patch.object(web, 'verify') as mock_verify:
+                with patch.dict(os.environ, base_env), patch.object(sys, 'argv', ['web.py', 'deploy']):
+                    with self.assertRaises(web.subprocess.CalledProcessError):
+                        web.deploy(args)
+                mock_sessions.assert_not_called()
+                mock_remote.assert_not_called()
+                call = json.loads((root / 'gate.json').read_text())
+                self.assertEqual(call[:4], ['deploy', 'happier', sha, '--'])
+
+                (root / 'gate.json').unlink()
+                with patch.dict(os.environ, {**base_env, 'HARNESS_BUILD_COMMIT': sha}), patch.object(sys, 'argv', ['web.py', 'deploy']):
+                    web.deploy(args)
+                self.assertFalse((root / 'gate.json').exists())
+                mock_sessions.assert_called_once()
+                mock_remote.assert_called_once()
+                mock_verify.assert_called_once()
+                self.assertEqual(mock_artifact.call_count, 2)
+
+
 if __name__ == '__main__':
     unittest.main()

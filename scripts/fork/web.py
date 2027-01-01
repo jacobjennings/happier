@@ -246,11 +246,14 @@ def deploy(args):
         run(['jj', 'git', 'fetch', '--remote', 'origin'], cwd=ROOT)
         sha = run(['jj', 'log', '-r', 'main@origin', '--no-graph', '-T', 'commit_id'], cwd=ROOT, capture_output=True).stdout.strip()
         changed = run(['jj', 'diff', '--from', 'main@origin', '--name-only'], cwd=ROOT, capture_output=True).stdout.splitlines()
-        allowed = {'.harness-deploy', 'docs/fork-builds.md', 'scripts/fork/web.py', 'scripts/fork/web.test.py', 'scripts/fork/web-remote.sh', 'scripts/fork/check-login.mjs'}
+        allowed = {'.harness-build', '.harness-deploy', 'docs/fork-builds.md', 'scripts/fork/web.py', 'scripts/fork/web.test.py', 'scripts/fork/web-remote.sh', 'scripts/fork/check-login.mjs'}
         if set(changed) - allowed:
             raise ValueError('Refusing to label modified application source as main: ' + ', '.join(set(changed) - allowed))
     if args.ready_timeout <= 0:
         raise ValueError('Readiness deadline must be positive')
+    if args.command == 'deploy' and os.environ.get('HARNESS_BUILD_COMMIT') != sha:
+        run(['harness', 'deploy', 'happier', sha, '--', sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]], cwd=ROOT)
+        return
     token = json.loads(Path(required('HAPPIER_DEPLOY_CREDENTIALS')).expanduser().read_text())['token']
     before = sessions(url, token)
     print(f'CHECK pre-deployment authenticated listing: {len(before)} IDs', flush=True)

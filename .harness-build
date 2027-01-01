@@ -1,0 +1,5 @@
+{
+  "host": "compute",
+  "command": "python3 scripts/fork/web.py build --sha \"${HARNESS_BUILD_COMMIT:-$(python3 -c 'import json; print(json.load(open(\"../job.json\"))[\"commit\"])')}\"",
+  "timeout_seconds": 3600
+}
