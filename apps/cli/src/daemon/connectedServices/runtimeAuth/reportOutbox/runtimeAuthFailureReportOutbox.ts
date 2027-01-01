@@ -268,17 +268,21 @@ export async function removeRuntimeAuthFailureReportOutboxItem(input: Readonly<{
   outboxDir?: string;
   reportKey: string;
   expectedItem?: RuntimeAuthFailureReportOutboxItem;
+  shouldRemove?: () => boolean;
 }>): Promise<void> {
   const reportKey = readBoundedString(input.reportKey);
   if (!reportKey) return;
+  if (input.shouldRemove && !input.shouldRemove()) return;
   const outboxDir = resolveOutboxDir(input);
   const fileId = buildFileId(reportKey);
   const path = itemPath(outboxDir, fileId);
   await withRuntimeAuthFailureReportOutboxFileLock(path, async () => {
+    if (input.shouldRemove && !input.shouldRemove()) return;
     if (input.expectedItem) {
       const current = await readExistingItem(outboxDir, fileId);
       if (!current || stableStringify(current) !== stableStringify(input.expectedItem)) return;
     }
+    if (input.shouldRemove && !input.shouldRemove()) return;
     await unlink(path).catch((error) => {
       const err = error as NodeJS.ErrnoException;
       if (err?.code !== 'ENOENT') throw error;
@@ -290,9 +294,11 @@ export async function removeRuntimeAuthFailureReportOutboxItemsForSession(input:
   outboxDir?: string;
   sessionId: string;
   updatedBeforeMs?: number;
+  shouldRemove?: () => boolean;
 }>): Promise<void> {
   const sessionId = readBoundedString(input.sessionId);
   if (!sessionId) return;
+  if (input.shouldRemove && !input.shouldRemove()) return;
   const updatedBeforeMs = typeof input.updatedBeforeMs === 'number'
     && Number.isFinite(input.updatedBeforeMs)
     ? Math.max(0, Math.trunc(input.updatedBeforeMs))
@@ -300,6 +306,7 @@ export async function removeRuntimeAuthFailureReportOutboxItemsForSession(input:
   const items = await readRuntimeAuthFailureReportOutboxItems({
     ...(input.outboxDir ? { outboxDir: input.outboxDir } : {}),
   });
+  if (input.shouldRemove && !input.shouldRemove()) return;
   await Promise.all(items
     .filter((item) => (
       item.sessionId === sessionId
@@ -310,6 +317,7 @@ export async function removeRuntimeAuthFailureReportOutboxItemsForSession(input:
         ...(input.outboxDir ? { outboxDir: input.outboxDir } : {}),
         reportKey: item.reportKey,
         expectedItem: item,
+        ...(input.shouldRemove ? { shouldRemove: input.shouldRemove } : {}),
       });
     }));
 }

@@ -501,12 +501,20 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
     observedAtMs: number;
     event: 'prompt_or_steer' | 'task_started' | 'assistant_message_end' | 'turn_cancelled';
     terminalStatus?: 'completed' | 'failed';
+    expectedIssueFingerprint?: string;
+    expectedArmedAtMs?: number;
   }>): Promise<void> {
     if (input.event !== 'assistant_message_end' || input.terminalStatus !== 'completed') return;
-    await this.#scheduler.transact({ sessionId: input.sessionId, transaction: (current) => ({
-      intent: current?.continuation?.recoveryKind === 'capacity' && input.observedAtMs >= current.armedAtMs ? null : current,
-      result: undefined,
-    }) });
+    await this.#scheduler.transact({ sessionId: input.sessionId, transaction: (current) => {
+      const matchesExpected = current?.continuation?.recoveryKind === 'capacity'
+        && input.observedAtMs >= current.armedAtMs
+        && (input.expectedIssueFingerprint === undefined || current.issueFingerprint === input.expectedIssueFingerprint)
+        && (input.expectedArmedAtMs === undefined || current.armedAtMs === input.expectedArmedAtMs);
+      return {
+        intent: matchesExpected ? null : current,
+        result: undefined,
+      };
+    } });
   }
 
   #capacityRetryAtMs(failureCount: number, retryAfterMs: number | null, resetAtMs: number | null): number {

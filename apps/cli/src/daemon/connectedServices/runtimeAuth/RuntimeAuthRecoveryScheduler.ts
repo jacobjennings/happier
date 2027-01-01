@@ -196,6 +196,14 @@ export type RuntimeAuthRecoverySchedulerLike = Readonly<{
   dispose?: () => void;
 }>;
 
+export type RuntimeAuthRecoveryProofAttemptOwner = Readonly<{
+  serviceId: string;
+  profileId: string | null;
+  groupId: string | null;
+  attemptId?: string;
+  armedAtMs: number;
+}>;
+
 export type RuntimeAuthRecoveryProofByIdentityInput = Readonly<{
   sessionId: string;
   proofKind: ProviderOutcomeProofKind;
@@ -205,6 +213,7 @@ export type RuntimeAuthRecoveryProofByIdentityInput = Readonly<{
   groupGeneration?: number | null;
   credentialRevision?: ConnectedServiceCredentialRevisionV1 | null;
   observedAtMs?: number;
+  expectedAttempts?: ReadonlyArray<RuntimeAuthRecoveryProofAttemptOwner>;
 }>;
 
 const DEFAULT_RUNTIME_AUTH_RECOVERY_MAX_ATTEMPTS = 3;
@@ -772,11 +781,27 @@ function matchesRuntimeAuthRecoveryIdentity(
   return intent.groupId === null && intent.profileId === identity.profileId;
 }
 
+function matchesExpectedRuntimeAuthRecoveryAttempt(
+  intent: RuntimeAuthRecoveryIntent,
+  expectedAttempts: ReadonlyArray<RuntimeAuthRecoveryProofAttemptOwner> | undefined,
+): boolean {
+  if (expectedAttempts === undefined) return true;
+  return expectedAttempts.some((expected) => (
+    intent.serviceId === expected.serviceId
+    && (expected.groupId !== null
+      ? intent.groupId === expected.groupId
+      : intent.groupId === null && intent.profileId === expected.profileId)
+    && intent.attemptId === expected.attemptId
+    && intent.armedAtMs === expected.armedAtMs
+  ));
+}
+
 function isApplicableRuntimeAuthRecoveryProof(
   intent: RuntimeAuthRecoveryIntent,
   proof: RuntimeAuthRecoveryProofByIdentityInput,
 ): boolean {
   return matchesRuntimeAuthRecoveryIdentity(intent, proof)
+    && matchesExpectedRuntimeAuthRecoveryAttempt(intent, proof.expectedAttempts)
     && typeof proof.observedAtMs === 'number'
     && Number.isFinite(proof.observedAtMs)
     && proof.observedAtMs >= intent.armedAtMs
