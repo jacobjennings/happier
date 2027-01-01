@@ -1527,6 +1527,47 @@ describe('ordinary Account managed Action origination', () => {
             }
             if (foreign) {
                 const before = delivered.length;
+                // Foreign encrypted managed Session-start is intentionally unavailable:
+                // Home refuses mint and dispatch even if a continuation digest exists.
+                const originalAdmittedInput = row.admittedInput as Record<string, unknown>;
+                await db.managedMachine.update({
+                    where: { id: row.id },
+                    data: { admittedInput: { ...originalAdmittedInput,
+                        continuation: { requestEnvelopeDigest: root.binding.requestEnvelopeDigest } } as never },
+                });
+                try {
+                    const spawnInput = { executionTarget: { serverId: homeId, machineId: guest.id },
+                        directory: { kind: 'path' as const, path: '/repo' }, creationKey: 'foreign-encrypted-session',
+                        agentTarget: { kind: 'agent' as const, identity: { pluginId: 'native.agent', localId: 'agent' } } };
+                    const spawnTarget = { kind: 'machine' as const, machineId: guest.id };
+                    const spawnBinding = { serverIdentityId: homeId, accountId: requester.account.id,
+                        authentication: { kind: 'account' as const, tokenEpoch: requester.account.tokenEpoch },
+                        actionId: 'session.spawn_new' as const, requestId: selected.requestId, target: spawnTarget };
+                    const spawnMaterial = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
+                    const spawnRandom = (length: number) => new Uint8Array(length).fill(4);
+                    const sealedSpawn = sealExternalActionRequestV2({ binding: spawnBinding, input: spawnInput,
+                        material: spawnMaterial, sessionSpawnAdmission: projectApiTokenSessionSpawnAdmissionV1(spawnInput),
+                        randomBytes: spawnRandom });
+                    const policyProbe = sealManagedCreationActionCodecV1({ authorization: root,
+                        actionId: 'machines.agentIsolation.preview', continuation,
+                        envelope: sealExternalActionRequestV2({ binding: { ...spawnBinding, actionId: 'machines.agentIsolation.preview' },
+                            input: isolation, material: spawnMaterial, randomBytes: spawnRandom }),
+                        recipient, material: spawnMaterial, randomBytes: spawnRandom });
+                    const codecSpawn = { ...sealedSpawn, managedCreationCodec: policyProbe.managedCreationCodec };
+                    const plainSpawn = { v: 1 as const, requestId: selected.requestId, target: spawnTarget, input: spawnInput };
+                    const spawnMintPath = bindExternalActionExecutionAuthorizationHttpPathV1('session.spawn_new');
+                    const spawnDispatchPath = '/v1/actions/session.spawn_new';
+                    for (const envelope of [sealedSpawn, codecSpawn, plainSpawn]) {
+                        const body = { v: 1, machineId: guest.id, envelope, managedContinuation: continuation };
+                        expect((await instance.inject({ method: 'POST', url: spawnMintPath, payload: body,
+                            headers: sign(spawnMintPath, body) })).statusCode).not.toBe(200);
+                        expect((await instance.inject({ method: 'POST', url: spawnDispatchPath, payload: body,
+                            headers: sign(spawnDispatchPath, body) })).statusCode).not.toBe(200);
+                    }
+                    expect(delivered).toHaveLength(before);
+                } finally {
+                    await db.managedMachine.update({ where: { id: row.id }, data: { admittedInput: originalAdmittedInput as never } });
+                }
                 await db.machine.update({ where: { id: guest.id }, data: { revokedAt: new Date() } });
                 expect((await readRecipient()).statusCode).not.toBe(200);
                 expect((await readRecipient(retry.root)).statusCode).not.toBe(200);
