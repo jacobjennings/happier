@@ -480,6 +480,9 @@ export async function publishBundledPluginArtifactsAfterWorkspaceBuild(opts = {}
     ?? (String(opts.env?.HAPPIER_DEV_TARGET_EXECUTION ?? '').trim() === '1' ? 'check' : 'write');
   const aggregateOnly = pluginWorkspaceNames.length === 0
     || opts.bundledPluginArtifactPublication?.aggregateOnly === true;
+  const reportProgress = isArtifactPublicationMode(opts.publicationMode)
+    ? createSourceDevSharedDepsProgressReporter()
+    : null;
   const published = pluginWorkspaceNames.length === 0 && pluginFailures.length === 0 ? true : await publish({
     repoRoot,
     workspaceNames: pluginWorkspaceNames,
@@ -497,7 +500,9 @@ export async function publishBundledPluginArtifactsAfterWorkspaceBuild(opts = {}
   }
   if (mode === 'write' && opts.bundledPluginArtifactPublication?.aggregateOnly !== true) {
     const { prepareSourceCliPluginUiArtifacts } = await import('./prepareSourcePluginUiArtifacts.mjs');
+    reportSourceDevSharedDepsProgress(reportProgress, { stage: 'source-plugin-ui', event: 'start' });
     await prepareSourceCliPluginUiArtifacts({ repoRoot, workspaceNames: sourcePluginUiWorkspaceNames, pluginFailures });
+    reportSourceDevSharedDepsProgress(reportProgress, { stage: 'source-plugin-ui', event: 'complete' });
   }
   return true;
 }
@@ -2432,6 +2437,10 @@ export async function prepareBundledWorkspaceDependenciesForCli(opts = {}) {
   const reportProgress = createSourceDevSharedDepsProgressReporter(opts);
   const ensureWorkspacePackagesBuilt =
     opts.ensureWorkspacePackagesBuiltByNameImpl ?? ensureWorkspacePackagesBuiltByName;
+  const artifactPreparation = opts.deferPluginBuildToGenerator === true ? 'shared' : 'plugins';
+  if (publishesArtifact) reportSourceDevSharedDepsProgress(reportProgress, {
+    stage: 'workspace-build', event: 'start', scope: artifactPreparation,
+  });
   const buildResult = await ensureWorkspacePackagesBuiltWithPluginIsolation({
     repoRoot: resolvedRepoRoot,
     // The runtime entrypoint defers Plugin compilation to the canonical
@@ -2459,6 +2468,9 @@ export async function prepareBundledWorkspaceDependenciesForCli(opts = {}) {
       // Both live and artifact publication use the package owner's content
       // identity, including deleted inputs and changed build scripts.
     },
+  });
+  if (publishesArtifact) reportSourceDevSharedDepsProgress(reportProgress, {
+    stage: 'workspace-build', event: 'complete', scope: artifactPreparation,
   });
   // A current compiler output can still have a missing or stale installed daemon
   // runtime. Select those packages through the same source-to-installed admission
@@ -2657,11 +2669,14 @@ async function publishPreparedBundledWorkspaceDependenciesForCli(prepared, opts 
     // Settle the existing physical artifact publication before a caller captures
     // its runtime identity or compiles against package-private import scopes.
     const { bundleWorkspaceDeps } = await import('./bundleWorkspaceDeps.mjs');
+    const reportProgress = createSourceDevSharedDepsProgressReporter();
+    reportSourceDevSharedDepsProgress(reportProgress, { stage: 'workspace-bundle', event: 'start' });
     await bundleWorkspaceDeps({
       repoRoot: resolvedRepoRoot,
       publicationMode: 'artifact',
       env: opts.env ?? process.env,
     });
+    reportSourceDevSharedDepsProgress(reportProgress, { stage: 'workspace-bundle', event: 'complete' });
   }
 
   return workspaceNames;

@@ -1101,9 +1101,9 @@ Account `registry-sources` row, retaining supplier identity and read-only
 plugin ownership. A declaration gives either a credential-free HTTPS location
 or a package-relative `happier-catalog` path for `app` items. The Machine that
 supplies the plugin reads its packaged catalog. When selectable installations
-disagree, the Account withholds the packaged catalog until an exact supplier
-is selected. Remote declarations shared by those installations remain readable
-during the conflict. Source enablement does not grant execution or credential
+disagree, the Account withholds the packaged catalog and any unagreed remote
+declarations until an exact supplier is selected. Remote declarations shared by
+those installations remain readable during the conflict. Source enablement does not grant execution or credential
 authority.
 
 In 0.3 development source, `skills` is a descriptor-only declaration family

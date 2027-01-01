@@ -1,4 +1,4 @@
-import { createPluginRegistrySourceDescriptorV1, listRegistrySourcesV1, RegistryFetchErrorV1, resolveLegacyRegistrySourceRefV1,
+import { createPluginRegistrySourceDescriptorV1, listRegistrySourcesV1, resolveLegacyRegistrySourceRefV1,
     selectRegistrySourcesV1, type RegistryKindV1, type RegistrySourceDescriptorV1, type RegistrySourcesRecordV1 } from '@happier-dev/protocol/registries';
 import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
@@ -17,10 +17,10 @@ export function projectPluginRegistrySources(projection: Pick<PluginUiProjection
         const origin = readPluginUiContributionOrigin(entry);
         const supplies = readPluginUiContributionSupplies(entry);
         const packaged = 'packageContent' in entry.definition;
-        if (Reflect.get(entry, 'hostCompatibility') === 'conflict' && !origin) {
-            // An app without a selected installation cannot supply catalog bytes.
-            if (packaged) return [];
-            if (!entry.remoteReadAgreed) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+        if (Reflect.get(entry, 'hostCompatibility') === 'conflict' && !origin && (packaged || !entry.remoteReadAgreed)) {
+            // An unselected conflict withholds packaged catalogs and unagreed
+            // remote declarations so healthy Account sources stay usable.
+            return [];
         }
         const matching = packaged ? supplies.filter(supply => supply.pluginVersion === entry.pluginVersion) : supplies;
         let packageIdentity: { pluginVersion: string; occurrenceId: string } | undefined;

@@ -3008,6 +3008,10 @@ async function collectBundledPluginPackages(
   pluginPackages: readonly BundledPluginPackage[];
   failures: readonly BundledPluginPackageFailure[];
 }>> {
+  const timing = process.env.HAPPIER_WORKSPACE_BUNDLE_PUBLICATION_MODE === 'artifact'
+    ? createBundledPluginTimingReporter()
+    : undefined;
+  timing?.phase('source-collection-start');
   const sourceResult = await collectBundledPluginSourcePackages({
     repoRoot: params.repoRoot,
     bundledPluginPackageNames: params.bundledPluginPackageNames,
@@ -3015,9 +3019,14 @@ async function collectBundledPluginPackages(
     dependencies: params.dependencies,
     synchronizeSerializedManifest: params.packageArtifacts === true,
   });
+  timing?.phase('source-collection-complete');
   if (params.packageArtifacts !== true) {
     return Object.freeze({ pluginPackages: sourceResult.sourcePluginPackages, failures: sourceResult.failures });
   }
+  // A strict publication already fails on invalid source. Report that error
+  // before materializing the healthy packages.
+  assertNoBundledPluginPublicationFailures(sourceResult.failures, params.mode);
+  timing?.phase('artifact-materialization-start');
   const materialized = await materializeBundledPluginPackages({
     repoRoot: params.repoRoot,
     sourcePluginPackages: sourceResult.sourcePluginPackages.filter((entry) => (
@@ -3028,6 +3037,7 @@ async function collectBundledPluginPackages(
     scope: params.scope,
     dependencies: await params.dependencies,
   });
+  timing?.phase('artifact-materialization-complete');
   return Object.freeze({
     // Tracked declarations describe source membership, not this publication's
     // runtime admission. Failed artifact preparation lives only in failures.json.
