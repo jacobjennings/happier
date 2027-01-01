@@ -45,7 +45,7 @@ import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/
 import { DaemonLocalServiceLauncherStartRequestV1Schema, DaemonLocalServiceLauncherSnapshotRequestV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { SessionSpawnNewInputV2Schema, type SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewActionInputV2Schema, SessionSpawnNewInputV2Schema, admitSessionSpawnNewActionInputV2, type SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { ActionExecuteResult } from '@happier-dev/protocol';
 import { projectUnexpectedActionFailureV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ExternalActionExecutionAuthorizationRequestV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -960,7 +960,7 @@ export async function prepareExternalActionRequesterAccountAuthorizationWithEnve
         // Installed Session authoring inherits launch choices at the agent-start
         // owner. It carries no PAT grant needing a fully resolved public projection.
         ...(actionId === 'session.spawn_new' && !sessionActionOrigin
-          ? { sessionSpawnAdmission: projectApiTokenSessionSpawnAdmissionV1(SessionSpawnNewInputV2Schema.parse(input.input)) }
+          ? { sessionSpawnAdmission: projectApiTokenSessionSpawnAdmissionV1(admitSessionSpawnNewActionInputV2(SessionSpawnNewActionInputV2Schema.parse(input.input))) }
           : {}),
       });
     } else {

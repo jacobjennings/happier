@@ -89,7 +89,10 @@ afterEach(() => {
   process.exitCode = previousExitCode;
 });
 
-function sessionSpawnSuccess(sessionId: string) {
+function sessionSpawnSuccess(
+  sessionId: string,
+  organizationPlacement: Readonly<{ sectionId: string | null; tagIds: readonly string[] }> = { sectionId: null, tagIds: [] },
+) {
   return {
     ok: true,
     result: {
@@ -97,7 +100,7 @@ function sessionSpawnSuccess(sessionId: string) {
       sessionId,
       disposition: 'created' as const,
       executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
-      organizationPlacement: { folderId: null, tagIds: [] },
+      organizationPlacement,
       initialInput: { status: 'notRequested' as const },
     },
   };
@@ -894,5 +897,46 @@ describe('happier session create (action executor)', () => {
         encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
       }),
     })).rejects.toThrow(/--spawn-attempt-id attempt-7 --resume-spawn-attempt/u);
+  });
+
+  it('accepts nonempty public sectionId placement from session.spawn_new and rejects stale folderId replies', async () => {
+    execute.mockResolvedValueOnce(
+      sessionSpawnSuccess('sess-placement', { sectionId: 'sec_cli', tagIds: ['tag_cli_1', 'tag_cli_2'] }),
+    );
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleSessionCommand(['create', '--path', '/tmp', '--json'], {
+        readCredentialsFn: async () => ({
+          token: 'token_test',
+          encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
+        }),
+      });
+      expect(output.json()).toEqual({
+        v: 1,
+        ok: true,
+        kind: 'session_create',
+        data: { created: true, session: { id: 'sess-placement' }, initialInput: { status: 'notRequested' } },
+      });
+    } finally {
+      output.restore();
+    }
+
+    execute.mockResolvedValueOnce({
+      ok: true,
+      result: {
+        type: 'success',
+        sessionId: 'sess-stale',
+        disposition: 'created',
+        executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
+        organizationPlacement: { folderId: 'sec_cli', tagIds: ['tag_cli_1'] },
+        initialInput: { status: 'notRequested' },
+      },
+    });
+    await expect(handleSessionCommand(['create', '--path', '/tmp', '--json'], {
+      readCredentialsFn: async () => ({
+        token: 'token_test',
+        encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
+      }),
+    })).rejects.toThrow('session_create_failed');
   });
 });

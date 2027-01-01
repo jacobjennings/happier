@@ -136,7 +136,7 @@ function actionResult(actionId: string): unknown {
           sessionId,
           disposition: 'created',
           executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
-          organizationPlacement: { folderId: null, tagIds: [] },
+          organizationPlacement: { sectionId: null, tagIds: [] },
           initialInput: { status: 'notRequested' },
         },
       };

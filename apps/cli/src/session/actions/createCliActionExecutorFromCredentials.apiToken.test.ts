@@ -18,7 +18,7 @@ import { createAccountEncryptionCurrentnessFixture, createCurrentSessionProjecti
 import { encodeBase64, encryptLegacy } from '@/api/encryption';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { DiscussionSecondOpinionPreviewV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
 import { DiscussionInviteInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
@@ -509,12 +509,12 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
       daemonPost.mockImplementation(async (_path, request: { actionId: string; input: unknown; actionRequestId?: string }) => {
         expect(request.actionId).toBe('session.spawn_new');
         requestIds.push(request.actionRequestId);
-        const input = SessionSpawnNewInputV2Schema.parse(request.input);
+        const input = SessionSpawnNewActionInputV2Schema.parse(request.input);
         return runner.observe({ actionId: request.actionId, input, requestId: request.actionRequestId,
           scope: { accountId: daemonTarget.accountId, machineId: daemonTarget.machineId }, execute: async () => {
             nativeStarts.push(input.creationKey!);
             return { ok: true, result: { type: 'success', disposition: 'created', sessionId: `session-${input.creationKey}`,
-              executionTarget: input.executionTarget, organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } } };
+              executionTarget: input.executionTarget, organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' } } };
           } });
       });
       const reviewers = ['reviewer-a', 'reviewer-b'].map(participantSlotId => ({ participantSlotId,
@@ -1548,7 +1548,7 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
       disposition: 'created',
       sessionId: exactSessionId,
       executionTarget: { serverId: 'daemon-profile-only', machineId: 'machine-selected' },
-      organizationPlacement: { folderId: null, tagIds: [] },
+      organizationPlacement: { sectionId: 'sec_pat', tagIds: ['tag_pat'] },
       initialInput: { status: 'accepted', localId: 'initial-input-1' },
     } as const;
     const fetch = vi.fn<FetchLike>(() => apiSuccess('session.spawn_new', spawnResult));
@@ -1568,7 +1568,7 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
         creationKey: 'manual:pat-spawn-1',
         executionTarget: { serverId: 'daemon-profile-only', machineId: 'machine-selected' },
         directory: { kind: 'path', path: '/workspace/pat-project' },
-        organizationPlacement: { folderId: null, tagIds: [] },
+        organizationPlacement: { sectionId: 'sec_pat', tagIds: ['tag_pat'] },
         agentTarget: {
           kind: 'agent',
           identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
@@ -1586,7 +1586,7 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
       input: {
         creationKey: 'manual:pat-spawn-1',
         directory: { kind: 'path', path: '/workspace/pat-project' },
-        organizationPlacement: { folderId: null, tagIds: [] },
+        organizationPlacement: { sectionId: 'sec_pat', tagIds: ['tag_pat'] },
         agentTarget: {
           kind: 'agent',
           identity: { pluginId: 'happier.agent.codex', localId: 'codex' },

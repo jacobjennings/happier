@@ -1,5 +1,9 @@
 import type { StoredCredentials } from '@/persistence';
-import { SessionServerStartDispatchResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionServerStartV1';
+import { projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import {
+    SessionSpawnNewActionResultV1Schema,
+    readSessionSpawnNewActionResultV1,
+} from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import {
     createAutomationAccountEncryptionMaterialSnapshotV1,
 } from '@/plugins/runtime/automations/automationAccountCurrentness';
@@ -86,7 +90,7 @@ export function registerMachineSessionServerStartRpcHandler(
                     : {}),
             });
             try {
-                const execution = await executor.execute('session.spawn_new', input, {
+                const execution = await executor.execute('session.spawn_new', projectSessionSpawnNewActionInputV2(input), {
                     surface: 'cli',
                     authority: 'account_automation',
                     actionCaller: context.actionCaller,
@@ -97,9 +101,9 @@ export function registerMachineSessionServerStartRpcHandler(
                         ? { type: 'error', code: 'invalid_input', retryable: false }
                         : { type: 'error', code: 'spawn_failed', retryable: true };
                 }
-                const result = SessionServerStartDispatchResultV1Schema.safeParse(execution.result);
+                const result = SessionSpawnNewActionResultV1Schema.safeParse(execution.result);
                 return result.success
-                    ? result.data
+                    ? readSessionSpawnNewActionResultV1(result.data)
                     : { type: 'error', code: 'spawn_failed', retryable: true };
             } catch {
                 return context.signal.aborted

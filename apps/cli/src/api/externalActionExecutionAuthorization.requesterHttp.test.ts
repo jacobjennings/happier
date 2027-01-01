@@ -10,12 +10,14 @@ import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE
 import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import * as executionAuthorizationOwner from './externalActionExecutionAuthorization';
-import { openExternalActionRequestV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { openExternalActionRequestV2, openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { deriveAccountMachineKeyFromRecoverySecret, openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
 import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
-import { prepareExternalActionRequesterAccountAuthorization, verifyExternalActionExecutionAuthorizationCurrent } from './externalActionExecutionAuthorization';
+import { prepareExternalActionRequesterAccountAuthorization, prepareExternalActionRequesterAccountAuthorizationWithEnvelope, verifyExternalActionExecutionAuthorizationCurrent } from './externalActionExecutionAuthorization';
 import { MachineInstallationProofV1Schema, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SessionActionRpcOriginV1Schema, SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { logger } from '@/ui/logger';
@@ -550,5 +552,202 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     expect(await prepareExternalActionRequesterAccountAuthorization({ ...args,
       material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(21) } })).toBeNull();
     expect(current).toBe(false);
+  });
+
+  it('seals public sectionId input alongside canonical folderId sessionSpawnAdmission for E2EE session.spawn_new and verifies round-trip admission', async () => {
+    const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(23) };
+    const publicPlacement = { sectionId: 'sec_signed', tagIds: ['tag_s1', 'tag_s2'] };
+    const internalPlacement = { folderId: 'sec_signed', tagIds: ['tag_s1', 'tag_s2'] };
+    const publicInput = SessionSpawnNewActionInputV2Schema.parse({
+      creationKey: 'e2ee-signed-spawn',
+      executionTarget: { serverId: 'bob-profile', machineId: target.machineId },
+      directory: { kind: 'managed' },
+      organizationPlacement: publicPlacement,
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    });
+    const expectedAdmission = projectApiTokenSessionSpawnAdmissionV1(admitSessionSpawnNewActionInputV2(publicInput));
+    expect(expectedAdmission.organizationPlacement).toEqual(internalPlacement);
+
+    const args = {
+      actionId: 'session.spawn_new',
+      input: publicInput,
+      requestId: 'bob-e2ee-spawn',
+      target,
+      machineId: target.machineId,
+      accountId: 'bob',
+      accountEncryptionMode: 'e2ee' as const,
+      tokenEpochHint: 7,
+      token: accountToken,
+      material,
+      serverId: 'bob-profile',
+      serverIdentityId: 'srv_bob_home',
+      serverHttpBaseUrl: 'https://bob-home.test',
+      installationId: 'alice-installation',
+      privateKey: keys.secretKey,
+    };
+
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      if (String(url).endsWith('/verify')) return { status: 200, data: { ok: true } };
+      const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+      expect(request.envelope.v).toBe(2);
+      if (request.envelope.v !== 2) throw new Error('expected encrypted v2 envelope');
+      expect(request.envelope.sessionSpawnAdmission).toEqual(expectedAdmission);
+      const binding = {
+        serverIdentityId: args.serverIdentityId,
+        accountId: args.accountId,
+        authentication: { kind: 'account' as const, tokenEpoch: args.tokenEpochHint },
+        actionId: args.actionId,
+        requestId: args.requestId,
+        target,
+      };
+      expect(openExternalActionRequestV2({ envelope: request.envelope, binding, material })?.input).toEqual(publicInput);
+      return {
+        status: 200,
+        data: {
+          v: 1,
+          token: 'bob-e2ee-spawn-proof',
+          binding: {
+            serverIdentityId: args.serverIdentityId,
+            accountId: args.accountId,
+            authentication: { kind: 'account', tokenEpoch: args.tokenEpochHint },
+            actionId: args.actionId,
+            requestId: args.requestId,
+            target,
+            machineId: target.machineId,
+            custodianAccountId: 'bob',
+            installationId: args.installationId,
+            accountEncryptionMode: 'e2ee',
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
+          },
+        },
+      };
+    });
+
+    const prepared = await prepareExternalActionRequesterAccountAuthorizationWithEnvelope(args);
+    if (!prepared || prepared.envelope.v !== 2) throw new Error('expected prepared E2EE spawn envelope');
+    expect(prepared.envelope.sessionSpawnAdmission).toEqual(expectedAdmission);
+
+    // Stale internal folderId input is rejected before reaching Home.
+    const postCountBeforeStale = post.mock.calls.length;
+    await expect(prepareExternalActionRequesterAccountAuthorizationWithEnvelope({
+      ...args,
+      requestId: 'bob-e2ee-spawn-stale',
+      input: { ...publicInput, organizationPlacement: internalPlacement },
+    })).resolves.toBeNull();
+    expect(post).toHaveBeenCalledTimes(postCountBeforeStale);
+
+    // Feed the exact sealed envelope and authorization into the daemon receiver.
+    const sessionSpawnNew = vi.fn(async (input: unknown) => {
+      expect(input).toMatchObject({
+        creationKey: 'e2ee-signed-spawn',
+        executionTarget: { serverId: 'bob-profile', machineId: target.machineId },
+        organizationPlacement: internalPlacement,
+      });
+      return {
+        type: 'success' as const,
+        disposition: 'created' as const,
+        sessionId: 'sess-e2ee-spawn-1',
+        executionTarget: { serverId: 'bob-profile', machineId: target.machineId },
+        organizationPlacement: internalPlacement,
+        initialInput: { status: 'notRequested' as const },
+      };
+    });
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      sessionSpawnNew,
+    });
+    const accountPrincipal = {
+      accountId: 'bob',
+      authentication: { kind: 'account' as const, tokenEpoch: 7 },
+      authority: 'present_user' as const,
+    };
+    const executed = await executeExternalAction({
+      actionId: 'session.spawn_new',
+      envelope: prepared.envelope,
+      principal: accountPrincipal,
+      currentMachineId: target.machineId,
+      currentServerId: 'bob-profile',
+      currentServerHttpBaseUrl: 'https://bob-home.test',
+      currentInstallationId: 'alice-installation',
+      executionAuthorization: prepared.authorization,
+      externalActionMachineRequestPrivateKey: keys.secretKey,
+      resolveEncryption: async () => ({ serverIdentityId: 'srv_bob_home', material }),
+      verifyExecutionAuthorization: (input) => verifyExternalActionExecutionAuthorizationCurrent({
+        ...input,
+        installationId: 'alice-installation',
+        privateKey: keys.secretKey,
+        serverHttpBaseUrl: 'https://bob-home.test',
+      }),
+      resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'bob-daemon', encryption: null } }),
+      executor,
+    });
+    expect(executed.kind).toBe('response');
+    if (executed.kind !== 'response') throw new Error('expected successful E2EE response');
+    const binding = {
+      serverIdentityId: args.serverIdentityId,
+      accountId: args.accountId,
+      authentication: { kind: 'account' as const, tokenEpoch: args.tokenEpochHint },
+      actionId: args.actionId,
+      requestId: args.requestId,
+      target,
+    };
+    expect(openExternalActionResponseV2({
+      envelope: executed.response,
+      binding,
+      request: prepared.envelope,
+      material,
+    })).toEqual({
+      ok: true,
+      result: {
+        type: 'success',
+        disposition: 'created',
+        sessionId: 'sess-e2ee-spawn-1',
+        executionTarget: { serverId: 'bob-profile', machineId: target.machineId },
+        organizationPlacement: publicPlacement,
+        initialInput: { status: 'notRequested' },
+      },
+    });
+    expect(sessionSpawnNew).toHaveBeenCalledTimes(1);
+
+    // A sealed envelope whose sessionSpawnAdmission disagrees with the opened
+    // public input fails opened_input_admission without invoking sessionSpawnNew.
+    const tamperedEnvelope = sealExternalActionRequestV2({
+      binding,
+      material,
+      input: publicInput,
+      sessionSpawnAdmission: {
+        ...expectedAdmission,
+        organizationPlacement: { folderId: 'sec_other', tagIds: ['tag_s1', 'tag_s2'] },
+      },
+      randomBytes: (length) => new Uint8Array(length).fill(24),
+    });
+    const tamperedAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+      ...prepared.authorization,
+      binding: {
+        ...prepared.authorization.binding,
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(tamperedEnvelope),
+      },
+    });
+    const tamperedResult = await executeExternalAction({
+      actionId: 'session.spawn_new',
+      envelope: tamperedEnvelope,
+      principal: accountPrincipal,
+      currentMachineId: target.machineId,
+      currentServerId: 'bob-profile',
+      currentServerHttpBaseUrl: 'https://bob-home.test',
+      currentInstallationId: 'alice-installation',
+      executionAuthorization: tamperedAuthorization,
+      externalActionMachineRequestPrivateKey: keys.secretKey,
+      resolveEncryption: async () => ({ serverIdentityId: 'srv_bob_home', material }),
+      verifyExecutionAuthorization: async () => true,
+      resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'bob-daemon', encryption: null } }),
+      executor,
+    });
+    expect(tamperedResult).toEqual({
+      kind: 'invalid_request',
+      errorCode: 'invalid_encrypted_envelope',
+      requestId: args.requestId,
+    });
+    expect(sessionSpawnNew).toHaveBeenCalledTimes(1);
   });
 });

@@ -20,7 +20,7 @@ import type { ActionStartDiagnosticV1 } from '@happier-dev/protocol/actions/exec
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ManagedAcquireInputV1Schema, ManagedAdmissionComputeInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewActionInputV2Schema, SessionSpawnNewInputV2Schema, admitSessionSpawnNewActionInputV2, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 
 import { reconcileExternalActionTarget } from './reconcileExternalActionTarget';
 import { projectExternalActionRequesterHttpAuthorization, resolveExternalActionAccountInvocationSurface } from '@/api/externalActionExecutionAuthorization';
@@ -480,9 +480,16 @@ export async function executeExternalAction(input: Readonly<{
     if (recoveryAdmission && !sameStrictJsonValue(managedAdmission, recoveryAdmission)) {
       throw new TypeError('Managed recovery input mismatch');
     }
-    if (envelope.data.sessionSpawnAdmission && (actionId.data !== 'session.spawn_new'
-      || !sameStrictJsonValue(projectApiTokenSessionSpawnAdmissionV1(decodedInput), envelope.data.sessionSpawnAdmission))) {
-      throw new TypeError('Session admission input mismatch');
+    if (envelope.data.sessionSpawnAdmission) {
+      if (actionId.data !== 'session.spawn_new') {
+        throw new TypeError('Session admission input mismatch');
+      }
+      const admissionInput = binding?.managedContinuation
+        ? decodedInput
+        : admitSessionSpawnNewActionInputV2(SessionSpawnNewActionInputV2Schema.parse(decodedInput));
+      if (!sameStrictJsonValue(projectApiTokenSessionSpawnAdmissionV1(admissionInput), envelope.data.sessionSpawnAdmission)) {
+        throw new TypeError('Session admission input mismatch');
+      }
     }
   } catch (error) {
     refuseExternalActionPhase('opened_input_admission', input.currentMachineId, error);

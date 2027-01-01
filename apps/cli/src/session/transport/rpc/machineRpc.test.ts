@@ -89,7 +89,7 @@ import {
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 
-import { callExactMachineRpc, callMachineRpc, readMachineRpcRequestDisposition } from './machineRpc';
+import { callExactMachineRpc, callMachineRpc, dispatchRequesterSessionSpawnNewRpc, readMachineRpcRequestDisposition } from './machineRpc';
 import { createSpawnedSession } from '@/session/services/createSpawnedSession';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -763,7 +763,7 @@ describe('callMachineRpc', () => {
       expect(JSON.stringify(request)).not.toContain(token);
       return { status: 200, data: { v: 1, actionId: 'session.spawn_new', requestId: request.envelope.requestId,
         execution: { ok: true, result: { type: 'success', disposition: 'created', sessionId: 'bob-session',
-          executionTarget: input.executionTarget, organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } } } } };
+          executionTarget: input.executionTarget, organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' } } } } };
     });
     socket.emit.mockImplementation(() => { throw new Error('Raw shared Machine spawn is forbidden'); });
     const executor = createCliActionExecutorFromCredentials({ credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
@@ -803,6 +803,272 @@ describe('callMachineRpc', () => {
       expect(socket.emit).not.toHaveBeenCalled();
       expect(effects).toEqual(callerKind === 'undisclosed' ? [] : ['disclosure']);
     }
+  });
+
+  it.each(['plain', 'e2ee'] as const)('projects nonempty placement across the foreign persistent Machine Action route and returns the private creation receipt (%s)', async (mode) => {
+    const {
+      ExternalActionExecutionAuthorizationRequestV1Schema,
+      computeExternalActionRequestEnvelopeDigestV1,
+      openExternalActionRequestV2,
+      prepareExternalActionResponseV2,
+    } = await import('@happier-dev/protocol/actions');
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(43));
+    const secret = new Uint8Array(32).fill(44);
+    const material = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(secret) };
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'bob', tokenEpoch: 7,
+      provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+    const credentials = {
+      token,
+      encryption: mode === 'e2ee' ? { type: 'legacy' as const, secret } : null,
+      credentialProvenance: 'stored_session' as const,
+    };
+    const internalPlacement = { folderId: 'sec_remote', tagIds: ['tag_remote_a', 'tag_remote_b'] };
+    const publicPlacement = { sectionId: 'sec_remote', tagIds: ['tag_remote_a', 'tag_remote_b'] };
+    const input = {
+      executionTarget: { serverId: 'home', machineId: 'machine-session' },
+      creationKey: `remote-placement-${mode}`,
+      directory: { kind: 'managed' as const },
+      organizationPlacement: internalPlacement,
+      agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    };
+    const expectedPublicInput = { ...input, organizationPlacement: publicPlacement };
+    const machineDataKey = mode === 'e2ee'
+      ? publishedMachineDataEncryptionKey({
+          contentKey: new Uint8Array(32).fill(45),
+          recipientPublicKey: deriveBoxPublicKeyFromSeed(material.machineKey),
+        })
+      : encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'plain', v: null })));
+    axiosGet.mockImplementation(async (url) => {
+      if (String(url).endsWith('/v1/machines')) return { status: 200, data: [{
+        id: 'machine-session', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
+        access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use', resourceMode: mode, accessState: 'ready' },
+      }] };
+      if (String(url).endsWith('/v1/account/profile')) return { status: 200, data: {
+        id: 'bob', timestamp: 1, firstName: null, lastName: null, avatar: null, github: null,
+      } };
+      if (String(url).endsWith('/v1/account/encryption')) return { status: 200, data: { mode, updatedAt: 1 } };
+      return { status: 200, data: { machine: {
+        storageMode: mode, id: 'machine-session', kind: 'persistent',
+        active: true, revokedAt: null, replacedByMachineId: null,
+        installationId: 'installed-current', installationPublicKey: encodeBase64(installation.publicKey),
+        access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use', resourceMode: mode, accessState: 'ready' },
+        dataEncryptionKey: machineDataKey,
+      } } };
+    });
+    let replyPlacement: Record<string, unknown> = publicPlacement;
+    axiosPost.mockImplementation(async (url, body) => {
+      const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+      if (String(url).endsWith('/execution-authorization')) {
+        return { status: 200, data: { v: 1, token: 'home-proof', binding: {
+          accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 }, custodianAccountId: 'alice',
+          serverIdentityId: 'srv_home', machineId: 'machine-session', installationId: 'installed-current', accountEncryptionMode: mode,
+          actionId: 'session.spawn_new', requestId: request.envelope.requestId, target: request.envelope.target,
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
+        } } };
+      }
+      expect(String(url)).toBe('https://api.example.test/v1/actions/session.spawn_new');
+      const actionReply = {
+        ok: true as const,
+        result: {
+          type: 'success' as const,
+          disposition: 'created' as const,
+          sessionId: 'bob-remote-session',
+          executionTarget: input.executionTarget,
+          organizationPlacement: replyPlacement,
+          initialInput: { status: 'notRequested' as const },
+        },
+      };
+      if (mode === 'plain') {
+        expect(request.envelope).toMatchObject({ v: 1, input: expectedPublicInput });
+        return { status: 200, data: {
+          v: 1, actionId: 'session.spawn_new', requestId: request.envelope.requestId, execution: actionReply,
+        } };
+      }
+      expect(request.envelope.v).toBe(2);
+      if (request.envelope.v !== 2) throw new Error('expected encrypted envelope');
+      const binding = {
+        serverIdentityId: 'srv_home', accountId: 'bob', authentication: { kind: 'account' as const, tokenEpoch: 7 },
+        actionId: 'session.spawn_new', requestId: request.envelope.requestId, target: request.envelope.target,
+      };
+      expect(openExternalActionRequestV2({ envelope: request.envelope, binding, material })?.input).toEqual(expectedPublicInput);
+      return { status: 200, data: prepareExternalActionResponseV2({
+        request: request.envelope, binding, material, executedMachineId: 'machine-session',
+        randomBytes: (length) => new Uint8Array(length).fill(46), execution: actionReply,
+      }).response };
+    });
+    socket.emit.mockImplementation(() => { throw new Error('Foreign persistent Machine spawn must use Action HTTP'); });
+
+    const created = await dispatchRequesterSessionSpawnNewRpc({
+      credentials, input, serverId: 'home', serverUrl: 'https://api.example.test', serverIdentityId: 'srv_home',
+      context: { surface: 'cli', authority: 'present_user' },
+      onRequesterSessionCredentialDisclosure: () => true,
+    });
+    expect(created).toEqual({
+      ok: true,
+      result: {
+        type: 'success', disposition: 'created', sessionId: 'bob-remote-session',
+        executionTarget: input.executionTarget, organizationPlacement: internalPlacement,
+        initialInput: { status: 'notRequested' },
+      },
+    });
+
+    replyPlacement = internalPlacement;
+    const staleReply = await dispatchRequesterSessionSpawnNewRpc({
+      credentials, input, serverId: 'home', serverUrl: 'https://api.example.test', serverIdentityId: 'srv_home',
+      context: { surface: 'cli', authority: 'present_user' },
+      onRequesterSessionCredentialDisclosure: () => true,
+    });
+    expect(staleReply).toEqual({
+      ok: false, errorCode: 'invalid_action_transport_output', error: 'invalid_action_transport_output',
+    });
+    expect(socket.emit).not.toHaveBeenCalled();
+  });
+
+  it('preserves internal folderId placement on the private Machine RPC for reviewed second-opinion spawns', async () => {
+    const {
+      ExternalActionExecutionAuthorizationV1Schema,
+      ExternalActionRequestEnvelopeSchema,
+      computeExternalActionRequestEnvelopeDigestV1,
+    } = await import('@happier-dev/protocol/actions');
+    const { sealExternalActionRequesterAccountContextV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
+    const { requesterActionContext } = await import('@/daemon/sessionEncryption/requesterAccountActionContext');
+    const sourceKeys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(51));
+    const modelInstallation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(52));
+    const internalPlacement = { folderId: 'sec_opinion', tagIds: ['tag_opinion_1', 'tag_opinion_2'] };
+    const launch = {
+      executionTarget: { serverId: 'home', machineId: 'model-machine' },
+      directory: { kind: 'path' as const, path: '/reviewed' },
+      organizationPlacement: internalPlacement,
+      agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    };
+    const source = { kind: 'session' as const, message: { kind: 'session' as const,
+      session: { serverId: 'home', sessionId: 'source-session' }, messageId: 'answer' } };
+    const reviewer = { selection: { kind: 'model' as const, launch }, participantSlotId: 'reviewed-slot', sourceAccess: 'read' as const };
+    const rootInput = {
+      intent: 'ask' as const, source, title: 'Review', question: 'Check this', reviewers: [reviewer],
+      retry: { creationLocalId: 'opinion-create', quoteLocalId: 'opinion-quote', questionLocalId: 'opinion-question' },
+      confirmedPreview: {
+        source, sourceAudienceAccountIds: ['bob'], sourceContentReady: true,
+        discussionAudienceAccountIds: ['bob'], missingDiscussionSourceAccountIds: [],
+        discussionDisclosure: { ok: true as const }, canGrantSource: true,
+        reviewers: [{ ...reviewer, runtimeAccountId: 'bob', audienceAccountIds: ['bob'],
+          missingSourceAccountIds: [], canGrantSource: true, disclosure: { ok: true as const } }],
+      },
+    };
+    const originalActionEnvelope = ExternalActionRequestEnvelopeSchema.parse({
+      v: 1, requestId: 'reviewed-opinion', target: { kind: 'machine', machineId: 'source-machine' }, input: rootInput,
+    });
+    const baseRoot = ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1, token: 'opinion-root', binding: {
+        accountId: 'bob', custodianAccountId: 'source-owner', authentication: { kind: 'account', tokenEpoch: 1 },
+        serverIdentityId: 'srv_home', machineId: 'source-machine', installationId: 'source-installation',
+        accountEncryptionMode: 'plain', actionId: 'discussion.second_opinion.start',
+        requestId: originalActionEnvelope.requestId, target: originalActionEnvelope.target,
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope),
+      },
+    });
+    const requesterCredentials = { token: 'bob-private', encryption: null };
+    const projection = {
+      accountId: 'bob',
+      serverId: 'home',
+      accountEncryptionMode: 'plain' as const,
+      isCurrent: async () => true,
+      sealRequesterAccountContext: async (request: Omit<Parameters<typeof sealExternalActionRequesterAccountContextV1>[0], 'credentials' | 'randomBytes'>) =>
+        sealExternalActionRequesterAccountContextV1({
+          ...request,
+          credentials: { token: requesterCredentials.token, encryption: null },
+          randomBytes: (length) => new Uint8Array(length).fill(53),
+        }),
+    };
+    Object.defineProperty(projection, requesterActionContext, {
+      value: { credentials: requesterCredentials, serverHttpBaseUrl: 'https://api.example.test', isCurrent: async () => true },
+      enumerable: false,
+    });
+    const root = { ...baseRoot };
+    Object.defineProperty(root, 'requesterAccountProjection', { value: projection, enumerable: false });
+
+    const summary = {
+      id: 'created-opinion', ownerAccountId: 'bob', encryptionMode: 'plain', anchor: null,
+      access: 'owner', keyReadiness: true, dataEncryptionKey: null, creationLocalId: 'opinion-create',
+      titleContent: { t: 'plain', v: { v: 1, title: 'Review' } },
+      latestMessage: { id: 'quote', localId: 'opinion-quote', seq: 1, authorAccountId: null,
+        accountActor: null, producerV1: null, createdAt: 1 },
+      messageSeq: 1, lastReadSeq: 0, unreadCount: 0, unreadMentionCount: 0, recentAuthorAccountIds: [], archivedAt: null,
+      capabilities: { postMessages: true, rename: true, archive: true, restore: false, askAgent: true,
+        sendToSession: true, manageAccess: true, leave: false },
+    };
+    axiosGet.mockImplementation(async (url) => {
+      if (String(url).endsWith('/v1/discussions/created-opinion')) return { status: 200, data: { discussion: summary } };
+      if (String(url).endsWith('/v1/discussions/created-opinion/participants')) return { status: 200, data: {
+        discussionId: 'created-opinion', ownerAccountId: 'bob', access: 'owner', grants: [], participants: [{
+          participant: { kind: 'model', participantSlotId: 'reviewed-slot' }, sessionId: null, createdAt: 1,
+          answerPolicy: 'when_addressed', launch,
+        }],
+      } };
+      if (String(url).endsWith('/v1/machines/model-machine')) return { status: 200, data: { machine: {
+        id: 'model-machine', kind: 'persistent', storageMode: 'plain', active: true,
+        revokedAt: null, replacedByMachineId: null,
+        installationId: 'model-installation', installationPublicKey: encodeBase64(modelInstallation.publicKey),
+        dataEncryptionKey: encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'plain', v: null }))),
+      } } };
+      throw new Error(`Unexpected second-opinion HTTP read: ${String(url)}`);
+    });
+    const spawnInput = {
+      ...launch,
+      creationKey: 'reviewed-slot',
+      initialTriggers: [],
+      discussionParticipant: { discussionId: 'created-opinion', participantSlotId: 'reviewed-slot' },
+    };
+    const emittedPayloads: Array<{ method: string; params: unknown }> = [];
+    let rpcReplyPlacement: Record<string, unknown> = internalPlacement;
+    socket.emit.mockImplementation((event, payload, ack) => {
+      if (event !== SOCKET_RPC_EVENTS.CALL) return;
+      emittedPayloads.push({ method: payload.method, params: payload.params });
+      ack({
+        ok: true,
+        result: {
+          type: 'success', disposition: 'created', sessionId: 'opinion-session-1',
+          executionTarget: launch.executionTarget, organizationPlacement: rpcReplyPlacement,
+          initialInput: { status: 'notRequested' },
+        },
+      });
+    });
+
+    const context = {
+      surface: 'rpc' as const,
+      externalActionExecutionAuthorization: root,
+      externalActionTarget: originalActionEnvelope.target,
+      originalActionEnvelope,
+    };
+    const created = await dispatchRequesterSessionSpawnNewRpc({
+      credentials: requesterCredentials, input: spawnInput, serverId: 'home', serverUrl: 'https://api.example.test',
+      context, externalActionMachineInstallationId: 'source-installation',
+      externalActionMachineRequestPrivateKey: sourceKeys.secretKey,
+    });
+    expect(created).toEqual({
+      ok: true,
+      result: {
+        type: 'success', disposition: 'created', sessionId: 'opinion-session-1',
+        executionTarget: launch.executionTarget, organizationPlacement: internalPlacement,
+        initialInput: { status: 'notRequested' },
+      },
+    });
+    expect(emittedPayloads).toEqual([{
+      method: `model-machine:${RPC_METHODS.SESSION_SPAWN_NEW}`,
+      params: spawnInput,
+    }]);
+
+    // Private Machine RPC retains SessionSpawnNewResultV1Schema (folderId) and rejects public sectionId.
+    rpcReplyPlacement = { sectionId: 'sec_opinion', tagIds: ['tag_opinion_1', 'tag_opinion_2'] };
+    const rejectedPublicReply = await dispatchRequesterSessionSpawnNewRpc({
+      credentials: requesterCredentials, input: spawnInput, serverId: 'home', serverUrl: 'https://api.example.test',
+      context, externalActionMachineInstallationId: 'source-installation',
+      externalActionMachineRequestPrivateKey: sourceKeys.secretKey,
+    });
+    expect(rejectedPublicReply).toEqual({
+      ok: false, errorCode: 'invalid_action_transport_output', error: 'invalid_action_transport_output',
+    });
+    expect(axiosPost).not.toHaveBeenCalled();
   });
 
   it('keeps passive change reads on the exact Machine socket and advances the accepted snapshot', async () => {

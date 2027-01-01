@@ -127,7 +127,7 @@ import { getServerProfile } from '@/server/serverProfiles';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import type { dispatchRequesterSessionSpawnNewRpc } from '@/session/transport/rpc/machineRpc';
-import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
@@ -1472,7 +1472,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       // another selected Machine uses Home's named Session-start admission.
       // Both retain terminal policy and exact Machine admission.
       const pairedSessionCreation = actionId === 'session.spawn_new' && provenance?.provenance.kind === 'terminal'
-        ? SessionSpawnNewInputV2Schema.safeParse(input) : null;
+        ? SessionSpawnNewActionInputV2Schema.safeParse(input) : null;
       // A standalone CLI has no UI reverse-dispatch connection. The own daemon
       // already owns client placement, Account binding and terminal policy.
       const settingsAction = isSettingsDeclarationActionIdV1(actionId);

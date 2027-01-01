@@ -1,7 +1,8 @@
 import chalk from 'chalk';
 import { HappierActionError } from '@happier-dev/sdk';
 import { randomUUID } from 'node:crypto';
-import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol';
 
 import { hasFlag } from '@/cli/commands/shared/argvFlags';
@@ -158,7 +159,7 @@ export async function cmdSessionCreate(
     recordStartupPhase('connected_services');
     actionRes = await executor.execute(
       'session.spawn_new',
-      resolvedActionInput,
+      projectSessionSpawnNewActionInputV2(resolvedActionInput),
       {
         surface: 'cli',
         defaultSessionId: null,
@@ -219,7 +220,7 @@ export async function cmdSessionCreate(
   })) {
     return;
   }
-  const parsedCreated = SessionSpawnNewResultV1Schema.safeParse(rawCreated);
+  const parsedCreated = SessionSpawnNewActionResultV1Schema.safeParse(rawCreated);
   if (!parsedCreated.success) {
     throw new Error('session_create_failed');
   }

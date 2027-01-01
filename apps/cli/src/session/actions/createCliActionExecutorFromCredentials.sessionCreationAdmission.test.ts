@@ -5,7 +5,7 @@ import { getActionSpec, PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protoc
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import { PLUGIN_ACTION_EXECUTE_PATH } from '@/plugins/daemon/controlRoutes';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
-import { SessionSpawnNewInputV2Schema, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol';
+import { SessionSpawnNewActionInputV2Schema, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol';
 import { ExternalActionRequestEnvelopeV2Schema, openExternalActionRequestV2,
     prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions';
 import { configuration } from '@/configuration';
@@ -330,7 +330,7 @@ describe('paired terminal Action admission', () => {
             const serverId = configuration.activeServerId;
             writeDaemonState({ pid: process.pid, httpPort: 43123, startedAt: Date.now(), startedWithCliVersion: 'test',
                 controlToken: 'fixture-control-token', machineId: 'own-machine', accountId: daemonAccountId });
-            const input = SessionSpawnNewInputV2Schema.parse({ creationKey: 'terminal-create',
+            const input = SessionSpawnNewActionInputV2Schema.parse({ creationKey: 'terminal-create',
                 executionTarget: { serverId, machineId: 'own-machine' }, directory: { kind: 'managed' },
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } });
             // HTTP and persisted daemon publication are the system boundaries;
@@ -370,6 +370,118 @@ describe('paired terminal Action admission', () => {
             expect(result).toEqual(errorCode === null
                 ? { ok: true, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' } }
                 : { ok: false, errorCode, error: errorCode });
+        });
+    });
+
+    it('admits nonempty public sectionId placement for paired-terminal Session creation across own and remote Machines and rejects stale folderId input', async () => {
+        await withConfiguredDaemonTestHome({ prefix: 'happier-terminal-create-placement-',
+            env: { HAPPIER_CLI_PRESENT_USER: 'allowed' } }, async () => {
+            const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 4,
+                provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
+            const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
+            const serverId = configuration.activeServerId;
+            const placement = { sectionId: 'sec_term', tagIds: ['tag_term_1', 'tag_term_2'] } as const;
+            const ownInput = SessionSpawnNewActionInputV2Schema.parse({
+                creationKey: 'terminal-create-own',
+                executionTarget: { serverId, machineId: 'own-machine' },
+                directory: { kind: 'managed' },
+                organizationPlacement: placement,
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+            });
+            const remoteInput = SessionSpawnNewActionInputV2Schema.parse({
+                creationKey: 'terminal-create-remote',
+                executionTarget: { serverId, machineId: 'remote-machine' },
+                directory: { kind: 'managed' },
+                organizationPlacement: placement,
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+            });
+            writeDaemonState({ pid: process.pid, httpPort: 43123, startedAt: Date.now(), startedWithCliVersion: 'test',
+                controlToken: 'fixture-control-token', machineId: 'own-machine', accountId: 'owner' });
+
+            const daemonRequests: unknown[] = [];
+            const homeRequests: unknown[] = [];
+            vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+                if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+                if (url.endsWith('/v1/machines')) return { status: 200, data: [{
+                    id: 'remote-machine', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
+                    access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+                }] };
+                if (url.endsWith('/v1/machines/own-machine')) return { status: 200, data: { machine: {
+                    id: 'own-machine', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
+                    dataEncryptionKey: null, runnerContentKeyBinding: null,
+                } } };
+                throw new Error(`Unexpected Home read: ${url}`);
+            });
+            vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+                expect(url).toBe('https://home.test/v1/actions/session.spawn_new');
+                homeRequests.push(body);
+                const envelope = body as { requestId: string; target: unknown; input: unknown };
+                expect(envelope.target).toEqual({ kind: 'machine', machineId: 'remote-machine' });
+                expect(envelope.input).toEqual(remoteInput);
+                return { status: 200, data: {
+                    v: 1, actionId: 'session.spawn_new', requestId: envelope.requestId,
+                    execution: { ok: true, result: {
+                        type: 'success', disposition: 'created', sessionId: 'sess-remote',
+                        executionTarget: remoteInput.executionTarget,
+                        organizationPlacement: placement,
+                        initialInput: { status: 'notRequested' },
+                    } },
+                } };
+            });
+            vi.stubGlobal('fetch', async (url: unknown, options: RequestInit) => {
+                expect(String(url)).toBe('http://127.0.0.1:43123/actions/root/execute');
+                const body = JSON.parse(String(options.body));
+                daemonRequests.push(body);
+                return Response.json({ ok: true, result: {
+                    type: 'success', disposition: 'created', sessionId: 'sess-own',
+                    executionTarget: ownInput.executionTarget,
+                    organizationPlacement: placement,
+                    initialInput: { status: 'notRequested' },
+                } });
+            });
+
+            const executor = createCliActionExecutorFromCredentials({
+                credentials, externalActionClient: true,
+                serverId, serverIdentityId: 'srv_home', serverApiUrl: 'https://home.test',
+                resolveServerFeaturesSnapshot: async () => ({ status: 'unsupported', reason: 'endpoint_missing' }),
+                actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) },
+            });
+
+            await expect(executor.execute('session.spawn_new', ownInput, { surface: 'cli' })).resolves.toEqual({
+                ok: true,
+                result: {
+                    type: 'success', disposition: 'created', sessionId: 'sess-own',
+                    executionTarget: ownInput.executionTarget,
+                    organizationPlacement: placement,
+                    initialInput: { status: 'notRequested' },
+                },
+            });
+            expect(daemonRequests).toEqual([{
+                actionId: 'session.spawn_new',
+                input: ownInput,
+                target: { kind: 'machine', machineId: 'own-machine' },
+            }]);
+
+            await expect(executor.execute('session.spawn_new', remoteInput, { surface: 'cli' })).resolves.toEqual({
+                ok: true,
+                result: {
+                    type: 'success', disposition: 'created', sessionId: 'sess-remote',
+                    executionTarget: remoteInput.executionTarget,
+                    organizationPlacement: placement,
+                    initialInput: { status: 'notRequested' },
+                },
+            });
+            expect(homeRequests).toHaveLength(1);
+
+            // Without a matching local daemon, stale internal folderId input is not
+            // admitted by pairedSessionCreation and fails public schema validation.
+            writeDaemonState({ pid: process.pid, httpPort: 43123, startedAt: Date.now(), startedWithCliVersion: 'test',
+                controlToken: 'fixture-control-token', machineId: 'own-machine', accountId: 'different-account' });
+            await expect(executor.execute('session.spawn_new', {
+                ...remoteInput,
+                organizationPlacement: { folderId: 'sec_term', tagIds: ['tag_term_1'] },
+            }, { surface: 'cli' })).resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+            expect(homeRequests).toHaveLength(1);
         });
     });
 });

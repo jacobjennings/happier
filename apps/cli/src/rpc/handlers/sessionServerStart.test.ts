@@ -14,9 +14,17 @@ import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import type { SessionLifecycleActionHandler } from '@/session/actions/lifecycle/sessionLifecycleTypes';
 
+import { createServer, type Server } from 'node:http';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { configuration } from '@/configuration';
+import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createAvailableSessionSpawnMachineSnapshot } from '@/testkit/backends/apiSessionSocketHarness';
+
 import {
     registerSessionServerStartRpcHandler,
 } from "./sessionServerStart";
+import { registerMachineSessionServerStartRpcHandler } from './sessionServerStartMachineBinding';
 import { createMachineSessionServerStartSpawnLifecycleTransport } from './sessionServerStartLifecycleAdapter';
 
 const plainCurrentness: AccountEncryptionCurrentnessResponse = createAccountEncryptionCurrentnessFixture({
@@ -463,5 +471,168 @@ describe('createMachineSessionServerStartSpawnLifecycleTransport', () => {
             lifecycleSpawnRequest,
             { signal: controller.signal },
         )).rejects.toBe(controller.signal.reason);
+    });
+});
+
+describe('registerMachineSessionServerStartRpcHandler', () => {
+    it('projects nonempty folderId placement through session.spawn_new and returns the settled private receipt', async () => {
+        const sessionId = 'session-auto-1';
+        const placement = { folderId: 'sec_auto', tagIds: ['tag_auto_1', 'tag_auto_2'] };
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`;
+        let workspaceDir = '/workspace/project';
+        const server: Server = createServer((req, res) => {
+            const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
+            res.setHeader('content-type', 'application/json');
+            if (req.method === 'GET' && url.pathname === '/v1/account/profile') {
+                res.end(JSON.stringify(AccountProfileSchema.parse({ id: 'account-1' })));
+                return;
+            }
+            if (req.method === 'GET' && url.pathname === '/v2/account/settings') {
+                res.end(JSON.stringify({ version: 1, content: { t: 'plain', v: {} } }));
+                return;
+            }
+            if (req.method === 'GET' && url.pathname === '/v2/account/settings/history') {
+                res.end(JSON.stringify({ snapshots: [] }));
+                return;
+            }
+            if (req.method === 'GET' && url.pathname === '/v1/account/encryption') {
+                res.end(JSON.stringify({ mode: 'plain', updatedAt: 7 }));
+                return;
+            }
+            if (req.method === 'GET' && url.pathname === '/v1/account/encryption/currentness') {
+                res.end(JSON.stringify(plainCurrentness));
+                return;
+            }
+            if (req.method === 'GET' && url.pathname === '/v1/machines/machine-1') {
+                res.end(JSON.stringify({ machine: createAvailableSessionSpawnMachineSnapshot('machine-1') }));
+                return;
+            }
+            if (req.method === 'POST' && url.pathname === '/v2/sessions/lookup-by-tags') {
+                res.end(JSON.stringify({ sessions: [] }));
+                return;
+            }
+            if (req.method === 'GET' && url.pathname === `/v2/sessions/${sessionId}`) {
+                res.end(JSON.stringify({
+                    session: {
+                        id: sessionId,
+                        seq: 1,
+                        createdAt: 1,
+                        updatedAt: 2,
+                        active: true,
+                        activeAt: 2,
+                        archivedAt: null,
+                        metadata: JSON.stringify({ path: workspaceDir, host: 'machine-1' }),
+                        metadataVersion: 1,
+                        agentState: null,
+                        agentStateVersion: 0,
+                        pendingCount: 0,
+                        pendingVersion: 0,
+                        dataEncryptionKey: null,
+                        encryptionMode: 'plain',
+                        share: null,
+                    },
+                }));
+                return;
+            }
+            if (req.method === 'GET' && url.pathname.startsWith('/v1/account/entity-rows/')) {
+                const purposes = url.pathname.endsWith('/connected-accounts/purposes');
+                res.end(JSON.stringify({
+                    status: 'present',
+                    revision: 1,
+                    content: {
+                        t: 'plain',
+                        v: purposes ? { key: 'purposes', value: { v: 1, bindings: [] } } : { v: 1, entries: [] },
+                    },
+                }));
+                return;
+            }
+            res.statusCode = 404;
+            res.end(JSON.stringify({ error: 'not_found' }));
+        });
+        await new Promise<void>((resolve) => {
+            server.listen(0, '127.0.0.1', () => resolve());
+        });
+        const address = server.address();
+        if (!address || typeof address === 'string') {
+            server.close();
+            throw new Error('Failed to bind local Home test server');
+        }
+        try {
+            resetActiveAccountSettingsSnapshotForTests();
+            await withConfiguredDaemonTestHome({
+                prefix: 'happier-server-start-placement-',
+                env: {
+                    HAPPIER_SERVER_URL: `http://127.0.0.1:${address.port}`,
+                    HAPPIER_WEBAPP_URL: 'http://127.0.0.1:3000',
+                },
+            }, async ({ homeDir }) => {
+                workspaceDir = homeDir;
+                const serverId = configuration.activeServerId;
+                const handlers = new Map<string, RpcHandler>();
+                const registrar: RpcHandlerRegistrar = {
+                    registerHandler(method, handler) {
+                        handlers.set(method, handler);
+                    },
+                };
+                const spawnLifecycleHandler = vi.fn<SessionLifecycleActionHandler>(async () => ({
+                    type: 'success' as const,
+                    sessionId,
+                    sessionCreationOutcome: {
+                        disposition: 'created' as const,
+                        organizationPlacement: placement,
+                    },
+                }));
+                registerMachineSessionServerStartRpcHandler(registrar, {
+                    machineId: 'machine-1',
+                    token,
+                    readCredentials: async () => ({ token, encryption: null }),
+                    resolveAccountId: async () => 'account-1',
+                    resolveInstallationId: () => 'installation-1',
+                    resolveAccountEncryptionCurrentness: async () => plainCurrentness,
+                    spawnLifecycleHandler,
+                });
+                const handler = handlers.get(SESSION_SERVER_START_DAEMON_RPC_METHOD_V1);
+                if (!handler) throw new Error('expected bound Session server-start handler');
+
+                const spawnInput = {
+                    creationKey: 'automation-run:run-1',
+                    executionTarget: { serverId, machineId: 'machine-1' },
+                    directory: { kind: 'path' as const, path: homeDir },
+                    organizationPlacement: placement,
+                    agentTarget: {
+                        kind: 'agent' as const,
+                        identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
+                    },
+                };
+                const settlement = await handler({
+                    ...request,
+                    start: {
+                        ...request.start,
+                        requestEnvelope: { t: 'plain', v: spawnInput },
+                    },
+                });
+                expect(settlement).toEqual({
+                    type: 'success',
+                    disposition: 'created',
+                    sessionId,
+                    executionTarget: { serverId, machineId: 'machine-1' },
+                    organizationPlacement: placement,
+                    initialInput: { status: 'notRequested' },
+                });
+                expect(spawnLifecycleHandler).toHaveBeenCalledTimes(1);
+                expect(spawnLifecycleHandler.mock.calls[0]?.[0]).toMatchObject({
+                    directory: homeDir,
+                    machineId: 'machine-1',
+                    sessionCreationCorrespondence: {
+                        recipe: {
+                            organization: placement,
+                        },
+                    },
+                });
+            });
+        } finally {
+            resetActiveAccountSettingsSnapshotForTests();
+            await new Promise<void>((resolve) => server.close(() => resolve()));
+        }
     });
 });
