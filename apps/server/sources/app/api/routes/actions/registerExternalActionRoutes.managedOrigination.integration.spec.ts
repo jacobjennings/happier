@@ -1529,11 +1529,14 @@ describe('ordinary Account managed Action origination', () => {
                 const before = delivered.length;
                 // Foreign encrypted managed Session-start is intentionally unavailable:
                 // Home refuses mint and dispatch even if a continuation digest exists.
-                const originalAdmittedInput = row.admittedInput as Record<string, unknown>;
+                const originalAdmittedInput = row.admittedInput;
+                if (typeof originalAdmittedInput !== 'object' || !originalAdmittedInput || Array.isArray(originalAdmittedInput)) {
+                    throw new Error('Expected the retained Home acquisition admission');
+                }
                 await db.managedMachine.update({
                     where: { id: row.id },
                     data: { admittedInput: { ...originalAdmittedInput,
-                        continuation: { requestEnvelopeDigest: root.binding.requestEnvelopeDigest } } as never },
+                        continuation: { requestEnvelopeDigest: root.binding.requestEnvelopeDigest } } },
                 });
                 try {
                     const spawnInput = { executionTarget: { serverId: homeId, machineId: guest.id },
@@ -1559,14 +1562,15 @@ describe('ordinary Account managed Action origination', () => {
                     const spawnDispatchPath = '/v1/actions/session.spawn_new';
                     for (const envelope of [sealedSpawn, codecSpawn, plainSpawn]) {
                         const body = { v: 1, machineId: guest.id, envelope, managedContinuation: continuation };
-                        expect((await instance.inject({ method: 'POST', url: spawnMintPath, payload: body,
-                            headers: sign(spawnMintPath, body) })).statusCode).not.toBe(200);
-                        expect((await instance.inject({ method: 'POST', url: spawnDispatchPath, payload: body,
-                            headers: sign(spawnDispatchPath, body) })).statusCode).not.toBe(200);
+                        for (const path of [spawnMintPath, spawnDispatchPath]) {
+                            const response = await instance.inject({ method: 'POST', url: path, payload: body, headers: sign(path, body) });
+                            expect(response.statusCode, response.body).toBe(401);
+                            expect(response.json()).toEqual({ error: 'invalid_token' });
+                        }
                     }
                     expect(delivered).toHaveLength(before);
                 } finally {
-                    await db.managedMachine.update({ where: { id: row.id }, data: { admittedInput: originalAdmittedInput as never } });
+                    await db.managedMachine.update({ where: { id: row.id }, data: { admittedInput: originalAdmittedInput } });
                 }
                 await db.machine.update({ where: { id: guest.id }, data: { revokedAt: new Date() } });
                 expect((await readRecipient()).statusCode).not.toBe(200);
