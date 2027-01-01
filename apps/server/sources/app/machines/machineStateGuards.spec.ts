@@ -25,7 +25,7 @@ describe("readAvailableMachineIrohEndpointAuthority", () => {
         vi.resetModules();
     });
 
-    it("retains endpoint and required ingress authority while dropping stored extras", async () => {
+    it("retains endpoint and required ingress authority with an invalid Follow sibling and stored extras", async () => {
         mocks.db.machine.findFirst.mockResolvedValue({
             ...currentMachine,
             operationProtocolCapabilities: {
@@ -34,6 +34,7 @@ describe("readAvailableMachineIrohEndpointAuthority", () => {
                     future: true,
                 },
                 providerBrokerIngress: { protocolVersions: [1], future: true },
+                sessionFollow: { contextV1: false },
                 futureCapability: { protocolVersions: [1] },
             },
         });
@@ -48,7 +49,7 @@ describe("readAvailableMachineIrohEndpointAuthority", () => {
     it.each([
         { operationProtocolCapabilities: { irohMachineEndpoint: currentMachine.operationProtocolCapabilities.irohMachineEndpoint } },
         { operationProtocolCapabilities: { ...currentMachine.operationProtocolCapabilities, providerBrokerIngress: { protocolVersions: [2] } } },
-        { operationProtocolCapabilities: { ...currentMachine.operationProtocolCapabilities, sessionFollow: { contextV1: false } } },
+        { operationProtocolCapabilities: { ...currentMachine.operationProtocolCapabilities, irohMachineEndpoint: { protocolVersions: [1], endpointId: "invalid" } } },
         { operationProtocolCapabilitiesRevision: null },
         { revokedAt: new Date(1) },
         { replacedByMachineId: "machine-2" },

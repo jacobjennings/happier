@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { createSettingsColumnFilterActions } from '@/dev/testkit/harness/settingsColumnFilterActions';
 import { CollectionDraftTitleScope, useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 
 import { createProviderErrorV1 } from '@happier-dev/protocol';
@@ -268,6 +269,22 @@ describe('ProviderConnectionsSettingsScreen', () => {
         await waitForHomeGovernance(() => expect(screen.findByTestId('team-credential-catalog-resource:team-1:resource-1')).not.toBeNull());
         await screen.pressByTestIdAsync('team-credential-catalog-resource:team-1:resource-1');
         expect(routerPush).toHaveBeenCalledWith(`/settings/teams/${account.serverId}/team-1/credentials/resource-1`);
+    });
+
+    it('filters the mounted Settings column over the held Provider connections', async () => {
+        const { ProviderConnectionsSettingsScreen } = await import('./ProviderConnectionsSettingsScreen');
+        const screen = await renderScreen(<ProviderConnectionsSettingsScreen />);
+        const actions = await createSettingsColumnFilterActions({ serverId: account.serverId, accountId: 'account-a' }, 'providers');
+        const titles = () => screen.findAllByType(Item).map(item => item.props.title);
+        await waitForHomeGovernance(() => expect(titles()).toContain('Acme'));
+        expect(await actions.get()).toMatchObject({ filters: {} });
+        const filters = { source: { include: ['plugin/other'], exclude: [] } };
+        await actions.set(filters, 'Acme');
+        expect(await actions.get()).toMatchObject({ filters, searchQuery: 'Acme', matchedCount: 0 });
+        expect(titles()).not.toContain('Acme');
+        await actions.clear();
+        expect(await actions.get()).toMatchObject({ filters: {}, searchQuery: 'Acme', matchedCount: 1 });
+        expect(titles()).toContain('Acme');
     });
 
     it('renders the configured connection supplied by the shared Provider RPC boundary', async () => {

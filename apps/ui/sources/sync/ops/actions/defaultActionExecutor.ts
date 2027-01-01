@@ -371,6 +371,7 @@ import { projectProjectListV1 } from '@happier-dev/protocol/workspaces';
 import { listProjectsForActions } from './listProjects';
 import { createUiProjectPagesList } from './projectPagesAction';
 import { createProjectSourceActionDeps } from '@/sync/api/projects/projectSourceActions';
+import { createProjectSourceTeamMoveDeps } from '@/sync/api/projects/projectSourceTeamMove';
 import { canUsePrivateProjectAccountAction, createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
 import { setProjectVisibilityV1 } from '@happier-dev/protocol/projects/projectVisibilityV1';
 import { updateProjectOrganizationV1 } from '@happier-dev/protocol/projects/projectOrganizationV1';
@@ -445,6 +446,11 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import { executeAccountPluginDataEraseAction } from '@/sync/domains/plugins/settings/accountPluginDataEraseAction';
 import { createPluginExecutionOriginActionDeps } from './pluginExecutionOriginActionDeps';
 import { createUiPluginSettingsAdministrationAction } from './pluginSettingsAdministrationAction';
+import { ScopeActionInputSchemas } from '@happier-dev/protocol/actions/scopeActionFamily';
+import { applyWorkspaceFileViewerPreferenceMutationV1 } from '@happier-dev/protocol/account/settings/workspaceFileViewerPreferencesV1';
+import { requireOneShotAccountSettingsMutationApplied } from '@/sync/engine/settings/syncSettings';
+import { openExternalUrl } from '@/utils/url/openExternalUrl';
+import { createUiPendingEditAction } from './pendingEdit';
 import { invokeScopeAction } from './scopeActionFamily';
 import { invokeDiagnosticAction } from '@/components/settings/diagnosis/diagnosticsActionRuntime';
 import { signOutEverywhere } from '@/sync/api/account/signOutEverywhere';
@@ -1009,6 +1015,10 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
   const approvalCoordinator = getSharedBlockingApprovalCoordinator();
   const capturedFamilyPorts = accountContext ? createCapturedScopeFamilyPorts(accountContext, opts?.discussionAttachmentSources) : null;
   const machineAccessAction = opts?.machineAccessAction ?? capturedFamilyPorts?.machineAccessAction;
+  const workflowAction = opts?.workflowAction ?? (accountContext ? createUiWorkflowAction({ account: accountContext }) : undefined);
+  const sourceTeamMove = accountContext && machineAccessAction && workflowAction
+    ? createProjectSourceTeamMoveDeps(accountContext, { machineAccessAction, workflowAction })
+    : undefined;
   const settingsHost = resolveSettingsHost();
   const accountRoleAction = accountContext ? createAccountRoleActionExecutorV1({
     accountId: accountContext.accountId,
@@ -1060,8 +1070,16 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
   const usageActions = accountContext ? createUiUsageActionPorts(accountContext, opts?.usageRecapRender) : undefined;
   const scmActionExecute = opts?.scmActionExecute ?? createUiScmAction(accountContext, { onDispatched: opts?.onScmDispatched });
   const publicProfileHome = opts?.homeDomainAction ?? capturedFamilyPorts?.homeDomainAction;
+  const pendingEdit = accountContext && createUiPendingEditAction(accountContext);
   let deps: ActionExecutorDeps = {
+    ...(sourceTeamMove ? {
+      prepareHostReviewedChildren: sourceTeamMove.prepareHostReviewedChildren,
+      projectSourcesMoveToTeam: sourceTeamMove.projectSourcesMoveToTeam,
+    } : {}),
     buildApprovalPreview: async ({ actionId, input, context, defaultPreview }) => {
+      if (actionId === 'projects.sources.moveToTeam' && sourceTeamMove) {
+        return sourceTeamMove.buildApprovalPreview(input, context, defaultPreview);
+      }
       if (actionId !== 'session.spawn_new' || !accountContext || !machineAccessAction) return defaultPreview;
       const parsed = SessionSpawnNewActionInputV2Schema.safeParse(input);
       if (!parsed.success || !areServerProfileIdentifiersEquivalent(parsed.data.executionTarget.serverId, accountContext.serverId)) return defaultPreview;
@@ -1270,6 +1288,26 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
     scopeAction: async ({ actionId, input, context }) => {
       throwIfAborted(context.signal);
       accountContext?.assertCurrent();
+      if (actionId === 'file.view.preference.set') {
+        if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+        const requested = ScopeActionInputSchemas[actionId].parse(input);
+        try {
+          const result = await accountContext.mutateRawSettings(raw => ({
+            ...applyWorkspaceFileViewerPreferenceMutationV1(raw, requested.mutation),
+          }), { signal: context.signal, observeOutcome: true,
+            ...(requested.expectedSettingsVersion === undefined ? {} : {
+              expectedSettingsVersion: requested.expectedSettingsVersion, rebaseOnConflict: false,
+            }),
+          });
+          const applied = requireOneShotAccountSettingsMutationApplied(result);
+          return { status: 'applied', settingsVersion: applied.settingsVersion };
+        } catch (error) {
+          if (error instanceof Error && 'code' in error && typeof error.code === 'string') {
+            return { ok: false, errorCode: error.code, error: error.message };
+          }
+          throw error;
+        }
+      }
       return await invokeScopeAction(actionId, input, context);
     },
     diagnosticsAction: async ({ actionId, context }) => {
@@ -1290,6 +1328,14 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
     bugReportSubmit: createBugReportSubmitAction(accountContext ?? null),
     appUpdateAction: executeAppUpdateAction,
     updatesAction: createUpdatesAction(accountContext),
+    externalUrlOpen: async ({ url, signal }) => {
+      throwIfAborted(signal);
+      accountContext?.assertCurrent();
+      // Keep the platform open in this invocation: no pre-opened popup on refusal,
+      // deferred task, retry, URL publication or second opener.
+      return await openExternalUrl(url) ? { status: 'opened' }
+        : { ok: false, errorCode: 'external_link_unavailable', error: 'external_link_unavailable' };
+    },
     clipboardWrite: async ({ text, signal }) => {
       throwIfAborted(signal);
       accountContext?.assertCurrent();
@@ -1297,6 +1343,10 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       throwIfAborted(signal);
       accountContext?.assertCurrent();
       return copied ? { status: 'copied' } : { ok: false, errorCode: 'clipboard_unavailable', error: 'clipboard_unavailable' };
+    },
+    sessionPendingEdit: async args => {
+      if (!pendingEdit) return { ok: false, errorCode: 'client_surface_unavailable', error: 'client_surface_unavailable' };
+      return await pendingEdit(args);
     },
     hostExternalSessionAction: executeExternalSessionBrowseAction,
     settingsDeclarationAction: createSettingsDeclarationAction({
@@ -1499,11 +1549,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       read: (artifactId, options) => accountContext.readArtifactPublicLinkResource(artifactId, options?.signal),
       transport: accountContext.artifactAccessGrants,
     }) } : {}),
-    ...(opts?.workflowAction
-      ? { workflowAction: opts.workflowAction }
-      : accountContext
-        ? { workflowAction: createUiWorkflowAction({ account: accountContext }) }
-        : {}),
+    ...(workflowAction ? { workflowAction } : {}),
     ...(accountContext ? {
       readAdmittedInputTypeOptions: async ({ input, context }) => {
         const { consumer } = getActionSpec('action.options.resolve').inputSchema.parse(input) as PublicActionInputById['action.options.resolve'];
@@ -1758,7 +1804,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         const session = (storage.getState() as any)?.sessions?.[sessionId] ?? null;
         return isSessionModeActionAvailable(session);
       },
-    isActionApprovalRequired: (actionId, ctx, input, defaultUiConfirmation?: boolean) => {
+    isActionApprovalRequired: (actionId, ctx, input, defaultUiConfirmation, approvedOperation, approvalScope) => {
       const operationSettings = actionId === 'settings.invoke' ? accountContext?.readLiveSettings() : null;
       const anchor = input && typeof input === 'object' && 'anchor' in input && typeof input.anchor === 'string' ? input.anchor : '';
       const operationPolicy = operationSettings ? resolveSettingsDeclarationOperationApprovalPolicy(anchor, operationSettings) : undefined;
@@ -1768,7 +1814,8 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         authority: ctx.authority,
         actionCaller: ctx.actionCaller,
         presentUserConfirmation: ctx.presentUserConfirmation,
-      }, { defaultSafety: operationSafety, defaultUiConfirmation: defaultUiConfirmation ?? operationPolicy?.uiConfirmationRequired, input });
+      }, { defaultSafety: operationSafety, defaultUiConfirmation: defaultUiConfirmation ?? operationPolicy?.uiConfirmationRequired,
+        input, approvedOperation, approvalScope });
     },
     ...createUiExecutionRunActionDeps(accountContext?.accountLifetime.scope, accountContext),
     resolveSessionSpawnAgentInventorySelection: args => resolveSessionSpawnAgentInventorySelectionForActions({ ...args,
@@ -2002,6 +2049,8 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
           actionId, input, ...(signal ? { signal } : {}),
           transport: async request => await actionMachineRpc({
             ...request,
+            ...(actionId === 'action.operations.task.respond' && accountContext
+              ? { accountId: accountContext.accountId, preferScoped: true } : {}),
             ...(actionId === 'action.operations.get' && 'waitForTerminal' in input && input.waitForTerminal
               ? { operationTimeoutMs: null } : {}),
           }),

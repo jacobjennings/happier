@@ -41,10 +41,14 @@ export const ProjectSourceV1Schema = lazyZodSchema(() => z.strictObject({
   repository: z.optional(ProjectSourceRepositorySelectorV1Schema),
   owner: z.optional(ProjectSourceOwnerV1Schema),
   defaultRef: z.optional(z.string().check(z.trim(), z.minLength(1))), subdir: z.optional(ProjectSourceSubdirV1Schema),
-  audience: z.array(ProjectSourceGrantV1Schema), createdByAccountId: z.string().check(z.minLength(1)),
+  audience: z.array(ProjectSourceGrantV1Schema), createdByAccountId: z.nullable(z.string().check(z.minLength(1))),
   attachments: z.optional(z.array(SourceAttachmentV1Schema)),
 }));
 export type ProjectSourceV1 = z.infer<typeof ProjectSourceV1Schema>;
+/** Pre-owner Source responses used their creator as the implicit Account owner. */
+export function readProjectSourceOwnerV1(source: Pick<ProjectSourceV1, 'owner' | 'createdByAccountId'>): ProjectSourceOwnerV1 | null {
+  return source.owner ?? (source.createdByAccountId === null ? null : { kind: 'account', accountId: source.createdByAccountId });
+}
 export const ProjectSourceV1StoredSchema = createStoredReadSchema(ProjectSourceV1Schema);
 const id = z.string().check(z.minLength(1));
 const revision = z.number().check(z.int(), z.positive());

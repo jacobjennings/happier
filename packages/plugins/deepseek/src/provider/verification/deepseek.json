@@ -1,8 +1,9 @@
 {
   "v": 1,
   "contributionKey": "happier.provider.deepseek/deepseek",
-  "reviewedAt": "2026-07-12",
+  "reviewedAt": "2026-12-31",
   "sources": [
+    { "id": "balance-api", "kind": "official-doc", "url": "https://api-docs.deepseek.com/api/get-user-balance/", "accessedAt": "2026-10-27", "revision": "current-2026-10-27" },
     { "id": "v4-release", "kind": "official-doc", "url": "https://api-docs.deepseek.com/news/news260424/", "accessedAt": "2026-07-12", "revision": "2026-04-24-v4-preview" },
     { "id": "anthropic-api", "kind": "official-doc", "url": "https://api-docs.deepseek.com/guides/anthropic_api/", "accessedAt": "2026-07-12", "revision": "current-2026-07-12" },
     { "id": "api-reference", "kind": "official-doc", "url": "https://api-docs.deepseek.com/api/create-chat-completion/", "accessedAt": "2026-07-12", "revision": "current-2026-07-12" },
@@ -10,6 +11,7 @@
     { "id": "migration-policy", "kind": "product-decision", "locator": ".project/plans/providers-first-class-completion/PLAN.md", "accessedAt": "2026-07-12", "revision": "L4-safe-v4-disposition" }
   ],
   "facts": [
+    { "path": "usageSources.balance", "sourceIds": ["balance-api"], "status": "verified" },
     { "path": "catalog.probes.deepseek-openai-chat.openai-models", "sourceIds": ["api-reference"], "status": "verified" },
     { "path": "catalog.source", "sourceIds": ["v4-release", "api-reference"], "status": "verified" },
     { "path": "catalog.staticModels.deepseek-v4-flash", "sourceIds": ["v4-release"], "status": "verified" },

@@ -341,6 +341,15 @@ async function runElevatedProcess(input: Pick<RunElevatedEffectInput, 'machineId
         termination ??= child.terminate().catch(() => { protocolFailed = true; });
         return termination;
     };
+    const prepareRebootApply = async (): Promise<boolean> => {
+        try { await input.onRebootDispatch?.(); }
+        catch { await stop('denied'); return false; }
+        // The dispatch record can await local durability and publication.
+        const refusal = await currentRefusal(true);
+        if (!refusal) return true;
+        await stop(refusal);
+        return false;
+    };
     const abort = () => { void stop('cancelled'); };
     input.signal?.addEventListener('abort', abort, { once: true });
     connectorSession?.signal.addEventListener('abort', abort, { once: true });
@@ -410,11 +419,7 @@ async function runElevatedProcess(input: Pick<RunElevatedEffectInput, 'machineId
                             basis: request.basis, steps: request.steps,
                             ...(request.checks !== undefined ? { checks: request.checks } : {}),
                             ...(request.kind === 'checkApply' ? { continueWithApply: true } : {}) } satisfies MachineEffectInternalRequest;
-                    if (reboot && (request.kind === 'apply' || request.kind === 'nativeApply')) {
-                        await input.onRebootDispatch?.();
-                        const finalRefusal = await currentRefusal(true);
-                        if (finalRefusal) { await stop(finalRefusal); continue; }
-                    }
+                    if (reboot && (request.kind === 'apply' || request.kind === 'nativeApply') && !await prepareRebootApply()) continue;
                     planSent = request.kind === 'apply' && !request.firewall || request.kind === 'nativeApply';
                     try {
                         await writeFrame(child.stdin, JSON.stringify(frame) + '\n', !connectorSession && !firewall && (planSent || request.kind === 'check'));
@@ -510,13 +515,7 @@ async function runElevatedProcess(input: Pick<RunElevatedEffectInput, 'machineId
                     dependencies.emit?.({ type: 'machine.setup.checked', data: { plan } });
                     const requestRefusal = await currentRefusal();
                     if (input.signal?.aborted || requestRefusal) { await stop(input.signal?.aborted ? 'cancelled' : requestRefusal); continue; }
-                    if (reboot) {
-                        await input.onRebootDispatch?.();
-                        // Publication may await network facts. Recheck at the
-                        // actual APPLY edge after that awaited boundary.
-                        const finalRefusal = await currentRefusal(true);
-                        if (finalRefusal) { await stop(finalRefusal); continue; }
-                    }
+                    if (reboot && !await prepareRebootApply()) continue;
                     const frame = { v: 1, mode: 'apply', machineId: input.machineId,
                         installationId: dependencies.installationId, operationId: input.operationId, daemonUsername: observation.daemonUsername,
                         ...(daemonExecutionContext ? { daemonExecutionContext } : {}),

@@ -8,7 +8,7 @@ import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import type { RpcHandlerRegistrar } from '@/api/rpc/types';
 import { doesMachineRpcTargetMatchAdmission } from '@/api/machine/machineRpcAuthorization';
 import type { AgentIsolationSnapshot } from '@/daemon/agentIsolation/agentIsolationPolicy';
-import { prepareAgentIsolationEffects, resolveAgentIsolationEffectIntent, type AgentIsolationEffectDependencies,
+import { prepareAgentIsolationEffects, previewAgentIsolationEffects, resolveAgentIsolationEffectIntent, type AgentIsolationEffectDependencies,
   type PreparedAgentIsolationEffects } from '@/daemon/agentIsolation/agentIsolationProvisioner';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { runElevatedEffect } from '@/machines/adminAccess/runElevatedEffect';
@@ -23,6 +23,7 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
   readCanonicalHomeServerIdentityId?: () => string | null;
   captureMetadataPort?: () => MachineMetadataFieldPortV1;
   effects?: AgentIsolationEffectDependencies;
+  readEffects?: () => AgentIsolationEffectDependencies | undefined;
   /** Exact own read at P11's native readiness owner. It must not provision,
    * publish status, scan members or promote account/binding existence to separation. */
   inspectOwn?: (input: Readonly<{
@@ -85,20 +86,29 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
         kind: 'unavailable', status: snapshot.status.kind === 'unavailable' ? snapshot.status
           : { kind: 'unavailable', code: 'provisioning_unavailable' },
       });
-      const effects = options.effects;
+      const effects = options.readEffects?.() ?? options.effects;
       if (!effects || !options.captureMetadataPort) return actionId === 'machines.agentIsolation.preview' ? unavailable()
         : MachineAgentIsolationSetResultV1Schema.parse({ kind: 'failed', code: 'unavailable' });
       const port = options.captureMetadataPort();
       const operationId = context?.localActionContext?.operationAcceptance?.operationId
         ?? context?.localActionContext?.actionRequestId ?? context?.transportRequestId;
-      const prepare = (expectedPolicy?: MachineAgentIsolationPolicyV1) => prepareAgentIsolationEffects({ machineId: request.machineId,
+      const creationDefault = !!(context?.localActionContext?.externalActionExecutionAuthorization?.binding.managedContinuation
+        || context?.callerInputAuthorization?.binding.managedContinuation);
+      const preparation = { machineId: request.machineId,
         enabled: desired.enabled, port, status: options.read().status, operationId, signal: context?.signal,
-        ...(desired.memberProvisioning ? { memberProvisioning: desired.memberProvisioning } : {}),
-        verifyCurrent: verify, ...(expectedPolicy ? { expectedPolicy } : {}) }, effects);
+        memberProvisioning: desired.memberProvisioning, verifyCurrent: verify };
+      const prepare = (expectedPolicy?: MachineAgentIsolationPolicyV1) =>
+        prepareAgentIsolationEffects({ ...preparation, status: options.read().status, expectedPolicy }, effects);
       if (actionId === 'machines.agentIsolation.preview') {
-        const prepared = await prepare().catch(() => null);
+        const prepared = await previewAgentIsolationEffects(preparation, effects).catch(() => null);
         if (!await verify()) throw new RpcError('Current Machine admission is required', RPC_ERROR_CODES.FORBIDDEN);
-        return prepared?.preview ?? unavailable();
+        const preview = prepared && 'preview' in prepared ? prepared.preview : prepared ?? unavailable();
+        if (creationDefault && preview.kind === 'unavailable') {
+          // The Machine publisher records its own failure. The finite preview
+          // can still return the typed prerequisite it already observed.
+          await effects.publishStatus(preview.status).catch(() => undefined);
+        }
+        return preview;
       }
       const mutation = MACHINE_AGENT_ISOLATION_ACTION_INPUT_SCHEMAS['machines.agentIsolation.set'].parse(raw);
       const desiredPolicy: MachineAgentIsolationPolicyV1 = { enabled: mutation.enabled,
@@ -125,8 +135,6 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
       if (previous.status !== 'ready') return failed(previous.status);
       // The verified retained-creation marker narrows automatic defaults. A
       // deliberate later disable must survive rejoining creation or Retry.
-      const creationDefault = !!(context?.localActionContext?.externalActionExecutionAuthorization?.binding.managedContinuation
-        || context?.callerInputAuthorization?.binding.managedContinuation);
       if (creationDefault && previous.source === 'stored' && !previous.policy.enabled) {
         return MachineAgentIsolationSetResultV1Schema.parse({ kind: 'conflict', policy: previous.policy,
           metadataVersion: before.metadataVersion });

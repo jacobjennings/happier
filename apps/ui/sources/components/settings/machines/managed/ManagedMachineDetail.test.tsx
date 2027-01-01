@@ -1607,7 +1607,7 @@ describe('managed Machine detail', () => {
         expect(screen.tree.findByType(ManagedMachinePolicySection).props.keep.policy.retention).toEqual(outcome === 'saved'
             ? { kind: 'unused', effect: 'stop', afterMs } : authored.retention);
     });
-    it.each(['enrolled-failure', 'enrolled-activation-failure', 'enrolled-retention-failure', 'controller-restart', 'enrolled-observation-unavailable'] as const)('keeps one native Check now and same-resource recovery through Ask with %s operation history', async basis => {
+    it.each(['enrolled-failure', 'enrolled-activation-failure', 'enrolled-retention-failure', 'controller-restart', 'enrolled-observation-unavailable', 'interrupted-password-setup'] as const)('keeps one native Check now and same-resource recovery through Ask with %s operation history', async basis => {
         const homeId = `srv_bootstrap_${basis}`;
         const target = await upsertAndActivateServer({ serverUrl: `https://managed-bootstrap-${basis}.test`, scope: 'tab' });
         await setServerProfileIdentityForUrl(target.serverUrl, homeId);
@@ -1623,12 +1623,13 @@ describe('managed Machine detail', () => {
             access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
         })] : [])] } });
         const provider = { pluginId: 'custom.native', localId: 'guest' };
+        const unenrolled = basis === 'controller-restart' || basis === 'interrupted-password-setup';
         const machine: ManagedMachineV1 = { id: 'boot-managed', homeId, custodianAccountId: 'owner',
             launch: { provider, schemaVersion: 1, name: 'Enrolled guest', choices: {} }, controller,
             observation: basis === 'enrolled-observation-unavailable'
                 ? { availability: 'unavailable', observedAt: 1 }
                 : { availability: 'present', power: 'running', observedAt: 1 },
-            ...(basis !== 'controller-restart' ? { enrolledMachineId: 'enrolled-guest' } : {
+            ...(!unenrolled ? { enrolledMachineId: 'enrolled-guest' } : {
                 preset: { id: 'admitted-preset', revision: 1 },
                 environmentSetup: { environment: { setupScript: 'echo setup' }, state: 'pending' as const },
             }), allocation: 'bound', creationState: 'active',
@@ -1644,7 +1645,12 @@ describe('managed Machine detail', () => {
                 error: 'Background service install completed, but the expected background service did not become the active daemon for the selected Home within 30000ms. Run `happier service status` to inspect the active owner and system service state.' }
                 : { errorCode: 'native_boot_unconfirmed', error: 'Native boot configuration was not confirmed' },
             domainRef: { kind: 'managedMachine', id: machine.id, resource: machine.resource, controller } };
-        operationRpcBoundary.answer = { items: basis === 'enrolled-failure' || basis === 'enrolled-activation-failure' || basis === 'enrolled-retention-failure' ? [failed] : [], nextCursor: null };
+        const interrupted: ActionOperationSnapshotV1 = { version: 1, operationId: 'interrupted-setup', revision: 2,
+            actionId: 'machines.managed.acquire', state: 'running', scope: failed.scope, title: failed.title,
+            createdAt: 1, startedAt: 2, cancellation: 'supported', domainRef: failed.domainRef,
+            observation: { kind: 'outcome_uncertain', code: 'action_outcome_unknown' } };
+        operationRpcBoundary.answer = { items: basis === 'interrupted-password-setup' ? [interrupted]
+            : basis === 'enrolled-failure' || basis === 'enrolled-activation-failure' || basis === 'enrolled-retention-failure' ? [failed] : [], nextCursor: null };
         const retries: unknown[] = [];
         const inspections: unknown[] = [];
         setRuntimeFetch(async (input, init) => {
@@ -1668,7 +1674,7 @@ describe('managed Machine detail', () => {
             }
             return Response.json({ error: 'not_found' }, { status: 404 });
         });
-        const screen = await renderScreen(basis !== 'controller-restart'
+        const screen = await renderScreen(!unenrolled
             ? <ManagedEnrolledMachineSections enrolledMachineId="enrolled-guest" serverId={target.id}
                 executeAction={createDefaultActionExecutor().execute} />
             : <ManagedMachineDetail managedId={machine.id} serverId={target.id}
@@ -1697,13 +1703,18 @@ describe('managed Machine detail', () => {
         const checks = screen.tree.findAllByType(RoundButton).filter(button =>
             button.props.testID === 'managed-machine.progress:checkNow' || button.props.testID === 'managed-machine.observation-check');
         expect(checks).toHaveLength(1);
-        await act(async () => checks[0]!.props.onPress());
-        await flushHookEffects({ cycles: 20 });
-        expect(inspections).toEqual([{ homeId: machine.homeId, managedId: machine.id }]);
+        if (basis !== 'interrupted-password-setup') {
+            await act(async () => checks[0]!.props.onPress());
+            await flushHookEffects({ cycles: 20 });
+            expect(inspections).toEqual([{ homeId: machine.homeId, managedId: machine.id }]);
+        }
         if (basis === 'enrolled-observation-unavailable') {
             expect(screen.findByTestId('managed-machine.installation-retry')).toBeNull();
             await screen.unmount();
             return;
+        }
+        if (basis === 'interrupted-password-setup') {
+            expect(screen.tree.findByType(ManagedCreationProgress).props.operation?.snapshot).toMatchObject(interrupted);
         }
         const retry = screen.tree.findAll(node => node.props?.testID === 'managed-machine.installation-retry'
             && typeof node.props.onPress === 'function')[0];
@@ -1786,13 +1797,18 @@ describe('managed Machine detail', () => {
         expect(inspections).toHaveLength(2);
         await screen.unmount();
     });
-    it('asks the installer task\'s pending sign-in consent on the waiting row and answers only through the user', async () => {
+    it.each([
+        { kind: 'auth.approveRemoteProvisioning', message: 'Sign this managed machine into your Account for Account-wide automation?' },
+        { kind: 'ssh.trustHost', message: 'Trust this SSH host?', host: 'guest.test',
+            keyType: 'ssh-ed25519', fingerprint: 'SHA256:new', existingFingerprint: null },
+        { kind: 'ssh.replaceHostKey', message: 'Replace the saved SSH host key?', host: 'guest.test',
+            keyType: 'ssh-ed25519', fingerprint: 'SHA256:new', existingFingerprint: 'SHA256:previous' },
+    ] as const)('asks the managed installer question $kind on the waiting row', async consent => {
         const machine: ManagedMachineV1 = { id: 'consent-managed', homeId: 'consent-home', custodianAccountId: 'owner',
             launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Design sandbox', choices: {} },
             controller: { machineId: 'controller', installationId: 'installation' }, allocation: 'bound', creationState: 'active',
             resource: { contributionRef: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, value: { resourceId: 'existing' } },
             desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
-        const consent = { kind: 'auth.approveRemoteProvisioning', message: 'Sign this managed machine into your Account for Account-wide automation?' };
         const domainRef = { kind: 'managedMachine' as const, id: machine.id, resource: machine.resource, controller: machine.controller,
             bootstrapTask: { id: 'bootstrap', taskKind: 'remote.ssh.bootstrapMachine.v1' as const } };
         const snapshot: ActionOperationSnapshotV1 = {
@@ -1806,11 +1822,24 @@ describe('managed Machine detail', () => {
         const screen = await renderScreen(<ManagedCreationProgress {...{ machine, operation, answerPrompt }} />);
         // No open question: the row keeps reporting the task's stage and offers nothing to answer.
         expect(screen.findByTestId('managed-machine.installation-prompt-approve')).toBeNull();
+        if ('fingerprint' in consent) {
+            const labelOnly = { ...operation, snapshot: { ...snapshot, domainRef: { ...domainRef,
+                bootstrapTask: { ...domainRef.bootstrapTask, prompt: { kind: consent.kind, message: consent.message } } } } };
+            await act(async () => screen.tree.update(<ManagedCreationProgress {...{ machine, operation: labelOnly, answerPrompt }} />));
+            expect(screen.findByTestId('managed-machine.installation-prompt-approve')).toBeNull();
+        }
         const asking = { ...operation, snapshot: { ...snapshot, revision: 2, domainRef: { ...domainRef,
             bootstrapTask: { ...domainRef.bootstrapTask, prompt: consent } } } };
         await act(async () => screen.tree.update(<ManagedCreationProgress {...{ machine, operation: asking, answerPrompt }} />));
-        expect(screen.tree.findAll(node => node.props?.testID === 'managed-machine.installation'
-            && node.props.subtitle === consent.message).length).toBeGreaterThan(0);
+        const rendered = screen.getTextContent();
+        if ('fingerprint' in consent) {
+            expect(rendered).toContain(consent.host);
+            expect(rendered).toContain(consent.keyType);
+            expect(rendered).toContain(consent.fingerprint);
+            if (consent.existingFingerprint) expect(rendered).toContain(consent.existingFingerprint);
+        } else {
+            expect(rendered).toContain(consent.message);
+        }
         expect(answers).toEqual([]);
         const press = async (testID: string) => {
             const button = screen.tree.findAll(node => node.props?.testID === testID && typeof node.props.onPress === 'function')[0];

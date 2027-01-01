@@ -399,6 +399,7 @@ export function projectQualifiedConnectedAccountCredentialPlaintextV1(params: Re
 }>): ConnectedServiceCredentialRecordV1 | QualifiedConnectedAccountCredentialPayloadV1 {
     const payload =
         QualifiedConnectedAccountCredentialPayloadV1Schema.parse(params.payload);
+    if (Object.keys(payload.secretRefs ?? {}).length > 0) return payload;
     const legacy = findLegacyCompatibilityForRef(params.ref);
     if (!legacy || !ConnectedServiceIdSchema.safeParse(legacy.serviceId).success) return payload;
 

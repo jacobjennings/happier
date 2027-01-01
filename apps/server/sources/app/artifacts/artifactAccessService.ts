@@ -225,14 +225,16 @@ export async function readArtifactHeaderForCallerInTx(tx: Tx, input: Readonly<{
 }
 
 /** Open only server at-rest Plain content; E2EE stays opaque with the caller's envelope. */
-export function readArtifactForCallerInTx(tx: Tx, input: Readonly<{ actorAccountId: string; artifactId: string; projection?: never }>):
+type ArtifactReadAddress = Readonly<{ actorAccountId: string; artifactId: string;
+    expectedRevision?: Readonly<{ headerVersion: number; bodyVersion: number }> }>;
+
+export function readArtifactForCallerInTx(tx: Tx, input: ArtifactReadAddress & Readonly<{ projection?: never }>):
     Promise<ArtifactFullReadResult>;
-export function readArtifactForCallerInTx(tx: Tx, input: Readonly<{ actorAccountId: string; artifactId: string; projection?: 'headers' }>):
+export function readArtifactForCallerInTx(tx: Tx, input: ArtifactReadAddress & Readonly<{ projection?: 'headers' }>):
     Promise<Readonly<{ ok: true; artifact: ArtifactListItemForCaller }> | ArtifactReadFailure>;
-export async function readArtifactForCallerInTx(tx: Tx, input: Readonly<{
-    actorAccountId: string; artifactId: string; projection?: 'headers';
-}>): Promise<Readonly<{ ok: true; artifact: ArtifactListItemForCaller }> | ArtifactReadFailure> {
-    const row = await tx.artifact.findFirst({ where: artifactAddress(input.artifactId), select: {
+export async function readArtifactForCallerInTx(tx: Tx, input: ArtifactReadAddress & Readonly<{ projection?: 'headers' }>):
+    Promise<Readonly<{ ok: true; artifact: ArtifactListItemForCaller }> | ArtifactReadFailure> {
+    const row = await tx.artifact.findFirst({ where: { ...artifactAddress(input.artifactId), ...input.expectedRevision }, select: {
         ...artifactReadAdmissionSelect(input.actorAccountId), body: input.projection !== 'headers', bodyVersion: true, provenance: true,
     } });
     if (!row) return { ok: false, error: "artifact_not_found" };
@@ -255,7 +257,7 @@ export async function readmitArtifactContentInTx(tx: Tx, input: Readonly<{ actor
     return current;
 }
 
-export async function readArtifactForCaller(input: Readonly<{ actorAccountId: string; artifactId: string }>): Promise<ArtifactFullReadResult> {
+export async function readArtifactForCaller(input: ArtifactReadAddress): Promise<ArtifactFullReadResult> {
     return await readSnapshotWithCurrentAdmission<ArtifactFullReadResult>(
         tx => readArtifactForCallerInTx(tx, input), async (tx, captured) => {
             if (!captured.ok) return captured;

@@ -43,6 +43,18 @@ the same Actions. Consult the generated [host Action catalog](/plugins/api/host-
 for current argument schemas and approval requirements. CLI and Agent callers
 ask by default; browsing does not grant installation or token disclosure.
 
+## Check a packaged app for updates
+
+In 0.3 development builds, open **Settings → Updates** and find **Packaged
+apps**. Enter the ID of an Environment you can read and choose **Open
+Environment**. The page shows the Environment and its pinned app. Choose
+**Check for updates** to see whether the pin is current, an update is
+available, or the app has been removed from its registry.
+
+The check reads the catalog on a Machine that supplies it. If the Environment
+changes after you open it, open it again before checking. The check leaves the
+saved pin and running deployments untouched.
+
 ## Private sources
 
 Create a private Saved Secret, then select it when adding a source:
@@ -69,6 +81,11 @@ cannot be edited or removed as personal rows. Removing a supplying plugin
 removes its source from discovery; content already in your library stays there.
 A daemon-placed plugin source needs one of its supplying Machines, not merely
 any online Machine.
+
+Packaged app catalogs use the installation on the Machine that serves the
+request. When Happier receives a replacement installation from a supplier,
+it refreshes the catalog list and item details even if the package version
+stayed the same.
 
 A failed source reports its own problem while other sources remain usable.
 When a registry supplies a rate-limit reset time, Happier shows that time and

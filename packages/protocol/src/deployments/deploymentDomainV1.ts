@@ -95,7 +95,7 @@ placements: z.optional(z.array(DeploymentDomainPlacementV1Schema)),
 
     v: z.literal(1), id, environmentId: id, targetLinkId: id, revision,
     state: DeploymentDomainStateV1Schema, ...DeploymentArtifactContentReferenceV1Schema.shape,
-    createdByAccountId: id, observedAtMs: z.optional(timestamp),
+    createdByAccountId: z.nullable(id), observedAtMs: z.optional(timestamp),
 
     createdAtMs: timestamp, updatedAtMs: timestamp, deletedAtMs: z.optional(timestamp),
 }));

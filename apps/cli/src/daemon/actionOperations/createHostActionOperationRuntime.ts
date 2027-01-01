@@ -24,6 +24,7 @@ import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/re
 import { createActionOperationRpcHandlers, resolveActionOperationScope, type ActionOperationRpcContext } from './actionOperationRpcHandlers';
 import { createActionOperationRunner } from './actionOperationRunner';
 import { createActionOperationStore } from './actionOperationStore';
+import { createRebootDispatchCustody } from './rebootDispatchCustody';
 import type { ActionOperationDomainOwner, ActionOperationProgressUpdate } from './actionOperationTypes';
 import { RequesterWorkAttributionV1Schema, type RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { RpcError, RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
@@ -97,6 +98,7 @@ export function createHostActionOperationRuntime(deps: Readonly<{
   machineId: string;
   /** Captured by the actual installed Machine client, never an Action input. */
   custodyBinding?: Readonly<{ serverId: string; installationId: string }>;
+  rebootCustodyDirectory?: string;
   resolveAccountId: () => Promise<string | null>;
   generateOperationId?: () => string;
   publishSnapshot?: (snapshot: ActionOperationSnapshotV1) => void;
@@ -108,6 +110,9 @@ export function createHostActionOperationRuntime(deps: Readonly<{
 }>) {
   const store = createActionOperationStore({
     ...(deps.publishSnapshot ? { onSnapshot: deps.publishSnapshot } : {}),
+    ...(deps.rebootCustodyDirectory && deps.custodyBinding ? {
+      rebootDispatchCustody: createRebootDispatchCustody(deps.rebootCustodyDirectory, deps.custodyBinding),
+    } : {}),
   });
   const runner = createActionOperationRunner({
     store,
@@ -215,6 +220,12 @@ export function createHostActionOperationRuntime(deps: Readonly<{
       settleManagedDeleteOperation?: ManagedMachineOperationSettlementContext['settleManagedDeleteOperation'];
     }>) => Promise<ActionExecuteResult>;
   }>): Promise<ActionExecuteResult> => {
+    if (request.actionId === 'machines.reboot') {
+      const admission = request.rpcContext?.machineAdmission;
+      if (!admission || admission.role !== 'manage' || admission.actorAccountId !== admission.custodianAccountId) {
+        return { ok: false, errorCode: 'machine_admission_required', error: 'machine_admission_required' };
+      }
+    }
     const scope = await resolveObservedScope(request.rpcContext, request.sessionId);
     const deploymentChildIdentity = await readDeploymentArchiveOperationIdentityForHost(request.rpcContext, request.actionId);
     const settleManagedDeleteOperation = scope

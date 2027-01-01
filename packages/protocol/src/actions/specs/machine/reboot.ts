@@ -10,6 +10,7 @@ export { MachineRebootResultV1Schema, type MachineRebootResultV1 } from '../../.
 const id = () => z.string().check(z.trim(), z.minLength(1));
 export const MachineRebootInputV1Schema = lazyZodSchema(() => z.strictObject({
   serverId: id(), machineId: id(), expectedInstallationId: id(),
+  attendInApp: z.optional(z.boolean()),
 }));
 export type MachineRebootInputV1 = z.infer<typeof MachineRebootInputV1Schema>;
 export const MACHINE_REBOOT_ACTION_SPECS = [{
@@ -28,5 +29,6 @@ export const MACHINE_REBOOT_ACTION_SPECS = [{
     { path: 'serverId', title: 'Home ID', widget: 'text', required: true },
     { path: 'machineId', title: 'Machine ID', widget: 'text', required: true },
     { path: 'expectedInstallationId', title: 'Reviewed installation ID', widget: 'text', required: true },
+    { path: 'attendInApp', title: 'Answer administrator prompt in Activity', widget: 'boolean' },
   ] },
 }] as const satisfies readonly PreNormalizedActionSpec[];

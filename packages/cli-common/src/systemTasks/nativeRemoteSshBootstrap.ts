@@ -1,5 +1,6 @@
 export {
   buildRemoteBootstrapCommand,
+  buildBootstrapRootCommand,
   type RemoteBootstrapCommandLabel,
 } from './ssh/remoteBootstrapCommandBuilder.js';
 export {
