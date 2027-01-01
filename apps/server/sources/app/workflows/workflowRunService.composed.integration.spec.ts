@@ -790,7 +790,10 @@ describe("workflowRunService (integration)", () => {
         await db.automationRun.create({ data: {
             id: randomUUID(), automationId: first.id, accountId: seeded.accountId, originKind: "automation",
             causeKind: "manual", causeOccurredAt: later, scheduledAt: later, dueAt: later, createdAt: later,
-            startedAt: later, state: "running",
+            startedAt: later, state: "running", executionInputEnvelope: JSON.stringify({
+                kind: "happier_automation_run_execution_input_v1", targetType: "new_session", templateVersion: 1,
+                templateCiphertext: AUTOMATION_TEMPLATE_V02_PLAIN, origin: { kind: "manual", invokedAt: later.getTime() },
+            }),
         } });
         await db.automationRunAssignment.createMany({ data: [latestId, succeededId].map(runId => ({ runId, machineId: seeded.machineId, priority: 0 })) });
         const { app, headers } = await createReviewStorageApp(seeded.accountId);
