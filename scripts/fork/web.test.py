@@ -101,7 +101,11 @@ sys.exit(1)
             harness.chmod(0o755)
             real_run = web.run
 
+            jj_calls = []
+
             def fake_run(cmd, **kwargs):
+                if cmd[0] == 'jj':
+                    jj_calls.append(cmd)
                 if cmd[:2] == ['jj', 'git']:
                     return type('Result', (), {'stdout': ''})()
                 if cmd[:2] == ['jj', 'log']:
@@ -118,7 +122,8 @@ sys.exit(1)
                 'HAPPIER_DEPLOY_SSH': 'deploy@example.invalid',
                 'HAPPIER_DEPLOY_CREDENTIALS': str(creds),
                 'GATE_CALL': str(root / 'gate.json'),
-                'HARNESS_BUILD_COMMIT': '',
+                'HARNESS_BUILD_COMMIT': sha,
+                'HARNESS_DEPLOY_COMMIT': '',
             }
             with patch.object(web, 'run', side_effect=fake_run), patch.object(web, 'sessions', return_value=set()) as mock_sessions, patch.object(web, 'harness_artifact') as mock_artifact, patch.object(web, 'remote') as mock_remote, patch.object(web, 'verify') as mock_verify:
                 with patch.dict(os.environ, base_env), patch.object(sys, 'argv', ['web.py', 'deploy']):
@@ -130,9 +135,13 @@ sys.exit(1)
                 self.assertEqual(call[:4], ['deploy', 'happier', sha, '--'])
 
                 (root / 'gate.json').unlink()
-                with patch.dict(os.environ, {**base_env, 'HARNESS_BUILD_COMMIT': sha}), patch.object(sys, 'argv', ['web.py', 'deploy']):
+                with patch.dict(os.environ, {**base_env, 'HARNESS_DEPLOY_COMMIT': sha}), patch.object(sys, 'argv', ['web.py', 'deploy']):
                     web.deploy(args)
                 self.assertFalse((root / 'gate.json').exists())
+                # Once admitted, the inner deployment uses the exact pin without
+                # fetching a newer main and re-entering the same build lock.
+                self.assertEqual(jj_calls.count(['jj', 'git', 'fetch', '--remote', 'origin']), 1)
+                self.assertIn(['jj', 'diff', '--from', sha, '--name-only'], jj_calls)
                 mock_sessions.assert_called_once()
                 mock_remote.assert_called_once()
                 mock_verify.assert_called_once()

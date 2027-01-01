@@ -228,6 +228,7 @@ def deploy(args):
         raise ValueError('Remote root must be an absolute path without traversal')
     if urllib.parse.urlsplit(url).scheme != 'https':
         raise ValueError('Deployment checks require HTTPS')
+    admitted_commit = os.environ.get('HARNESS_DEPLOY_COMMIT')
     if args.command == 'rollback':
         if not args.expect:
             raise ValueError('Rollback requires --expect FULL_COMMIT_OR_VERSION')
@@ -243,16 +244,25 @@ def deploy(args):
             return
         sha = args.expect
     else:
-        run(['jj', 'git', 'fetch', '--remote', 'origin'], cwd=ROOT)
-        sha = run(['jj', 'log', '-r', 'main@origin', '--no-graph', '-T', 'commit_id'], cwd=ROOT, capture_output=True).stdout.strip()
-        changed = run(['jj', 'diff', '--from', 'main@origin', '--name-only'], cwd=ROOT, capture_output=True).stdout.splitlines()
-        allowed = {'.harness-build', '.harness-deploy', 'docs/fork-builds.md', 'scripts/fork/web.py', 'scripts/fork/web.test.py', 'scripts/fork/web-remote.sh', 'scripts/fork/check-login.mjs'}
+        sha = admitted_commit
+        if not sha:
+            run(['jj', 'git', 'fetch', '--remote', 'origin'], cwd=ROOT)
+            sha = run(['jj', 'log', '-r', 'main@origin', '--no-graph', '-T', 'commit_id'],
+                      cwd=ROOT, capture_output=True).stdout.strip()
+        if not re.fullmatch(r'[0-9a-f]{40}', sha):
+            raise ValueError('Deployment requires a full source commit')
+        changed = run(['jj', 'diff', '--from', sha, '--name-only'],
+                      cwd=ROOT, capture_output=True).stdout.splitlines()
+        allowed = {'.harness-build', '.harness-deploy', '.harness-tests', 'docs/fork-builds.md',
+                   'scripts/fork/web.py', 'scripts/fork/web.test.py', 'scripts/fork/web-remote.sh',
+                   'scripts/fork/check-login.mjs'}
         if set(changed) - allowed:
             raise ValueError('Refusing to label modified application source as main: ' + ', '.join(set(changed) - allowed))
     if args.ready_timeout <= 0:
         raise ValueError('Readiness deadline must be positive')
-    if args.command == 'deploy' and os.environ.get('HARNESS_BUILD_COMMIT') != sha:
-        run(['harness', 'deploy', 'happier', sha, '--', sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]], cwd=ROOT)
+    if args.command == 'deploy' and not admitted_commit:
+        run(['harness', 'deploy', 'happier', sha, '--', 'env', 'HARNESS_DEPLOY_COMMIT=' + sha,
+             sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]], cwd=ROOT)
         return
     token = json.loads(Path(required('HAPPIER_DEPLOY_CREDENTIALS')).expanduser().read_text())['token']
     before = sessions(url, token)

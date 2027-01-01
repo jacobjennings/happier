@@ -1,0 +1,9 @@
+{
+  "suites": [
+    {
+      "name": "scripts/fork/web.test.py",
+      "host": "compute",
+      "command": "python3 scripts/fork/web.test.py"
+    }
+  ]
+}
