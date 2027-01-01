@@ -1,14 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 import { getActionSpec } from './actionSpecs.js';
-import { normalizeUsageQuery } from '../inputs/usageQuery.js';
+import { getUsageQueryKey, normalizeUsageQuery } from '../inputs/usageQuery.js';
 import type { ActionId } from './actionIds.js';
 import { resolveUsagePageAggregation } from '../usage/resolveUsagePageAggregation.js';
 import { UsageCoachPreferencesV1Schema } from '../account/settings/usageCoachPreferencesV1.js';
 import { buildUsageCoachRemedies } from '../usage/coach/buildUsageCoachRemedies.js';
 import { applyUsageCoachPreferences, evaluateUsageCoach } from '../usage/coach/evaluateUsageCoach.js';
 import { UsageMcpBindingUsageSchema } from '../usage/coach/usageMcpBindingUsage.js';
+import { UsagePromptCompositionSchema } from '../usage/coach/usagePromptComposition.js';
 import { UsageCoachApplyResultSchema } from '../usage/coach/coachActions.js';
+import { UsageCoachRemedySchema } from '../usage/coach/coachRemedy.js';
+import { SessionSpawnNewActionInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
+import type { SessionSpawnNewResultV1 } from '../sessions/creation/sessionSpawnNewResultV1.js';
 import { createMcpServerActionExecuteV1 } from '../mcp/servers/serverActionsV1.js';
 import { commitMcpServerCatalogMutationV1, loadMcpServerCatalogV1 } from '../mcp/servers/serverCatalogV1.js';
 import type { McpServerCatalogV1 } from '../mcp/servers/serverRowsV1.js';
@@ -115,6 +119,130 @@ describe('evidence-bound Coach Action admission', () => {
             bindings: original.map(rule => rule.id === 'rule' ? { ...rule, updatedAt: 302 } : rule) };
         expect(await executor.execute('usage.coach.apply', { query, evidenceKey }, context))
             .toMatchObject({ ok: false, errorCode: 'coach_remedy_unavailable' });
+    });
+    it('applies prepared_session remedies across public Session placement and keeps first-input refusals', async () => {
+        const composition = UsagePromptCompositionSchema.parse({
+            v: 1, evidenceId: 'composition', sessionId: 'source-session', turnId: 'turn',
+            inputId: 'input', observedAtMs: 150, boundary: 'host_pre_dispatch', deliveryKind: 'newTurn', coverage: 'host_only',
+            components: [0, 1].map(() => ({
+                sourceId: 'a'.repeat(64), digest: 'b'.repeat(64), kind: 'instructions', location: 'user',
+                byteLength: 200, tokenCount: null, tokenizerId: null, cacheClass: 'unknown', overlap: 'none',
+            })),
+            nativePrefix: null, contextWindowTokens: null,
+        });
+        const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+        const evaluated = evaluateUsageCoach({
+            queryKey: getUsageQueryKey(query), period: { startMs: 100, endMs: 200 }, asOfMs: 200,
+            currentness: 'current', composition: [composition],
+        });
+        const admittedRemedies = buildUsageCoachRemedies({
+            findings: evaluated.findings, composition: [composition], serverId: 'home',
+            sessions: [{
+                id: 'source-session', serverId: 'home', active: true,
+                ownerMetadata: { machineId: 'machine', path: '/workspace/project' }, agentTarget,
+                access: { capabilities: { submitAgentInput: true } },
+            }],
+        });
+        expect(admittedRemedies).toHaveLength(1);
+        const preparedRemedy = admittedRemedies[0]!.remedy;
+        expect(preparedRemedy.kind).toBe('prepared_session');
+        if (preparedRemedy.kind !== 'prepared_session') throw Error('Expected prepared_session remedy');
+        expect(SessionSpawnNewActionInputV2Schema.safeParse(preparedRemedy.input).success).toBe(true);
+        expect(UsageCoachRemedySchema.safeParse({
+            kind: 'prepared_session',
+            input: { ...preparedRemedy.input, organizationPlacement: { folderId: 'sec_ops', tagIds: ['tag_alpha'] } },
+        }).success).toBe(false);
+
+        const batch = resolveUsagePageAggregation({
+            queries: [query],
+            howYouWork: [{ query, asOfMs: 200, detail: { status: 'partial', coach: { composition: [composition], admittedRemedies } } }],
+        });
+        const finding = batch.results[0]!.coach!.findings.find(row => row.detectorId === 'duplicated_instructions')!;
+        const started: Parameters<ActionExecutorDeps['sessionSpawnNew']>[0][] = [];
+        let nextSpawnResult!: (args: Parameters<ActionExecutorDeps['sessionSpawnNew']>[0]) => SessionSpawnNewResultV1;
+        const executor = createActionExecutor({
+            usageActions: { query: async () => batch },
+            sessionSpawnNew: async args => {
+                started.push(args);
+                return nextSpawnResult(args);
+            },
+        } as ActionExecutorDeps);
+        const context = {
+            surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            serverId: 'home', actionRequestId: 'coach-apply-request',
+        } as const;
+
+        // Public Action projection returns sectionId for both empty and nonempty placement.
+        nextSpawnResult = args => ({
+            type: 'success', disposition: 'created', sessionId: 'coach-session-empty',
+            executionTarget: args.executionTarget,
+            organizationPlacement: { folderId: null, tagIds: [] },
+            initialInput: { status: 'accepted', localId: 'coach-prompt-empty' },
+        });
+        const emptyPlaced = await executor.execute('usage.coach.apply', { query, evidenceKey: finding.evidenceKey }, context);
+        expect(emptyPlaced, JSON.stringify(emptyPlaced)).toMatchObject({
+            ok: true,
+            result: {
+                kind: 'applied', evidenceKey: finding.evidenceKey,
+                spawnedSessionId: 'coach-session-empty', reversalUnavailableReason: 'not_reversible',
+            },
+        });
+        if (!emptyPlaced.ok) throw Error('Expected empty-placement Coach spawn to succeed');
+        expect(UsageCoachApplyResultSchema.parse(emptyPlaced.result).spawnedSessionId).toBe('coach-session-empty');
+        expect(started[0]).toMatchObject({
+            executionTarget: { serverId: 'home', machineId: 'machine' },
+            directory: { kind: 'path', path: '/workspace/project' },
+            agentTarget,
+            initialInput: { text: preparedRemedy.input.initialInput.text },
+        });
+
+        for (const [sessionId, disposition, initialStatus] of [
+            ['coach-session-placed', 'created', 'accepted'],
+            ['coach-session-rejoined', 'rejoined', 'alreadyAccepted'],
+        ] as const) {
+            nextSpawnResult = args => ({
+                type: 'success', disposition, sessionId,
+                executionTarget: args.executionTarget,
+                organizationPlacement: { folderId: 'sec_ops', tagIds: ['tag_alpha'] },
+                initialInput: { status: initialStatus, localId: `prompt-${sessionId}` },
+            });
+            const placed = await executor.execute('usage.coach.apply', { query, evidenceKey: finding.evidenceKey }, context);
+            expect(placed, JSON.stringify(placed)).toMatchObject({
+                ok: true,
+                result: {
+                    kind: 'applied', evidenceKey: finding.evidenceKey,
+                    spawnedSessionId: sessionId, reversalUnavailableReason: 'not_reversible',
+                },
+            });
+            if (!placed.ok) throw Error(`Expected placed Coach spawn ${sessionId} to succeed`);
+            expect(UsageCoachApplyResultSchema.parse(placed.result).spawnedSessionId).toBe(sessionId);
+        }
+
+        // Missing or declined first input keeps the existing refusal on public sectionId results.
+        for (const initialInput of [
+            { status: 'notRequested' as const },
+            { status: 'rejected' as const, code: 'session_input_target_unavailable' as const },
+        ]) {
+            nextSpawnResult = args => ({
+                type: 'success', disposition: 'created', sessionId: `coach-session-${initialInput.status}`,
+                executionTarget: args.executionTarget,
+                organizationPlacement: { folderId: 'sec_ops', tagIds: ['tag_alpha'] },
+                initialInput,
+            });
+            const refused = await executor.execute('usage.coach.apply', { query, evidenceKey: finding.evidenceKey }, context);
+            expect(refused, JSON.stringify(refused)).toMatchObject({
+                ok: false, errorCode: 'coach_prompt_not_admitted',
+                details: {
+                    type: 'success', sessionId: `coach-session-${initialInput.status}`,
+                    organizationPlacement: { sectionId: 'sec_ops', tagIds: ['tag_alpha'] },
+                    initialInput,
+                },
+            });
+        }
+
+        nextSpawnResult = () => ({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' });
+        expect(await executor.execute('usage.coach.apply', { query, evidenceKey: finding.evidenceKey }, context))
+            .toMatchObject({ ok: false, errorCode: 'coach_session_not_created' });
     });
     it('prepares the canonical rules address from witnessed MCP usage', () => {
         const usage = UsageMcpBindingUsageSchema.parse({ v: 1, evidenceId: 'mcp-window', sessionId: 'session', turnId: 'turn',

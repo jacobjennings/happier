@@ -6,7 +6,7 @@ import type { UsagePromptComposition } from './usagePromptComposition.js';
 import type { UsageMcpBindingUsage } from './usageMcpBindingUsage.js';
 import { getUsageQueryKey, normalizeUsageQuery } from '../../inputs/usageQuery.js';
 import { UsageCoachRemedySchema } from './coachRemedy.js';
-import { SessionSpawnNewInputV2Schema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
+import { SessionSpawnNewActionInputV2Schema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
 import { UsageAnalyticsQueryResponseSchema } from '../usageAnalyticsContracts.js';
 
 const base: UsageCoachEvaluationInput = { queryKey: 'q', period: { startMs: 0, endMs: 1000 }, asOfMs: 1000, currentness: 'current' };
@@ -139,7 +139,7 @@ describe('evidence-bound usage coach', () => {
         const prepared = UsageCoachRemedySchema.parse({ kind: 'prepared_session', input });
         expect(prepared.kind).toBe('prepared_session');
         if (prepared.kind !== 'prepared_session') throw new Error('Expected prepared review');
-        expect(SessionSpawnNewInputV2Schema.safeParse(prepared.input).success).toBe(true);
+        expect(SessionSpawnNewActionInputV2Schema.safeParse(prepared.input).success).toBe(true);
         expect(UsageCoachRemedySchema.safeParse({ kind: 'prepared_session', input: { ...input,
             initialInput: { text: 'Review', structuredInput: {} } } }).success).toBe(false);
         expect(UsageCoachRemedySchema.safeParse({ kind: 'prepared_session', input: { ...input,

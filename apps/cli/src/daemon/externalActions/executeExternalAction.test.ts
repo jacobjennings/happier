@@ -2542,3 +2542,101 @@ it.each(['e2ee', 'plain'] as const)(
   });
   expect(observedPlacements).toEqual([{ folderId: 'sec_ops', tagIds: ['tag_alpha'] }]);
 });
+
+it('refuses foreign encrypted managedContinuation session.spawn_new on the exact enrolled guest before spawning', async () => {
+  const serverId = 'srv_home';
+  const target = { kind: 'machine' as const, machineId: 'guest' };
+  const installationId = 'guest-installation';
+  const authentication = { kind: 'account' as const, tokenEpoch: 1 };
+  const principal = { accountId: 'member', authentication, authority: 'present_user' as const };
+  const keyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(37));
+  const custodianMaterial = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(12) };
+  const foreignMaterial = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(33) };
+  const spawnInput = {
+    executionTarget: { serverId, machineId: target.machineId },
+    directory: { kind: 'managed' as const },
+    agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+  };
+  let spawnCalls = 0;
+  const executor = createActionExecutor({
+    ...createUnavailableHostActionDeps(),
+    isActionApprovalRequired: () => false,
+    sessionSpawnNew: async () => {
+      spawnCalls++;
+      throw new Error('Foreign encrypted managed Session-start must refuse before spawning');
+    },
+  });
+  const controller = { machineId: 'controller', installationId: 'controller-installation' };
+  const continuation = { managedId: 'managed', creationRequestId: 'foreign-spawn', expectedIntentRevision: 1 };
+  const acquireDigest = 'a'.repeat(43);
+  const binding = {
+    serverIdentityId: serverId,
+    accountId: principal.accountId,
+    authentication,
+    actionId: 'session.spawn_new' as const,
+    requestId: continuation.creationRequestId,
+    target,
+  };
+  const sealedSpawn = sealExternalActionRequestV2({
+    binding,
+    material: foreignMaterial,
+    input: spawnInput,
+    sessionSpawnAdmission: projectApiTokenSessionSpawnAdmissionV1(spawnInput),
+    randomBytes: tweetnacl.randomBytes,
+  });
+  const parent = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-parent', binding: {
+    ...binding, ...controller, actionId: 'machines.managed.acquire',
+    target: { kind: 'machine', machineId: controller.machineId },
+    custodianAccountId: 'owner', accountEncryptionMode: 'e2ee', requestEnvelopeDigest: acquireDigest,
+  } });
+  const policyProbe = sealManagedCreationActionCodecV1({
+    authorization: parent,
+    actionId: 'machines.agentIsolation.preview',
+    continuation,
+    envelope: sealExternalActionRequestV2({
+      binding: { ...binding, actionId: 'machines.agentIsolation.preview' },
+      material: foreignMaterial,
+      input: { serverId, machineId: target.machineId, enabled: true, memberProvisioning: 'linuxUsersV1' },
+      randomBytes: tweetnacl.randomBytes,
+    }),
+    recipient: { machineId: target.machineId, installationId, installationPublicKey: Buffer.from(keyPair.publicKey).toString('base64url') },
+    material: foreignMaterial,
+    randomBytes: tweetnacl.randomBytes,
+  });
+  const codecSpawn = { ...sealedSpawn, managedCreationCodec: policyProbe.managedCreationCodec };
+  const plainSpawn = { v: 1 as const, requestId: binding.requestId, target, input: spawnInput };
+  const run = (envelope: typeof sealedSpawn | typeof codecSpawn | typeof plainSpawn, withCustodianEncryption = true) => {
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1,
+      token: 'home-foreign-spawn',
+      binding: {
+        ...binding,
+        machineId: target.machineId,
+        custodianAccountId: 'owner',
+        installationId,
+        accountEncryptionMode: 'e2ee',
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        managedContinuation: { ...continuation, acquireRequestEnvelopeDigest: acquireDigest, controller },
+      },
+    });
+    return executeExternalAction({
+      actionId: 'session.spawn_new',
+      envelope,
+      principal,
+      currentMachineId: target.machineId,
+      currentServerId: serverId,
+      currentInstallationId: installationId,
+      executionAuthorization: authorization,
+      externalActionMachineRequestPrivateKey: keyPair.secretKey,
+      verifyExecutionAuthorization: async () => true,
+      ...(withCustodianEncryption ? { resolveEncryption: async () => ({ serverIdentityId: serverId, material: custodianMaterial }) } : {}),
+      resolveTarget: async () => target,
+      executor,
+    });
+  };
+  expect(await run(codecSpawn)).toMatchObject({ kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope' });
+  expect(await run(sealedSpawn, true)).toMatchObject({ kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope' });
+  expect(await run(sealedSpawn, false)).toMatchObject({ kind: 'invalid_request', errorCode: 'encrypted_action_unsupported' });
+  expect(await run(plainSpawn)).toMatchObject({ kind: 'invalid_request', errorCode: 'invalid_envelope' });
+  expect(spawnCalls).toBe(0);
+});

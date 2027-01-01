@@ -2,14 +2,14 @@ import { z } from 'zod/mini';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { SettingsDeclarationValueV1Schema } from '../../actions/settingsDeclarationActionFamily.js';
 import { ProviderConnectionIdSchema } from '../../providers/ids.js';
-import { SessionSpawnNewInitialInputV1Schema, SessionSpawnNewInputV2BaseSchema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
+import { SessionSpawnNewActionInputV2BaseSchema, SessionSpawnNewInitialInputV1Schema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
 import { requireSessionInputContent } from '../../sessions/messages/sessionInputAuthoringV1.js';
 import { SessionModelMutationExpectedV1Schema } from '../../sessions/control/modelTransitionV1.js';
 import { ReachPlaceV1Schema } from '../../reach/reachPlaceV1.js';
 
 const identity = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 /** A Coach proposal prepares a review prompt, not an arbitrary Session birth request. */
-const preparedReview = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.pick(SessionSpawnNewInputV2BaseSchema, {
+const preparedReview = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.pick(SessionSpawnNewActionInputV2BaseSchema, {
     executionTarget: true, directory: true, agentTarget: true,
 }), {
     initialInput: z.strictObject({ text: SessionSpawnNewInitialInputV1Schema.shape.text._zod.def.innerType }).check(z.superRefine(requireSessionInputContent)),

@@ -13,7 +13,8 @@ import { getUsageQueryKey } from '../../inputs/usageQuery.js';
 import { SessionModelMutationReversalV1Schema } from '../../sessions/control/modelTransitionV1.js';
 import { McpRulesSetOutputV1Schema } from '../specs/capabilityRules.js';
 import { reachRulesToDraftsV1 } from '../../reach/reachRulesChangeV1.js';
-import { SessionSpawnNewResultV1Schema } from '../../sessions/creation/sessionSpawnNewResultV1.js';
+import type { SessionSpawnNewActionInputV2 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
+import { SessionSpawnNewActionResultV1Schema } from '../../sessions/creation/sessionSpawnNewResultV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 
 export const USAGE_COACH_PREFERENCES_ANCHOR = 'usage.coachPreferences';
@@ -110,7 +111,7 @@ export async function executeUsageCoachAction(actionId: UsageCoachActionId, valu
             expectedRevision: remedy.expectedRevision,
             change: { kind: 'write', write: { place: remedy.target, state: remedy.enabled ? 'on' : 'off',
                 ...(remedy.agentId ? { agentId: remedy.agentId } : {}) } } }); break;
-        case 'prepared_session': applied = await child('session.spawn_new', remedy.input); break;
+        case 'prepared_session': applied = await child('session.spawn_new', remedy.input satisfies SessionSpawnNewActionInputV2); break;
         case 'recovery': applied = await child(remedy.actionId, { sessionId: remedy.sessionId }); break;
     }
     if (paused(applied)) return applied;
@@ -167,7 +168,7 @@ function semanticFailure(result: ActionExecuteResult, kind: UsageCoachRemedy['ki
     if (kind === 'mcp_binding' && value?.ok !== true) return failure('coach_owner_refused', result.result);
     if (kind === 'model' && !['applied', 'already_active', 'intent_updated'].includes(String(value?.status))) return failure('coach_owner_refused', result.result);
     if (kind === 'prepared_session') {
-        const spawned = SessionSpawnNewResultV1Schema.safeParse(result.result);
+        const spawned = SessionSpawnNewActionResultV1Schema.safeParse(result.result);
         if (!spawned.success || spawned.data.type !== 'success') return failure('coach_session_not_created', result.result);
         if (!['accepted', 'alreadyAccepted'].includes(spawned.data.initialInput.status)) return failure('coach_prompt_not_admitted', result.result);
     }

@@ -133,7 +133,7 @@ import {
     ExternalActionExecutionAuthorizationRequestV1Schema,
     ExternalActionExecutionAuthorizationV1Schema,
 } from '@happier-dev/protocol/actions';
-import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
@@ -1632,8 +1632,9 @@ describe('startDaemonSessionControlRuntime', () => {
         const selection = { kind: 'one-off' as const, homeId, controller: { machineId, installationId: installation.installationId },
             launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
             retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false };
-        const input = { selection, agentStart: { directory: { kind: 'managed' as const },
-            agentTarget: { kind: 'agent' as const, identity: { pluginId: 'acme.agent', localId: 'coding' } } } };
+        const input = { enrollmentIdentity: { kind: 'existingUser' as const, role: 'personal' as const },
+            selection, agentStart: { directory: { kind: 'managed' as const },
+                agentTarget: { kind: 'agent' as const, identity: { pluginId: 'acme.agent', localId: 'coding' } } } };
         const enrolled = ManagedMachineV1Schema.parse({ id: 'private-managed', homeId, custodianAccountId: 'alice',
             controller: selection.controller, enrolledMachineId: 'private-guest', launch: selection.launch,
             allocation: 'bound', resource: { contributionRef: selection.launch.provider, schemaVersion: 1, value: {} },
@@ -1826,10 +1827,10 @@ describe('startDaemonSessionControlRuntime', () => {
             createRedactionLease: () => ({ add() {}, close() {} }) });
         // Bob's keyless Plain Account can Manage a Plain controller; an E2EE
         // Machine would require an E2EE recipient under the sharing contract.
-        const apiMachine = finiteWake ? new ApiMachineClient(alice.token, { id: machineId,
+        const apiMachine = new ApiMachineClient(alice.token, { id: machineId,
             ...(finiteRpc ? { encryptionMode: 'plain' as const } : { encryptionMode: 'e2ee' as const,
                 encryptionKey: alice.encryption.secret, encryptionVariant: 'legacy' as const }), metadata: null, metadataVersion: 0,
-            daemonState: null, daemonStateVersion: 0 }) : null;
+            daemonState: null, daemonStateVersion: 0 });
         onTestFinished(async () => { await apiMachine?.shutdown(); });
         const runtime = await startDaemonSessionControlRuntime({ machineId, credentials: alice, api: {} as never,
             serverBaseUrl: serverUrl, serverId: configuration.activeServerId, connectedServicesMaterializationBaseDir: taskDir,
@@ -2010,31 +2011,61 @@ describe('startDaemonSessionControlRuntime', () => {
             return;
         }
         if (!material) throw new Error('Expected encrypted managed child');
+        const ingress = runtime.externalActionIngressOwner;
+        if (!ingress) throw new Error('Expected installed Action ingress');
         const target = { kind: 'machine' as const, machineId };
-        const envelope = sealExternalActionRequestV2({ binding: { serverIdentityId: homeId, accountId: 'bob',
-            authentication: { kind: 'account', tokenEpoch: 1 }, actionId: 'machines.managed.acquire',
-            requestId: 'private-acquire', target }, input, material, randomBytes: tweetnacl.randomBytes });
-        const authorization = sealExternalActionRequesterAccountContextV1({ authorization: { v: 1, token: 'private-root', binding: {
-            accountId: 'bob', custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
-            serverIdentityId: homeId, machineId, installationId: installation.installationId, actionId: 'machines.managed.acquire',
-            requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } },
-            credentials: encodeStoredCredentials(bob), purpose: { kind: 'external_action' },
+        const envelopeBinding = { serverIdentityId: homeId, accountId: 'bob',
+            authentication: { kind: 'account' as const, tokenEpoch: 1 }, actionId: 'machines.managed.acquire' as const,
+            requestId: 'private-acquire', target };
+        // Foreign managed controllers never receive requester Account credentials;
+        // only the fresh per-invocation controller codec is permitted.
+        const forbiddenEnvelope = sealExternalActionRequestV2({ binding: envelopeBinding, input, material, randomBytes: tweetnacl.randomBytes });
+        const forbiddenRoot = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'private-root', binding: {
+            ...envelopeBinding, custodianAccountId: 'alice', accountEncryptionMode: 'e2ee', machineId,
+            installationId: installation.installationId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(forbiddenEnvelope),
+        } });
+        expect(() => sealExternalActionRequesterAccountContextV1({ authorization: forbiddenRoot, credentials: encodeStoredCredentials(bob),
+            purpose: { kind: 'external_action' }, installationPublicKey: decodeBase64(installation.publicKey, 'base64url'),
+            randomBytes: tweetnacl.randomBytes })).toThrow('managed_controller_credentials_forbidden');
+        const codecMaterial = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(33) };
+        const envelope = sealExternalActionRequestV2({ binding: envelopeBinding, input, material: codecMaterial, randomBytes: tweetnacl.randomBytes });
+        const authorization = sealManagedControllerActionCodecV1({ authorization: ExternalActionExecutionAuthorizationV1Schema.parse({
+            v: 1, token: 'private-root', binding: {
+                ...envelopeBinding, custodianAccountId: 'alice', accountEncryptionMode: 'e2ee', machineId,
+                installationId: installation.installationId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+            },
+        }), material: codecMaterial, invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
             installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes });
-        const prepared = await runtime.externalActionIngressOwner?.prepareRequesterAccountContext?.({ authorization });
-        expect(prepared).not.toBeNull();
-        if (!prepared) throw new Error('Expected real installed requester factory');
-        onTestFinished(() => prepared.dispose());
-        const operations = createHostActionOperationRuntime({ machineId, resolveAccountId: async () => 'bob', generateOperationId: () => 'bob-parent' });
-        await operations.observeExecution({ actionId: 'machines.managed.acquire', input, actionRequestId: envelope.requestId,
-            execute: context => prepared.executor.execute('machines.managed.acquire', input, { ...context, surface: 'ui', authority: 'present_user',
-                serverId: configuration.activeServerId, runtimeAccountId: 'bob', actionCaller: { kind: 'host' }, actionRequestId: envelope.requestId,
-                defaultSessionMachineId: machineId,
-                externalActionExecutionAuthorization: prepared.authorization, externalActionTarget: target }) });
-        const terminal = await operations.handlers.getV2({ operationId: 'bob-parent', waitForTerminal: true });
-        expect(childReached, JSON.stringify(terminal)).toBe(true);
-        expect(childInput, JSON.stringify(terminal)).toMatchObject({ executionTarget: { serverId: homeId, machineId: 'private-guest' }, agentTarget: input.agentStart.agentTarget });
+        expect(await ingress.prepareRequesterAccountContext?.({ authorization })).toBeNull();
+        const controllerSettingsBeforeEffect = getActiveAccountSettingsSnapshotActual.current?.() ?? null;
+        const result = await executeExternalAction({ ...ingress, actionId: 'machines.managed.acquire', envelope,
+            executionAuthorization: authorization, currentMachineId: machineId, currentAccountId: 'alice',
+            currentInstallationId: installation.installationId,
+            principal: { accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 1 }, authority: 'present_user' },
+            verifyExecutionAuthorization: async request => {
+                const { verifyExternalActionExecutionAuthorizationCurrent } = await import('@/api/externalActionExecutionAuthorization');
+                return verifyExternalActionExecutionAuthorizationCurrent({ ...request, installationId: installation.installationId,
+                    privateKey: installation.privateKey, serverHttpBaseUrl: serverUrl });
+            }, surface: 'ui', signal: new AbortController().signal });
+        expect(result, JSON.stringify({ result, transportPaths, nativeEffects })).toMatchObject({ kind: 'response' });
+        if (result.kind !== 'response') throw new Error('Expected a controller Action response');
+        expect(openExternalActionResponseV2({ envelope: result.response, request: envelope, binding: envelopeBinding, material: codecMaterial }))
+            .toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
+        expect(openExternalActionResponseV2({ envelope: result.response, request: envelope, binding: envelopeBinding, material })).toBeNull();
+        const aliceMaterial = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(alice.encryption.secret) };
+        expect(openExternalActionResponseV2({ envelope: result.response, request: envelope, binding: envelopeBinding, material: aliceMaterial })).toBeNull();
+        expect(childReached).toBe(false);
+        expect(childInput).toBeUndefined();
+        expect(nativeEffects).toEqual([]);
+        expect(transportPaths).not.toContain('POST /v1/machines/managed/controller/admit');
+        expect(transportPaths).not.toContain('POST /v1/actions/session.spawn_new');
+        expect(transportPaths).not.toContain('GET /v2/account/settings');
+        expect(transportPaths).not.toContain('GET /v1/account/encryption/currentness');
+        expect(getActiveAccountSettingsSnapshotActual.current?.() ?? null).toBe(controllerSettingsBeforeEffect);
+        expect((await readStoredCredentials())?.token).toBe(alice.token);
+        expect(ActionOperationListV1ResponseSchema.parse(await apiMachine.invokeLocalMachineAction(ACTION_OPERATION_RPC_METHODS_V2.list, {})).items).toEqual([]);
     }
-    it('seals the managed child from actual admitted Bob custody rather than the controller Alice key', async () => {
+    it('refuses foreign encrypted managed Session-start under the controller codec before compute or child effects without Bob credentials', async () => {
         await runPrivateManagedRequesterFixture();
     });
     it('uses actual Bob controller custody and policy for the unchanged guest finite root without borrowing Alice settings', async () => {

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import { dispatchLocalManagedMachineEnvironment, dispatchManagedMachineEnvironment, dispatchManagedSessionStart } from './externalActionExecutionAuthorization';
+import { dispatchLocalManagedMachineEnvironment, dispatchManagedMachineEnvironment, dispatchManagedSessionStart, isManagedSessionStartTransportAvailable } from './externalActionExecutionAuthorization';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { updateSettings } from '@/persistence';
@@ -178,6 +178,38 @@ describe('managed continuation through the ordinary public Action transport', ()
         expect(post).not.toHaveBeenCalled();
         await expect(dispatchManagedSessionStart({ ...args, authorization: { ...root,
             binding: { ...root.binding, accountEncryptionMode: 'plain' } } })).resolves.toMatchObject({ ok: true, result: { sessionId: 'plain-session' } });
+    });
+
+    it('refuses foreign encrypted Session-start transport even with custodian material, while foreign Plain uses V1', async () => {
+        const foreignE2eeRoot = ExternalActionExecutionAuthorizationV1Schema.parse({
+            ...root,
+            binding: { ...root.binding, accountId: 'bob', custodianAccountId: 'alice', accountEncryptionMode: 'e2ee' },
+        });
+        const foreignPlainRoot = ExternalActionExecutionAuthorizationV1Schema.parse({
+            ...root,
+            binding: { ...root.binding, accountId: 'bob', custodianAccountId: 'alice', accountEncryptionMode: 'plain' },
+        });
+        expect(isManagedSessionStartTransportAvailable({ authorization: foreignE2eeRoot, installationId: 'installation' })).toBe(false);
+        expect(isManagedSessionStartTransportAvailable({ authorization: foreignE2eeRoot, installationId: 'installation', material })).toBe(false);
+        expect(isManagedSessionStartTransportAvailable({ authorization: foreignPlainRoot, installationId: 'installation' })).toBe(true);
+        const post = vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
+            const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            expect(request.envelope.v).toBe(1);
+            return { status: 200, data: { v: 1, actionId: 'session.spawn_new', requestId: request.envelope.requestId,
+                execution: { ok: true, result: { type: 'success', disposition: 'created', sessionId: 'foreign-plain-session',
+                    executionTarget: input.executionTarget, organizationPlacement: { sectionId: null, tagIds: [] },
+                    initialInput: { status: 'accepted', localId: 'first-message' } } } } };
+        });
+        const baseArgs = { input, continuation, serverHttpBaseUrl: 'https://home.example',
+            installationId: 'installation', privateKey: keyPair.secretKey };
+        await expect(dispatchManagedSessionStart({ ...baseArgs, authorization: foreignE2eeRoot }))
+            .resolves.toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
+        await expect(dispatchManagedSessionStart({ ...baseArgs, authorization: foreignE2eeRoot, material }))
+            .resolves.toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
+        expect(post).not.toHaveBeenCalled();
+        await expect(dispatchManagedSessionStart({ ...baseArgs, authorization: foreignPlainRoot }))
+            .resolves.toMatchObject({ ok: true, result: { sessionId: 'foreign-plain-session' } });
+        expect(post).toHaveBeenCalledTimes(1);
     });
 
     it('preserves a genuine child grant refusal instead of reporting it as unavailable transport', async () => {
