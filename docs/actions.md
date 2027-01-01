@@ -5205,10 +5205,13 @@ endpoint label is not a newly writable preference.
 
 These are development-source contracts, not a released availability claim.
 
-The development `happier.channels/actions/session-pull-request-watch-v1` Action
-owns linked-PR watch reads and configuration in Account placement. Its Account
-`list` arm has no Session operand; targeted arms retain canonical one-Session
-resolution and binding revision checks. Off, Notify, Analyse, Address and
+The Channels Watch design assigns linked-PR watch reads and configuration to
+`happier.channels/actions/session-pull-request-watch-v1` in Account placement.
+The `v0.3` integration branch currently registers the separate
+`session-pull-request-binding-v1` Action for PR links. Watch needs its Account
+Action registration and matching Protocol and SDK contracts before it can run.
+The designed Account `list` arm has no Session operand. Targeted arms use
+canonical one-Session resolution and binding revision checks. Off, Notify, Analyse, Address and
 Auto-fix are declared for every Agent. Address/Auto-fix instructions scope work
 to the bound head branch, prohibit force-push/merge/enqueue/auto-merge, and direct
 replies through the existing marked publication Actions. These are task

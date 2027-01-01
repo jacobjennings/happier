@@ -3631,7 +3631,12 @@ carry the same `deployment-review` page/subPath destination: neither label impli
 a deployment decision or permission Action. Host control-row visual composition
 remains separate from this development-source data and dispatch contract.
 
-Triage's 0.3 development declaration is `session-pull-request-inbox-v1`, paired
+The following Channels Watch and Triage Inbox design requires the Account
+Action registration and its matching Protocol, SDK and Collection contracts.
+The `v0.3` integration branch currently registers PR linking through
+`session-pull-request-binding-v1`.
+
+The design declares `session-pull-request-inbox-v1`, paired
 with the same-plugin Session detail `session-pull-request-status-v1`. Both execute
 in the portable Account artifact `triage-account-runtime`. The index consumes
 Channels' public `session-pull-request-watch-v1` `list` Action: one page of
