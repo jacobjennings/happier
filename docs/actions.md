@@ -680,6 +680,21 @@ Default in-place UI confirmation and app-owned approval replay share the same
 present-user host predicate, excluding external credentials, external execution
 authorization and Session RPC authority.
 
+In 0.3 development, when Action admission resolves a Machine or Environment,
+an Account's saved preference for that exact Action, scope, and invoking
+surface takes precedence over the Account-wide preference. Ask first wins
+when both choices are saved for the same scope and surface. With no matching
+choice, the Account-wide preference and then the Action's confirmation default
+apply. Editing the Account-wide choice preserves scoped preferences. A saved
+Allowed choice is subject to non-waivable confirmation and normal execution
+authority.
+
+Opening a log watch for an adopted Machine service with UI Ask first creates
+an Action approval before attaching to native logs. Other Machines use their
+own matching preference or the Account-wide fallback. Services admitted as
+Environment services use their Environment scope. The receiving daemon applies
+this policy for both plain and end-to-end encrypted Accounts.
+
 Connected-account authentication declares the same direct present-user UI
 default for starting, continuing, submitting and cancelling an attempt. The
 service's OAuth, device or credential step owns the connection flow. Explicit
@@ -4444,6 +4459,15 @@ additional authority. A client plugin Action's nested host Actions do not inheri
 that bypass: they enter ordinary plugin-surface policy with their own caller
 provenance, so defaults, explicit Ask-first settings and waivers apply separately.
 
+In 0.3 development, `projects.sources.moveToTeam` sends CLI, MCP and Agent
+proposals to the answering App before approval. The daemon consumes its ingress
+target and sends the Move operands for the App's signed-in Account. The App
+reads the Source and deployment inventory under that Account and returns the approval
+Artifact reference. When a person answers it, the existing approval executor
+compares the retained child plan with the current plan before admitting any
+child effect. The Move holds while bindings, CI tokens or trigger approvals
+need continuity work.
+
 The server selects eligible handlers in that Account's machine/method room,
 excluding the calling socket. Every client-routed UI Action uses the shared
 exact-client, sole-client and pushed-focus rule described above; ambiguity
@@ -5181,10 +5205,13 @@ endpoint label is not a newly writable preference.
 
 These are development-source contracts, not a released availability claim.
 
-The development `happier.channels/actions/session-pull-request-watch-v1` Action
-owns linked-PR watch reads and configuration in Account placement. Its Account
-`list` arm has no Session operand; targeted arms retain canonical one-Session
-resolution and binding revision checks. Off, Notify, Analyse, Address and
+The Channels Watch design assigns linked-PR watch reads and configuration to
+`happier.channels/actions/session-pull-request-watch-v1` in Account placement.
+The `v0.3` integration branch currently registers the separate
+`session-pull-request-binding-v1` Action for PR links. Watch needs its Account
+Action registration and matching Protocol and SDK contracts before it can run.
+The designed Account `list` arm has no Session operand. Targeted arms use
+canonical one-Session resolution and binding revision checks. Off, Notify, Analyse, Address and
 Auto-fix are declared for every Agent. Address/Auto-fix instructions scope work
 to the bound head branch, prohibit force-push/merge/enqueue/auto-merge, and direct
 replies through the existing marked publication Actions. These are task
@@ -7497,13 +7524,13 @@ A starter never
 waives an Action prompt: the entitled person decides through the existing
 approval flow, and the original executor performs the effect.
 In unreleased 0.3, detached Workflow Agent steps have `sessionId:null` and cannot
-bind the Session requester required by this approval flow. A danger Action that
-requires approval returns `approval_requester_unavailable`, creates no approval
-Artifact and performs no effect. The native Run input and Workflow step settle
-visibly as failed with that code, even if the Agent consumes the tool error.
-Safe Actions and person-attributed Workflow Action approvals keep their existing behavior.
-Detached Agents do not acquire a fabricated Session or a Run-persona approval
-route.
+bind the Session requester required by this approval flow. With detached
+Workflow custody in its context, the shared requester decision returns
+`approval_requester_unavailable` before creating an approval Artifact or
+performing the effect. Carrying that custody through the native Agent services
+and settling the exact input when the Agent consumes the error remain pending.
+An ordinary Workflow Action can still use a retained authenticated starter or
+an admitted causal requester.
 
 A shared request's outward write defaults to confirmation under the existing
 Actions policy. A known cross-Account requester gets a signed

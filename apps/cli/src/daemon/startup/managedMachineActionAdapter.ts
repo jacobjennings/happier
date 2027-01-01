@@ -1,5 +1,6 @@
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps, ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks';
 import { ManagedAcquireInputV1Schema, ManagedControllerUpdateInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -13,7 +14,7 @@ import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externa
 import { isOriginalLocalManagedSetupContext } from '@/api/externalActionExecutionAuthorization';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { logger } from '@/ui/logger';
-import { ManagedRetentionWaitSuperseded } from '@/machines/managed/controllerErrors';
+import { MANAGED_ADMINISTRATOR_LOCKED_FAILURE, ManagedRetentionWaitSuperseded } from '@/machines/managed/controllerErrors';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { ManagedIntentResultSchema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 
@@ -245,7 +246,12 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                         context.operationOwnerUpdate?.update({ observation: null });
                     }
                 } } : {}),
-            }));
+            })).catch((error: unknown) => {
+                if (error instanceof SystemTaskExecutionError && error.code === MANAGED_ADMINISTRATOR_LOCKED_FAILURE.errorCode) {
+                    return MANAGED_ADMINISTRATOR_LOCKED_FAILURE;
+                }
+                throw error;
+            });
         if (actionId !== 'machines.managed.controller.update') return result;
         const machine = ManagedMachineV1Schema.parse(result);
         try {

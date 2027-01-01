@@ -26,14 +26,15 @@ ownership, not release availability or completed host-header integration.
 ### Settings column adapters
 
 The mounted Settings presenters own row rendering, query text, and navigation.
-For Connected Services, Skills, Agents, Providers, Plugins Installed, and Store
-Browse, `settingsCollectionAdapter.ts` builds a Protocol field registry from
+For Connected Services, Skills, MCP Servers, Agents, Providers, Plugins Installed,
+and Store Browse, `settingsCollectionAdapter.ts` builds a Protocol field registry from
 each presenter's held row facts. `useSettingsColumnFilter.ts` binds the transient
 draft to the existing Scope Action registry for the presented Home and Account.
 Store Browse feeds the same draft into its registry read before acquiring pages.
-The MCP presenter binds its existing draft directly to the same Scope Action
-registry. The [Actions reference](actions.md#client-configuration-controls-03-development-source)
-lists the fields for each column.
+The [Actions reference](actions.md#client-configuration-controls-03-development-source)
+lists the fields for each column. MCP plugin declarations lack a held Status.
+Status conditions omit those rows and report partial coverage when another
+condition cannot already rule them out.
 Missing facts and unknown conditions remain unavailable, including exclusions;
 known empty sets miss positive selections. Source identities are not parsed from
 labels, and Machine reach is supplied by the existing Reach projection. These

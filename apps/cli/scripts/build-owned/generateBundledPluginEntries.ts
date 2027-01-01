@@ -143,18 +143,6 @@ import {
   renderProtocolSessionPresentationCompatV1Ts,
 } from './bundledPlugins/protocol.ts';
 import {
-  buildVisibleMessageDescriptor,
-  hasDescriptorFields,
-  renderBundledPluginTranslationsTs,
-  renderBundledPluginTranslationKeysTs,
-  renderBundledSessionAgentBehaviorsTs,
-  renderBundledUiBehaviorOverridesTs,
-  renderBundledVisibleMessageResolversTs,
-  renderUiBundledPluginEntriesTs,
-  renderBundledAgentPresentationTs,
-  toAgentConstPrefix,
-} from './bundledPlugins/agentUi.ts';
-import {
   renderBundledVoiceEntriesTs,
   renderBundledVoiceSelectionOptionsTs,
   renderBundledVoiceRuntimeEntriesTs,
@@ -205,6 +193,21 @@ import type {
   ReleasedFlatSessionMetadataRuntimeDescriptorReaderContributionDescriptor,
   SessionSubagentVisibleMessageResolverSource,
 } from './bundledPlugins/projectionFacts.ts';
+
+// Link the Agent UI renderer after source runtime registration. Its declared-title
+// reader reaches Protocol source, whose .js specifiers need the registered loader.
+const {
+  buildVisibleMessageDescriptor,
+  hasDescriptorFields,
+  renderBundledPluginTranslationsTs,
+  renderBundledPluginTranslationKeysTs,
+  renderBundledSessionAgentBehaviorsTs,
+  renderBundledUiBehaviorOverridesTs,
+  renderBundledVisibleMessageResolversTs,
+  renderUiBundledPluginEntriesTs,
+  renderBundledAgentPresentationTs,
+  toAgentConstPrefix,
+} = await import('./bundledPlugins/agentUi.ts');
 
 type Mode = GeneratorMode;
 

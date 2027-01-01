@@ -228,7 +228,7 @@ import { HOME_HUB_LAYOUT_ACTION_IDS, HomeHubLayoutUpdateInputSchema } from './sp
 import { WidgetInstanceActionIdV1Schema, WidgetInstanceActionInputSchemasV1, WidgetSurfaceReadV1Schema, readWidgetActionSurfaceV1, readWidgetActionDestinationV1, readWidgetCatalogBoundSessionV1 } from '../widgets/actionsV1.js';
 import { executeWidgetInstanceActionV1, admitWidgetInstanceConfigurationV1, admitWidgetInstanceSizeV1, isWidgetAdmissionUndecidableHereV1, readWidgetActionSurfacePortV1 } from '../widgets/executeWidgetInstanceActionV1.js';
 import { getWidgetSizeFootprintV1, WIDGET_SIZE_ORDER_V1 } from '../widgets/widgetPresentationV1.js';
-import { clientActionUnavailable } from './clientDispatchV1.js';
+import { clientActionUnavailable, isClientReviewProposalSurface } from './clientDispatchV1.js';
 import { projectKnownAccountAuthorityRetirementReceipt } from './accountAuthorityRetirement.js';
 import { SessionAuthoringOpenV1Schema } from '../plugins/ui/hostApiRequests.js';
 import { WidgetDefinitionActionIdV1Schema } from '../widgets/definitionActionIdsV1.js';
@@ -1679,6 +1679,8 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
       ...(appOwnedReplay && origin?.success ? {
         authority: 'present_user' as const, surface: args.ctx.surface === 'cli' ? 'cli' as const : 'ui' as const,
         serverId: replayServerId,
+        // Retained child admission uses the deciding host's Account policy.
+        ...(args.ctx.actionsSettings ? { actionsSettings: args.ctx.actionsSettings } : {}),
         ...(origin.data.serverIdentityId ? { serverIdentityId: origin.data.serverIdentityId } : {}),
         ...(args.ctx.runtimeAccountId ? { runtimeAccountId: args.ctx.runtimeAccountId } : {}),
         actionRequestId: origin.data.requestId,
@@ -2370,6 +2372,18 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
     if (credentialFailure) return credentialFailure;
     const workspaceFailure = workspaceWriteFailure(spec, admittedInput, ctx);
     if (workspaceFailure) return workspaceFailure;
+    if (spec.originalExecution?.clientOwnsReview && isClientReviewProposalSurface(ctx.surface)
+      && (deps.clientActionExecute || !ctx.bypassApprovals)) {
+      // The Machine can deliver a proposal. Only the answering App has the
+      // inventory and Account custody required to prepare and retain its review.
+      if (options?.approvalReplay) return { ok: false, errorCode: 'approval_stale', error: 'approval_stale' };
+      const deliver = deps.clientActionExecute;
+      if (!deliver) return clientActionUnavailable(actionId);
+      const proposalContext = ctx;
+      const run = () => deliver({ actionId, input: admittedInput, context: proposalContext,
+        execute: async () => clientActionUnavailable(actionId) });
+      return options?.prepareOnly ? ready({ actionId, input: admittedInput, context: ctx }, run) : await run();
+    }
     const retainedDeploymentReview = existingAdmission?.deploymentReview ?? ctx.approvedActionReplay?.deploymentReview;
     const semanticInput = existingAdmission?.semanticInput ?? admittedInput;
     let deploymentReview: JsonValue | undefined = retainedDeploymentReview;
@@ -2930,8 +2944,7 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
         context,
         settings: context.actionsSettings,
         reviewAdmitted: reviewAdmitted && !childReviewRequired,
-        ...(approvalScope ? { approvalScope } : {}),
-        ...(previewTemplateEnvironmentId ? { previewTemplateEnvironmentId } : {}),
+        ...(preferenceScope ? { approvalScope: preferenceScope } : {}),
         ...(mandatoryApprovalRequired ? { mandatoryApprovalRequired } : {}),
         ...(approvedOperation ? { approvedOperation } : {}),
         ...(sharedRequesterEffect ? { defaultConfirmation: true } : {}),
@@ -2942,7 +2955,8 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
         // Pass the raw policy-hook result through (boolean | undefined). When the hook is unwired,
         // `undefined` propagates so `resolveActionApprovalRouting` applies its centralized fail-safe
         // default instead of coercing an unwired dependency to "no approval" here. (F7)
-        requiredByPolicy: childReviewRequired ? true : reviewAdmitted ? undefined : context.bypassApprovals ? false : visualAdmission?.networkCreationApprovalRequired === true
+        requiredByPolicy: childReviewRequired ? true : reviewAdmitted ? undefined : context.bypassApprovals ? false
+          : spec.originalExecution?.clientOwnsReview ? true : visualAdmission?.networkCreationApprovalRequired === true
           ? true : contextualUiConfirmation !== undefined
           ? deps.isActionApprovalRequired?.(actionId, context, admittedInput, contextualUiConfirmation, approvedOperation, preferenceScope) : contextualSafety === undefined
           ? deps.isActionApprovalRequired?.(actionId, context, admittedInput, undefined, approvedOperation, preferenceScope) : undefined,
@@ -3085,7 +3099,7 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
               if (!confirmed) return { ok: false, errorCode: 'approval_canceled', error: 'approval_canceled' };
               // The host reads current Account policy after this new UI await;
               // a newly explicit Ask-first requirement invalidates the default confirmation.
-              if (deps.isActionApprovalRequired?.(actionId, confirmedContext, confirmationInput) === true) {
+              if (deps.isActionApprovalRequired?.(actionId, confirmedContext, confirmationInput, undefined, undefined, preferenceScope) === true) {
                 return { ok: false, errorCode: 'approval_stale', error: 'approval_stale' };
               }
               // Re-enter current authority and domain admission with the existing
