@@ -599,4 +599,72 @@ describe('ConnectedServiceTemporaryThrottleRetryScheduler', () => {
       .resolves.toEqual({ status: 'superseded' });
     expect(scheduler.read('sess-1')).toBeNull();
   });
+
+  it('requires matching issueFingerprint and armedAtMs when expected ownership is supplied on turn completion', async () => {
+    let nowMs = 1_000;
+    const { store } = createMemoryStore();
+    const scheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({
+      nowMs: () => nowMs,
+      store,
+      resume: async () => ({ status: 'continued' }),
+      random: () => 0.5,
+    });
+    await scheduler.enable({
+      sessionId: 'sess-1',
+      serviceId: 'openai-codex',
+      profileId: 'primary',
+      groupId: null,
+      issueFingerprint: 'capacity-fingerprint-b',
+      continuation: {
+        interruptedOriginId: 'turn-b',
+        resumePromptMode: 'standard',
+        customResumePrompt: null,
+        recoveryKind: 'capacity',
+      },
+    });
+    const armed = scheduler.read('sess-1');
+    expect(armed).toMatchObject({
+      issueFingerprint: 'capacity-fingerprint-b',
+      armedAtMs: 1_000,
+    });
+
+    // Older turn completion with mismatched fingerprint or armedAtMs (even at the same observedAtMs) keeps B armed.
+    await scheduler.recordTurnLifecycle({
+      sessionId: 'sess-1',
+      event: 'assistant_message_end',
+      terminalStatus: 'completed',
+      observedAtMs: 1_000,
+      expectedIssueFingerprint: 'capacity-fingerprint-a',
+      expectedArmedAtMs: 1_000,
+    });
+    expect(scheduler.read('sess-1')).toMatchObject({
+      issueFingerprint: 'capacity-fingerprint-b',
+      armedAtMs: 1_000,
+    });
+
+    await scheduler.recordTurnLifecycle({
+      sessionId: 'sess-1',
+      event: 'assistant_message_end',
+      terminalStatus: 'completed',
+      observedAtMs: 1_000,
+      expectedIssueFingerprint: 'capacity-fingerprint-b',
+      expectedArmedAtMs: 999,
+    });
+    expect(scheduler.read('sess-1')).toMatchObject({
+      issueFingerprint: 'capacity-fingerprint-b',
+      armedAtMs: 1_000,
+    });
+
+    // Matching ownership clears the captured capacity throttle intent.
+    await scheduler.recordTurnLifecycle({
+      sessionId: 'sess-1',
+      event: 'assistant_message_end',
+      terminalStatus: 'completed',
+      observedAtMs: 1_000,
+      expectedIssueFingerprint: 'capacity-fingerprint-b',
+      expectedArmedAtMs: 1_000,
+    });
+    expect(scheduler.read('sess-1')).toBeNull();
+    scheduler.dispose();
+  });
 });

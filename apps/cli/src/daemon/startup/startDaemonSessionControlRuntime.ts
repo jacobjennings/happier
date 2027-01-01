@@ -10780,10 +10780,11 @@ daemonWorkSignal: AbortSignal;
     // Exit settlement can retain a tracked entry after its purpose lease is
     // disposed, or remove it before unregistering the target. Registry
     // membership alone cannot authorize Session rematerialization.
-    if (!connectedServiceRuntimeRegistry.isRunTarget(target)) {
+    if (connectedServiceRuntimeRegistry.getByPid(target.pid) === target) {
       const tracked = params.pidToTrackedSession.get(target.pid);
-      if (!tracked || tracked.reportMarkerCustody?.retiring === true) return false;
+      return Boolean(tracked && tracked.reportMarkerCustody?.retiring !== true);
     }
+    if (!connectedServiceRuntimeRegistry.isRunTarget(target)) return false;
     return connectedServiceRuntimeRegistry
       .listTargets()
       .some((candidate) => candidate === target);
@@ -14974,6 +14975,40 @@ daemonWorkSignal: AbortSignal;
           trackedSession !== null &&
           !controlRuntimeResourcesDisposed &&
           liveTerminal?.status === 'marker_retry';
+        // Snapshot the admitted runtime target and pre-existing recovery attempt ownership
+        // BEFORE releasing deferral or awaiting marker persistence so a newer turn or newer
+        // recovery armed while custody/verification settles can never be claimed by this lifecycle.
+        const runtimeTargetAtAdmission =
+          connectedServiceRuntimeRegistry.getBySessionId(input.sessionId) ??
+          null;
+        const isProviderActivity = isProviderActivityTurnLifecycleEvent(
+          input.event,
+          input.terminalStatus,
+        );
+        const currentTemporaryThrottleAtAdmission =
+          isProviderActivity && input.terminalStatus === 'completed'
+            ? temporaryThrottleScheduler.read(input.sessionId, { schedule: false })
+            : null;
+        const capturedTemporaryThrottle =
+          currentTemporaryThrottleAtAdmission?.continuation?.recoveryKind ===
+            'capacity' &&
+          lifecycleObservedAtMs >= currentTemporaryThrottleAtAdmission.armedAtMs
+            ? {
+                issueFingerprint:
+                  currentTemporaryThrottleAtAdmission.issueFingerprint,
+                armedAtMs: currentTemporaryThrottleAtAdmission.armedAtMs,
+              }
+            : null;
+        const capturedRuntimeAuthRecoveryAttempts = isProviderActivity
+          ? runtimeAuthRecoveryScheduler.captureProviderActivityProofAttempts(
+              input.sessionId,
+              lifecycleObservedAtMs,
+            )
+          : [];
+        let acceptedLifecycleSequence =
+          connectedServiceTurnDeferralQueue.getTurnLifecycleSequence(
+            input.sessionId,
+          );
         let deferralAccepted = true;
         if (isMatchedLiveTerminal) {
           // Settle matched terminal custody in the live deferral queue BEFORE awaiting marker
@@ -14998,6 +15033,10 @@ daemonWorkSignal: AbortSignal;
                 }).activeTurnId,
             });
           }
+          acceptedLifecycleSequence =
+            connectedServiceTurnDeferralQueue.getTurnLifecycleSequence(
+              input.sessionId,
+            );
         }
 
         const pendingBegin = { sessionId: input.sessionId };
@@ -15019,6 +15058,12 @@ daemonWorkSignal: AbortSignal;
                 fallbackTurnId,
                 trackedActiveTurnId,
               });
+            if (deferralAccepted) {
+              acceptedLifecycleSequence =
+                connectedServiceTurnDeferralQueue.getTurnLifecycleSequence(
+                  input.sessionId,
+                );
+            }
           }
           try {
             turnCustody = await applyTrackedSessionTurnLifecycle({
@@ -15036,12 +15081,19 @@ daemonWorkSignal: AbortSignal;
                 if (controlRuntimeResourcesDisposed) return;
                 pendingTurnBegins.add(pendingBegin);
                 // Use the exact identity admitted by the marker owner before disk I/O.
-                connectedServiceTurnDeferralQueue.recordTurnLifecycleEvent({
-                  sessionId: input.sessionId,
-                  event: input.event,
-                  turnId,
-                  trackedActiveTurnId,
-                });
+                const startAccepted =
+                  connectedServiceTurnDeferralQueue.recordTurnLifecycleEvent({
+                    sessionId: input.sessionId,
+                    event: input.event,
+                    turnId,
+                    trackedActiveTurnId,
+                  });
+                if (startAccepted) {
+                  acceptedLifecycleSequence =
+                    connectedServiceTurnDeferralQueue.getTurnLifecycleSequence(
+                      input.sessionId,
+                    );
+                }
               },
             });
           } catch (error) {
@@ -15081,6 +15133,12 @@ daemonWorkSignal: AbortSignal;
                     trackedActiveTurnId,
                     markerWriteFailed: true,
                   });
+                if (deferralAccepted) {
+                  acceptedLifecycleSequence =
+                    connectedServiceTurnDeferralQueue.getTurnLifecycleSequence(
+                      input.sessionId,
+                    );
+                }
               }
             }
           }
@@ -15112,41 +15170,50 @@ daemonWorkSignal: AbortSignal;
           ) {
             return connectedServiceTurnLifecycleContinue(settledTurnCustody);
           }
-          const runtimeTargetAtAcceptance =
-            connectedServiceRuntimeRegistry.getBySessionId(input.sessionId) ??
-            null;
+          const isCurrentLifecycle = (): boolean =>
+            !controlRuntimeResourcesDisposed &&
+            trackedSession?.stopRequestedAtMs === undefined &&
+            connectedServiceTurnDeferralQueue.getTurnLifecycleSequence(
+              input.sessionId,
+            ) === acceptedLifecycleSequence &&
+            connectedServiceRuntimeRegistry.getBySessionId(input.sessionId) ===
+              runtimeTargetAtAdmission &&
+            (runtimeTargetAtAdmission === null ||
+              isCurrentRuntimeGenerationTarget(runtimeTargetAtAdmission));
           // Exact marker custody is the control response boundary. Provider proof and report-outbox
           // supersession are downstream settlement: keep their established order, but do not let
           // either strand the runner's accepted begin/terminal lifecycle acknowledgement.
           void Promise.resolve()
             .then(async () => {
-              if (
-                controlRuntimeResourcesDisposed ||
-                (runtimeTargetAtAcceptance !== null &&
-                  !isCurrentRuntimeGenerationTarget(runtimeTargetAtAcceptance))
-              ) {
+              if (!isCurrentLifecycle()) {
                 return;
               }
-              if (
-                isProviderActivityTurnLifecycleEvent(
-                  input.event,
-                  input.terminalStatus,
-                )
-              ) {
+              if (isProviderActivity) {
                 if (settledTurnCustody.status === 'recorded') {
                   connectedServiceRuntimeAuthSwitchAttempts.recordTurnLifecycle({
-                    sessionId: input.sessionId, event: input.event, terminalStatus: input.terminalStatus,
-                  });
-                  await temporaryThrottleScheduler.recordTurnLifecycle({
                     sessionId: input.sessionId,
                     event: input.event,
                     terminalStatus: input.terminalStatus,
                     observedAtMs: lifecycleObservedAtMs,
                   });
+                  if (capturedTemporaryThrottle !== null) {
+                    await temporaryThrottleScheduler.recordTurnLifecycle({
+                      sessionId: input.sessionId,
+                      event: input.event,
+                      terminalStatus: input.terminalStatus,
+                      observedAtMs: lifecycleObservedAtMs,
+                      expectedIssueFingerprint:
+                        capturedTemporaryThrottle.issueFingerprint,
+                      expectedArmedAtMs: capturedTemporaryThrottle.armedAtMs,
+                    });
+                  }
                 }
-                const providerOutcome = runtimeTargetAtAcceptance
+                if (!isCurrentLifecycle()) {
+                  return;
+                }
+                const providerOutcome = runtimeTargetAtAdmission
                   ? await verifyProviderActivityOutcome({
-                      target: runtimeTargetAtAcceptance,
+                      target: runtimeTargetAtAdmission,
                       reportedSelectionsEnvRaw:
                         input.connectedServiceSelectionsEnvRaw,
                       event:
@@ -15158,16 +15225,13 @@ daemonWorkSignal: AbortSignal;
                       reason: 'provider_outcome_verification_failed',
                     }))
                   : { status: 'unsupported' as const };
-                if (
-                  controlRuntimeResourcesDisposed ||
-                  (runtimeTargetAtAcceptance !== null &&
-                    !isCurrentRuntimeGenerationTarget(runtimeTargetAtAcceptance))
-                ) {
+                if (!isCurrentLifecycle()) {
                   return;
                 }
                 await recordConnectedServiceContinuationProviderActivity({
                   sessionId: input.sessionId,
                   observedAtMs: lifecycleObservedAtMs,
+                  expectedAttempts: capturedRuntimeAuthRecoveryAttempts,
                   ...(providerOutcome.status === 'unsupported'
                     ? {}
                     : {
@@ -15178,11 +15242,7 @@ daemonWorkSignal: AbortSignal;
                       }),
                 });
               }
-              if (
-                controlRuntimeResourcesDisposed ||
-                (runtimeTargetAtAcceptance !== null &&
-                  !isCurrentRuntimeGenerationTarget(runtimeTargetAtAcceptance))
-              ) {
+              if (!isCurrentLifecycle()) {
                 return;
               }
               // Runtime-auth report-outbox supersession remains owned by its canonical cleaner.
@@ -15196,6 +15256,7 @@ daemonWorkSignal: AbortSignal;
                     : {}),
                 },
                 updatedBeforeMs: lifecycleObservedAtMs,
+                shouldRemove: isCurrentLifecycle,
               });
             })
             .catch((error) => {

@@ -159,7 +159,7 @@ describe('action operation inbox presentation', () => {
                 disposition: 'created',
                 sessionId: 'spawned-session',
                 executionTarget: { serverId: 'server-b', machineId: 'machine-1' },
-                organizationPlacement: { folderId: null, tagIds: [] },
+                organizationPlacement: { sectionId: 'section-1', tagIds: ['tag-1'] },
                 initialInput: { status: 'accepted', localId: 'local-first-turn' },
             },
         });

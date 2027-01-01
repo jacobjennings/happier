@@ -607,7 +607,8 @@ async function setupApprovalAttachmentLaunch() {
     if (!requestId || original.executionOriginV1.requestId !== requestId) throw new Error('Approval must retain the actual submitted request');
     const request = ApprovalRequestV2Schema.parse({ ...original, status, updatedAtMs: Date.now(),
       ...(status === 'executed' ? { decision: { kind: 'approve', decidedAtMs: 2 }, execution: { executedAtMs: 2, ok: true,
-        result: { ...spawnSuccess('approved-note-session'), executionTarget: { serverId: context.scope.serverId, machineId: 'm1' }, initialInput: { status: 'notRequested' } } } } : {}),
+        result: projectSessionSpawnNewActionResultV1({ ...spawnSuccess('approved-note-session'),
+          executionTarget: { serverId: context.scope.serverId, machineId: 'm1' }, initialInput: { status: 'notRequested' } }) } } : {}),
       ...(status === 'rejected' ? { decision: { kind: 'reject', decidedAtMs: 2 } } : {}),
     });
     const stored = artifacts.read(artifactId)!;
