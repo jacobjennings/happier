@@ -437,6 +437,7 @@ async function readManagedGuestContinuation(
         : root.actionId !== 'machines.managed.acquire' || root.requestId !== continuation.creationRequestId) return null;
     const codec = body.envelope.v === 2 ? body.envelope.managedCreationCodec : undefined;
     if (Boolean(codec) !== (policyChild && isForeignEncryptedManagedCreationPolicyRootV1(root))) return null;
+    if (actionId === 'session.spawn_new' && isForeignEncryptedManagedCreationPolicyRootV1(root)) return null;
     const principal = await verifyCurrentExternalActionPrincipal(root);
     if (!principal) return null;
     // An accepted Session caller's request identity is part of its installed

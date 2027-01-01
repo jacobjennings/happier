@@ -1102,7 +1102,8 @@ function hasManagedChildTransport(params: Parameters<typeof isManagedSessionStar
   const root = params.authorization?.binding;
   return !!root && root.installationId === params.installationId
     && root.target.kind === 'machine' && root.target.machineId === root.machineId
-    && (root.accountEncryptionMode === 'plain' || (root.accountEncryptionMode === 'e2ee' && params.material?.machineKey.length === 32));
+    && (root.accountEncryptionMode === 'plain'
+      || (root.accountEncryptionMode === 'e2ee' && root.accountId === root.custodianAccountId && params.material?.machineKey.length === 32));
 }
 
 type ManagedChildDispatchParams = Readonly<{
