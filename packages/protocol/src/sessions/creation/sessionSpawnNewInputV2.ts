@@ -25,7 +25,7 @@ import { SessionPromptStackV1Schema } from '../context/sessionContextV1.js';
 import { SessionManagedCreationV1Schema } from './sessionCreationCorrespondenceV1.js';
 import { SessionDiscussionParticipantV1Schema } from './sessionDiscussionParticipantV1.js';
 import { SessionAttestedContextV1Schema } from './sessionAttestedContextV1.js';
-import { projectSessionSectionPlacementV1, SessionSectionPlacementV1Schema } from './sessionSpawnNewResultV1.js';
+import { projectSessionSectionPlacementV1, readSessionSectionPlacementV1, SessionSectionPlacementV1Schema } from './sessionSpawnNewResultV1.js';
 import { PluginUiNewSessionSeedOriginV1Schema } from '../../plugins/ui/newSessionSeedOrigin.js';
 export { SessionAttestedContextV1Schema, type SessionAttestedContextV1 } from './sessionAttestedContextV1.js';
 
@@ -121,9 +121,9 @@ export type SessionSpawnNewActionInputV2 = z.infer<typeof SessionSpawnNewActionI
 
 export function admitSessionSpawnNewActionInputV2(input: SessionSpawnNewActionInputV2): SessionSpawnNewInputV2 {
   const { organizationPlacement, ...selection } = input;
-  return { ...selection, ...(organizationPlacement ? { organizationPlacement: {
-    folderId: organizationPlacement.sectionId, tagIds: organizationPlacement.tagIds,
-  } } : {}) };
+  return { ...selection, ...(organizationPlacement ? {
+    organizationPlacement: readSessionSectionPlacementV1(organizationPlacement),
+  } : {}) };
 }
 
 export function projectSessionSpawnNewActionInputV2(input: SessionSpawnNewInputV2): SessionSpawnNewActionInputV2 {

@@ -10,6 +10,8 @@ import { AutomationV3RunMutationResponseSchema } from '@happier-dev/protocol/aut
 import { ExternalActionDaemonDispatchRequestSchema, bindExternalActionExecutionAuthorizationHttpPathV1, createExternalActionDaemonDispatchResponseV1 } from "@happier-dev/protocol/actions/externalActionApi";
 import { buildBackendTargetKeyV2 } from "@happier-dev/protocol/backends/targets/backendTargetRefV2";
 import { computeExternalActionRequestEnvelopeDigestV1 } from "@happier-dev/protocol/actions/externalActionExecutionAuthorization";
+import { buildEmbedParentGrantV1, type EmbedConfigV1 } from "@happier-dev/protocol/embed";
+import { projectSessionSectionPlacementV1 } from "@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1";
 import { Server } from "socket.io";
 
 import { auth } from "@/app/auth/auth";
@@ -152,17 +154,20 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
             } });
         }
         const agentTarget = { kind: "agent" as const, identity: { pluginId: "happier.agent.codex", localId: "codex" } };
-        const grant = ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
-            actions: { families: [], ids: ["session.spawn_new"] },
-            targets: { sessions: [], machines: [machineId] },
+        const embedConfig: EmbedConfigV1 = {
+            v: 1, ui: { attachments: false }, newChat: { enabled: true },
+            organization: { folderId: "leads", tagIds: ["inbound", "vip"] }, style: null,
+        };
+        const grant = buildEmbedParentGrantV1({
+            send: false, approve: false, changeModel: false, models: null, permissionModes: null, sites: [],
             create: {
                 machineId,
                 agentTargetKey: buildBackendTargetKeyV2(agentTarget),
                 directory: "managed",
-                placement: { folderId: "leads", tagIds: ["inbound", "vip"] },
+                placement: embedConfig.organization,
             },
-        });
-        const pat = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: "Embed create", grant });
+        }, embedConfig);
+        const pat = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: "Embed create", grant, embedConfig });
         const admitted: unknown[] = [];
         const forwardRpc: ExternalActionForwardRpcCall = async ({ callParams }) => {
             const request = ExternalActionDaemonDispatchRequestSchema.parse(callParams);
@@ -193,7 +198,7 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
                 creationKey: "embed-create-1",
                 agentTarget,
                 directory: { kind: "managed" as const },
-                organizationPlacement: { sectionId: "leads", tagIds: ["vip", "inbound"] },
+                organizationPlacement: projectSessionSectionPlacementV1({ ...embedConfig.organization, tagIds: ["vip", "inbound"] }),
             };
             const sendSpawn = async (input: unknown, targetMachineId = machineId) => fetch(`http://127.0.0.1:${address.port}/v1/actions/session.spawn_new`, {
                 method: "POST", headers: { authorization: `Bearer ${pat.token}`, "content-type": "application/json" },

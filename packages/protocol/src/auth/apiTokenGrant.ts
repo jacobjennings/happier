@@ -15,7 +15,7 @@ import { isNativeAutomaticModelSelectionInputV1, type ProviderBoundModelRef } fr
 import type { SocketRpcSessionWriteAuthorityV1 } from '../rpc/index.js';
 import { SessionDirectoryIntentV1Schema } from '../sessions/creation/sessionDirectoryIntentV1.js';
 import { SessionExecutionTargetV1Schema } from '../sessions/creation/sessionExecutionTargetV1.js';
-import { SessionOrganizationPlacementV1Schema, SessionSectionPlacementV1Schema, type SessionOrganizationPlacementV1 } from '../sessions/creation/sessionSpawnNewResultV1.js';
+import { readSessionSectionPlacementV1, SessionOrganizationPlacementV1Schema, SessionSectionPlacementV1Schema, type SessionOrganizationPlacementV1 } from '../sessions/creation/sessionSpawnNewResultV1.js';
 import type { SessionPermissionMode } from '../sessions/metadata/sessionPermissionModes.js';
 import { parseAgentPermissionIntentV1Alias, type AgentPermissionIntentV1 } from '../runtime/permissionIntentV1.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
@@ -199,20 +199,17 @@ export function evaluateApiTokenGrantV1(input: Readonly<{
         && !Object.prototype.hasOwnProperty.call(fields, 'executionTarget');
       const agent = AgentExecutionTargetV1Schema.safeParse(fields.agentTarget);
       const directory = SessionDirectoryIntentV1Schema.safeParse(fields.directory);
-      const placement = isPublicApiSpawn
-        ? (() => {
-            const sectionPlacement = SessionSectionPlacementV1Schema.safeParse(fields.organizationPlacement);
-            return sectionPlacement.success
-              ? { success: true as const, data: { folderId: sectionPlacement.data.sectionId, tagIds: sectionPlacement.data.tagIds } }
-              : sectionPlacement;
-          })()
-        : SessionOrganizationPlacementV1Schema.safeParse(fields.organizationPlacement);
+      const placementSchema = isPublicApiSpawn ? SessionSectionPlacementV1Schema : SessionOrganizationPlacementV1Schema;
+      const placement = placementSchema.safeParse(fields.organizationPlacement);
+      const canonicalPlacement = placement.success
+        ? ('sectionId' in placement.data ? readSessionSectionPlacementV1(placement.data) : placement.data)
+        : null;
       const hasConnectedServices = Object.prototype.hasOwnProperty.call(fields, 'connectedServices');
       const connectedServices = ConnectedServiceBindingsV2Schema.safeParse(fields.connectedServices);
       if ((!projectedApiTarget && (!execution.success || execution.data.machineId !== binding.machineId))
         || !agent.success || buildBackendTargetKeyV2(agent.data) !== binding.agentTargetKey
         || !directory.success || directory.data.kind !== 'managed'
-        || !placement.success || !placementsEqual(placement.data, binding.placement)
+        || !canonicalPlacement || !placementsEqual(canonicalPlacement, binding.placement)
         || (binding.connectedServices === undefined
           ? hasConnectedServices
           : !hasConnectedServices || !connectedServices.success
