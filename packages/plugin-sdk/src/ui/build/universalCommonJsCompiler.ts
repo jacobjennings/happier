@@ -103,19 +103,10 @@ async function assertPortablePluginOwnedInputs(
 }
 
 function compilerPolicyPlugin(artifactId: string, resolveSourceImport?: (specifier: string) => string | undefined): Plugin {
-    const rejectBinaryAsset = (): never => {
-        throw new PluginUiUniversalCompilerError(
-            'binary_asset_import_unsupported',
-            artifactId,
-            `Executable Plugin UI artifact "${artifactId}" imports a binary asset; use Plugin Resources, a bounded data representation, or hosted static UI`,
-        );
-    };
     return {
         name: 'happier-plugin-ui-universal-cjs-policy',
         setup(pluginBuild) {
-            // Narrow Go-side RE2 filters let esbuild resolve ordinary relative
-            // TS/JS/JSON imports natively without bouncing every edge over IPC.
-            pluginBuild.onResolve({ filter: /^[^./#]/ }, (args) => {
+            pluginBuild.onResolve({ filter: /.*/ }, async (args) => {
                 if (args.path === '@happier-dev/plugin-ui/presentation'
                     || args.path.startsWith('@happier-dev/plugin-ui/presentation/')) {
                     throw new PluginUiUniversalCompilerError(
@@ -148,10 +139,14 @@ function compilerPolicyPlugin(artifactId: string, resolveSourceImport?: (specifi
                     return { path: args.path, external: true };
                 }
                 if (unsupportedAssetExtension.test(args.path)) {
-                    rejectBinaryAsset();
+                    throw new PluginUiUniversalCompilerError(
+                        'binary_asset_import_unsupported',
+                        artifactId,
+                        `Executable Plugin UI artifact "${artifactId}" imports a binary asset; use Plugin Resources, a bounded data representation, or hosted static UI`,
+                    );
                 }
-                if (resolveSourceImport && args.kind !== 'entry-point' && !isAbsolute(args.path)) {
-                    const sourcePath = resolveSourceImport(args.path);
+                if (/^[^./#]/u.test(args.path)) {
+                    const sourcePath = resolveSourceImport?.(args.path);
                     if (sourcePath) {
                         // Let esbuild retain package-owned sideEffects metadata
                         // when authoring builds redirect a package to its source.
@@ -162,10 +157,6 @@ function compilerPolicyPlugin(artifactId: string, resolveSourceImport?: (specifi
                 }
                 return null;
             });
-            pluginBuild.onResolve(
-                { filter: /\.(?:avif|bmp|gif|ico|jpe?g|mp3|mp4|otf|pdf|png|svg|ttf|wav|webm|webp|woff2?)$/i },
-                () => rejectBinaryAsset(),
-            );
             pluginBuild.onLoad(
                 { filter: /.*/, namespace: 'happier-tweetnacl-browser-false' },
                 () => ({ contents: 'module.exports = {};', loader: 'js' }),
@@ -245,24 +236,6 @@ export async function compileUniversalPluginUiCommonJs(input: Readonly<{
             loader: 'js' as const,
         } }
         : { entryPoints: [entryPath] };
-    const exportAnalysisPromise = build({
-        absWorkingDir: projectRoot,
-        // Check the authored entry too: the wrapper must not fabricate an
-        // export that the plugin failed to provide.
-        entryPoints: [entryPath],
-        outfile: join(projectRoot, '.happier-plugin-ui-export-analysis.mjs'),
-        bundle: false,
-        platform: 'neutral',
-        format: 'esm',
-        jsx: 'automatic',
-        target: 'es2020',
-        metafile: true,
-        write: false,
-        logLevel: 'silent',
-    }).then(
-        (value) => ({ ok: true as const, value }),
-        (error: unknown) => ({ ok: false as const, error }),
-    );
     let result;
     try {
         result = await build({
@@ -332,12 +305,22 @@ export async function compileUniversalPluginUiCommonJs(input: Readonly<{
             `Executable Plugin UI artifact "${input.artifactId}" retained unexpected external import "${unexpectedExternal}"`,
         );
     }
-    const [, exportAnalysisOutcome] = await Promise.all([
-        reportBundledHostModules(projectRoot, input.artifactId, result.metafile),
-        exportAnalysisPromise,
-    ]);
-    if (!exportAnalysisOutcome.ok) throw exportAnalysisOutcome.error;
-    const exportAnalysis = exportAnalysisOutcome.value;
+    await reportBundledHostModules(projectRoot, input.artifactId, result.metafile);
+    const exportAnalysis = await build({
+        absWorkingDir: projectRoot,
+        // Check the authored entry too: the wrapper must not fabricate an
+        // export that the plugin failed to provide.
+        entryPoints: [entryPath],
+        outfile: join(projectRoot, '.happier-plugin-ui-export-analysis.mjs'),
+        bundle: false,
+        platform: 'neutral',
+        format: 'esm',
+        jsx: 'automatic',
+        target: 'es2020',
+        metafile: true,
+        write: false,
+        logLevel: 'silent',
+    });
     const emittedExports = [...(Object.values(exportAnalysis.metafile.outputs)[0]?.exports ?? [])].sort();
     const requestedExports = [...new Set(input.requestedExports)].sort();
     const missingExport = requestedExports.find((name) => !emittedExports.includes(name));

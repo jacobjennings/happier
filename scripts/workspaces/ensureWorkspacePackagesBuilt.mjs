@@ -53,22 +53,6 @@ import {
 
 const GENERATED_PLUGIN_UI_ARTIFACTS_MANIFEST_RELATIVE_PATH =
   'dist/happier-plugin-ui/ui-artifacts.json';
-const PROTOCOL_EMBEDDED_FEATURE_POLICY_GENERATED_RELATIVE_PATH =
-  'src/features/embeddedFeaturePolicies.generated.ts';
-const PROTOCOL_EMBEDDED_FEATURE_POLICY_GENERATOR_RELATIVE_PATH =
-  'scripts/generate-embedded-feature-policies.mjs';
-
-function normalizeProtocolEmbeddedPolicyEnv(raw) {
-  const normalized = String(raw ?? '').trim().toLowerCase();
-  if (normalized === 'production' || normalized === 'prod' || normalized === 'stable') return 'production';
-  if (normalized === 'preview') return 'preview';
-  return 'preview';
-}
-
-function hasProtocolEmbeddedFeaturePolicyGenerator(packageDir, packageJson) {
-  return packageJson?.name === '@happier-dev/protocol'
-    && existsSync(join(packageDir, ...PROTOCOL_EMBEDDED_FEATURE_POLICY_GENERATOR_RELATIVE_PATH.split('/')));
-}
 const DEFAULT_MAX_CONCURRENT_WORKSPACE_BUILDS = 2;
 const WORKSPACE_BUILD_EVENT_PREFIX = '[workspace-build-progress] ';
 function serializeWorkspaceBuildError(error) {
@@ -594,7 +578,6 @@ export function readWorkspacePackageInputFingerprint({
   const hash = createHash('sha256');
   hash.update('happier:workspace-package-build:v2\0');
   const packageJson = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'));
-  const hasEmbeddedFeaturePolicyGenerator = hasProtocolEmbeddedFeaturePolicyGenerator(packageDir, packageJson);
   const inputPaths = readWorkspaceBuildInputs(packageDir, {
     includeShippedFiles,
     // First-party plugin compilation consumes authored src/manifest.ts. Its
@@ -604,11 +587,6 @@ export function readWorkspacePackageInputFingerprint({
       ?? (!includeShippedFiles && String(packageJson.name ?? '').startsWith('@happier-dev/plugins-')),
     excludeGeneratedPluginArtifacts,
   })
-    // `@happier-dev/protocol` generates `embeddedFeaturePolicies.generated.ts`
-    // inside `scripts.build` from `.github/feature-policy/*.json` and policy env.
-    // Hashing that build-generated file causes a deterministic first-build drift
-    // and full trailing recompile on clean checkouts; hash its real inputs instead.
-    .filter((path) => !(hasEmbeddedFeaturePolicyGenerator && path === PROTOCOL_EMBEDDED_FEATURE_POLICY_GENERATED_RELATIVE_PATH))
     .map((path) => join(packageDir, path));
   const invocation = resolveTypeScriptCliInvocationImpl({ args: [], env, invocationKind: 'build' });
   const compilerPath = invocation.compilerPath ?? invocation.argsPrefix[0];
@@ -638,20 +616,6 @@ export function readWorkspacePackageInputFingerprint({
   for (const path of paths) {
     const identityPath = identityPathFor(path);
     hash.update(`${identityPath}\0${readWorkspaceBuildFileDigest(path)}\0`);
-  }
-  if (hasEmbeddedFeaturePolicyGenerator) {
-    hash.update(`embedded-feature-policy-env:${normalizeProtocolEmbeddedPolicyEnv(env?.HAPPIER_EMBEDDED_POLICY_ENV)}\0`);
-    hash.update(`embedded-feature-policy-require:${String(env?.HAPPIER_REQUIRE_FEATURE_POLICY ?? '').trim() === '1' ? '1' : '0'}\0`);
-    for (const fileName of ['preview.json', 'production.json']) {
-      const policyPath = identitySourceRepoDir
-        ? join(identitySourceRepoDir, '.github', 'feature-policy', fileName)
-        : null;
-      if (policyPath && existsSync(policyPath)) {
-        hash.update(`${identityPathFor(policyPath)}\0${readWorkspaceBuildFileDigest(policyPath, { followSymlinks: true })}\0`);
-      } else {
-        hash.update(`embedded-feature-policy:${fileName}:missing\0`);
-      }
-    }
   }
   hash.update(`compiler-installation:${identityPathFor(compilerInstallationDir)}\0`);
   digestDirectory(compilerInstallationDir, hash, { followSymlinks: true });
@@ -1055,9 +1019,6 @@ async function captureWorkspacePackage({ monorepoRoot, packageDir, dependencyDir
       for (const dir of capturedDirs) {
         for (const path of readWorkspaceBuildInputs(dir, { includeShippedFiles: true })) await visit(resolve(dir, path));
         await visit(join(dir, 'dist'));
-        if (existsSync(join(dir, ...PROTOCOL_EMBEDDED_FEATURE_POLICY_GENERATOR_RELATIVE_PATH.split('/')))) {
-          await visit(join(monorepoRoot, '.github', 'feature-policy'));
-        }
       }
       for (const name of await readdir(monorepoRoot, { withFileTypes: true })) {
         if (name.isFile()) await visit(join(monorepoRoot, name.name));

@@ -60,7 +60,7 @@
 import '../../../../packages/cli-common/registerSourceRuntime.mjs';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { availableParallelism, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { stripTypeScriptTypes } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -100,7 +100,6 @@ import {
 import { createBundledPluginTimingReporter } from './bundledPlugins/timing.ts';
 import {
   inspectTypescriptModule as importTypescriptModule,
-  mapWithTypescriptModuleInspectionWorkers,
   withTypescriptModuleInspectionSession,
 } from './bundledPlugins/typescriptModuleInspection.ts';
 import {
@@ -1812,7 +1811,6 @@ async function normalizeBundledSourceManifest(params: Readonly<{
   packageRoot: string;
   manifest: PluginManifestJson;
   dependencies: GeneratorWorkspaceDependencies;
-  runtimeFactsCache?: Map<string, Promise<BundledAgentRuntimeFacts>>;
 }>): Promise<PluginManifestJson> {
   const manifestSerializer = await loadPluginManifestSerializerModule();
   const authoredManifest = params.manifest;
@@ -1825,7 +1823,6 @@ async function normalizeBundledSourceManifest(params: Readonly<{
       const factories = (await readBundledAgentRuntimeFacts({
         packageRoot: params.packageRoot,
         manifest: authoredManifest,
-        runtimeFactsCache: params.runtimeFactsCache,
       })).sessionRunnerFactories;
       const { staging } = await loadPluginAuthorRuntimeSupportModules();
       return {
@@ -2146,44 +2143,29 @@ function addBundledPluginPublishedPathsToPackageFiles(
   ]);
 }
 
-type BundledAgentRuntimeFacts = Awaited<ReturnType<
-  PluginRuntimeStagingSourceModule['evaluatePluginAuthorRuntimeStagingSource']
->>;
-
 async function readBundledAgentRuntimeFacts(params: Readonly<{
   packageRoot: string;
   manifest: PluginManifestJson;
-  runtimeFactsCache?: Map<string, Promise<BundledAgentRuntimeFacts>>;
-}>): Promise<BundledAgentRuntimeFacts> {
+}>): Promise<Awaited<ReturnType<
+  PluginRuntimeStagingSourceModule['evaluatePluginAuthorRuntimeStagingSource']
+>>> {
   const sourceEntryPath = resolve(params.packageRoot, 'src', 'index.ts');
   const manifestSerializer = await loadPluginManifestSerializerModule();
   const { source } = await loadPluginAuthorRuntimeSupportModules();
-  let runtimeSourcePromise = params.runtimeFactsCache?.get(params.packageRoot);
-  if (!runtimeSourcePromise) {
-    runtimeSourcePromise = source.evaluatePluginAuthorRuntimeStagingSource({
-      locator: sourceEntryPath,
-      rootPath: params.packageRoot,
-      // Publication shares the existing invocation-scoped source graph for the
-      // activation entry and runner leaves, including workspace source exports.
-      loadModule: async (entryPath) => await importPluginAuthorRuntimeModules(async (sourceImport) => (
-        (await sourceImport(pathToFileURL(entryPath).href, import.meta.url)) as import('../../src/plugins/runtime/loadPluginModule').PluginModuleNamespace
-      )),
-      authority: {
-        kind: 'bundled_first_party',
-        pluginId: params.manifest.id,
-        packageRootPath: params.packageRoot,
-      },
-    });
-    if (params.runtimeFactsCache) {
-      params.runtimeFactsCache.set(params.packageRoot, runtimeSourcePromise);
-      runtimeSourcePromise.catch(() => {
-        if (params.runtimeFactsCache?.get(params.packageRoot) === runtimeSourcePromise) {
-          params.runtimeFactsCache.delete(params.packageRoot);
-        }
-      });
-    }
-  }
-  const runtimeSource = await runtimeSourcePromise;
+  const runtimeSource = await source.evaluatePluginAuthorRuntimeStagingSource({
+    locator: sourceEntryPath,
+    rootPath: params.packageRoot,
+    // Publication shares the existing invocation-scoped source graph for the
+    // activation entry and runner leaves, including workspace source exports.
+    loadModule: async (entryPath) => await importPluginAuthorRuntimeModules(async (sourceImport) => (
+      (await sourceImport(pathToFileURL(entryPath).href, import.meta.url)) as import('../../src/plugins/runtime/loadPluginModule').PluginModuleNamespace
+    )),
+    authority: {
+      kind: 'bundled_first_party',
+      pluginId: params.manifest.id,
+      packageRootPath: params.packageRoot,
+    },
+  });
   const { agentFactories: _publishedFactories, ...authoredRuntime } = params.manifest.runtime;
   const staticCanonicalManifest = manifestSerializer.serializeCanonicalPluginManifest({
     ...params.manifest,
@@ -2203,7 +2185,6 @@ async function stageBundledPluginDaemonRuntime(params: Readonly<{
   scope: GeneratorScope;
   dependencies: GeneratorWorkspaceDependencies;
   getCanonicalWorkspacePackageRoots: () => Readonly<Record<string, string>> | undefined;
-  runtimeFactsCache?: Map<string, Promise<BundledAgentRuntimeFacts>>;
 }>): Promise<ReadonlyMap<string, Buffer>> {
   const declaredDaemon = readJsonObjectProperty(params.manifest, 'entrypoints')?.daemon;
   if (typeof declaredDaemon !== 'string') return new Map();
@@ -2352,7 +2333,6 @@ async function prepareBundledPluginPackageArtifacts(params: Readonly<{
   scope: GeneratorScope;
   dependencies: GeneratorWorkspaceDependencies;
   getCanonicalWorkspacePackageRoots: () => Readonly<Record<string, string>> | undefined;
-  runtimeFactsCache?: Map<string, Promise<BundledAgentRuntimeFacts>>;
 }>): Promise<void> {
   const resources = readManifestContributionArray(params.manifest, 'resources');
   const requiresPackagedRuntime = requiresBundledPackagedRuntime({
@@ -2432,7 +2412,6 @@ async function prepareBundledPluginPackageArtifacts(params: Readonly<{
     scope: params.scope,
     dependencies: params.dependencies,
     getCanonicalWorkspacePackageRoots: params.getCanonicalWorkspacePackageRoots,
-    runtimeFactsCache: params.runtimeFactsCache,
   });
   if (daemonRelativePath && shouldEvaluateBundledRuntimeSource(params.scope)) {
     await reconcileBundledPluginInstalledRuntime({
@@ -2559,7 +2538,6 @@ async function readSourceProjectionFacts(params: Readonly<{
   packageName: string;
   manifest: PluginManifestJson;
   dependencies: GeneratorWorkspaceDependencies;
-  runtimeFactsCache?: Map<string, Promise<BundledAgentRuntimeFacts>>;
 }>): Promise<BundledPluginSourceProjectionFacts> {
   const definitionPath = resolve(
     params.repoRoot,
@@ -2581,7 +2559,6 @@ async function readSourceProjectionFacts(params: Readonly<{
     ? await readBundledAgentRuntimeFacts({
       packageRoot: resolve(params.repoRoot, 'packages/plugins', params.pluginPackageId),
       manifest: params.manifest,
-      runtimeFactsCache: params.runtimeFactsCache,
     })
     : undefined;
   if (runtimeFacts && JSON.stringify(runtimeFacts.agentNativeHomeEnvironmentKeys)
@@ -2831,7 +2808,6 @@ async function collectBundledPluginSourcePackages(
     dependencies: GeneratorWorkspaceDependencies | Promise<GeneratorWorkspaceDependencies>;
     synchronizeSerializedManifest: boolean;
     daemonProjectionsOnly?: boolean;
-    runtimeFactsCache?: Map<string, Promise<BundledAgentRuntimeFacts>>;
   }>,
 ): Promise<Readonly<{
   sourcePluginPackages: readonly BundledPluginSourcePackage[];
@@ -2841,7 +2817,6 @@ async function collectBundledPluginSourcePackages(
   if (!existsSync(pluginsRoot)) {
     return Object.freeze({ sourcePluginPackages: Object.freeze([]), failures: Object.freeze([]) });
   }
-  const runtimeFactsCache = params.runtimeFactsCache ?? new Map<string, Promise<BundledAgentRuntimeFacts>>();
 
   const collectSource = async (packageName: string): Promise<Readonly<{
     sourcePluginPackage?: BundledPluginSourcePackage;
@@ -2866,7 +2841,7 @@ async function collectBundledPluginSourcePackages(
         params.dependencies,
       );
       const dependencies = await params.dependencies;
-      const manifest = await normalizeBundledSourceManifest({ packageRoot, manifest: sourceManifest, dependencies, runtimeFactsCache });
+      const manifest = await normalizeBundledSourceManifest({ packageRoot, manifest: sourceManifest, dependencies });
       // Package publication materializes its declarations. The existing strict
       // CI/package check also covers present serialized outputs (including
       // tracked plugin.json files), without requiring ignored artifacts in a
@@ -2887,7 +2862,6 @@ async function collectBundledPluginSourcePackages(
         packageName,
         manifest,
         dependencies,
-        runtimeFactsCache,
       });
 
       return Object.freeze({ sourcePluginPackage: Object.freeze({
@@ -2933,17 +2907,12 @@ async function collectBundledPluginSourcePackages(
     }
   };
   // Daemon admission reads the first-party declarations as one captured
-  // graph. Full publication reuses a bounded 2-worker inspection pool across
-  // healthy plugins and recycles a worker immediately on any failure or exit,
-  // preserving per-plugin failure isolation without cold-booting tsx 68 times.
+  // graph. Share its inspection worker instead of loading the SDK separately
+  // for every manifest; full publication retains per-plugin process isolation.
   const collectedSources = params.daemonProjectionsOnly
     ? await withTypescriptModuleInspectionSession(() => mapWithConcurrency(params.bundledPluginPackageNames, 2, collectSource))
-    : await mapWithTypescriptModuleInspectionWorkers(
-      params.bundledPluginPackageNames,
-      2,
-      collectSource,
-      { shouldRecycleWorker: (entry) => Boolean(entry.failure) },
-    );
+    : await mapWithConcurrency(params.bundledPluginPackageNames, 2,
+      packageName => withTypescriptModuleInspectionSession(() => collectSource(packageName)));
 
   const sourcePluginPackages = collectedSources.flatMap(
     (entry) => entry.sourcePluginPackage ? [entry.sourcePluginPackage] : [],
@@ -2965,7 +2934,6 @@ async function materializeBundledPluginPackages(
     targetOwnedOnly?: boolean;
     scope: GeneratorScope;
     dependencies: GeneratorWorkspaceDependencies;
-    runtimeFactsCache?: Map<string, Promise<BundledAgentRuntimeFacts>>;
   }>,
 ): Promise<Readonly<{
   pluginPackages: readonly BundledPluginPackage[];
@@ -2976,11 +2944,10 @@ async function materializeBundledPluginPackages(
     params.dependencies,
   );
   const failures: BundledPluginPackageFailure[] = [];
-  const materializeConcurrency = Math.min(4, Math.max(2, availableParallelism()));
 
   const collectedArtifacts = await mapWithConcurrency(
     params.sourcePluginPackages,
-    materializeConcurrency,
+    2,
     async (sourcePluginPackage): Promise<Readonly<{
       pluginPackage?: BundledPluginPackage;
       failure?: BundledPluginPackageFailure;
@@ -3001,7 +2968,6 @@ async function materializeBundledPluginPackages(
           scope: params.scope,
           dependencies: params.dependencies,
           getCanonicalWorkspacePackageRoots,
-          runtimeFactsCache: params.runtimeFactsCache,
         });
         return Object.freeze({ pluginPackage: Object.freeze({
           ...pluginPackage,
@@ -3042,21 +3008,25 @@ async function collectBundledPluginPackages(
   pluginPackages: readonly BundledPluginPackage[];
   failures: readonly BundledPluginPackageFailure[];
 }>> {
-  const runtimeFactsCache = new Map<string, Promise<BundledAgentRuntimeFacts>>();
+  const timing = process.env.HAPPIER_WORKSPACE_BUNDLE_PUBLICATION_MODE === 'artifact'
+    ? createBundledPluginTimingReporter()
+    : undefined;
+  timing?.phase('source-collection-start');
   const sourceResult = await collectBundledPluginSourcePackages({
     repoRoot: params.repoRoot,
     bundledPluginPackageNames: params.bundledPluginPackageNames,
     mode: params.mode,
     dependencies: params.dependencies,
     synchronizeSerializedManifest: params.packageArtifacts === true,
-    runtimeFactsCache,
   });
+  timing?.phase('source-collection-complete');
   if (params.packageArtifacts !== true) {
     return Object.freeze({ pluginPackages: sourceResult.sourcePluginPackages, failures: sourceResult.failures });
   }
-  // In check or artifact publication mode, any source-manifest failure is
-  // fatal. Abort before bundling healthy daemon runtimes only to throw them away.
+  // A strict publication already fails on invalid source. Report that error
+  // before materializing the healthy packages.
   assertNoBundledPluginPublicationFailures(sourceResult.failures, params.mode);
+  timing?.phase('artifact-materialization-start');
   const materialized = await materializeBundledPluginPackages({
     repoRoot: params.repoRoot,
     sourcePluginPackages: sourceResult.sourcePluginPackages.filter((entry) => (
@@ -3066,8 +3036,8 @@ async function collectBundledPluginPackages(
     targetOwnedOnly: params.targetOwnedOnly,
     scope: params.scope,
     dependencies: await params.dependencies,
-    runtimeFactsCache,
   });
+  timing?.phase('artifact-materialization-complete');
   return Object.freeze({
     // Tracked declarations describe source membership, not this publication's
     // runtime admission. Failed artifact preparation lives only in failures.json.
