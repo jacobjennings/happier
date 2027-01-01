@@ -25,7 +25,8 @@ import { createPluginAccountAvailabilityReader } from '@/sync/domains/plugins/av
 import { resolvePluginMachineExecutionOriginState } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import { resolvePluginSurfaceDestinationOpen } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 
-import { normalizePluginUiProjection, EMPTY_PLUGIN_UI_PROJECTION } from './projection';
+import { projectPluginRegistrySourceDeclarationV1 } from '@happier-dev/protocol/registries';
+import { normalizePluginInstalledUiDeclarations, normalizePluginUiProjection, EMPTY_PLUGIN_UI_PROJECTION } from './projection';
 import * as projectionUnion from './projectionUnion';
 import { selectPluginSurfacePlacementsForBinding } from './surfacePlacementSelectors';
 import { readPluginUiDaemonProjectionSelection } from './artifactAdoption';
@@ -895,6 +896,42 @@ it('does not recreate a conflicted declaration default through package supplies'
     const conflicted = projection?.surfacePlacementsById[entry.id];
     expect(conflicted?.hostCompatibility).toBe('conflict');
     const candidates = readPluginUiExecutionOriginCandidates({ projection, pluginId, entry: conflicted, members });
+    expect(candidates.sourceCandidates).toHaveLength(2);
+    expect(candidates.declaredDefaultOrigins).toEqual([]);
+});
+
+it('does not recreate a conflicted declaration default through an agreed remote registry source', () => {
+    const pluginId = 'acme.mixed-registry-conflict';
+    const source = (machineId: string, pluginVersion: string, declaringDefault: boolean): PluginUiProjectionUnionMember => {
+        const origin = {
+            serverIdentityId: 'srv_test',
+            sourceRef: { machineId, pluginId, sourceCustody: { kind: 'development' as const, registeredRootId: `root-${machineId}` } },
+        };
+        const declarations = [
+            projectPluginRegistrySourceDeclarationV1({ pluginId, pluginVersion, definition: {
+                id: 'apps', title: 'Packaged apps', format: 'happier-catalog', kinds: ['app'], packageContent: { path: 'apps.json' },
+            } }),
+            projectPluginRegistrySourceDeclarationV1({ pluginId, pluginVersion, definition: {
+                id: 'skills', title: 'Shared skills', format: 'git', kinds: ['skill'], url: 'https://github.com/acme/shared',
+            } }),
+        ].map(entry => ({ ...entry, occurrenceId: `occ-${machineId}`, executionOrigin: origin }));
+        return {
+            machineId, serverId: 'server-1', serverIdentityId: 'srv_test', phase: 'current', interactionEnabled: true,
+            selectableExecutionOrigins: [origin],
+            projection: { ...normalizePluginInstalledUiDeclarations({}, undefined, {
+                id: pluginId, displayName: 'Mixed', version: pluginVersion, enabled: true,
+                source: { kind: 'path', locator: `/plugins/${machineId}` }, occurrenceId: `occ-${machineId}`,
+                sourceCustody: { kind: 'development', registeredRootId: `root-${machineId}` },
+                executionOrigin: origin,
+                ...(declaringDefault ? { executionTarget: { default: 'installation' as const } } : {}),
+            }, declarations), generation: 7 },
+        };
+    };
+    const members = [source('machine-a', '1.0.0', true), source('machine-b', '2.0.0', false)];
+    const projection = unionPluginUiProjections(members).pluginUiProjection;
+    expect(projection?.registrySourcesById[`${pluginId}/apps`]).toMatchObject({ hostCompatibility: 'conflict' });
+    expect(projection?.registrySourcesById[`${pluginId}/skills`]).toMatchObject({ hostCompatibility: 'compatible', hostOrigin: null });
+    const candidates = readPluginUiExecutionOriginCandidates({ projection, pluginId, members });
     expect(candidates.sourceCandidates).toHaveLength(2);
     expect(candidates.declaredDefaultOrigins).toEqual([]);
 });

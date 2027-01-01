@@ -5,8 +5,8 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol';
 import { PluginMachineMaterializationExecutionOriginV1Schema } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
-import { createPluginRegistrySourceDescriptorV1, listRegistrySourcesV1, projectPluginRegistrySourceDeclarationV1,
-  RegistrySourceDescriptorV1Schema } from '@happier-dev/protocol/registries';
+import { createPluginRegistrySourceDescriptorV1, createRegistryHostV1, listRegistrySourcesV1, projectPluginRegistrySourceDeclarationV1,
+  REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, RegistrySourceDescriptorV1Schema, type RegistryHttpV1, type RegistryPackagedSourceDescriptorV1 } from '@happier-dev/protocol/registries';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { loadPluginsFromState } from '@/plugins/discovery/load/installed';
 import { PluginStateFileV1Schema } from '@/plugins/store/state';
@@ -20,34 +20,175 @@ import { projectPluginRegistrySources } from '../../../../../ui/sources/registri
 import { readBundledPluginManifest } from './builtIn/locators';
 
 describe('declarative registry sources', () => {
-  it('keeps remote sources available when packaged catalogs lack a selected installation', () => {
+  it('keeps remote sources available when packaged catalogs lack a selected installation', async () => {
     const pluginId = 'com.acme.apps';
     const origin = (machineId: string) => PluginMachineMaterializationExecutionOriginV1Schema.parse({
       serverIdentityId: 'srv_registry_sources', materializationRef: { machineId, pluginId, materializationId: machineId },
     });
+    const appDef = {
+      id: 'apps', title: 'App catalog', format: 'happier-catalog' as const, kinds: ['app' as const], packageContent: { path: 'apps.json' },
+    };
+    const skillDef = {
+      id: 'skills', title: 'Team skills', format: 'git' as const, kinds: ['skill' as const], url: 'https://github.com/acme/skills',
+    };
+    const mcpDef = {
+      id: 'mcp', title: 'Team MCP', format: 'mcp-registry' as const, kinds: ['mcpServer' as const], url: 'https://mcp.acme.example',
+    };
     const member = (machineId: string, pluginVersion: string) => ({
       machineId, serverId: 'srv_registry_sources', phase: 'current' as const, interactionEnabled: true,
       selectableExecutionOrigins: [origin(machineId)],
       projection: { ...normalizePluginInstalledUiDeclarations({}, undefined, {
         id: pluginId, displayName: 'Acme apps', version: pluginVersion, enabled: true, occurrenceId: machineId,
         source: { kind: 'path', locator: `/plugins/${machineId}` },
-      }, [{ ...projectPluginRegistrySourceDeclarationV1({ pluginId, pluginVersion, definition: {
-        id: 'apps', title: 'App catalog', format: 'happier-catalog', kinds: ['app'], packageContent: { path: 'apps.json' },
-      } }), occurrenceId: machineId, executionOrigin: origin(machineId) }]), generation: 1 },
+      }, [appDef, skillDef, mcpDef].map(definition => ({
+        ...projectPluginRegistrySourceDeclarationV1({ pluginId, pluginVersion, definition }),
+        occurrenceId: machineId, executionOrigin: origin(machineId),
+      }))), generation: 1 },
     });
     const members = [member('first', '1.0.0'), member('second', '2.0.0')];
     const conflict = unionPluginUiProjections(members).pluginUiProjection;
     expect(conflict?.registrySourcesById[`${pluginId}/apps`]).toMatchObject({ hostCompatibility: 'conflict' });
-    const sources = listRegistrySourcesV1({ record: { v: 2, sources: [], disabledSourceIds: [] },
-      pluginSources: projectPluginRegistrySources(conflict).sources });
+    expect(conflict?.registrySourcesById[`${pluginId}/skills`]).toMatchObject({ hostCompatibility: 'compatible', hostOrigin: null });
+    expect(conflict?.registrySourcesById[`${pluginId}/mcp`]).toMatchObject({ hostCompatibility: 'compatible', hostOrigin: null });
+
+    let activeProjection = conflict;
+    const commit = 'a'.repeat(40);
+    const treeSha = 'b'.repeat(40);
+    const dirSha = 'c'.repeat(40);
+    const blobSha = 'd'.repeat(40);
+    const builtInSkillMd = '---\nname: review\ndescription: Built-in review\n---\nCheck diffs.\n';
+    const pluginSkillMd = '---\nname: deploy\ndescription: Team deploy\n---\nDeploy safely.\n';
+    const builtInMcpServer = {
+      name: 'io.official/docs', title: 'Official Docs', description: 'Built-in MCP', version: '1.0.0',
+      remotes: [{ type: 'streamable-http', url: 'https://docs.example/mcp' }],
+    };
+    const pluginMcpServer = {
+      name: 'com.acme/ops', title: 'Acme Ops', description: 'Plugin MCP', version: '1.0.0',
+      remotes: [{ type: 'streamable-http', url: 'https://ops.acme.example/mcp' }],
+    };
+    const http: RegistryHttpV1 = {
+      getText: async url => {
+        if (url === 'https://skills.sh') return { ok: true, fetchedAt: 1, value: '<a href="/vercel-labs/skills/review">review</a>' };
+        if (url === `https://raw.githubusercontent.com/vercel-labs/skills/${commit}/skills/review/SKILL.md`) return { ok: true, fetchedAt: 1, value: builtInSkillMd };
+        if (url === `https://raw.githubusercontent.com/acme/skills/${commit}/deploy/SKILL.md`) return { ok: true, fetchedAt: 1, value: pluginSkillMd };
+        throw new Error(`Unexpected text URL: ${url}`);
+      },
+      getJson: async url => {
+        if (url === 'https://api.github.com/repos/vercel-labs/skills/commits/HEAD' || url === 'https://api.github.com/repos/acme/skills/commits/HEAD') {
+          return { ok: true, fetchedAt: 1, value: { sha: commit } };
+        }
+        if (url === `https://api.github.com/repos/vercel-labs/skills/git/trees/${commit}?recursive=1`) {
+          return { ok: true, fetchedAt: 1, value: { sha: treeSha, tree: [
+            { path: 'skills/review', type: 'tree', mode: '040000', sha: dirSha },
+            { path: 'skills/review/SKILL.md', type: 'blob', mode: '100644', sha: blobSha, size: builtInSkillMd.length },
+          ] } };
+        }
+        if (url === `https://api.github.com/repos/acme/skills/git/trees/${commit}?recursive=1`) {
+          return { ok: true, fetchedAt: 1, value: { sha: treeSha, tree: [
+            { path: 'deploy', type: 'tree', mode: '040000', sha: dirSha },
+            { path: 'deploy/SKILL.md', type: 'blob', mode: '100644', sha: blobSha, size: pluginSkillMd.length },
+          ] } };
+        }
+        if (url === 'https://registry.modelcontextprotocol.io/v0.1/servers?limit=100&version=latest') {
+          return { ok: true, fetchedAt: 1, value: { servers: [{ server: builtInMcpServer }], metadata: { count: 1 } } };
+        }
+        if (url === 'https://registry.modelcontextprotocol.io/v0.1/servers/io.official%2Fdocs/versions/latest') {
+          return { ok: true, fetchedAt: 1, value: { server: builtInMcpServer } };
+        }
+        if (url === 'https://mcp.acme.example/v0.1/servers?limit=100&version=latest') {
+          return { ok: true, fetchedAt: 1, value: { servers: [{ server: pluginMcpServer }], metadata: { count: 1 } } };
+        }
+        if (url === 'https://mcp.acme.example/v0.1/servers/com.acme%2Fops/versions/latest') {
+          return { ok: true, fetchedAt: 1, value: { server: pluginMcpServer } };
+        }
+        throw new Error(`Unexpected JSON URL: ${url}`);
+      },
+      getBytes: async url => { throw new Error(`Unexpected bytes URL: ${url}`); },
+    };
+    const packageReads: string[] = [];
+    const packageContent = {
+      read: async (source: RegistryPackagedSourceDescriptorV1) => {
+        packageReads.push(`${source.packageContent.pluginVersion}:${source.packageContent.occurrenceId}`);
+        return { fetchedAt: 1, text: JSON.stringify({ schemaVersion: 1, apps: [{
+          itemId: 'web', app: { schemaVersion: 1, title: `App ${source.packageContent.pluginVersion}`, compose: {
+            document: 'services:\n  web:\n    image: nginx:1\n', profiles: [], services: ['web'],
+          }, variables: [], generatedSecrets: [], domains: [], volumes: [] },
+        }] }) };
+      },
+    };
+    const host = createRegistryHostV1({
+      host: 'node', http, packageContent,
+      readSources: async () => listRegistrySourcesV1({
+        record: { v: 2, sources: [], disabledSourceIds: [] },
+        pluginSources: projectPluginRegistrySources(activeProjection).sources,
+      }),
+    });
+
+    const { sources } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.list'].parse(
+      await host.execute('registries.sources.list', {}),
+    );
     expect(sources).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: 'builtin:skills-sh' }), expect.objectContaining({ id: 'builtin:mcp-registry' }),
+      expect.objectContaining({ id: 'builtin:skills-sh' }),
+      expect.objectContaining({ id: 'builtin:mcp-registry' }),
+      expect.objectContaining({ id: `${pluginId}/skills`, origin: { kind: 'plugin', pluginId, localId: 'skills', suppliers: ['first', 'second'] } }),
+      expect.objectContaining({ id: `${pluginId}/mcp`, origin: { kind: 'plugin', pluginId, localId: 'mcp', suppliers: ['first', 'second'] } }),
     ]));
     expect(sources.some(source => source.id === `${pluginId}/apps`)).toBe(false);
+
+    const skillPages = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.list'].parse(
+      await host.execute('registries.items.list', { kind: 'skill', sourceIds: ['builtin:skills-sh', `${pluginId}/skills`] }),
+    ).pages;
+    expect(skillPages).toMatchObject([
+      { sourceId: 'builtin:skills-sh', status: { state: 'ok' }, items: [{ itemId: 'vercel-labs/skills/review', title: 'review' }] },
+      { sourceId: `${pluginId}/skills`, status: { state: 'ok' }, items: [{ itemId: 'deploy', title: 'deploy' }] },
+    ]);
+    expect(REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(
+      await host.execute('registries.items.read', { kind: 'skill', sourceId: 'builtin:skills-sh', itemId: 'vercel-labs/skills/review' }),
+    )).toMatchObject({ item: { summary: { sourceId: 'builtin:skills-sh', itemId: 'vercel-labs/skills/review', title: 'review' } } });
+    expect(REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(
+      await host.execute('registries.items.read', { kind: 'skill', sourceId: `${pluginId}/skills`, itemId: 'deploy' }),
+    )).toMatchObject({ item: { summary: { sourceId: `${pluginId}/skills`, itemId: 'deploy', title: 'deploy' } } });
+
+    const mcpPages = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.list'].parse(
+      await host.execute('registries.items.list', { kind: 'mcpServer', sourceIds: ['builtin:mcp-registry', `${pluginId}/mcp`] }),
+    ).pages;
+    expect(mcpPages).toMatchObject([
+      { sourceId: 'builtin:mcp-registry', status: { state: 'ok' }, items: [{ itemId: 'io.official/docs', title: 'Official Docs' }] },
+      { sourceId: `${pluginId}/mcp`, status: { state: 'ok' }, items: [{ itemId: 'com.acme/ops', title: 'Acme Ops' }] },
+    ]);
+    expect(REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(
+      await host.execute('registries.items.read', { kind: 'mcpServer', sourceId: 'builtin:mcp-registry', itemId: 'io.official/docs' }),
+    )).toMatchObject({ item: { summary: { sourceId: 'builtin:mcp-registry', itemId: 'io.official/docs', title: 'Official Docs' } } });
+    expect(REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(
+      await host.execute('registries.items.read', { kind: 'mcpServer', sourceId: `${pluginId}/mcp`, itemId: 'com.acme/ops' }),
+    )).toMatchObject({ item: { summary: { sourceId: `${pluginId}/mcp`, itemId: 'com.acme/ops', title: 'Acme Ops' } } });
+
+    expect(REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.list'].parse(
+      await host.execute('registries.items.list', { kind: 'app', sourceIds: [`${pluginId}/apps`] }),
+    ).pages).toEqual([]);
+    await expect(host.execute('registries.items.read', { kind: 'app', sourceId: `${pluginId}/apps`, itemId: 'web' }))
+      .rejects.toMatchObject({ status: { state: 'invalid_source' } });
+    expect(packageReads).toEqual([]);
+
     const selected = unionPluginUiProjections(members, new Map([[pluginId, origin('second')]])).pluginUiProjection;
-    expect(projectPluginRegistrySources(selected).sources).toMatchObject([{
-      id: `${pluginId}/apps`, packageContent: { pluginVersion: '2.0.0' }, origin: { suppliers: ['second'] },
-    }]);
+    activeProjection = selected;
+    expect(projectPluginRegistrySources(selected).sources).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: `${pluginId}/apps`, packageContent: expect.objectContaining({ pluginVersion: '2.0.0', occurrenceId: 'second' }), origin: expect.objectContaining({ suppliers: ['second'] }) }),
+      expect.objectContaining({ id: `${pluginId}/skills`, origin: expect.objectContaining({ suppliers: ['first', 'second'] }) }),
+      expect.objectContaining({ id: `${pluginId}/mcp`, origin: expect.objectContaining({ suppliers: ['first', 'second'] }) }),
+    ]));
+    expect(REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.list'].parse(
+      await host.execute('registries.items.list', { kind: 'app', sourceIds: [`${pluginId}/apps`] }),
+    ).pages).toMatchObject([{ sourceId: `${pluginId}/apps`, status: { state: 'ok' }, items: [{ itemId: 'web', title: 'App 2.0.0' }] }]);
+    expect(REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(
+      await host.execute('registries.items.read', { kind: 'app', sourceId: `${pluginId}/apps`, itemId: 'web' }),
+    )).toMatchObject({
+      item: {
+        summary: { itemId: 'web', title: 'App 2.0.0', version: '2.0.0' },
+        payload: { kind: 'app', state: 'ready', ref: { kind: 'packageContent', pluginVersion: '2.0.0', occurrenceId: 'second' } },
+      },
+    });
+    expect(packageReads).toEqual(['2.0.0:second', '2.0.0:second']);
   });
 
   it('composes authored sources into strict daemon and Account projections, keeps all suppliers, and retires removed sources', async () => {

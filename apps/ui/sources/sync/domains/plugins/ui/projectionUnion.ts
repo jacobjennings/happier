@@ -1241,11 +1241,9 @@ function derivePluginUiExecutionOriginCandidates(
             executionTargetDefault: installed.executionTarget?.default === 'installation',
             executionTargetAutoPick: installed.executionTarget?.autoPick });
     }
-    const supplyGroups = [
-        ...entries.map(entry => ({ conflict: asRecord(entry)?.hostCompatibility === 'conflict', supplies: readPluginUiContributionSupplies(entry) })),
-        { conflict: entries.some(entry => asRecord(entry)?.hostCompatibility === 'conflict'), supplies: packageSupplies },
-    ];
-    for (const { conflict, supplies } of supplyGroups) {
+    const conflict = entries.some(entry => asRecord(entry)?.hostCompatibility === 'conflict');
+    const supplyGroups = [...entries.map(readPluginUiContributionSupplies), packageSupplies];
+    for (const supplies of supplyGroups) {
         for (const supply of supplies) {
             if (supply.phase === 'establishing' && supply.serverIdentityId
                 && !establishingTargets.some(target => target.serverIdentityId === supply.serverIdentityId && target.machineId === supply.machineId)) {
@@ -1278,7 +1276,7 @@ function derivePluginUiExecutionOriginCandidates(
     }
     const installed = params.projection?.installedPackagesById[params.pluginId];
     const autoPick = installed ? installed.executionTarget?.autoPick !== false
-        : !supplyGroups.some(({ supplies }) => supplies.some(supply => supply.executionTargetAutoPick === false));
+        : !supplyGroups.some(supplies => supplies.some(supply => supply.executionTargetAutoPick === false));
     const renderedVersion = installed?.version;
     const previous = params.previous;
     if (previous && previous.autoPick === autoPick && previous.renderedVersion === renderedVersion
@@ -1648,6 +1646,23 @@ function derivePluginUiProjectionUnion(
         })));
         if (selectedMember) selectedMembersByPluginId.set(pluginId, selectedMember);
     }
+    // Equivalent remote registry declarations carry no package bytes or runtime
+    // identity; keep them readable while a sibling packaged catalog awaits an
+    // exact installation selection.
+    const agreedRemoteRegistrySourcesById = new Map<string, PluginUiRegistrySourceProjection>();
+    for (const pluginId of conflictedPluginIds) {
+        if (selectedMembersByPluginId.has(pluginId)) continue;
+        const selectable = (suppliesByPluginId.get(pluginId) ?? []).filter(member => memberHasSelectableDeclaration(member, pluginId));
+        if (selectable.length === 0 || !selectable.every(member => member.projection.installedPackagesById[pluginId]?.enabled === true)) continue;
+        for (const [id, entry] of Object.entries(selectable[0]!.projection.registrySourcesById)) {
+            if (entry.pluginId !== pluginId || 'packageContent' in entry.definition) continue;
+            if (selectable.slice(1).every(member => {
+                const candidate = member.projection.registrySourcesById[id];
+                return candidate?.pluginId === pluginId && !('packageContent' in candidate.definition)
+                    && sameDeclarationContent(entry.definition, candidate.definition, comparisons);
+            })) agreedRemoteRegistrySourcesById.set(id, entry);
+        }
+    }
 
     if (admittedContributing.length === 0) {
         return Object.freeze({
@@ -1703,7 +1718,7 @@ function derivePluginUiProjectionUnion(
         supply: PluginUiContributionSupplyV1;
     }>>();
     const publishFirstAdmitted = <T>(member: PluginUiProjectionUnionMember & Readonly<{ projection: PluginUiProjectionModel }>, map: Record<string, T>, key: string, value: T, origin: PluginUiContributionOriginV1,
-        options?: Readonly<{ retainDeclarationOccurrence?: boolean; packageMaterializationId?: string }>): void => {
+        options?: Readonly<{ retainDeclarationOccurrence?: boolean; packageMaterializationId?: string; compatibleDeclaration?: boolean }>): void => {
         const model = member.projection;
         const sourceEntry = asRecord(value);
         const pluginId = readString(sourceEntry?.pluginId);
@@ -1736,9 +1751,10 @@ function derivePluginUiProjectionUnion(
         }
         if (!cached) prepared?.facts.set(sourceEntry, supply);
         const supplies = publishPluginUiContributionSupplies([...readPluginUiContributionSupplies(previous), supply]);
-        const conflict = conflictedPluginIds.has(pluginId) && !selectedMembersByPluginId.has(pluginId);
+        const pluginConflict = conflictedPluginIds.has(pluginId) && !selectedMembersByPluginId.has(pluginId);
+        const conflict = pluginConflict && !options?.compatibleDeclaration;
         const selected = selectedOriginsByPluginId.get(pluginId);
-        const binding = conflict ? null : selected
+        const binding = pluginConflict ? null : selected
             ? supplies.find(supply => supply.executionOrigin && arePluginMachineExecutionOriginsEqual(selected, supply.executionOrigin)) ?? null
             : null;
         const representative = binding === supply || !previous ? entry : previous;
@@ -1884,7 +1900,10 @@ function derivePluginUiProjectionUnion(
         for (const [id, entry] of Object.entries(model.registrySourcesById)) {
             // Source visibility and suppliers are installation declarations;
             // Administration's executable selection does not remove an equivalent supplier.
+            const agreed = agreedRemoteRegistrySourcesById.get(id);
+            const compatibleDeclaration = agreed !== undefined && agreed.pluginId === entry.pluginId;
             const representative = selectedMembersByPluginId.get(entry.pluginId)?.projection.registrySourcesById[id]
+                ?? (compatibleDeclaration ? agreed : undefined)
                 ?? registrySourcesById[id];
             // A supplier must declare this row's content, not a conflicting URL.
             if (representative && !sameDeclarationContent(entry.definition, representative.definition, comparisons)) continue;
@@ -1898,7 +1917,7 @@ function derivePluginUiProjectionUnion(
                 ? installation?.version === entry.pluginVersion ? installation.materializationId
                     : execution && 'materializationRef' in execution ? execution.materializationRef.materializationId : undefined
                 : undefined;
-            publishFirstAdmitted(member, registrySourcesById, id, entry, origin, { packageMaterializationId });
+            publishFirstAdmitted(member, registrySourcesById, id, entry, origin, { packageMaterializationId, compatibleDeclaration });
         }
         for (const [id, entry] of Object.entries(model.skillsById)) {
             const origin = model.installedPackagesById[entry.pluginId]?.enabled === true ? originFor(entry) : null;
