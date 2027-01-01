@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1, AccountApiTokenSelfV1Schema, SessionCreationKeyV1Schema, SessionDraftAddressV2Schema } from '@happier-dev/protocol';
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc';
+import { projectSessionSpawnNewActionResultV1, type SessionOrganizationPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { EmbeddedNewSessionDraft } from '@/components/sessions/shell/embedded/embeddedSessionTarget';
 import { createEmbedEncryption } from '@/embed/encryption/createEmbedEncryption';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
@@ -20,7 +21,7 @@ vi.mock('expo-crypto', async () => ({
 afterEach(() => { resetRuntimeFetch(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 const endpointUrl = 'https://home.example';
-function newChatSelf(observeCreation = false) {
+function newChatSelf(observeCreation = false, placement: SessionOrganizationPlacementV1 = { folderId: null, tagIds: [] }) {
     return AccountApiTokenSelfV1Schema.parse({
         accountId: 'account', accountEncryptionMode: 'plain',
         credentialId: '00000000-0000-4000-8000-000000000001', parentTokenId: null, expiresAt: null,
@@ -28,9 +29,9 @@ function newChatSelf(observeCreation = false) {
             targets: { sessions: [], machines: ['bound-machine'] }, approve: false,
             origins: ['https://allowed.example'], models: null, permissionModes: null,
             create: { machineId: 'bound-machine', agentTargetKey: 'agent:happier.agent.claude/claude',
-                directory: 'managed', placement: { folderId: null, tagIds: [] } } },
+                directory: 'managed', placement } },
         embedConfig: { v: 1, ui: { attachments: true }, newChat: { enabled: true },
-            organization: { folderId: null, tagIds: [] }, style: null },
+            organization: placement, style: null },
     });
 }
 function optionsResponse() {
@@ -110,9 +111,9 @@ describe('frame credential authority', () => {
             if (path === '/v1/actions/session.spawn_new') {
                 spawns += 1;
                 return new Response(JSON.stringify({ v: 1, actionId: 'session.spawn_new', execution: {
-                    ok: true, result: { type: 'success', disposition: 'created', sessionId: 'created',
+                    ok: true, result: projectSessionSpawnNewActionResultV1({ type: 'success', disposition: 'created', sessionId: 'created',
                         executionTarget: { serverId: endpointUrl, machineId: 'bound-machine' },
-                        organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } },
+                        organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } }),
                 } }));
             }
             throw new Error(`Unexpected request: ${path}`);
@@ -261,9 +262,9 @@ describe('frame credential authority', () => {
             if (path === ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1) return new Response(JSON.stringify(newChatSelf()));
             if (path === '/v1/actions/action.options.resolve') return optionsResponse();
             if (path === '/v1/actions/session.spawn_new') return new Response(JSON.stringify({ v: 1, actionId: 'session.spawn_new', execution: {
-                ok: true, result: { type: 'success', disposition: 'created', sessionId: 'created',
+                ok: true, result: projectSessionSpawnNewActionResultV1({ type: 'success', disposition: 'created', sessionId: 'created',
                     executionTarget: { serverId: endpointUrl, machineId: 'bound-machine' },
-                    organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } },
+                    organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } }),
             } }));
             throw new Error(`Unexpected request: ${path}`);
         });
@@ -405,15 +406,18 @@ describe('frame credential authority', () => {
         const spawnResponse = deferred<Response>();
         let spawns = 0;
         let observations = 0;
-        const success = { type: 'success', disposition: 'created', sessionId: 'session-new',
+        let spawnBody: unknown;
+        const placement: SessionOrganizationPlacementV1 = { folderId: 'section-1', tagIds: ['tag-1'] };
+        const success = projectSessionSpawnNewActionResultV1({ type: 'success', disposition: 'created', sessionId: 'session-new',
             executionTarget: { serverId: endpointUrl, machineId: 'bound-machine' },
-            organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } };
+            organizationPlacement: placement, initialInput: { status: 'notRequested' } });
         setRuntimeFetch(async (url, init) => {
             const path = new URL(String(url)).pathname;
-            if (path === ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1) return new Response(JSON.stringify(newChatSelf(receipt === 'pending')));
+            if (path === ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1) return new Response(JSON.stringify(newChatSelf(receipt === 'pending', placement)));
             if (path === '/v1/actions/action.options.resolve') return optionsResponse();
             if (path === '/v1/actions/session.spawn_new') {
                 spawns += 1;
+                spawnBody = JSON.parse(String(init?.body));
                 dispatched.resolve();
                 // The network boundary honors cancellation, just as fetch does.
                 return new Promise<Response>((resolve, reject) => {
@@ -477,6 +481,11 @@ describe('frame credential authority', () => {
                 expect(observations).toBe(0);
             }
             expect(spawns).toBe(1);
+            expect(spawnBody).toMatchObject({
+                v: 1, target: { kind: 'machine', machineId: 'bound-machine' },
+                input: { organizationPlacement: { sectionId: 'section-1', tagIds: ['tag-1'] } },
+            });
+            expect(spawnBody).not.toHaveProperty('input.organizationPlacement.folderId');
         } finally { runtime.dispose(); }
     });
 });
