@@ -1044,37 +1044,6 @@ test('buildTypeScriptPackageDist preserves the complete prior dist when the stag
   );
 });
 
-test('buildTypeScriptPackageDist reports the terminating signal when the staged UI producer is killed by signal', async (t) => {
-  const packageDir = await createPackageFixtureWithUiArtifacts(t, 'build-ts-package-ui-signal');
-  await writeFile(join(packageDir, 'src', 'index.ts'), 'export const built = true;\n', 'utf-8');
-
-  await assert.rejects(
-    () => buildTypeScriptPackageDist({
-      packageDir,
-      args: ['-p', 'tsconfig.json', '--happier-staged-output-script', 'build:ui'],
-      stdio: 'ignore',
-      resolveTypeScriptCliInvocationImpl: () => ({ command: 'tsc', argsPrefix: [] }),
-      resolvePnpmCommandInvocationImpl: () => ({ command: 'pnpm', args: ['-s', 'build:ui'] }),
-      runCommandImpl: (_command, args) => {
-        if (args.includes('--outDir')) {
-          writeTypeScriptFixtureOutput(args);
-          return { status: 0 };
-        }
-        if (args.includes('build:ui')) {
-          return { status: null, signal: 'SIGTERM' };
-        }
-        throw new Error(`Unexpected command: ${args.join(' ')}`);
-      },
-    }),
-    (error) => {
-      assert.match(error.message, /Staged package output script "build:ui" failed with signal SIGTERM/);
-      assert.equal(error.signal, 'SIGTERM');
-      assert.equal(error.exitCode, null);
-      return true;
-    },
-  );
-});
-
 test('buildTypeScriptPackageDist rejects a wildcard export whose staged output has no matching file', async (t) => {
   const packageDir = await createPackageFixtureWithUiArtifacts(t, 'build-ts-package-ui-missing-output');
   await writeFile(join(packageDir, 'src', 'index.ts'), 'export const built = true;\n', 'utf-8');

@@ -239,10 +239,11 @@ describe('ActionExecutor API token grant admission', () => {
       organizationPlacement: { folderId: 'leads', tagIds: ['inbound'] }, initialInput: { status: 'notRequested' as const } }));
     const executor = createActionExecutor({ sessionSpawnNew } as unknown as ActionExecutorDeps);
     const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+    const grantPlacement = { folderId: 'leads', tagIds: ['inbound'] };
     const spawnInput = {
       creationKey: 'create-one',
       directory: { kind: 'managed' as const }, agentTarget,
-      organizationPlacement: { folderId: 'leads', tagIds: ['inbound'] },
+      organizationPlacement: { sectionId: 'leads', tagIds: ['inbound'] },
     };
     const ctx = context(['session.spawn_new']);
     ctx.serverId = 'home';
@@ -250,7 +251,7 @@ describe('ActionExecutor API token grant admission', () => {
     ctx.externalActionTarget = { kind: 'machine', machineId: 'm1' };
     ctx.externalActionCredential.grant.create = {
       machineId: 'm1', agentTargetKey: buildBackendTargetKeyV2(agentTarget), directory: 'managed',
-      placement: spawnInput.organizationPlacement,
+      placement: grantPlacement,
     };
     ctx.externalActionExecutionAuthorization = {
       v: 1, token: 'verified-creation-token', binding: {
@@ -259,11 +260,28 @@ describe('ActionExecutor API token grant admission', () => {
         target: ctx.externalActionTarget,
       },
     };
-    expect(await executor.execute('session.spawn_new', { ...spawnInput, directory: { kind: 'path', path: '/workspace/elsewhere' } }, ctx))
-      .toMatchObject({ ok: false, errorCode: 'credential_scope_denied', details: { reason: 'create_not_granted' } });
+    for (const deniedInput of [
+      { ...spawnInput, directory: { kind: 'path', path: '/workspace/elsewhere' } },
+      { ...spawnInput, organizationPlacement: { sectionId: 'other', tagIds: ['inbound'] } },
+      { ...spawnInput, organizationPlacement: { sectionId: 'leads', tagIds: ['other'] } },
+    ]) {
+      expect(await executor.execute('session.spawn_new', deniedInput, ctx))
+        .toMatchObject({ ok: false, errorCode: 'credential_scope_denied', details: { reason: 'create_not_granted' } });
+    }
+    for (const invalidPlacement of [
+      { folderId: 'leads', tagIds: ['inbound'] },
+      { sectionId: 'leads', folderId: 'leads', tagIds: ['inbound'] },
+    ]) {
+      expect(await executor.execute('session.spawn_new', { ...spawnInput, organizationPlacement: invalidPlacement }, ctx))
+        .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    }
+    expect(await executor.execute('session.spawn_new', spawnInput, {
+      ...ctx, externalActionTarget: { kind: 'machine', machineId: 'm2' },
+    })).toMatchObject({ ok: false, errorCode: 'credential_scope_denied', details: { reason: 'create_not_granted' } });
     expect(sessionSpawnNew).not.toHaveBeenCalled();
     expect(await executor.execute('session.spawn_new', spawnInput, ctx)).toMatchObject({ ok: true });
     expect(sessionSpawnNew).toHaveBeenCalledWith(expect.objectContaining({
+      organizationPlacement: grantPlacement,
       creationAuthorization: { token: 'verified-creation-token' },
     }));
   });

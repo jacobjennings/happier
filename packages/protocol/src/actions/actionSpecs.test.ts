@@ -4261,7 +4261,7 @@ describe('Action Spec Registry', () => {
     creationKey: 'manual:attempt-7',
     executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
     directory: { kind: 'path', path: '/tmp/project' },
-    organizationPlacement: { folderId: null, tagIds: [] },
+    organizationPlacement: { sectionId: null, tagIds: [] },
     agentTarget: {
       kind: 'agent',
       identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
@@ -4281,7 +4281,7 @@ describe('Action Spec Registry', () => {
       input: {
         creationKey: 'manual:attempt-7',
         directory: { kind: 'path', path: '/tmp/project' },
-        organizationPlacement: { folderId: null, tagIds: [] },
+        organizationPlacement: { sectionId: null, tagIds: [] },
         agentTarget: {
           kind: 'agent',
           identity: { pluginId: 'happier.agent.codex', localId: 'codex' },

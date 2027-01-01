@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
+import { resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const OUTPUT_MARKER = '__HAPPIER_GENERATOR_MODULE_JSON__';
 // Retain recent stderr only for failure diagnostics; this does not bound responses.
@@ -48,14 +49,15 @@ function projectInspectionPayload(path: string, payload: unknown): unknown {
 
 export function createTypescriptModuleInspectionSession({
   onSpawn,
-}: Readonly<{ onSpawn?: (pid: number | undefined) => void }> = {}): TypescriptModuleInspectionSession {
+  workspaceRoot = fileURLToPath(new URL('../../../../../', import.meta.url)),
+}: Readonly<{ onSpawn?: (pid: number | undefined) => void; workspaceRoot?: string }> = {}): TypescriptModuleInspectionSession {
   const workerPath = fileURLToPath(new URL('./typescriptModuleInspectionWorker.mjs', import.meta.url));
-  const sourceRuntimePath = fileURLToPath(new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url));
-  const child = spawn(process.execPath, ['--conditions=happier-source', '--import', sourceRuntimePath,
+  const sourceRuntimePath = resolve(workspaceRoot, 'packages/cli-common/registerSourceRuntime.mjs');
+  const child = spawn(process.execPath, ['--conditions=happier-source', '--import', pathToFileURL(sourceRuntimePath).href,
     '--max-old-space-size=2048', workerPath], {
     // Global tsx hooks also consult cwd. Inspect against this source tree, not
     // a caller's declaration-emission tsconfig (which may resolve stale SDKs).
-    cwd: fileURLToPath(new URL('../../../../../', import.meta.url)),
+    cwd: workspaceRoot,
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   onSpawn?.(child.pid);
@@ -65,6 +67,7 @@ export function createTypescriptModuleInspectionSession({
   let stderr = '';
   let closed = false;
   let closeError: Error | undefined;
+  let stdinError: Error | undefined;
   let terminalError: Error | undefined;
 
   /**
@@ -93,8 +96,13 @@ export function createTypescriptModuleInspectionSession({
     stderr = `${stderr}${stderrDecoder.write(chunk)}`.slice(-STDERR_DIAGNOSTIC_TAIL_CHARS);
   });
   child.stdin.on('error', (error) => {
-    closeError ??= error;
-    rejectPending(error);
+    // A broken stdin pipe (for example write EPIPE when the worker exits at startup)
+    // often arrives before stderr drains and before the child close event. Keep it as
+    // fallback context instead of masking the worker's real exit status and stderr.
+    stdinError ??= error;
+    if (closed) {
+      rejectPending(terminalError ?? closeError ?? error);
+    }
   });
   child.stdout.on('data', (chunk: Buffer) => {
     stdoutBuffer += stdoutDecoder.write(chunk);
@@ -137,33 +145,48 @@ export function createTypescriptModuleInspectionSession({
       }
     }
   });
-  child.once('error', (error) => {
-    closeError = error;
-    rejectPending(error);
+  let resolveClosed!: () => void;
+  const closedPromise = new Promise<void>((resolvePromise) => {
+    resolveClosed = resolvePromise;
   });
-  const closedPromise = new Promise<void>((resolveClosed) => {
-    child.once('close', (status, signal) => {
-      closed = true;
-      const error = closeError ?? (status === 0 && signal === null && pending.size === 0
-        ? undefined
-        : new Error(
-          `TypeScript inspection worker exited${signal ? ` with ${signal}` : ` with status ${String(status)}`}${stderr.trim() ? `: ${stderr.trim()}` : ''}`,
-        ));
-      terminalError = error;
-      if (error) rejectPending(error);
-      resolveClosed();
-    });
+  child.once('error', (error) => {
+    closed = true;
+    closeError = error;
+    terminalError = error;
+    rejectPending(error);
+    resolveClosed();
+  });
+  child.once('close', (status, signal) => {
+    closed = true;
+    const stderrTail = stderrDecoder.end();
+    if (stderrTail) {
+      stderr = `${stderr}${stderrTail}`.slice(-STDERR_DIAGNOSTIC_TAIL_CHARS);
+    }
+    const stderrText = stderr.trim();
+    const exitDetail = signal ? `with ${signal}` : `with status ${String(status)}`;
+    const error = closeError ?? (status === 0 && signal === null && pending.size === 0
+      ? undefined
+      : new Error(
+        `TypeScript inspection worker exited ${exitDetail}${stderrText ? `: ${stderrText}` : stdinError ? ` (${stdinError.message})` : ''}`,
+        ...(stdinError ? [{ cause: stdinError }] : []),
+      ));
+    terminalError = error;
+    if (error) rejectPending(error);
+    resolveClosed();
   });
 
   return Object.freeze({
     inspect(path: string, options?: TypescriptModuleInspectionOptions): Promise<unknown> {
       if (closed || child.stdin.destroyed) {
-        // Name the worker's terminal cause; "closed" alone hides why a build failed.
-        const cause = terminalError ?? closeError;
-        return Promise.reject(new Error(
-          `Failed to inspect TypeScript module ${path}: inspection worker is closed${cause ? ` (${cause.message})` : ''}`,
-          ...(cause ? [{ cause }] : []),
-        ));
+        const rejectClosed = () => {
+          // Name the worker's terminal cause; "closed" alone hides why a build failed.
+          const cause = terminalError ?? closeError ?? stdinError;
+          return Promise.reject(new Error(
+            `Failed to inspect TypeScript module ${path}: inspection worker is closed${cause ? ` (${cause.message})` : ''}`,
+            ...(cause ? [{ cause }] : []),
+          ));
+        };
+        return closed ? rejectClosed() : closedPromise.then(rejectClosed);
       }
       const id = nextId;
       nextId += 1;
