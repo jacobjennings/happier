@@ -70,4 +70,78 @@ describe('toLegendListProps', () => {
         // would change how often rows mount — the exact behaviour this migration must hold steady.
         expect(mapped.recycleItems).toBe(true);
     });
+
+    it('filters native-only ScrollView props on web while keeping Legend and DOM handlers', () => {
+        const onScroll = vi.fn();
+        const onScrollBeginDrag = vi.fn();
+        const onScrollEndDrag = vi.fn();
+        const onMomentumScrollBegin = vi.fn();
+        const onMomentumScrollEnd = vi.fn();
+        const onContentSizeChange = vi.fn();
+        const onWheel = vi.fn();
+        const onTouchMove = vi.fn();
+
+        const mapped = toLegendListProps(
+            {
+                data: [],
+                renderItem: vi.fn(),
+                keyboardShouldPersistTaps: 'handled',
+                keyboardDismissMode: 'on-drag',
+                removeClippedSubviews: false,
+                onScroll,
+                onScrollBeginDrag,
+                onScrollEndDrag,
+                onMomentumScrollBegin,
+                onMomentumScrollEnd,
+                onContentSizeChange,
+                testID: 'sessions-list',
+                nativeID: 'sessions-list-root',
+                overrideProps: { onWheel, onTouchMove },
+            } as never,
+            { isWeb: true },
+        );
+
+        expect('keyboardShouldPersistTaps' in mapped).toBe(false);
+        expect('keyboardDismissMode' in mapped).toBe(false);
+        expect('removeClippedSubviews' in mapped).toBe(false);
+        expect('onScrollEndDrag' in mapped).toBe(false);
+        expect('onMomentumScrollBegin' in mapped).toBe(false);
+        expect('onContentSizeChange' in mapped).toBe(false);
+        expect('testID' in mapped).toBe(false);
+        expect('nativeID' in mapped).toBe(false);
+        expect(mapped['data-testid']).toBe('sessions-list');
+        expect(mapped.id).toBe('sessions-list-root');
+        expect(mapped.onScroll).toBe(onScroll);
+        expect(mapped.onScrollBeginDrag).toBe(onScrollBeginDrag);
+        expect(mapped.onMomentumScrollEnd).toBe(onMomentumScrollEnd);
+        expect(mapped.onWheel).toBe(onWheel);
+        expect(mapped.onTouchMove).toBe(onTouchMove);
+    });
+
+    it('preserves native ScrollView callbacks and keyboard props off web', () => {
+        const onScrollEndDrag = vi.fn();
+        const onMomentumScrollBegin = vi.fn();
+        const onContentSizeChange = vi.fn();
+
+        const mapped = toLegendListProps(
+            {
+                data: [],
+                renderItem: vi.fn(),
+                keyboardShouldPersistTaps: 'handled',
+                keyboardDismissMode: 'on-drag',
+                onScrollEndDrag,
+                onMomentumScrollBegin,
+                onContentSizeChange,
+                testID: 'sessions-list',
+            } as never,
+            { isWeb: false },
+        );
+
+        expect(mapped.keyboardShouldPersistTaps).toBe('handled');
+        expect(mapped.keyboardDismissMode).toBe('on-drag');
+        expect(mapped.onScrollEndDrag).toBe(onScrollEndDrag);
+        expect(mapped.onMomentumScrollBegin).toBe(onMomentumScrollBegin);
+        expect(mapped.onContentSizeChange).toBe(onContentSizeChange);
+        expect(mapped.testID).toBe('sessions-list');
+    });
 });

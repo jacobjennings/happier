@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 import { LegendList, type LegendListRef } from '@legendapp/list/react-native';
 
 import type { FlashListPropsCompat, FlashListRef } from './FlashListCompat';
@@ -33,5 +34,10 @@ export const LegendListCompat = React.forwardRef(function LegendListCompatInner<
     // engine's types back into every call site this seam exists to keep engine-agnostic.
     const LegendListEngine = LegendList as unknown as React.ComponentType<Record<string, unknown>>;
 
-    return <LegendListEngine ref={legendRef as never} {...toLegendListProps(props)} />;
+    return (
+        <LegendListEngine
+            ref={legendRef as never}
+            {...toLegendListProps(props, { isWeb: Platform.OS === 'web' })}
+        />
+    );
 }) as unknown as FlashListCompatComponent;
