@@ -1,7 +1,7 @@
 import { readActionOperationRebootQuestionV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import {
-    SessionSpawnNewResultV1Schema,
+    SessionSpawnNewActionResultV1Schema,
     type SessionSpawnNewInitialInputDispositionV1,
 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
@@ -121,7 +121,7 @@ export function readActionOperationSessionSpawnNewInitialInput(
     snapshot: ActionOperationSnapshot,
 ): SessionSpawnNewInitialInputDispositionV1 | null {
     if (snapshot.state !== 'succeeded' || snapshot.actionId !== 'session.spawn_new') return null;
-    const result = SessionSpawnNewResultV1Schema.safeParse(snapshot.result);
+    const result = SessionSpawnNewActionResultV1Schema.safeParse(snapshot.result);
     return result.success && result.data.type === 'success'
         ? result.data.initialInput
         : null;

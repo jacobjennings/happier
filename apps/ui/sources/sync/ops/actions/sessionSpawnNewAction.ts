@@ -3,7 +3,7 @@ import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creat
 import { SessionLookupByTagsResponseV2Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { normalizeSessionCreationOrganizationPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
-import { SessionSpawnNewResultV1Schema, type SessionSpawnNewInitialInputDispositionV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionSpawnNewActionResultV1Schema, SessionSpawnNewResultV1Schema, readSessionSpawnNewActionResultV1, type SessionSpawnNewInitialInputDispositionV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { projectSessionFollowSourceKeyPreparationAfterSetV1, type SessionFollowSourceKeyPreparationResultV1, SessionFollowSourceKeyPreparationResultV1Schema, SESSION_FOLLOW_SOURCE_KEY_PREPARATION_WAITING_ACTION_ERROR_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
@@ -14,7 +14,7 @@ import type { ActionOperationFailureV1, ActionOperationSnapshotV1 } from '@happi
 import { ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { ApprovalStaleFailureDetailsSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { UiActionExecutorContext } from './defaultActionExecutor';
-import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { projectSessionSpawnNewActionInputV2, type SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { SessionRequesterBootstrapV1, SessionRequesterBootstrapRpcRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createSpawnAttemptKeyForSessionSpawnNewInput } from '@/sync/domains/session/spawn/spawnAttemptKey';
@@ -309,10 +309,10 @@ export async function executeSessionSpawnNewAction(
     executor?: Parameters<typeof createFrontDoorActionExecute>[0],
 ): Promise<SessionSpawnNewActionResult> {
     const execute = createFrontDoorActionExecute(executor);
-    const result = await execute('session.spawn_new', input, context);
+    const result = await execute('session.spawn_new', projectSessionSpawnNewActionInputV2(input), context);
     if (!result.ok) return qualifySessionSpawnNewActionResult(result, input.executionTarget);
     requireActionSuccess(result);
-    const spawn = SessionSpawnNewResultV1Schema.parse(result.result);
+    const spawn = readSessionSpawnNewActionResultV1(SessionSpawnNewActionResultV1Schema.parse(result.result));
     if (spawn.type !== 'pending' || !spawn.operation) return qualifySessionSpawnNewActionResult({ ok: true, result: spawn }, input.executionTarget);
     // A pending receipt names the existing creation owner. Join it through the
     // same admitted Action transport (including embed credentials), never spawn
@@ -464,7 +464,10 @@ export function projectManualSessionSpawnOperationResult(
     executionTarget: SessionSpawnNewInputV2['executionTarget'],
 ): SessionSpawnNewActionResult {
     if (operation.state === 'succeeded') {
-        return qualifySessionSpawnNewActionResult({ ok: true, result: SessionSpawnNewResultV1Schema.parse(operation.result) }, executionTarget);
+        return qualifySessionSpawnNewActionResult(
+            { ok: true, result: readSessionSpawnNewActionResultV1(SessionSpawnNewActionResultV1Schema.parse(operation.result)) },
+            executionTarget,
+        );
     }
     if (operation.state === 'failed' || operation.state === 'cancelled') {
         return { ok: false, errorCode: operation.error?.errorCode ?? 'action_cancelled', error: operation.error?.error ?? 'action_cancelled',
