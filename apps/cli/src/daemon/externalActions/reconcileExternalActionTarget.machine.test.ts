@@ -94,6 +94,14 @@ it('selects an inherited spawn Machine before creation choices are resolved whil
   expect(resolveExternalActionMachineTarget(selected)).toEqual({ kind: 'ready', machineId: 'selected-machine' });
   expect(reconcileExternalActionTarget({ ...selected, target: { kind: 'machine', machineId: 'other' },
     currentMachineId: 'other' })).toMatchObject({ kind: 'rejected', execution: { errorCode: 'target_not_local' } });
+  const placed = { ...selected, rawInput: { ...selected.rawInput,
+    organizationPlacement: { sectionId: 'sec_ops', tagIds: ['tag_alpha'] } } };
+  expect(resolveExternalActionMachineTarget(placed)).toEqual({ kind: 'ready', machineId: 'selected-machine' });
+  expect(reconcileExternalActionTarget({ ...placed, target: { kind: 'machine', machineId: 'other' },
+    currentMachineId: 'other' })).toMatchObject({ kind: 'rejected', execution: { errorCode: 'target_not_local' } });
+  expect(resolveExternalActionMachineTarget({ ...selected, rawInput: { ...selected.rawInput,
+    organizationPlacement: { folderId: 'sec_ops', tagIds: ['tag_alpha'] } } }))
+    .toMatchObject({ kind: 'rejected', execution: { errorCode: 'invalid_parameters' } });
   expect(resolveExternalActionMachineTarget({ ...spawn, rawInput: { ...spawn.rawInput, agentTarget: null } }))
     .toMatchObject({ kind: 'rejected', execution: { errorCode: 'invalid_parameters' } });
 });

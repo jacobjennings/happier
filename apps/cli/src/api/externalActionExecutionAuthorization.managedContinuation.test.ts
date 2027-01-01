@@ -148,7 +148,7 @@ describe('managed continuation through the ordinary public Action transport', ()
             return { status: 200, data: prepareExternalActionResponseV2({ binding, request: request.envelope,
                 material, randomBytes: length => new Uint8Array(length).fill(4), executedMachineId: 'guest',
                 execution: { ok: true, result: { type: 'success', disposition: 'created', sessionId: 'real-session',
-                    executionTarget: canonicalInput.executionTarget, organizationPlacement: { folderId: null, tagIds: [] },
+                    executionTarget: canonicalInput.executionTarget, organizationPlacement: { sectionId: null, tagIds: [] },
                     initialInput: { status: 'accepted', localId: 'first-message' } } } }).response };
         });
         await expect(dispatchManagedSessionStart({ input, continuation, authorization: root,
@@ -167,7 +167,7 @@ describe('managed continuation through the ordinary public Action transport', ()
             expect(request.envelope.v).toBe(1);
             return { status: 200, data: { v: 1, actionId: 'session.spawn_new', requestId: request.envelope.requestId,
                 execution: { ok: true, result: { type: 'success', disposition: 'created', sessionId: 'plain-session',
-                    executionTarget: input.executionTarget, organizationPlacement: { folderId: null, tagIds: [] },
+                    executionTarget: input.executionTarget, organizationPlacement: { sectionId: null, tagIds: [] },
                     initialInput: { status: 'accepted', localId: 'first-message' } } } } };
         });
         const args = { input, continuation, authorization: root, serverHttpBaseUrl: 'https://home.example',

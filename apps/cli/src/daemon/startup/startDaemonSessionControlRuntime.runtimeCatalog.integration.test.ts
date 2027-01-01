@@ -1810,7 +1810,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 return { status: 200, data: prepareExternalActionResponseV2({ request: request.envelope, binding, material,
                     executedMachineId: 'private-guest',
                     execution: { ok: true, result: { type: 'success', disposition: 'rejoined', sessionId: 'bob-child',
-                        executionTarget: { serverId: homeId, machineId: 'private-guest' }, organizationPlacement: { folderId: null, tagIds: [] },
+                        executionTarget: { serverId: homeId, machineId: 'private-guest' }, organizationPlacement: { sectionId: null, tagIds: [] },
                         initialInput: { status: 'notRequested' } } }, randomBytes: tweetnacl.randomBytes }).response };
             }
             throw new Error(`Unexpected private child POST ${path}`);

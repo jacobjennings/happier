@@ -18,6 +18,7 @@ import {
   verifyExternalActionApprovalInputV1,
 } from '@happier-dev/protocol/actions';
 import { API_TOKEN_FULL_GRANT_V1, buildBackendTargetKeyV2, type JsonValue } from '@happier-dev/protocol';
+import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { createUnavailableActionTransportDeps as createUnavailableHostActionDeps } from '@/testkit/actionTransportDeps';
 
 import {
@@ -2440,4 +2441,104 @@ it.each(['own key', 'foreign codec', 'foreign Retry codec'] as const)(
     expect(await run(policy)).toMatchObject({ ok: true });
     expect(delivered.slice(before)).toEqual([actionId]);
   }
+});
+
+it.each(['e2ee', 'plain'] as const)(
+  'projects hosted managedContinuation session.spawn_new folderId placement to the Action executor and returns public sectionId placement (%s)', async mode => {
+  const serverId = 'srv_home';
+  const target = { kind: 'machine' as const, machineId: 'guest' };
+  const installationId = 'guest-installation';
+  const authentication = { kind: 'account' as const, tokenEpoch: 1 };
+  const accountPrincipal = { accountId: 'owner', authentication, authority: 'present_user' as const };
+  const keyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+  const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(11) };
+  const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+  const spawnInput = {
+    executionTarget: { serverId, machineId: target.machineId },
+    directory: { kind: 'managed' as const },
+    agentTarget,
+    organizationPlacement: { folderId: 'sec_ops', tagIds: ['tag_alpha'] },
+  };
+  const observedPlacements: unknown[] = [];
+  const executor = createActionExecutor({
+    ...createUnavailableHostActionDeps(),
+    isActionApprovalRequired: () => false,
+    sessionSpawnNew: async spawnArgs => {
+      observedPlacements.push(spawnArgs.organizationPlacement);
+      return {
+        type: 'success',
+        disposition: 'created',
+        sessionId: 'managed-guest-session',
+        executionTarget: spawnArgs.executionTarget,
+        organizationPlacement: spawnArgs.organizationPlacement ?? { folderId: null, tagIds: [] },
+        initialInput: { status: 'notRequested' },
+      };
+    },
+  });
+  const binding = {
+    serverIdentityId: serverId,
+    accountId: accountPrincipal.accountId,
+    authentication,
+    actionId: 'session.spawn_new' as const,
+    requestId: `managed-spawn-${mode}`,
+    target,
+  };
+  const envelope = mode === 'e2ee'
+    ? sealExternalActionRequestV2({
+        binding,
+        material,
+        input: spawnInput,
+        sessionSpawnAdmission: projectApiTokenSessionSpawnAdmissionV1(spawnInput),
+        randomBytes: tweetnacl.randomBytes,
+      })
+    : { v: 1 as const, requestId: binding.requestId, target, input: spawnInput };
+  const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+    v: 1,
+    token: 'home-managed-spawn',
+    binding: {
+      ...binding,
+      machineId: target.machineId,
+      custodianAccountId: 'owner',
+      installationId,
+      accountEncryptionMode: mode,
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+      managedContinuation: {
+        managedId: 'managed',
+        creationRequestId: binding.requestId,
+        expectedIntentRevision: 1,
+        acquireRequestEnvelopeDigest: 'a'.repeat(43),
+        controller: { machineId: 'controller', installationId: 'controller-installation' },
+      },
+    },
+  });
+  const result = await executeExternalAction({
+    actionId: 'session.spawn_new',
+    envelope,
+    principal: accountPrincipal,
+    currentMachineId: target.machineId,
+    currentServerId: serverId,
+    currentInstallationId: installationId,
+    executionAuthorization: authorization,
+    externalActionMachineRequestPrivateKey: keyPair.secretKey,
+    verifyExecutionAuthorization: async () => true,
+    ...(mode === 'e2ee' ? { resolveEncryption: async () => ({ serverIdentityId: serverId, material }) } : {}),
+    resolveTarget: async () => target,
+    executor,
+  });
+  if (result.kind !== 'response') throw new Error(`Expected response, got ${JSON.stringify(result)}`);
+  const execution = result.response.v === 2 && envelope.v === 2
+    ? openExternalActionResponseV2({ envelope: result.response, request: envelope, binding, material })
+    : result.response.v === 1 ? result.response.execution : null;
+  expect(execution).toMatchObject({
+    ok: true,
+    result: {
+      type: 'success',
+      disposition: 'created',
+      sessionId: 'managed-guest-session',
+      executionTarget: { serverId, machineId: target.machineId },
+      organizationPlacement: { sectionId: 'sec_ops', tagIds: ['tag_alpha'] },
+      initialInput: { status: 'notRequested' },
+    },
+  });
+  expect(observedPlacements).toEqual([{ folderId: 'sec_ops', tagIds: ['tag_alpha'] }]);
 });

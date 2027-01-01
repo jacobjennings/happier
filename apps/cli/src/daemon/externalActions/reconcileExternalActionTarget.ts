@@ -1,7 +1,7 @@
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { readLocalServiceControlActionRequest } from '@happier-dev/protocol/actions/specs/localServices';
 import { ManagedAcquireInputV1Schema, resolveManagedAcquireReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { SessionSpawnNewAgentAuthoringInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewActionAgentAuthoringInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { ActionExecuteResult, ActionExecutorContext, ExternalActionTargetV1, ActionId } from '@happier-dev/protocol/actions';
 import { readActionSessionTargetField } from '@happier-dev/protocol/actions/executor/sessionTargets';
 import { normalizeSessionTargetV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
@@ -49,7 +49,7 @@ function parseActionTargetInput(actionId: ActionId, input: unknown) {
   // Target selection precedes Session inheritance and creation admission. Read
   // the same strict authoring shape without resolving either launch choice here.
   const schema = actionId === 'session.spawn_new'
-    ? SessionSpawnNewAgentAuthoringInputV2Schema : getActionSpec(actionId).inputSchema;
+    ? SessionSpawnNewActionAgentAuthoringInputV2Schema : getActionSpec(actionId).inputSchema;
   return schema.safeParse(input);
 }
 

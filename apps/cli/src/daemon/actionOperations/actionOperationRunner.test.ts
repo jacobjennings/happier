@@ -900,7 +900,7 @@ describe('action operation canonical execution observer', () => {
 
   it.each([
     { actionId: 'session.spawn_new', result: { type: 'success', disposition: 'created', sessionId: 'created-session',
-      executionTarget: { serverId: 'home', machineId: 'machine-1' }, organizationPlacement: { folderId: null, tagIds: [] },
+      executionTarget: { serverId: 'home', machineId: 'machine-1' }, organizationPlacement: { sectionId: null, tagIds: [] },
       initialInput: { status: 'notRequested' } } },
     { actionId: 'session.spawn_new', result: { type: 'error', code: 'permission_denied', retryable: false } },
     { actionId: 'session.fork', result: { type: 'error', code: 'spawn_failed', retryable: true } },
