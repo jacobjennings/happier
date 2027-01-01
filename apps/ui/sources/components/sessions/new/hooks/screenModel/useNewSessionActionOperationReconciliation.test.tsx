@@ -106,7 +106,7 @@ function operation(
                     disposition: 'created',
                     sessionId: 'session-created',
                     executionTarget: { serverId: 'server-a', machineId: 'machine-a' },
-                    organizationPlacement: { folderId: null, tagIds: [] },
+                    organizationPlacement: { sectionId: 'section-1', tagIds: ['tag-1'] },
                     initialInput: { status: 'notRequested' },
                 },
             }
@@ -226,7 +226,7 @@ describe('useNewSessionActionOperationReconciliation', () => {
                 disposition: 'created',
                 sessionId: 'session-created',
                 executionTarget: { serverId: 'server-b', machineId: 'machine-a' },
-                organizationPlacement: { folderId: null, tagIds: [] },
+                organizationPlacement: { sectionId: 'section-1', tagIds: ['tag-1'] },
                 initialInput: { status: 'accepted', localId: 'local-first-turn' },
             },
         })]);
@@ -358,7 +358,7 @@ describe('useNewSessionActionOperationReconciliation', () => {
                 disposition: 'created',
                 sessionId: 'session-created',
                 executionTarget: { serverId: 'server-b', machineId: 'machine-a' },
-                organizationPlacement: { folderId: null, tagIds: [] },
+                organizationPlacement: { sectionId: 'section-1', tagIds: ['tag-1'] },
                 initialInput: {
                     status: 'outcomeUnknown',
                     localId: 'local-outcome-unknown',
@@ -447,7 +447,7 @@ describe('useNewSessionActionOperationReconciliation', () => {
             disposition: 'created',
             sessionId: 'session-created',
             executionTarget: { serverId: 'server-a', machineId: 'machine-a' },
-            organizationPlacement: { folderId: null, tagIds: [] },
+            organizationPlacement: { sectionId: 'section-1', tagIds: ['tag-1'] },
             initialInput: { status: 'notRequested' },
         } as const;
 

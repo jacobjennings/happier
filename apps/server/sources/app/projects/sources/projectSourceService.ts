@@ -42,7 +42,17 @@ const invalid = (): ProjectSourcesFailureV1 & { error: 'source_invalid' } => ({ 
 const denied = (): ProjectSourcesFailureV1 & { error: 'source_access_denied' } => ({ ok: false, error: 'source_access_denied' });
 
 function sourceOwnerFromRow(row: SourceRow) {
-    return ProjectSourceOwnerV1Schema.safeParse(row.owner ?? { kind: 'account', accountId: row.createdByAccountId });
+    return ProjectSourceOwnerV1Schema.safeParse(row.ownerAccountId !== null && row.ownerTeamId === null
+        ? { kind: 'account', accountId: row.ownerAccountId }
+        : row.ownerTeamId !== null && row.ownerAccountId === null
+            ? { kind: 'team', teamId: row.ownerTeamId }
+            : null);
+}
+
+function sourceOwnerWrite(owner: ProjectSourceOwnerV1) {
+    return owner.kind === 'account'
+        ? { ownerAccountId: owner.accountId, ownerTeamId: null }
+        : { ownerAccountId: null, ownerTeamId: owner.teamId };
 }
 
 function sourceFromRow(row: SourceRow) {
@@ -222,7 +232,7 @@ export async function createProjectSourceInTx(tx: Tx, actorAccountId: string, in
             : { ok: false, error: 'source_conflict' };
     }
     if (!(await validateAudienceInTx(tx, actorAccountId, audience, authentication))) return denied();
-    const row = await tx.projectSource.create({ data: { createdByAccountId: actorAccountId, owner: json(owner),
+    const row = await tx.projectSource.create({ data: { createdByAccountId: actorAccountId, ...sourceOwnerWrite(owner),
         name: parsed.data.name, repository: json(parsed.data.repository), defaultRef: parsed.data.defaultRef,
         subdir: parsed.data.subdir, audience: json(audience), attachments: [] } });
     const source = sourceFromRow(row);
@@ -276,7 +286,7 @@ export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, in
     })) return { ok: false, error: 'source_backend_unavailable' };
     const changed = !isDeepStrictEqual(source, next);
     const result = await tx.projectSource.updateMany({ where: { id: source.id, revision: source.revision }, data: {
-        name: next.name, ...(ownerChanged ? { owner: json(owner) } : {}), repository: json(next.repository), defaultRef: next.defaultRef ?? null,
+        name: next.name, ...(ownerChanged ? sourceOwnerWrite(owner) : {}), repository: json(next.repository), defaultRef: next.defaultRef ?? null,
         subdir: next.subdir ?? null, audience: json(next.audience), attachments: json(next.attachments ?? []),
         ...(changed ? { revision: { increment: 1 } } : {}),
     } });

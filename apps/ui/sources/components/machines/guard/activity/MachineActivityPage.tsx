@@ -60,8 +60,6 @@ export const MachineActivityPage = React.memo(function MachineActivityPage(props
     const groups = React.useMemo(() => list ? groupGuardActivityByDay(list.entries) : [], [language, list]);
     const counts = all.list?.counts ?? null;
     const total = counts ? counts.stopped + counts.cleanedUp + counts.needsLook : null;
-    // Nothing automatic in the whole range (lab `rg` G7s 1): one empty state says what will be listed here; no zeroed
-    // summary and no filters with nothing to filter. "Show earlier" stays, since the range may not be the whole log.
     const nothingYet = total === 0;
     const filterCount = (id: Filter) => !counts ? null : id === 'all' ? total : id === 'stopped' ? counts.stopped : id === 'cleaned_up' ? counts.cleanedUp : counts.needsLook;
 
@@ -94,15 +92,7 @@ export const MachineActivityPage = React.memo(function MachineActivityPage(props
                         onSelect={id => setRange(id as Range)} />
                 </View>
             </ItemGroup>}
-            {nothingYet ? (
-                <ItemGroup>
-                    <SurfaceStateCard testID="machine-activity-nothing-yet" kind="empty" size="details" iconName="clock" replacesContent
-                        title={t(`machineGuard.activity.emptyTitle.${range}`, { machine: props.machineName })}
-                        reason={t('machineGuard.activity.emptyBody')}
-                        // It points back to where entries come from rather than adding one: the quiet tone (lab G7s).
-                        action={{ label: t('machineGuard.activity.reviewRules'), onPress: props.onBack, invitation: false, testID: 'machine-activity-review-rules' }} />
-                </ItemGroup>
-            ) : !list ? (
+            {!list && !nothingYet ? (
                 status === 'error' || status === 'not_reported' ? (
                     <ItemGroup>
                         <SurfaceStateCard testID="machine-activity-error" kind="error" size="line" title={t('machineGuard.activity.error')}
@@ -115,10 +105,10 @@ export const MachineActivityPage = React.memo(function MachineActivityPage(props
               reason={t('machineGuard.states.offlineReason')} />
                     </ItemGroup>
                 ) : <ActivityLoading />
-            ) : groups.length === 0 ? (
+            ) : nothingYet || groups.length === 0 ? (
                 <ItemGroup>
                     <SurfaceStateCard testID="machine-activity-empty" kind="empty" size="line" iconName="clock"
-                        title={filter === 'all' && total === 0 ? t('machineGuard.activity.empty', { machine: props.machineName }) : t('machineGuard.activity.noMatches')} />
+                        title={nothingYet ? t('machineGuard.activity.empty', { machine: props.machineName }) : t('machineGuard.activity.noMatches')} />
                 </ItemGroup>
             ) : groups.map(group => (
                 <ItemGroup key={group.dayStart} title={formatActivityDay(group.dayStart)}

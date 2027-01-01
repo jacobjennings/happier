@@ -257,7 +257,13 @@ export function createCliMachineResourceActionDeps(
           if (params.isCredentialCurrent && !await params.isCredentialCurrent()) throw Object.assign(new Error('scope-retired'), { code: 'scope-retired' });
           await assertProjectRequesterCurrent(context);
         } }, async handle => {
-        if (handle.kind === 'adopted') return handle.actionScope;
+        if (handle.kind === 'adopted') {
+          const binding = context.externalActionExecutionAuthorization?.binding;
+          if (actionId === 'machines.services.logs.read' && binding && binding.accountId !== binding.custodianAccountId) {
+            return executionRunActionFailure('service_unavailable');
+          }
+          return handle.actionScope;
+        }
         const readEnvironment = actionId === 'machines.services.logs.read' ? readLogEnvironment : canReadServiceEnvironment;
         const allowed = await readEnvironment(input.serverId, handle.environmentId, context);
         return allowed === true ? handle.actionScope : allowed;

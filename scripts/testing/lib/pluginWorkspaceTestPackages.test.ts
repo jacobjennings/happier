@@ -5,6 +5,7 @@ import {
   buildPluginWorkspaceTestInvocations,
   collectPluginWorkspaceTestPackageReport,
 } from './pluginWorkspaceTestPackages.ts';
+import { collectWorkspaceManifests, type WorkspacePackageJsonInput } from './workspaceManifests.ts';
 
 function workspaceManifest(
   packageDirectory: string,
@@ -16,10 +17,14 @@ function workspaceManifest(
   };
 }
 
+function workspaces(...workspacePackageJsons: WorkspacePackageJsonInput[]) {
+  return collectWorkspaceManifests({ rootDir: '/repo', workspacePackageJsons });
+}
+
 test('derives every tested plugin workspace from workspace metadata rather than a maintained package list', () => {
-  const report = collectPluginWorkspaceTestPackageReport({
-    rootDir: '/repo',
-    workspacePackageManifests: [
+  const inputs = {
+    testFilePaths: ['packages/plugins/alpha/src/alpha.test.ts', 'packages/plugins/beta/src/beta.spec.ts'],
+    workspaces: workspaces(
       workspaceManifest('packages/plugins/alpha', {
         name: '@happier-dev/plugins-alpha',
         scripts: { test: 'pnpm run test:local', typecheck: 'pnpm run typecheck:local' },
@@ -32,8 +37,16 @@ test('derives every tested plugin workspace from workspace metadata rather than 
         name: '@happier-dev/plugin-sdk',
         scripts: { test: 'pnpm run test:local', typecheck: 'pnpm run typecheck:local' },
       }),
-    ],
-  });
+      workspaceManifest('packages/plugins/no-tests', {
+        name: '@happier-dev/plugins-no-tests',
+      }),
+      workspaceManifest('packages/plugins/typecheck-only', {
+        name: '@happier-dev/plugins-typecheck-only',
+        scripts: { test: 'vitest run', typecheck: 'tsc --noEmit' },
+      }),
+    ),
+  };
+  const report = collectPluginWorkspaceTestPackageReport(inputs);
 
   assert.deepEqual(report.packages, [
     {
@@ -56,21 +69,28 @@ test('derives every tested plugin workspace from workspace metadata rather than 
       packageName: '@happier-dev/plugins-beta',
     },
   ]);
+  const typecheck = collectPluginWorkspaceTestPackageReport({ ...inputs, scriptName: 'typecheck' });
+  assert.deepEqual(typecheck.issues, []);
+  assert.deepEqual(typecheck.packages.map(({ packageName }) => packageName), [
+    '@happier-dev/plugins-alpha',
+    '@happier-dev/plugins-beta',
+    '@happier-dev/plugins-typecheck-only',
+  ]);
 });
 
 test('fails wiring when a plugin workspace has no executable test script', () => {
   const report = collectPluginWorkspaceTestPackageReport({
-    rootDir: '/repo',
-    workspacePackageManifests: [
+    testFilePaths: ['packages/plugins/alpha/src/alpha.test.ts', 'packages/plugins/missing-test/src/example.test.ts'],
+    workspaces: workspaces(
       workspaceManifest('packages/plugins/alpha', {
         name: '@happier-dev/plugins-alpha',
         scripts: { test: 'pnpm run test:local', typecheck: 'pnpm run typecheck:local' },
       }),
       workspaceManifest('packages/plugins/missing-test', {
         name: '@happier-dev/plugins-missing-test',
-        scripts: {},
+        scripts: { test: '  ', typecheck: 'tsc --noEmit' },
       }),
-    ],
+    ),
   });
 
   assert.deepEqual(report.packages, [
@@ -86,13 +106,13 @@ test('fails wiring when a plugin workspace has no executable test script', () =>
 
 test('fails wiring when a plugin workspace has no executable typecheck script', () => {
   const report = collectPluginWorkspaceTestPackageReport({
-    rootDir: '/repo',
-    workspacePackageManifests: [
+    testFilePaths: ['packages/plugins/missing-typecheck/src/example.test.ts'],
+    workspaces: workspaces(
       workspaceManifest('packages/plugins/missing-typecheck', {
         name: '@happier-dev/plugins-missing-typecheck',
         scripts: { test: 'pnpm run test:local' },
       }),
-    ],
+    ),
   });
 
   assert.deepEqual(report.packages, []);
@@ -103,13 +123,13 @@ test('fails wiring when a plugin workspace has no executable typecheck script', 
 
 test('does not allow an empty plugin workspace selection to pass', () => {
   const report = collectPluginWorkspaceTestPackageReport({
-    rootDir: '/repo',
-    workspacePackageManifests: [
+    testFilePaths: [],
+    workspaces: workspaces(
       workspaceManifest('packages/plugin-sdk', {
         name: '@happier-dev/plugin-sdk',
         scripts: { test: 'pnpm run test:local', typecheck: 'pnpm run typecheck:local' },
       }),
-    ],
+    ),
   });
 
   assert.deepEqual(report.packages, []);

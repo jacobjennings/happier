@@ -7,8 +7,11 @@ import { API_TOKEN_FULL_GRANT_V1, encodePlainMachineStoredContent, MACHINE_PLAIN
 import { decodeBase64 } from "privacy-kit";
 import { ApiTokenGrantV1Schema } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { AutomationV3RunMutationResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
-import { ExternalActionDaemonDispatchRequestSchema, createExternalActionDaemonDispatchResponseV1 } from "@happier-dev/protocol/actions/externalActionApi";
+import { ExternalActionDaemonDispatchRequestSchema, bindExternalActionExecutionAuthorizationHttpPathV1, createExternalActionDaemonDispatchResponseV1 } from "@happier-dev/protocol/actions/externalActionApi";
+import { buildBackendTargetKeyV2 } from "@happier-dev/protocol/backends/targets/backendTargetRefV2";
 import { computeExternalActionRequestEnvelopeDigestV1 } from "@happier-dev/protocol/actions/externalActionExecutionAuthorization";
+import { buildEmbedParentGrantV1, type EmbedConfigV1 } from "@happier-dev/protocol/embed";
+import { projectSessionSectionPlacementV1 } from "@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1";
 import { Server } from "socket.io";
 
 import { auth } from "@/app/auth/auth";
@@ -131,6 +134,107 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
             }
             expect(admitted).toEqual(["brief"]);
             expect(signed).not.toBeNull();
+        } finally {
+            await new Promise<void>(resolve => { io.close(() => resolve()); });
+            await app.close();
+        }
+    });
+
+    it("admits bound embed spawn with public sectionId through HTTP and the real signed relay while denying mismatches", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const machineId = crypto.randomUUID();
+        const otherMachineId = crypto.randomUUID();
+        for (const id of [machineId, otherMachineId]) {
+            await db.machine.create({ data: { id, accountId: account.id,
+                metadata: encodePlainMachineStoredContent({ host: `embed-${id}`, platform: "linux" }),
+                dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, "base64"),
+                installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(32), active: true,
+                operationProtocolCapabilitiesRevision: 1,
+                operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
+            } });
+        }
+        const agentTarget = { kind: "agent" as const, identity: { pluginId: "happier.agent.codex", localId: "codex" } };
+        const embedConfig: EmbedConfigV1 = {
+            v: 1, ui: { attachments: false }, newChat: { enabled: true },
+            organization: { folderId: "leads", tagIds: ["inbound", "vip"] }, style: null,
+        };
+        const grant = buildEmbedParentGrantV1({
+            send: false, approve: false, changeModel: false, models: null, permissionModes: null, sites: [],
+            create: {
+                machineId,
+                agentTargetKey: buildBackendTargetKeyV2(agentTarget),
+                directory: "managed",
+                placement: embedConfig.organization,
+            },
+        }, embedConfig);
+        const pat = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: "Embed create", grant, embedConfig });
+        const admitted: unknown[] = [];
+        const forwardRpc: ExternalActionForwardRpcCall = async ({ callParams }) => {
+            const request = ExternalActionDaemonDispatchRequestSchema.parse(callParams);
+            const authorization = request.executionAuthorization;
+            if (!authorization) throw new Error("Expected signed execution admission");
+            expect(await auth.verifyExternalActionExecutionAuthorization(authorization.token)).toEqual(authorization.binding);
+            expect(await verifyCurrentExternalActionPrincipal(authorization.binding)).not.toBeNull();
+            expect(authorization.binding.requestEnvelopeDigest).toBe(computeExternalActionRequestEnvelopeDigestV1(request.envelope));
+            admitted.push(request.envelope.v === 1 ? request.envelope.input : null);
+            return { ok: true, result: createExternalActionDaemonDispatchResponseV1(prepareExternalActionResponseEnvelopeV1({ v: 1,
+                actionId: request.actionId, requestId: request.envelope.requestId,
+                execution: { ok: true, result: {
+                    type: "success", disposition: "created", sessionId: "created-embed-session",
+                    executionTarget: { serverId: authorization.binding.serverIdentityId, machineId },
+                    organizationPlacement: { sectionId: "leads", tagIds: ["inbound", "vip"] },
+                    initialInput: { status: "notRequested" },
+                } },
+            })) };
+        };
+        const io = new Server();
+        const app = createTestApp(createExternalActionDaemonDispatcher({ io, forwardRpc }));
+        io.attach(app.server);
+        await app.listen({ host: "127.0.0.1", port: 0 });
+        try {
+            const address = app.server.address();
+            if (!address || typeof address === "string") throw new Error("Expected HTTP listener");
+            const validInput = {
+                creationKey: "embed-create-1",
+                agentTarget,
+                directory: { kind: "managed" as const },
+                organizationPlacement: projectSessionSectionPlacementV1({ ...embedConfig.organization, tagIds: ["vip", "inbound"] }),
+            };
+            const sendSpawn = async (input: unknown, targetMachineId = machineId) => fetch(`http://127.0.0.1:${address.port}/v1/actions/session.spawn_new`, {
+                method: "POST", headers: { authorization: `Bearer ${pat.token}`, "content-type": "application/json" },
+                body: JSON.stringify({ v: 1, requestId: crypto.randomUUID(), target: { kind: "machine", machineId: targetMachineId }, input }),
+            });
+            const sendMint = async (input: unknown, targetMachineId = machineId) => fetch(`http://127.0.0.1:${address.port}${bindExternalActionExecutionAuthorizationHttpPathV1("session.spawn_new")}`, {
+                method: "POST", headers: { authorization: `Bearer ${pat.token}`, "content-type": "application/json" },
+                body: JSON.stringify({
+                    v: 1,
+                    machineId: targetMachineId,
+                    envelope: { v: 1, requestId: crypto.randomUUID(), target: { kind: "machine", machineId: targetMachineId }, input },
+                }),
+            });
+
+            const allowed = await sendSpawn(validInput);
+            expect(allowed.status).toBe(200);
+            expect(await allowed.json()).toMatchObject({ execution: { ok: true, result: { sessionId: "created-embed-session" } } });
+            const allowedMint = await sendMint(validInput);
+            expect(allowedMint.status).toBe(200);
+
+            for (const [deniedInput, targetMachineId] of [
+                [{ ...validInput, organizationPlacement: { sectionId: "other", tagIds: ["inbound", "vip"] } }, machineId],
+                [{ ...validInput, organizationPlacement: { sectionId: "leads", tagIds: ["inbound"] } }, machineId],
+                [{ ...validInput, organizationPlacement: { folderId: "leads", tagIds: ["inbound", "vip"] } }, machineId],
+                [{ ...validInput, organizationPlacement: { sectionId: "leads", folderId: "leads", tagIds: ["inbound", "vip"] } }, machineId],
+                [{ ...validInput, organizationPlacement: { sectionId: "   ", tagIds: ["inbound", "vip"] } }, machineId],
+                [validInput, otherMachineId],
+            ] as const) {
+                const denied = await sendSpawn(deniedInput, targetMachineId);
+                expect(denied.status).toBe(403);
+                expect(await denied.json()).toMatchObject({ error: "credential_scope_denied" });
+                const deniedMint = await sendMint(deniedInput, targetMachineId);
+                expect(deniedMint.status).toBe(403);
+                expect(await deniedMint.json()).toMatchObject({ error: "credential_scope_denied" });
+            }
+            expect(admitted).toEqual([validInput]);
         } finally {
             await new Promise<void>(resolve => { io.close(() => resolve()); });
             await app.close();

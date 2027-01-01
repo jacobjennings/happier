@@ -20,7 +20,7 @@ export function projectPluginRegistrySources(projection: Pick<PluginUiProjection
         if (Reflect.get(entry, 'hostCompatibility') === 'conflict' && !origin) {
             // An app without a selected installation cannot supply catalog bytes.
             if (packaged) return [];
-            throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+            if (!entry.remoteReadAgreed) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
         }
         const matching = packaged ? supplies.filter(supply => supply.pluginVersion === entry.pluginVersion) : supplies;
         let packageIdentity: { pluginVersion: string; occurrenceId: string } | undefined;

@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { collectMachineAttention, readMachineAttentionInputs } from '@/components/machines/attention/collectMachineAttention';
+import { collectMachineAttention } from '@/components/machines/attention/collectMachineAttention';
 import type { ActiveSelectionMachineGroup } from '@/components/settings/machines/hooks/useActiveSelectionMachineGroups';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -43,7 +43,6 @@ export function useMachineAttention(groups: readonly ActiveSelectionMachineGroup
     }, [groupTargets, store]);
     const readMachines = React.useCallback(() => readGroups().flatMap(group => group.machines), [readGroups]);
     const readSnapshot = React.useCallback((nowMs: number) => collectMachineAttention(readGroups(), nowMs), [readGroups, language]);
-    const readDemandedInputs = React.useCallback((nowMs: number) => [language, ...readMachineAttentionInputs(readGroups(), nowMs)], [language, readGroups]);
     const targets = React.useMemo(() => groupTargets.map(group => ({ serverId: group.serverId, machineIds: group.machineIds })), [groupTargets]);
-    return useMachinePresenceSnapshot(readMachines, readSnapshot, targets, undefined, readDemandedInputs);
+    return useMachinePresenceSnapshot(readMachines, readSnapshot, targets);
 }

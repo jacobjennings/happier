@@ -54,6 +54,10 @@ import { registrySourcesProjectionFamily } from '../registrySources';
 import { languageServersProjectionFamily } from '../languageServers';
 import { skillsProjectionFamily } from '../skills';
 import { machineProvisionersProjectionFamily } from '../machineProvisioners';
+import { accessProvidersProjectionFamily } from '../accessProviders';
+import { deploymentTargetsProjectionFamily } from '../deploymentTargets';
+import { healthCheckKindsProjectionFamily } from '../healthCheckKinds';
+import { machineRecipesProjectionFamily, machineSetupPresetsProjectionFamily } from '../machineRecipes';
 import { dragSourcesProjectionFamily, dropTargetsProjectionFamily } from '../entityDragDrop';
 import { workItemsProjectionFamily } from '../workItems';
 import {
@@ -439,6 +443,21 @@ function collectPluginContributionMetadata(
     }
     for (const skill of registry.skills ?? []) {
         upsert(skill);
+    }
+    for (const provider of registry.accessProviders ?? []) {
+        upsert(provider);
+    }
+    for (const target of registry.deploymentTargets ?? []) {
+        upsert(target);
+    }
+    for (const kind of registry.healthCheckKinds ?? []) {
+        upsert(kind);
+    }
+    for (const recipe of registry.machineRecipes ?? []) {
+        upsert(recipe);
+    }
+    for (const preset of registry.machineSetupPresets ?? []) {
+        upsert(preset);
     }
 
     return metadata;
@@ -1102,6 +1121,11 @@ export function buildPluginProjectionV2(params: Readonly<{
         languageServersProjectionFamily,
         skillsProjectionFamily,
         machineProvisionersProjectionFamily,
+        accessProvidersProjectionFamily,
+        deploymentTargetsProjectionFamily,
+        healthCheckKindsProjectionFamily,
+        machineRecipesProjectionFamily,
+        machineSetupPresetsProjectionFamily,
         dragSourcesProjectionFamily,
         workItemsProjectionFamily,
         dropTargetsProjectionFamily,
@@ -1118,6 +1142,9 @@ export function buildPluginProjectionV2(params: Readonly<{
         pluginDiagnosticsByPluginId,
         ...(params.pluginExecutionOriginsByPluginId
             ? { pluginExecutionOriginsByPluginId: params.pluginExecutionOriginsByPluginId }
+            : {}),
+        ...(params.brandAssetsByPluginId
+            ? { readPluginBrandAsset: (pluginId: string) => params.brandAssetsByPluginId?.[pluginId] }
             : {}),
         pluginUiHostRuntime: params.pluginUiHostRuntime,
         ...(params.requestedLocale === undefined ? {} : { requestedLocale: params.requestedLocale }),

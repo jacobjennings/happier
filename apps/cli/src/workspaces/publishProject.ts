@@ -4,7 +4,7 @@ import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionE
 import { DeploymentDeployInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { WorkflowCombinedRunStartV1 } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { readProjectSourceOwnerV1, type ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { prepareWorkflowRunStartV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowActionLeafV1, WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -34,8 +34,7 @@ export function createPublishCatalogPreparation(host: Readonly<{
       const selected = await host.readSelection(input, context);
       if (input.newProject ? !sameStrictJsonValue(input.newProject, selected.newProject)
         : selected.source?.id !== input.projectSourceId || selected.source?.revision !== input.sourceRevision) return failure('source_changed');
-      const owner = selected.newProject?.owner ?? selected.source?.owner
-        ?? (selected.source ? { kind: 'account' as const, accountId: selected.source.createdByAccountId } : undefined);
+      const owner = selected.newProject?.owner ?? (selected.source && readProjectSourceOwnerV1(selected.source));
       if (!owner) return failure('source_changed');
       const creationDefaults = resolveDeploymentCreationDefaultsV1({ projectSourceId: input.projectSourceId,
         projectOwner: owner, ...selected.defaultInputs, explicit: input.explicit,

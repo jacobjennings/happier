@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { collectPluginWorkspaceTestPackageReport } from './lib/pluginWorkspaceTestPackages.ts';
+import { collectWorkspaceManifests } from './lib/workspaceManifests.ts';
 import { collectWiringReport } from './validateTestWiring.ts';
 import { FEATURE_IDS } from './lib/protocolFeatureIds.ts';
 
@@ -53,9 +54,10 @@ test('collectWiringReport merges parity issues when repo metadata drifts', async
 });
 
 test('collectWiringReport fails plugin test wiring when a workspace has no executable test script', async () => {
+  const testFilePaths = ['packages/plugins/missing-test/src/example.test.ts'];
   const pluginWorkspaceTestPackageReport = collectPluginWorkspaceTestPackageReport({
-    rootDir: '/repo',
-    workspacePackageManifests: [
+    testFilePaths,
+    workspaces: collectWorkspaceManifests({ rootDir: '/repo', workspacePackageJsons: [
       {
         packageJsonPath: '/repo/packages/plugins/missing-test/package.json',
         packageJsonText: JSON.stringify({
@@ -63,11 +65,9 @@ test('collectWiringReport fails plugin test wiring when a workspace has no execu
           scripts: {},
         }),
       },
-    ],
+    ] }),
   });
-  const report = await collectWiringReport([
-    'packages/plugins/missing-test/src/example.test.ts',
-  ], {
+  const report = await collectWiringReport(testFilePaths, {
     pluginWorkspaceTestPackageReport,
   });
 

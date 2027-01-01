@@ -9,6 +9,7 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { projectSessionSectionPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { parseSessionPermissionModeAlias } from '@happier-dev/protocol/sessions/metadata/permission-modes';
 import type { HappierApiTokens } from '../connect.js';
@@ -94,7 +95,7 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
       if (model === null) refuse('model_not_granted');
       return params.machineSessions(grant.create.machineId).spawn({
         agent: grant.create.agentTargetKey,
-        directory: { kind: 'managed' }, organizationPlacement: grant.create.placement,
+        directory: { kind: 'managed' }, organizationPlacement: projectSessionSectionPlacementV1(grant.create.placement),
         permissionMode,
         ...(grant.create.connectedServices === undefined ? {} : { connectedServices: grant.create.connectedServices }),
         ...(input.title === undefined ? {} : { title: input.title }),

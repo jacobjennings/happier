@@ -661,16 +661,18 @@ function createClient(
     const sessionListInput = actionId === 'session.list'
       ? SessionListActionInputV1Schema.parse(input)
       : undefined;
-    const requestInput = sessionListInput ?? input;
+    // The transport carries opaque Action operands. Keep the full input map at the typed caller boundary.
+    const rawInput: unknown = input;
+    const requestInput = sessionListInput ?? rawInput;
     const idempotencyKey = projectExternalActionRunNowIdempotencyKeyV1(actionId, requestInput);
     const requiresSessionListQueryProof = sessionListInput?.query !== undefined;
     const requestId = options.requestId === undefined
       ? (credential.encryption || MUTATING_PUBLIC_ACTION_IDS.has(actionId) ? globalThis.crypto.randomUUID() : undefined)
       : requireExternalActionRequestId(options.requestId);
     const requiresReplySupport = requestInput !== null && typeof requestInput === 'object'
-      && 'reply' in requestInput && 'reply' in requestInput && 'reply' in requestInput && requestInput.reply !== undefined && requestInput.reply !== 'none';
+      && 'reply' in requestInput && requestInput.reply !== undefined && requestInput.reply !== 'none';
     const requiresStructuredInputSupport = requestInput !== null && typeof requestInput === 'object'
-      && 'structuredInput' in requestInput && 'structuredInput' in requestInput && 'structuredInput' in requestInput && requestInput.structuredInput !== undefined;
+      && 'structuredInput' in requestInput && requestInput.structuredInput !== undefined;
     if (actionId === 'session.message.send' && (requiresReplySupport || requiresStructuredInputSupport)) {
       const parsed = PUBLIC_ACTION_INPUT_SCHEMAS['session.message.send'].safeParse(requestInput);
       if (!parsed.success) throw new HappierActionError('invalid_parameters', 'Invalid Session message input.', undefined, requestId);

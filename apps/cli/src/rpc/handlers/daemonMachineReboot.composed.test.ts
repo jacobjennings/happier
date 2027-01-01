@@ -215,7 +215,7 @@ it.each(['acknowledged', 'acknowledgement lost', 'acknowledgement unreadable', '
           input: { serverId: target.serverId, machineId: target.machineId, operationId: question.operation.operationId,
             taskId: question.task.id, prompt: question.task.prompt, installationId: question.target.installationId, answer: { password: 'fixture-password' }, ...changes },
           transport: async call => {
-            if (call.method === ACTION_OPERATION_RPC_METHODS_V2.get) return operations.handlers.get(call.payload, ingress, 2);
+            if (call.method === ACTION_OPERATION_RPC_METHODS_V2.get) return operations.handlers.getV2(call.payload, ingress);
             expect(call).toMatchObject({ machineId: target.machineId, serverId: target.serverId,
               method: RPC_METHODS.CAPABILITIES_INVOKE, requireEncryptedPayload: true, expectedInstallationId: target.installationId });
             return handlers.get(call.method)!(call.payload, responseContext);
@@ -248,8 +248,11 @@ it.each(['acknowledged', 'acknowledgement lost', 'acknowledgement unreadable', '
         await continueVerification.promise;
         return true;
       } });
-      await verifying.promise;
       try {
+        await Promise.race([
+          verifying.promise,
+          racingAnswer.then(() => { throw new Error('The answer settled before reaching Machine admission verification'); }),
+        ]);
         await expect(operations.handlers.cancel({ operationId: pending.operation.operationId }, ingress)).resolves.toMatchObject({ kind: 'requested' });
       } finally { continueVerification.resolve(); }
       await expect(racingAnswer).resolves.toMatchObject({ ok: false });
@@ -283,7 +286,7 @@ it.each(['acknowledged', 'acknowledgement lost', 'acknowledgement unreadable', '
       await expect(invoke()).resolves.toMatchObject({ ok: false, errorCode: 'action_outcome_unknown' });
       expect(operations.store.findByRequestIdentity(scope, 'machines.reboot', 'reboot-request')?.operationId)
         .toBe(retained.operationId);
-      await expect(operations.handlers.get({ operationId: retained.operationId }, ingress, 2)).resolves.toMatchObject({
+      await expect(operations.handlers.getV2({ operationId: retained.operationId }, ingress)).resolves.toMatchObject({
         kind: 'found', operation: { state: 'running', cancellation: 'unsupported',
           domainRef: { kind: 'machineReboot', basis: { bootedAt: 1000, dispatchStarted: true } },
           observation: { kind: 'outcome_uncertain', code: 'action_outcome_unknown' },
@@ -291,7 +294,7 @@ it.each(['acknowledged', 'acknowledgement lost', 'acknowledgement unreadable', '
       });
       replaceRuntime();
       await expect(invoke()).resolves.toEqual(receipt);
-      await expect(operations.handlers.get({ operationId: retained.operationId }, ingress, 2)).resolves.toMatchObject({
+      await expect(operations.handlers.getV2({ operationId: retained.operationId }, ingress)).resolves.toMatchObject({
         kind: 'found', operation: { observation: { kind: 'outcome_uncertain', code: 'action_outcome_unknown' } },
       });
       await expect(invoke({ ...request, attendInApp: true })).resolves.toMatchObject({
@@ -304,13 +307,13 @@ it.each(['acknowledged', 'acknowledgement lost', 'acknowledgement unreadable', '
     const result = MachineRebootResultV1Schema.parse(receipt);
     if (result.kind !== 'accepted') throw new Error('Missing accepted reboot receipt');
     const { operationId } = result.operation;
-    const observation = await operations.handlers.get({ operationId }, ingress, 2);
+    const observation = await operations.handlers.getV2({ operationId }, ingress);
     expect(observation).toMatchObject({ kind: 'found', operation: { state: 'succeeded', cancellation: 'unsupported',
       domainRef: { kind: 'machineReboot', machineId: target.machineId, installationId: target.installationId,
         basis: { bootedAt: 1000, dispatchStarted: true } },
       result: receipt,
     } });
-    const legacy = await operations.handlers.get({ operationId }, ingress, 1);
+    const legacy = await operations.handlers.get({ operationId }, ingress);
     expect(legacy).toMatchObject({ kind: 'found', operation: { state: 'succeeded', result: receipt } });
     expect(legacy).not.toHaveProperty('operation.domainRef');
     expect(drain.isQuiescing()).toBe(true);
@@ -322,7 +325,7 @@ it.each(['acknowledged', 'acknowledgement lost', 'acknowledgement unreadable', '
     });
     receivingIngress = ingress;
     await expect(invoke(attendance ? attended : request)).resolves.toEqual(receipt);
-    await expect(operations.handlers.get({ operationId }, ingress, 2)).resolves.toMatchObject({
+    await expect(operations.handlers.getV2({ operationId }, ingress)).resolves.toMatchObject({
       kind: 'found', operation: { state: 'succeeded', result: receipt },
     });
     expect(commands).toEqual([['systemctl', '--no-block', 'reboot']]);

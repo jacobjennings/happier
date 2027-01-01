@@ -9,6 +9,7 @@ import {
 import { copyFile, cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type {
   build as EsbuildBuild,
   transform as EsbuildTransform,
@@ -762,7 +763,7 @@ export async function buildCliBinaryArtifactCodePayload({
           [
             '--conditions=happier-source',
             '--import',
-            join(repoRoot, 'packages/cli-common/registerSourceRuntime.mjs'),
+            pathToFileURL(join(repoRoot, 'packages/cli-common/registerSourceRuntime.mjs')).href,
             join(repoRoot, 'apps/ui/scripts/prepareSourcePluginUiArtifacts.mjs'),
           ],
           {

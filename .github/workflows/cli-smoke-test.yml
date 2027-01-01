@@ -5,14 +5,26 @@ on:
     branches: [ main, v0.3 ]
     paths:
       - 'apps/cli/**'
+      - 'packages/cli-common/**'
+      - 'packages/plugin-sdk/**'
+      - 'packages/sdk/**'
       - '.github/workflows/cli-smoke-test.yml'
       - 'scripts/pipeline/smoke/cli-smoke.mjs'
+      - 'scripts/workspaces/**'
+      - 'apps/stack/scripts/utils/proc/env_path.mjs'
+      - 'apps/stack/scripts/utils/proc/workspace_tool_bins.mjs'
   pull_request:
     branches: [ main, v0.3 ]
     paths:
       - 'apps/cli/**'
+      - 'packages/cli-common/**'
+      - 'packages/plugin-sdk/**'
+      - 'packages/sdk/**'
       - '.github/workflows/cli-smoke-test.yml'
       - 'scripts/pipeline/smoke/cli-smoke.mjs'
+      - 'scripts/workspaces/**'
+      - 'apps/stack/scripts/utils/proc/env_path.mjs'
+      - 'apps/stack/scripts/utils/proc/workspace_tool_bins.mjs'
   workflow_dispatch:
 
 permissions:
