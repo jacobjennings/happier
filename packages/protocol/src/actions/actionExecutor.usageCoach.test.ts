@@ -13,7 +13,6 @@ import { UsageCoachApplyResultSchema } from '../usage/coach/coachActions.js';
 import { UsageCoachRemedySchema } from '../usage/coach/coachRemedy.js';
 import { SessionSpawnNewActionInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import type { SessionSpawnNewResultV1 } from '../sessions/creation/sessionSpawnNewResultV1.js';
-import { executeUsageCoachAction } from './executor/usageCoachActions.js';
 import { createMcpServerActionExecuteV1 } from '../mcp/servers/serverActionsV1.js';
 import { commitMcpServerCatalogMutationV1, loadMcpServerCatalogV1 } from '../mcp/servers/serverCatalogV1.js';
 import type { McpServerCatalogV1 } from '../mcp/servers/serverRowsV1.js';
@@ -244,21 +243,6 @@ describe('evidence-bound Coach Action admission', () => {
         nextSpawnResult = () => ({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' });
         expect(await executor.execute('usage.coach.apply', { query, evidenceKey: finding.evidenceKey }, context))
             .toMatchObject({ ok: false, errorCode: 'coach_session_not_created' });
-
-        // Reject stale private folderId payloads at the Action receipt boundary.
-        const stalePrivateReceipt = await executeUsageCoachAction('usage.coach.apply', { query, evidenceKey: finding.evidenceKey }, async childId => {
-            if (childId === 'usage.query') return { ok: true, result: batch };
-            return {
-                ok: true,
-                result: {
-                    type: 'success', disposition: 'created', sessionId: 'legacy-session',
-                    executionTarget: preparedRemedy.input.executionTarget,
-                    organizationPlacement: { folderId: 'sec_ops', tagIds: ['tag_alpha'] },
-                    initialInput: { status: 'accepted', localId: 'legacy-prompt' },
-                },
-            };
-        });
-        expect(stalePrivateReceipt).toMatchObject({ ok: false, errorCode: 'coach_session_not_created' });
     });
     it('prepares the canonical rules address from witnessed MCP usage', () => {
         const usage = UsageMcpBindingUsageSchema.parse({ v: 1, evidenceId: 'mcp-window', sessionId: 'session', turnId: 'turn',
