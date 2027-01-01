@@ -13,6 +13,7 @@ export type TranscriptPrependOlderLoadResult = Readonly<{
     loaded: number;
     hasMore: boolean;
     status: 'loaded' | 'no_more' | 'not_ready' | 'in_flight';
+    error?: boolean;
 }>;
 
 export type TranscriptPrependOlderLoadSyncOptions = Readonly<{

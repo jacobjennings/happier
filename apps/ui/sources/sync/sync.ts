@@ -6669,6 +6669,7 @@ class Sync {
           loaded: number;
           hasMore: boolean;
           status: 'loaded' | 'no_more' | 'not_ready' | 'in_flight';
+          error?: boolean;
       }> {
           if (params.scope === 'main') {
               const session = storage.getState().sessions[params.sessionId] ?? null;
@@ -6780,7 +6781,7 @@ class Sync {
                       };
                   } catch (error) {
                       console.error('Failed to load older direct session messages:', error);
-                      return { loaded: 0, hasMore: knownHasMore ?? true, status: 'loaded' };
+                      return { loaded: 0, hasMore: knownHasMore ?? true, status: 'loaded', error: true };
                   } finally {
                       this.sessionMessagesLoadingOlderByKey.delete(loadingKey);
                       this.replayDeferredMessagesFetch(params.sessionId);
@@ -6944,7 +6945,7 @@ class Sync {
               return { loaded: result.applied, hasMore, status: 'loaded' };
           } catch (error) {
               console.error('Failed to load older messages:', error);
-              return { loaded: 0, hasMore: knownHasMore ?? true, status: 'loaded' };
+              return { loaded: 0, hasMore: knownHasMore ?? true, status: 'loaded', error: true };
           } finally {
               this.sessionMessagesLoadingOlderByKey.delete(pagingKey);
               this.replayDeferredMessagesFetch(params.sessionId);
@@ -6955,6 +6956,7 @@ class Sync {
           loaded: number;
           hasMore: boolean;
           status: 'loaded' | 'no_more' | 'not_ready' | 'in_flight';
+          error?: boolean;
       }> {
           return this.loadOlderMessagesForChain({ sessionId, scope: 'main', limit: options?.limit });
       }
@@ -6963,6 +6965,7 @@ class Sync {
           loaded: number;
           hasMore: boolean;
           status: 'loaded' | 'no_more' | 'not_ready' | 'in_flight';
+          error?: boolean;
       }> {
           return this.loadOlderMessagesForChain({ sessionId, scope: 'main', beforeSeqOverride: beforeSeq, limit: options?.limit });
       }
@@ -7153,6 +7156,7 @@ class Sync {
           loaded: number;
           hasMore: boolean;
           status: 'loaded' | 'no_more' | 'not_ready' | 'in_flight';
+          error?: boolean;
       }> {
           const normalizedSessionId = typeof sessionId === 'string' ? sessionId.trim() : '';
           const normalizedSidechainId = typeof sidechainId === 'string' ? sidechainId.trim() : '';
@@ -7192,6 +7196,7 @@ class Sync {
             loaded: number;
             hasMore: boolean;
             status: 'loaded' | 'no_more' | 'not_ready' | 'in_flight';
+            error?: boolean;
         }> {
             const fork = getForkedTranscriptSnapshotCached(storage.getState() as any, childSessionId);
             if (!fork) return this.loadOlderMessages(childSessionId, options);

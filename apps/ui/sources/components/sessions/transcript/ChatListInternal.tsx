@@ -2617,7 +2617,12 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
                             entries={props.transcriptNavigationEntries}
                             onJump={handleTranscriptNavigationPaneEntryPress}
                             loadOlder={loadOlder}
-                            hasMoreOlder={olderPagination.hasMore}
+                            hasMoreOlder={
+                                !props.forkedTranscriptEnabled &&
+                                targetWindowHostFacts.activeWindowState?.hasMoreOlder === false
+                                    ? false
+                                    : olderPagination.hasMore
+                            }
                         />
                         {jumpToBottomAffordance.isVisible ? <JumpToBottomButton
                             testID="transcript-jump-to-bottom"

@@ -20,6 +20,7 @@ export type TranscriptOlderPaginationLoadResult = Readonly<{
     status: TranscriptOlderPaginationLoadStatus;
     loaded: number;
     hasMore: boolean;
+    error?: boolean;
 }>;
 
 export type TranscriptOlderPaginationLoadTrigger = 'threshold-enter' | 'post-cooldown' | 'readiness-open' | 'explicit-continuation';
@@ -85,6 +86,7 @@ function mapLoadResultToFinishedEvent(result: TranscriptOlderPaginationLoadResul
             type: 'loadFinished',
             loaded: Math.max(0, Math.trunc(result.loaded)),
             hasMore: result.hasMore !== false,
+            ...(result.error === true ? { error: true } : {}),
         };
     }
     // 'not_ready' | 'in_flight': nothing was loaded; back off through the cooldown.

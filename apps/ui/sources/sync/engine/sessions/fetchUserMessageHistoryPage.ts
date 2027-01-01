@@ -6,6 +6,7 @@ import type { NormalizedMessage } from '@/sync/typesRaw';
 
 import {
     runSessionMessagesPagePipeline,
+    SessionMessagePageDecryptionError,
     type SessionMessagesEncryption,
     type SessionMessagesEncryptionMode,
 } from './sessionMessagesPagePipeline';
@@ -226,7 +227,10 @@ export async function fetchUserMessageHistoryPage(params: Readonly<{
             hasMore: page.page.hasMore === true,
             nextBeforeSeq: typeof page.page.nextBeforeSeq === 'number' ? page.page.nextBeforeSeq : null,
         };
-    } catch {
+    } catch (error) {
+        if (error instanceof SessionMessagePageDecryptionError) {
+            return { status: 'error' };
+        }
         return { status: classifyHistoryPageFailure(transport.lastResponseStatus) };
     }
 }

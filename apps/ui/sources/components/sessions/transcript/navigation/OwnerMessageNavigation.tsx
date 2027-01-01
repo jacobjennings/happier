@@ -79,7 +79,7 @@ export function OwnerMessageNavigation(props: Readonly<{
             setLoadingTranscriptHistory(true);
             void props.loadOlder().then((result) => {
                 if (!mounted.current) return;
-                if (!result || result.status === 'not_ready' || result.status === 'in_flight') {
+                if (!result || result.error === true || result.status === 'not_ready' || result.status === 'in_flight') {
                     setSearchBefore(null);
                     setFailed(true);
                 }
@@ -110,7 +110,7 @@ export function OwnerMessageNavigation(props: Readonly<{
         if (target) {
             void jump(target);
         } else if (direction === 'up' && canGoUp) {
-            if (history.available) history.requestNextPage();
+            if (history.available) history.requestNextPage({ force: true });
             setSearchBefore(before);
         }
     };

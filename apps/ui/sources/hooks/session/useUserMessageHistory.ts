@@ -87,6 +87,8 @@ type RemoteHistoryState = Readonly<{
     pagesLoaded: number;
     /** The last attempt could not decrypt yet; a readiness change re-drives the same cursor. */
     pendingEncryption: boolean;
+    /** The relay rejected or could not satisfy the role query despite advertising capability support. */
+    unsupported: boolean;
 }>;
 
 const EMPTY_REMOTE_HISTORY_STATE: RemoteHistoryState = Object.freeze({
@@ -97,11 +99,12 @@ const EMPTY_REMOTE_HISTORY_STATE: RemoteHistoryState = Object.freeze({
     nextBeforeSeq: null,
     pagesLoaded: 0,
     pendingEncryption: false,
+    unsupported: false,
 });
 
-export type UserMessageHistoryRemoteEntriesSnapshot = RemoteHistoryState & Readonly<{
+export type UserMessageHistoryRemoteEntriesSnapshot = Omit<RemoteHistoryState, 'unsupported'> & Readonly<{
     available: boolean;
-    requestNextPage: () => void;
+    requestNextPage: (options?: Readonly<{ force?: boolean }>) => void;
 }>;
 
 type RemoteHistoryStoreRecord = {
@@ -139,6 +142,7 @@ function remoteHistoryInitialState(initialBeforeSeq: number | null): RemoteHisto
         nextBeforeSeq: initialBeforeSeq,
         pagesLoaded: 0,
         pendingEncryption: false,
+        unsupported: false,
     };
 }
 
@@ -206,23 +210,29 @@ function updateRemoteHistoryState(cacheKey: string, update: (previous: RemoteHis
 
 function requestRemoteHistoryPage(params: Readonly<{
     cacheKey: string | null;
+    force?: boolean;
     initialBeforeSeq: number | null;
     sessionId: string | null;
     turnProjection: boolean;
 }>): void {
     if (!params.cacheKey || !params.sessionId) return;
     const record = readRemoteHistoryRecord(params.cacheKey, params.initialBeforeSeq);
-    if (!record || record.state.hasMore !== true) return;
+    if (!record || record.state.hasMore !== true || record.state.unsupported === true) return;
 
     const beforeSeq = record.state.nextBeforeSeq;
     const cursorKey = `${params.cacheKey}:cursor:${remoteHistoryCursorKey(beforeSeq)}`;
     if (remoteHistoryInFlightCursorKeys.has(cursorKey)) return;
     const retryFloorMs = remoteHistoryRetryFloorMsByCursorKey.get(cursorKey);
-    if (retryFloorMs !== undefined && Date.now() < retryFloorMs) return;
+    if (params.force !== true && retryFloorMs !== undefined && Date.now() < retryFloorMs) return;
 
     const cacheKey = params.cacheKey;
     remoteHistoryInFlightCursorKeys.add(cursorKey);
-    updateRemoteHistoryState(cacheKey, (previous) => ({ ...previous, isLoading: true, error: false }));
+    updateRemoteHistoryState(cacheKey, (previous) => ({
+        ...previous,
+        isLoading: true,
+        error: false,
+        pendingEncryption: false,
+    }));
     void sync.fetchUserMessageHistoryPage(params.sessionId, {
         limit: USER_MESSAGE_HISTORY_REMOTE_PAGE_SIZE,
         ...(params.turnProjection ? { turnProjection: true } : {}),
@@ -251,6 +261,7 @@ function requestRemoteHistoryPage(params: Readonly<{
                 nextBeforeSeq: result.nextBeforeSeq,
                 pagesLoaded: previous.pagesLoaded + 1,
                 pendingEncryption: false,
+                unsupported: false,
             }));
             return;
         }
@@ -261,6 +272,7 @@ function requestRemoteHistoryPage(params: Readonly<{
                 hasMore: false,
                 nextBeforeSeq: null,
                 pendingEncryption: false,
+                unsupported: true,
             }));
             return;
         }
@@ -378,20 +390,24 @@ export function useUserMessageHistoryRemoteEntries(opts: Readonly<{
         () => readRemoteHistoryState(cacheKey, initialBeforeSeq),
         () => EMPTY_REMOTE_HISTORY_STATE,
     );
-    const requestNextPage = React.useCallback(() => {
+    const requestNextPage = React.useCallback((options?: Readonly<{ force?: boolean }>) => {
         requestRemoteHistoryPage({
             cacheKey,
+            force: options?.force === true,
             initialBeforeSeq,
             sessionId: opts.sessionId,
             turnProjection: turnProjectionSupported,
         });
     }, [cacheKey, initialBeforeSeq, opts.sessionId, turnProjectionSupported]);
 
-    return React.useMemo(() => ({
-        ...state,
-        available: cacheKey !== null,
-        requestNextPage,
-    }), [cacheKey, requestNextPage, state]);
+    return React.useMemo(() => {
+        const { unsupported, ...publicState } = state;
+        return {
+            ...publicState,
+            available: cacheKey !== null && !unsupported,
+            requestNextPage,
+        };
+    }, [cacheKey, requestNextPage, state]);
 }
 
 export function useUserMessageHistory(opts: {
