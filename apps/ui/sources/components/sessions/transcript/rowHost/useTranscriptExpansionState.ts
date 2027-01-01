@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 import { useSetting } from '@/sync/domains/state/storage';
 import type { TranscriptRowLayoutMutation } from '@/components/sessions/transcript/measurement/TranscriptRowLayoutMutationContext';
+import { useAutomatedMessageExpansionState } from '@/components/sessions/transcript/automated/AutomatedMessageExpansionContext';
 
 export function useTranscriptExpansionState(params: Readonly<{
     deferAutoPinAfterLocalTranscriptInteraction: () => void;
@@ -69,6 +70,10 @@ export function useTranscriptExpansionState(params: Readonly<{
         }
     }, [deferAutoPinAfterLocalTranscriptInteraction, prepareLocalHeightChange]);
 
+    const automatedMessageExpansion = useAutomatedMessageExpansionState({
+        prepareExpansionStateChange,
+    });
+
     const setToolCallsGroupExpanded = React.useCallback((request: {
         toolCallsGroupId: string;
         toolMessageIds: readonly string[];
@@ -92,6 +97,7 @@ export function useTranscriptExpansionState(params: Readonly<{
 
     return {
         applyToolCallsGroupExpanded,
+        automatedMessageExpansion,
         expandedToolCallsAnchorMessageIds,
         thinkingExpandedByMessageId,
         resolveThinkingExpanded,

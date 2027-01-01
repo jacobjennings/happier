@@ -95,6 +95,25 @@ type ViewportAnchorCaptureHostDeps = Readonly<{
 }>;
 
 /**
+ * A connected web scroll container inside a hidden navigation card (`display: none`)
+ * reports `clientHeight === 0` and `scrollHeight === 0`. Treating that collapsed box as
+ * laid-out geometry computes `offsetY === 0` and falsely classifies a detached reader as
+ * pinned at the live tail during sidebar session switches.
+ */
+export function hasLaidOutWebScrollGeometry(
+    metrics: WebTranscriptScrollMetrics | null,
+): metrics is WebTranscriptScrollMetrics {
+    return (
+        metrics !== null
+        && Number.isFinite(metrics.clientHeight)
+        && Number.isFinite(metrics.scrollHeight)
+        && Number.isFinite(metrics.scrollTop)
+        && metrics.clientHeight > 0
+        && metrics.scrollHeight > 0
+    );
+}
+
+/**
  * Detachment truth for unforgeable input (wheel / takeover keyboard): when live geometry shows
  * the viewport beyond the pin threshold, the input itself schedules the debounced anchor
  * capture. Scroll-frame genuineness classification can starve for whole detaches in giant-row
@@ -105,7 +124,7 @@ export function resolveDetachedInputAnchorCaptureState(
     metrics: WebTranscriptScrollMetrics | null,
     pinThresholdPx: number,
 ): Readonly<{ isPinned: false; offsetY: number; shouldRestoreViewport: true }> | null {
-    if (!metrics) return null;
+    if (!hasLaidOutWebScrollGeometry(metrics)) return null;
     const offsetY = Math.max(0, Math.round(metrics.scrollHeight - metrics.clientHeight - metrics.scrollTop));
     if (offsetY <= Math.max(0, pinThresholdPx)) return null;
     return {
@@ -128,7 +147,7 @@ export function useTranscriptViewportAnchorCaptureHost(deps: ViewportAnchorCaptu
         const capturedAtMs = Date.now();
         if (Platform.OS === 'web' || observedWebMetrics !== undefined) {
             const metrics = observedWebMetrics ?? deps.resolveWebScrollMetrics();
-            if (!metrics) {
+            if (!hasLaidOutWebScrollGeometry(metrics)) {
                 return {
                     anchor: null,
                     failureStatus: 'no_web_metrics',
@@ -601,7 +620,8 @@ export function useTranscriptViewportAnchorCaptureHost(deps: ViewportAnchorCaptu
                 return null;
             }
         }
-        const metrics = Platform.OS === 'web' ? deps.resolveWebScrollMetrics() : null;
+        const rawWebMetrics = Platform.OS === 'web' ? deps.resolveWebScrollMetrics() : null;
+        const metrics = hasLaidOutWebScrollGeometry(rawWebMetrics) ? rawWebMetrics : null;
         const nativePhysicalAttempt = Platform.OS !== 'web'
             && typeof deps.listRef.current?.observeNativePhysicalViewport === 'function'
             ? captureCurrentViewportAnchor(
@@ -611,8 +631,10 @@ export function useTranscriptViewportAnchorCaptureHost(deps: ViewportAnchorCaptu
             : null;
         const offsetY = nativePhysicalAttempt
             ? nativePhysicalAttempt.fireTimeOffsetY
-            : metrics
-                ? Math.max(0, Math.round(metrics.scrollHeight - metrics.clientHeight - metrics.scrollTop))
+            : Platform.OS === 'web'
+                ? metrics
+                    ? Math.max(0, Math.round(metrics.scrollHeight - metrics.clientHeight - metrics.scrollTop))
+                    : null
                 : deps.readCurrentNativeDistanceFromBottom();
         // Exit has one physical-state owner on both platforms. It replaces any scheduled
         // observation with the fire-time geometry: within the canonical pin threshold is

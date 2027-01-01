@@ -23,6 +23,8 @@ export function useTranscriptViewportCommandHostWiring(params: Readonly<{
     clearWebPrependRestoreWindow: (outcome: TranscriptViewportTransactionOutcome) => void;
     commandHostRef: MutableRef<TranscriptViewportCommandHost | null>;
     driverDeps: TranscriptViewportDriverDeps;
+    expandedAutomatedGroupMemberIds?: ReadonlySet<string>;
+    expandedAutomatedMessageIds?: ReadonlySet<string>;
     expandedToolCallsAnchorMessageIds: ReadonlySet<string>;
     hasWebPrependRestoreWindow: () => boolean;
     listContentHeight: number;
@@ -40,6 +42,8 @@ export function useTranscriptViewportCommandHostWiring(params: Readonly<{
         clearWebPrependRestoreWindow,
         commandHostRef,
         driverDeps,
+        expandedAutomatedGroupMemberIds,
+        expandedAutomatedMessageIds,
         expandedToolCallsAnchorMessageIds,
         hasWebPrependRestoreWindow,
         listContentHeight,
@@ -109,6 +113,8 @@ export function useTranscriptViewportCommandHostWiring(params: Readonly<{
             reason: 'content-size-change',
         });
     }, [
+        expandedAutomatedGroupMemberIds,
+        expandedAutomatedMessageIds,
         expandedToolCallsAnchorMessageIds,
         listContentHeight,
         listDataLength,

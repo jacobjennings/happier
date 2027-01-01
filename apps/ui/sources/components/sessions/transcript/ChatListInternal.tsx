@@ -269,6 +269,7 @@ import { resolveTranscriptMountSettleTuning } from '@/components/sessions/transc
 import { useTranscriptEntrySliceReveal, useTranscriptFirstPaintState, useTranscriptItemsPipeline, useTranscriptToolAutoExpandEffect } from '@/components/sessions/transcript/items/useTranscriptItemsPipeline';
 import { useTranscriptItemRenderer, useTranscriptItemsEdgeSlots } from '@/components/sessions/transcript/rowHost/useTranscriptRowHost';
 import { useTranscriptExpansionState } from '@/components/sessions/transcript/rowHost/useTranscriptExpansionState';
+import { AutomatedMessageExpansionProvider } from '@/components/sessions/transcript/automated/AutomatedMessageExpansionContext';
 export type { TranscriptViewportChangeState } from '@/components/sessions/transcript/chatListTypes';
 type ContentGrowthLiveTailCommandApplyEffect = NonNullable<TranscriptLifecycleHostContentGrowthLiveTailCommandPlan['contentGrowthLiveTailCommandEffect']>;
 type ExplicitJumpTakeoverApplyEffect = TranscriptLifecycleHostExplicitJumpPlan['explicitJumpTakeoverEffects'][number];
@@ -841,6 +842,7 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
     }, [mainTranscriptRendererOwnerPolicy.localHeightChangeRestore, props.sessionId, resolveWebScrollMetrics]);
     const {
         applyToolCallsGroupExpanded,
+        automatedMessageExpansion,
         expandedToolCallsAnchorMessageIds,
         thinkingExpandedByMessageId,
         resolveThinkingExpanded,
@@ -1165,11 +1167,15 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
     // the live tail while an older-page walk is filling a catch-up hole.
     const tailContiguousBoundary = useSessionTailContiguousBoundary(props.sessionId);
     const transcriptListExtraData = React.useMemo(() => ({
+        expandedAutomatedGroupMemberIds: automatedMessageExpansion.expandedAutomatedGroupMemberIds,
+        expandedAutomatedMessageIds: automatedMessageExpansion.expandedAutomatedMessageIds,
         messagePins: props.messagePins,
         rollbackActionsByMessageId: props.rollbackActionsByMessageId,
         selectionVersion: transcriptMessageSelection.selectionVersion,
         thinkingExpandedByMessageId,
     }), [
+        automatedMessageExpansion.expandedAutomatedGroupMemberIds,
+        automatedMessageExpansion.expandedAutomatedMessageIds,
         props.messagePins,
         props.rollbackActionsByMessageId,
         thinkingExpandedByMessageId,
@@ -1250,6 +1256,8 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
         rendererKind: mainTranscriptRendererSelection.renderer.kind,
         renderWindowIndexMapRef,
         resolveActionDraftFieldOptions,
+        resolveAutomatedGroupExpanded: automatedMessageExpansion.resolveAutomatedGroupExpanded,
+        resolveAutomatedMessageExpanded: automatedMessageExpansion.resolveAutomatedMessageExpanded,
         resolveThinkingExpanded,
         rowFontScaleKey: resolveFontScaleKey(),
         rowWidthBucket: listLayoutWidthBucket,
@@ -1573,6 +1581,8 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
         clearWebPrependRestoreWindow: clearWebPrependRestoreWindowForExplicitWrite,
         commandHostRef,
         driverDeps: viewportDriverDeps,
+        expandedAutomatedGroupMemberIds: automatedMessageExpansion.expandedAutomatedGroupMemberIds,
+        expandedAutomatedMessageIds: automatedMessageExpansion.expandedAutomatedMessageIds,
         expandedToolCallsAnchorMessageIds,
         hasWebPrependRestoreWindow: prependHost.hasWebRestoreWindow,
         listContentHeight,
@@ -2551,6 +2561,7 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
     ]);
     return (
         <SessionTranscriptAgentAttributionProvider value={agentAttributionIndex}>
+        <AutomatedMessageExpansionProvider value={automatedMessageExpansion}>
         <TranscriptMotionProvider sessionKey={props.sessionId} config={motionConfig}>
               <View
                 style={{ flex: 1 }}
@@ -2628,6 +2639,7 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
                 </ComposerKeyboardFloatingInset>
               </View>
         </TranscriptMotionProvider>
+        </AutomatedMessageExpansionProvider>
         </SessionTranscriptAgentAttributionProvider>
     );
 });

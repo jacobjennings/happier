@@ -1,11 +1,16 @@
 import { groupAutomatedTranscriptMessages } from './automated/groupAutomatedTranscriptMessages';
 import { AutomatedMessageDisclosure } from './automated/AutomatedMessageDisclosure';
+import {
+    AutomatedMessageExpansionProvider,
+    useAutomatedMessageExpansionState,
+} from './automated/AutomatedMessageExpansionContext';
 import type { ChatListItem } from '@/components/sessions/chatListItems';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { MessageViewWithSessionCommon } from '@/components/sessions/transcript/MessageView';
 import { ChatFooter } from '@/components/sessions/transcript/ChatFooter';
 import type { Message } from '@/sync/domains/messages/messageTypes';
+import { readAutomatedMessageSource } from '@/sync/domains/messages/automatedMessage';
 import type { Metadata } from '@/sync/domains/state/storageTypes';
 import { sync } from '@/sync/sync';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -31,6 +36,7 @@ import {
     registerWebTranscriptKeyboardOwner,
     type WebTranscriptKeyboardVerticalDirection,
 } from '@/components/sessions/transcript/viewport/lifecycle/webTranscriptKeyboardOwner';
+import { useCommittedTranscriptRef } from '@/components/sessions/transcript/viewport/lifecycle/host/useCommittedTranscriptRef';
 
 export type TranscriptBottomNotice = {
     title: string;
@@ -87,6 +93,10 @@ export const TranscriptList = React.memo((props: {
         listRef,
         prepareRowLayoutMutation,
     } = useRendererOwnedTranscriptRowLayoutMutation<PublicTranscriptRow>();
+    const automatedMessageExpansion = useAutomatedMessageExpansionState({
+        prepareExpansionStateChange: prepareRowLayoutMutation,
+        resetKey: props.datasetKey,
+    });
     const sessionThinkingDisplayMode = transcriptSessionCommon.messageDisplay.sessionThinkingDisplayMode;
     const sessionThinkingInlinePresentation = transcriptSessionCommon.messageDisplay.sessionThinkingInlinePresentation;
     const rendererSelection = React.useMemo(() => resolveTranscriptListRendererSelection({
@@ -126,13 +136,23 @@ export const TranscriptList = React.memo((props: {
         resolveWebKeyboardScroller,
     ]);
     const messagesById = React.useMemo(() => new Map(props.messages.map((message) => [message.id, message])), [props.messages]);
-    const listData = React.useMemo(() => {
+    const previousGroupedRowsRef = React.useRef<Readonly<{
+        datasetKey: string;
+        items: readonly PublicTranscriptRow[];
+    }> | null>(null);
+    const groupedRows = React.useMemo(() => {
         const rows: PublicTranscriptRow[] = props.messages.map((message) => ({
             kind: 'message', id: message.id, messageId: message.id, createdAt: message.createdAt, seq: message.seq ?? null,
         }));
-        const grouped = groupAutomatedTranscriptMessages(rows, (id) => messagesById.get(id) ?? null);
-        return rendererBinding.frame.dataOrder === 'newest-first' ? grouped.reverse() : grouped;
-    }, [props.messages, messagesById, rendererBinding.frame.dataOrder]);
+        const previousItems = previousGroupedRowsRef.current?.datasetKey === props.datasetKey
+            ? previousGroupedRowsRef.current.items
+            : undefined;
+        return groupAutomatedTranscriptMessages(rows, (id) => messagesById.get(id) ?? null, previousItems);
+    }, [props.datasetKey, props.messages, messagesById]);
+    useCommittedTranscriptRef(previousGroupedRowsRef, { datasetKey: props.datasetKey, items: groupedRows });
+    const listData = React.useMemo(() => {
+        return rendererBinding.frame.dataOrder === 'newest-first' ? [...groupedRows].reverse() : groupedRows;
+    }, [groupedRows, rendererBinding.frame.dataOrder]);
 
     const thinkingDefaultExpanded =
         sessionThinkingDisplayMode === 'inline' && sessionThinkingInlinePresentation === 'full';
@@ -181,7 +201,12 @@ export const TranscriptList = React.memo((props: {
     ]);
 
     const keyExtractor = React.useCallback((item: PublicTranscriptRow) => item.id, []);
-    const getItemType = React.useCallback((item: PublicTranscriptRow): string => item.automatedMessageIds ? 'automated-group' : messagesById.get(item.messageId)?.kind ?? 'message', [messagesById]);
+    const getItemType = React.useCallback((item: PublicTranscriptRow): string => {
+        if (item.automatedMessageIds) return 'message:automated';
+        const message = messagesById.get(item.messageId);
+        if (message?.kind === 'user-text' && readAutomatedMessageSource(message.meta)) return 'message:automated';
+        return message?.kind ?? 'message';
+    }, [messagesById]);
     const renderMessage = React.useCallback((item: Message) => {
         const controlledThinking =
             item.kind === 'agent-text' &&
@@ -217,8 +242,13 @@ export const TranscriptList = React.memo((props: {
         const message = messagesById.get(item.messageId);
         if (!message) return null;
         return item.automatedMessageIds ? (
-            <AutomatedMessageDisclosure messageId={`group:${message.id}`} meta={message.meta}
-                text={message.kind === 'user-text' ? (message.displayText ?? message.text) : ''} count={item.automatedMessageIds.length}>
+            <AutomatedMessageDisclosure
+                messageId={`group:${message.id}`}
+                meta={message.meta}
+                text={message.kind === 'user-text' ? (message.displayText ?? message.text) : ''}
+                count={item.automatedMessageIds.length}
+                groupMemberIds={item.automatedMessageIds}
+            >
                 {item.automatedMessageIds.map((id) => {
                     const member = messagesById.get(id);
                     return member ? <React.Fragment key={id}>{renderMessage(member)}</React.Fragment> : null;
@@ -228,27 +258,36 @@ export const TranscriptList = React.memo((props: {
     }, [messagesById, renderMessage]);
 
     const transcriptListExtraData = React.useMemo(() => ({
+        expandedAutomatedGroupMemberIds: automatedMessageExpansion.expandedAutomatedGroupMemberIds,
+        expandedAutomatedMessageIds: automatedMessageExpansion.expandedAutomatedMessageIds,
         selectionVersion: transcriptMessageSelection.selectionVersion,
         thinkingExpandedByMessageId,
-    }), [thinkingExpandedByMessageId, transcriptMessageSelection.selectionVersion]);
+    }), [
+        automatedMessageExpansion.expandedAutomatedGroupMemberIds,
+        automatedMessageExpansion.expandedAutomatedMessageIds,
+        thinkingExpandedByMessageId,
+        transcriptMessageSelection.selectionVersion,
+    ]);
 
     return (
         <TranscriptMotionProvider key={props.datasetKey} sessionKey={props.datasetKey} config={motionConfig}>
             <TranscriptRowLayoutMutationProvider value={prepareRowLayoutMutation}>
-                <TranscriptListShell<PublicTranscriptRow>
-                    key={props.datasetKey}
-                    ref={listRef}
-                    data={listData}
-                    dataKey={props.datasetKey}
-                    extraData={transcriptListExtraData}
-                    keyExtractor={keyExtractor}
-                    getItemType={getItemType}
-                    renderItem={renderItem}
-                    rendererBinding={rendererBinding}
-                    webDomObservation={webDomObservation}
-                    header={<ListHeader isLoading={props.isLoaded === false} />}
-                    footer={<ListFooter bottomNotice={props.bottomNotice ?? null} />}
-                />
+                <AutomatedMessageExpansionProvider value={automatedMessageExpansion}>
+                    <TranscriptListShell<PublicTranscriptRow>
+                        key={props.datasetKey}
+                        ref={listRef}
+                        data={listData}
+                        dataKey={props.datasetKey}
+                        extraData={transcriptListExtraData}
+                        keyExtractor={keyExtractor}
+                        getItemType={getItemType}
+                        renderItem={renderItem}
+                        rendererBinding={rendererBinding}
+                        webDomObservation={webDomObservation}
+                        header={<ListHeader isLoading={props.isLoaded === false} />}
+                        footer={<ListFooter bottomNotice={props.bottomNotice ?? null} />}
+                    />
+                </AutomatedMessageExpansionProvider>
             </TranscriptRowLayoutMutationProvider>
         </TranscriptMotionProvider>
     );
