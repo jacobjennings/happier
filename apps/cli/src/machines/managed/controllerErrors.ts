@@ -1,5 +1,11 @@
 import type { ManagedControllerRequestFailureDetailsV1 } from '@happier-dev/protocol/actions/operations/v1';
 
+export const MANAGED_ADMINISTRATOR_LOCKED_FAILURE = {
+    ok: false,
+    errorCode: 'administrator_account_locked',
+    error: 'The administrator account is locked. If you can confirm it was created by this installation, set its password interactively with passwd on the retained guest, then choose Retry install. Otherwise, ask the guest operator to resolve the account.',
+} as const;
+
 export class ManagedMachineControllerError extends Error {
     constructor(readonly code: string, readonly status?: number, readonly details?: ManagedControllerRequestFailureDetailsV1) {
         super(code);

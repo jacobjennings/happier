@@ -1,4 +1,5 @@
 import type { Deployment, DeploymentDomain, DeploymentTargetLink, DeploymentTargetLinkMachine } from '@prisma/client';
+import { getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployment-protocol/v1';
 import { DeploymentAcceptedExecutionV1Schema, DeploymentTeardownProofV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import {
     DeploymentDomainCapturedPlacementsV1Schema, type DeploymentDomainPlacementV1,
@@ -48,6 +49,14 @@ export function hasUnplacedRetainedDeploymentLink(
         && link.machines.length === 0 && (!link.machineId || !link.installationId));
 }
 
+function isOwnServerLink(link: Link) {
+    return link.sourceKind === 'host' && link.targetKind === 'ownServer';
+}
+
+function projectLineageLink({ id, environmentId, predecessorTargetLinkId }: Link) {
+    return { id, environmentId, predecessorTargetLinkId: predecessorTargetLinkId ?? undefined };
+}
+
 /** The latest admitted teardown must still describe the disposed link and its installations. */
 export async function readCompletedRetainedDeploymentLinkIdsInTx(
     tx: Tx, environment: { deletedAt: Date | null; runtimeTargetLinkId: string | null },
@@ -61,23 +70,39 @@ export async function readCompletedRetainedDeploymentLinkIdsInTx(
             latest.set(receipt.targetLinkId, receipt);
         }
     }
+    const runtime = links.find(link => link.id === environment.runtimeTargetLinkId && isOwnServerLink(link)
+        && !isRetainedDeploymentLink(link, environment.deletedAt));
+    const runtimeLineage = runtime ? getDeploymentTargetLinkLineageV1(projectLineageLink(runtime), links.map(projectLineageLink)) : undefined;
+    const runtimeInstallations = new Map(runtime?.machines.map(member => [member.machineId, member.installationId]));
     const completed: string[] = [];
     const candidates = links.flatMap(link => {
         if (!isRetainedDeploymentLink(link, environment.deletedAt) || link.activeDeploymentId
             || link.id === environment.runtimeTargetLinkId) return [];
+        // Upstream disposition records transferred own-server custody before clearing the selected runtime.
+        if (link.state === 'none' && link.deletedAt && !link.detachedAt && isOwnServerLink(link) && link.machines.length) {
+            completed.push(link.id);
+            return [];
+        }
         const receipt = latest.get(link.id);
         if (!receipt) {
             if (link.state === 'configured') completed.push(link.id);
             return [];
         }
-        if (receipt.operation !== 'teardown' || receipt.state !== 'succeeded' || !receipt.settledAt
-            || !readDeploymentAcceptedExecution(receipt)) return [];
+        if (receipt.operation !== 'teardown' || receipt.state !== 'succeeded' || !receipt.settledAt) return [];
+        const accepted = readDeploymentAcceptedExecution(receipt);
+        if (!accepted) return [];
         const proof = DeploymentTeardownProofV1Schema.safeParse(receipt.teardownProof);
-        const members = link.machines.length ? link.machines
-            : link.machineId && link.installationId ? [{ machineId: link.machineId, installationId: link.installationId }] : [];
+        // Account-placed plugin targets run on the controller captured by this receipt.
+        const placed = link.machines.length ? link.machines
+            : link.machineId && link.installationId ? [{ machineId: link.machineId, installationId: link.installationId }]
+            : link.sourceKind === 'plugin' && link.machineId === null && link.installationId === null ? [accepted.controller] : [];
+        const members = isOwnServerLink(link) && runtime?.hostTargetId === link.hostTargetId && runtimeLineage?.has(link.id)
+            ? placed.filter(member => runtimeInstallations.get(member.machineId) !== member.installationId)
+            : placed;
+        const state = link.detachedAt ? 'detached' : link.state;
         const disposition = link.deletedAt === null ? 0 : 1;
         if (!proof.success || proof.data.targetLinkRevision + 1 + disposition !== link.revision
-            || link.state !== (proof.data.retainedProviderResource ? 'provisioned' : 'configured')
+            || (state !== 'detached' && state !== (proof.data.retainedProviderResource ? 'provisioned' : 'configured'))
             || members.length !== proof.data.machines.length
             || members.some(member => !proof.data.machines.some(item => item.machineId === member.machineId
                 && item.installationId === member.installationId))) return [];

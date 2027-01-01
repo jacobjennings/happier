@@ -324,6 +324,8 @@ machineRuntimeDemandForInput: z.optional(z.custom<(input: unknown, context: Acti
     nativePurpose: z.optional(z.enum(['quota_read', 'session_board_write', 'pending_reset_start'])),
     /** Origin hosts that delegate admission to the receiving daemon. Never serialized. */
     daemonIngressSurfaces: z.optional(z.readonly(z.array(z.enum(['cli', 'ui'])))),
+    /** The answering App prepares and owns review of a remote proposal. */
+    clientOwnsReview: z.optional(z.literal(true)),
   })),
   /** Explicit host-stamped caller authority for a Plugin Action. */
   pluginCallerPolicy: z.optional(ActionPluginCallerPolicySchema),
