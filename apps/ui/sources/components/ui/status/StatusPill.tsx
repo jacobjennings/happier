@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Text } from '@/components/ui/text/Text';
 import { FontWeights, Typography } from '@/constants/Typography';
+import { resolveNativePointerEventsProp, resolveWebPointerEventsStyle } from '@/utils/ui/pointerEvents';
 
 import { StatusDot } from './StatusDot';
 
@@ -120,8 +121,8 @@ export function StatusPill(props: StatusPillProps): React.ReactElement {
         >
             <View
                 testID={props.variantTestID ?? (props.testID ? `${props.testID}:variant:${props.variant}` : undefined)}
-                pointerEvents="none"
-                style={styles.variantMarker}
+                pointerEvents={resolveNativePointerEventsProp('none')}
+                style={[styles.variantMarker, resolveWebPointerEventsStyle('none')]}
             />
             {props.leading ?? (props.hideDot ? null : (
                 <StatusDot

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { resolveNativePointerEventsProp, resolveWebPointerEventsStyle } from '@/utils/ui/pointerEvents';
 
 type OverlayPortalDispatch = Readonly<{
     setPortalNode: (id: string, node: React.ReactNode) => void;
@@ -59,14 +60,15 @@ export function OverlayPortalHost(props: {
     if (!nodes || nodes.size === 0) return null;
 
     const zIndex = props.zIndex ?? 999999;
+    const pointerEvents = props.pointerEvents ?? 'box-none';
 
     return (
         <View
             // Required on native: Popover measures the portal root to derive anchor-relative coordinates.
             // Collapsable views can be optimized away, producing invalid measurements (e.g. y=0 in contained modals).
             collapsable={false}
-            pointerEvents={props.pointerEvents ?? 'box-none'}
-            style={[StyleSheet.absoluteFill, { zIndex, elevation: zIndex }]}
+            pointerEvents={resolveNativePointerEventsProp(pointerEvents)}
+            style={[StyleSheet.absoluteFill, { zIndex, elevation: zIndex }, resolveWebPointerEventsStyle(pointerEvents)]}
         >
             {Array.from(nodes.entries()).map(([id, node]) => (
                 <React.Fragment key={id}>

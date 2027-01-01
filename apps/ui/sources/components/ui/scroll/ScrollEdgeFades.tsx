@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View, type ViewStyle } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import Color from 'color';
+import { resolveNativePointerEventsProp } from '@/utils/ui/pointerEvents';
 
 export type ScrollEdgeFadeVisibility = Readonly<{
     top?: boolean;
@@ -36,7 +37,7 @@ export function ScrollEdgeFades(props: {
         <>
             {edges.top ? (
                 <View
-                    pointerEvents="none"
+                    pointerEvents={resolveNativePointerEventsProp('none')}
                     style={[
                         {
                             position: 'absolute',
@@ -61,7 +62,7 @@ export function ScrollEdgeFades(props: {
 
             {edges.bottom ? (
                 <View
-                    pointerEvents="none"
+                    pointerEvents={resolveNativePointerEventsProp('none')}
                     style={[
                         {
                             position: 'absolute',
@@ -86,7 +87,7 @@ export function ScrollEdgeFades(props: {
 
             {edges.left ? (
                 <View
-                    pointerEvents="none"
+                    pointerEvents={resolveNativePointerEventsProp('none')}
                     style={[
                         {
                             position: 'absolute',
@@ -111,7 +112,7 @@ export function ScrollEdgeFades(props: {
 
             {edges.right ? (
                 <View
-                    pointerEvents="none"
+                    pointerEvents={resolveNativePointerEventsProp('none')}
                     style={[
                         {
                             position: 'absolute',

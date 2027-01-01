@@ -11,6 +11,7 @@ import type {
 import { StyleSheet } from 'react-native-unistyles';
 
 import { PressableSurface } from '@/components/ui/interaction/PressableSurface';
+import { resolveNativePointerEventsProp, resolveWebPointerEventsStyle } from '@/utils/ui/pointerEvents';
 
 /**
  * The canonical icon-only action.
@@ -129,7 +130,7 @@ export const IconAction = React.memo((props: IconActionProps) => {
             ]}
             styleOverride={props.style}
         >
-            <View pointerEvents="none">{props.children}</View>
+            <View pointerEvents={resolveNativePointerEventsProp('none')} style={resolveWebPointerEventsStyle('none')}>{props.children}</View>
         </PressableSurface>
     );
 });

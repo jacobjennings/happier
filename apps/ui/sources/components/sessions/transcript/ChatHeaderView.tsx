@@ -4,6 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
+import { resolveNativePointerEventsProp, resolveWebPointerEventsStyle } from '@/utils/ui/pointerEvents';
 import type { AgentId } from '@/agents/registry/registryCore';
 import { useSetting } from '@/sync/domains/state/storage';
 import { Typography } from '@/constants/Typography';
@@ -240,7 +241,7 @@ export const ChatHeaderView = React.memo(function ChatHeaderView({
                 </View>
                 {gutterHoldsElement ? (
                     <View
-                        pointerEvents="box-none"
+                        pointerEvents={resolveNativePointerEventsProp('box-none')}
                         // `top: 0` is the wrapper's own origin, which already sits below the
                         // container's safe-area padding — adding the inset here would count it twice.
                         style={[
@@ -253,6 +254,7 @@ export const ChatHeaderView = React.memo(function ChatHeaderView({
                                 // itself, so the corner reads as a corner.
                                 paddingRight: cornerInset,
                             },
+                            resolveWebPointerEventsStyle('box-none'),
                         ]}
                     >
                         {gutterElement}

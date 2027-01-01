@@ -6,6 +6,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 import { Icon } from '@/components/ui/icons/Icon';
+import { resolveNativePointerEventsProp, resolveWebPointerEventsStyle } from '@/utils/ui/pointerEvents';
 
 type CopiedPillProps = Readonly<{
     visible: boolean;
@@ -21,11 +22,11 @@ export function CopiedPill(props: CopiedPillProps) {
     return (
         <View
             testID={props.testID}
-            pointerEvents="none"
+            pointerEvents={resolveNativePointerEventsProp('none')}
             accessibilityRole="text"
             accessibilityLabel={label}
             accessibilityLiveRegion="polite"
-            style={[styles.container, props.style]}
+            style={[styles.container, props.style, resolveWebPointerEventsStyle('none')]}
         >
             <Icon name="check" size={14} color={styles.icon.color} />
             <Text style={styles.label}>{label}</Text>

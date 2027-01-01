@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { Platform, View, type ViewStyle } from 'react-native';
 import { ModalPortalTargetProvider } from '@/modal/portal/ModalPortalTarget';
 import { OverlayPortalHost, OverlayPortalProvider } from './OverlayPortal';
 import { PopoverPortalTargetContextProvider } from './PopoverPortalTarget';
@@ -17,6 +17,8 @@ import { POPOVER_PORTAL_Z_INDEX } from './portal';
  * By scoping an `OverlayPortalProvider` + `OverlayPortalHost` to the current screen subtree,
  * popovers render in the same coordinate space as their anchors.
  */
+const WEB_PORTAL_ROOT_STYLE: ViewStyle = { flex: 1, pointerEvents: 'box-none' };
+
 export function PopoverPortalTargetProvider(props: { children: React.ReactNode }) {
     if (Platform.OS === 'web') {
         const [webPortalTarget, setWebPortalTarget] = React.useState<HTMLElement | null>(null);
@@ -129,7 +131,7 @@ export function PopoverPortalTargetProvider(props: { children: React.ReactNode }
 
         return (
             <ModalPortalTargetProvider target={webPortalTarget}>
-                <View style={{ flex: 1 }} pointerEvents="box-none">
+                <View style={WEB_PORTAL_ROOT_STYLE}>
                     {props.children}
                     <div
                         data-happy-popover-portal-anchor=""

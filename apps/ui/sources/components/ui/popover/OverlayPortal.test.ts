@@ -127,11 +127,11 @@ describe('OverlayPortalProvider', () => {
             dispatch?.setPortalNode('test-node', React.createElement('PortalContent'));
         });
 
-        const hosts = screen.tree.root.findAll((node: any) => (
-            node?.type === 'View'
-            && node?.props?.collapsable === false
-            && typeof node?.props?.pointerEvents === 'string'
-        ));
+        const hosts = screen.tree.root.findAll((node: any) => {
+            if (node?.type !== 'View' || node?.props?.collapsable !== false) return false;
+            const flatStyle = Object.assign({}, ...[node?.props?.style].flat(Infinity).filter(Boolean));
+            return typeof node?.props?.pointerEvents === 'string' || typeof flatStyle.pointerEvents === 'string';
+        });
         expect(hosts.length).toBeGreaterThan(0);
     });
 

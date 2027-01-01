@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Animated, Easing, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { resolveNativePointerEventsProp, resolveWebPointerEventsStyle } from '@/utils/ui/pointerEvents';
 
 import {
     STATIC_MARKDOWN_RENDER_PLACEHOLDER_MAX_OPACITY,
@@ -38,10 +39,10 @@ export function StaticMarkdownRenderPlaceholder() {
     return (
         <Animated.View
             testID="markdown-static-render-placeholder"
-            pointerEvents="none"
+            pointerEvents={resolveNativePointerEventsProp('none')}
             accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants"
-            style={[styles.container, { opacity }]}
+            style={[styles.container, { opacity }, resolveWebPointerEventsStyle('none')]}
         >
             <View style={[styles.line, styles.lineWide]} />
             <View style={[styles.line, styles.lineMedium]} />

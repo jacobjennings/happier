@@ -4,6 +4,7 @@ import Animated, { useAnimatedStyle, withTiming } from 'react-native-reanimated'
 import { StyleSheet } from 'react-native-unistyles';
 
 import { resolveMotionPresentation } from '@/components/ui/motion/reducedMotionTable';
+import { resolveNativePointerEventsProp, resolveWebPointerEventsStyle } from '@/utils/ui/pointerEvents';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 
 /**
@@ -132,10 +133,10 @@ export const FocusRing = React.memo((props: FocusRingProps) => {
     return (
         <Animated.View
             testID={props.testID}
-            pointerEvents="none"
+            pointerEvents={resolveNativePointerEventsProp('none')}
             accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants"
-            style={[styles.ring, geometry, animatedStyle]}
+            style={[styles.ring, geometry, animatedStyle, resolveWebPointerEventsStyle('none')]}
         />
     );
 });

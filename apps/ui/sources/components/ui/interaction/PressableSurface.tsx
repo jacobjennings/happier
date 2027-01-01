@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { Platform, Pressable, View } from 'react-native';
+import { resolveNativePointerEventsProp, resolveWebPointerEventsStyle } from '@/utils/ui/pointerEvents';
 import type {
     AccessibilityRole,
     AccessibilityState,
@@ -96,16 +97,19 @@ export const PressableSurface = React.memo((props: PressableSurfaceProps) => {
             {feedbackInset > 0 ? (
                 <View
                     testID={props.testID ? `${props.testID}-feedback-surface` : undefined}
-                    pointerEvents="none"
-                    style={{
-                        position: 'absolute',
-                        top: feedbackInset,
-                        right: feedbackInset,
-                        bottom: feedbackInset,
-                        left: feedbackInset,
-                        borderRadius: props.focusRingRadius,
-                        backgroundColor: feedback.resolveBackgroundColor({ pressed, hovered }),
-                    }}
+                    pointerEvents={resolveNativePointerEventsProp('none')}
+                    style={[
+                        {
+                            position: 'absolute',
+                            top: feedbackInset,
+                            right: feedbackInset,
+                            bottom: feedbackInset,
+                            left: feedbackInset,
+                            borderRadius: props.focusRingRadius,
+                            backgroundColor: feedback.resolveBackgroundColor({ pressed, hovered }),
+                        },
+                        resolveWebPointerEventsStyle('none'),
+                    ]}
                 >
                     {ringMounted ? (
                         <FocusRing

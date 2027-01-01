@@ -4,6 +4,7 @@ import type { GestureResponderEvent, StyleProp, ViewStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { PressableSurface } from '@/components/ui/interaction/PressableSurface';
+import { resolveNativePointerEventsProp, resolveWebPointerEventsStyle } from '@/utils/ui/pointerEvents';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 
@@ -119,7 +120,7 @@ export const ToolbarButton = React.memo((props: ToolbarButtonProps) => {
             ]}
             styleOverride={props.style}
         >
-            {props.icon ? <View pointerEvents="none">{props.icon}</View> : null}
+            {props.icon ? <View pointerEvents={resolveNativePointerEventsProp('none')} style={resolveWebPointerEventsStyle('none')}>{props.icon}</View> : null}
             <Text
                 numberOfLines={1}
                 style={[
@@ -131,7 +132,7 @@ export const ToolbarButton = React.memo((props: ToolbarButtonProps) => {
             >
                 {props.label}
             </Text>
-            {props.trailing ? <View pointerEvents="none">{props.trailing}</View> : null}
+            {props.trailing ? <View pointerEvents={resolveNativePointerEventsProp('none')} style={resolveWebPointerEventsStyle('none')}>{props.trailing}</View> : null}
         </PressableSurface>
     );
 });

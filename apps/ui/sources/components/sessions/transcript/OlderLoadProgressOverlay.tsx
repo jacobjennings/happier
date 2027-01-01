@@ -3,6 +3,7 @@ import { View } from 'react-native';
 
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { TRANSCRIPT_TOP_GUTTER_PX } from '@/components/sessions/transcript/_constants';
+import { resolveNativePointerEventsProp, resolveWebPointerEventsStyle } from '@/utils/ui/pointerEvents';
 
 /**
  * Shared user-triggered older-page loading indicator (plan D3): rendered by both
@@ -13,15 +14,18 @@ import { TRANSCRIPT_TOP_GUTTER_PX } from '@/components/sessions/transcript/_cons
 export const OlderLoadProgressOverlay = React.memo(() => (
     <View
         testID="transcript-older-load-progress-overlay"
-        pointerEvents="none"
-        style={{
-            alignItems: 'center',
-            left: 0,
-            position: 'absolute',
-            right: 0,
-            top: TRANSCRIPT_TOP_GUTTER_PX,
-            zIndex: 2,
-        }}
+        pointerEvents={resolveNativePointerEventsProp('none')}
+        style={[
+            {
+                alignItems: 'center',
+                left: 0,
+                position: 'absolute',
+                right: 0,
+                top: TRANSCRIPT_TOP_GUTTER_PX,
+                zIndex: 2,
+            },
+            resolveWebPointerEventsStyle('none'),
+        ]}
     >
         <ActivitySpinner size="small" />
     </View>

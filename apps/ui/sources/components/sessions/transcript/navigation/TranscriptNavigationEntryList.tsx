@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Text } from '@/components/ui/text/Text';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { resolveNativePointerEventsProp, resolveWebPointerEventsStyle } from '@/utils/ui/pointerEvents';
 import { RelativeTimeText } from '@/components/ui/selectionList/accessories/RelativeTimeText';
 import { Typography } from '@/constants/Typography';
 import { useNowMs } from '@/hooks/time/useNowMs';
@@ -241,10 +242,10 @@ const TimelineRail = React.memo((props: TimelineRailProps) => {
     const styles = stylesheet;
     return (
         <View
-            style={styles.rail}
+            style={[styles.rail, resolveWebPointerEventsStyle('none')]}
             accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants"
-            pointerEvents="none"
+            pointerEvents={resolveNativePointerEventsProp('none')}
         >
             <View
                 style={[

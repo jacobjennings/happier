@@ -29,6 +29,7 @@ import type {
 import { getFallbackBoundaryRect, measureInWindow, measureLayoutRelativeTo } from './measure';
 import { resolvePortalRelativeAnchorRect } from './resolvePortalRelativeAnchor';
 import { resolvePlacement } from './positioning';
+import { resolveNativePointerEventsProp, resolveWebPointerEventsStyle } from '@/utils/ui/pointerEvents';
 import { PopoverBackdrop } from './backdrop';
 import { POPOVER_PORTAL_Z_INDEX, tryRenderWebPortal, useNativeOverlayPortalNode } from './portal';
 import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
@@ -1431,8 +1432,13 @@ export function Popover(props: PopoverWithBackdrop | PopoverWithoutBackdrop) {
                     { maxWidth: contentContainerMaxWidth },
                     (shouldPortalWeb || shouldPortalNative) ? { opacity: portalOpacity } : null,
                     shouldPortal ? { zIndex: portalZ + 1 } : null,
+                    resolveWebPointerEventsStyle(
+                        overlayPresence.exiting || ((shouldPortalWeb || shouldPortalNative) && portalOpacity === 0) ? 'none' : 'auto',
+                    ),
                 ]}
-                pointerEvents={overlayPresence.exiting || ((shouldPortalWeb || shouldPortalNative) && portalOpacity === 0) ? 'none' : 'auto'}
+                pointerEvents={resolveNativePointerEventsProp(
+                    overlayPresence.exiting || ((shouldPortalWeb || shouldPortalNative) && portalOpacity === 0) ? 'none' : 'auto',
+                )}
                 onLayout={(e) => {
                     // Used to improve portal alignment (especially left/right centering)
                     const layout = e?.nativeEvent?.layout;

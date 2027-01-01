@@ -4,6 +4,7 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { GlassPanel } from '@/components/ui/glass/GlassPanel';
+import { resolveNativePointerEventsProp, resolveWebPointerEventsStyle } from '@/utils/ui/pointerEvents';
 import { Text } from '@/components/ui/text/Text';
 import { TRANSCRIPT_BOTTOM_GUTTER_PX } from '@/components/sessions/transcript/_constants';
 import { t } from '@/text';
@@ -118,8 +119,8 @@ export const CatchUpProgressOverlay = React.memo((props: CatchUpProgressOverlayP
     return (
         <View
             testID="transcript-catch-up-progress-overlay"
-            pointerEvents="none"
-            style={containerStyle}
+            pointerEvents={resolveNativePointerEventsProp('none')}
+            style={[containerStyle, resolveWebPointerEventsStyle('none')]}
         >
             <GlassPanel shadowLevel={2} innerShadow={false}>
                 <View style={rowStyle}>

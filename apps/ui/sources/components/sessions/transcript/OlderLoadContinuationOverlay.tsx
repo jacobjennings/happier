@@ -4,6 +4,7 @@ import { View } from 'react-native';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TRANSCRIPT_TOP_GUTTER_PX } from '@/components/sessions/transcript/_constants';
 import { t } from '@/text';
+import { resolveNativePointerEventsProp, resolveWebPointerEventsStyle } from '@/utils/ui/pointerEvents';
 
 /** Reader recovery stays outside list geometry, just like the older-load indicator. */
 export const OlderLoadContinuationOverlay = React.memo(function OlderLoadContinuationOverlay(props: Readonly<{
@@ -11,15 +12,18 @@ export const OlderLoadContinuationOverlay = React.memo(function OlderLoadContinu
 }>) {
     return (
         <View
-            pointerEvents="box-none"
-            style={{
-                alignItems: 'center',
-                left: 0,
-                position: 'absolute',
-                right: 0,
-                top: TRANSCRIPT_TOP_GUTTER_PX,
-                zIndex: 2,
-            }}
+            pointerEvents={resolveNativePointerEventsProp('box-none')}
+            style={[
+                {
+                    alignItems: 'center',
+                    left: 0,
+                    position: 'absolute',
+                    right: 0,
+                    top: TRANSCRIPT_TOP_GUTTER_PX,
+                    zIndex: 2,
+                },
+                resolveWebPointerEventsStyle('box-none'),
+            ]}
         >
             <RoundButton
                 testID="transcript-older-load-continue"

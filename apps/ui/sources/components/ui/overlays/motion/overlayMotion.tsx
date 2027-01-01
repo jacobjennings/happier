@@ -3,6 +3,7 @@ import { Animated, Platform, type StyleProp, type ViewStyle } from 'react-native
 
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
+import { resolveNativePointerEventsProp, resolveWebPointerEventsStyle } from '@/utils/ui/pointerEvents';
 
 export type OverlayMotionKind = 'popover' | 'modal';
 export type OverlayMotionDirection = 'top' | 'bottom' | 'left' | 'right' | 'center';
@@ -223,10 +224,12 @@ export function OverlayMotionFrame(props: Readonly<{
         disableTransformOnWeb: props.disableTransformOnWeb,
     });
 
+    const pointerEvents = props.pointerEvents ?? (props.visible ? 'auto' : 'none');
+
     return (
         <Animated.View
-            pointerEvents={props.pointerEvents ?? (props.visible ? 'auto' : 'none')}
-            style={[props.style, motion.style]}
+            pointerEvents={resolveNativePointerEventsProp(pointerEvents)}
+            style={[props.style, motion.style, resolveWebPointerEventsStyle(pointerEvents)]}
         >
             {props.children}
         </Animated.View>

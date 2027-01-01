@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Animated } from 'react-native';
 
 import { motionTokens } from '@/components/ui/motion/motionTokens';
+import { resolveNativePointerEventsProp, resolveWebPointerEventsStyle } from '@/utils/ui/pointerEvents';
 import { useTranscriptRowLayoutMutation } from '@/components/sessions/transcript/measurement/TranscriptRowLayoutMutationContext';
 
 import { useTranscriptMotion } from './TranscriptMotionContext';
@@ -110,15 +111,20 @@ export const TranscriptCollapsible = React.memo(function TranscriptCollapsible(p
     const opacity = progress.interpolate({ inputRange: [0, 0.3, 1], outputRange: [0, 0.6, 1] });
     const translateY = progress.interpolate({ inputRange: [0, 1], outputRange: [-2, 0] });
 
+    const pointerEvents = props.expanded ? 'auto' : 'none';
+
     return (
         <Animated.View
-            style={{
-                overflow: 'hidden',
-                maxHeight,
-                opacity,
-                transform: [{ translateY }],
-            }}
-            pointerEvents={props.expanded ? 'auto' : 'none'}
+            style={[
+                {
+                    overflow: 'hidden',
+                    maxHeight,
+                    opacity,
+                    transform: [{ translateY }],
+                },
+                resolveWebPointerEventsStyle(pointerEvents),
+            ]}
+            pointerEvents={resolveNativePointerEventsProp(pointerEvents)}
         >
             {shouldRenderChildren ? props.children : null}
         </Animated.View>

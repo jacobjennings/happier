@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Animated, Easing, Platform, View, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
+import { resolveNativePointerEventsProp, resolveWebPointerEventsStyle } from '@/utils/ui/pointerEvents';
 
 const PLACEHOLDER_TOP_PADDING_PX = 18;
 const PLACEHOLDER_HORIZONTAL_PADDING_PX = 16;
@@ -161,8 +162,8 @@ export function TranscriptFirstPaintPlaceholder(
     return (
         <View
             testID="transcript-first-paint-placeholder"
-            pointerEvents="none"
-            style={styles.overlay}
+            pointerEvents={resolveNativePointerEventsProp('none')}
+            style={[styles.overlay, resolveWebPointerEventsStyle('none')]}
             aria-hidden={true}
             accessibilityElementsHidden={true}
             importantForAccessibility="no-hide-descendants"

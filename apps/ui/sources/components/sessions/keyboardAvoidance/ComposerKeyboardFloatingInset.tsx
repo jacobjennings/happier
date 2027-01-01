@@ -2,6 +2,8 @@ import * as React from 'react';
 import { type StyleProp, type ViewStyle } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 
+import { resolveNativePointerEventsProp, resolveWebPointerEventsStyle } from '@/utils/ui/pointerEvents';
+
 import { useComposerKeyboardLayout } from './ComposerKeyboardContext';
 
 export function ComposerKeyboardFloatingInset(props: Readonly<{
@@ -25,8 +27,8 @@ export function ComposerKeyboardFloatingInset(props: Readonly<{
             testID={props.testID}
             // Only the floating controls own input. Transparent spacing must not
             // cover transcript actions underneath the keyboard-offset wrapper.
-            pointerEvents="box-none"
-            style={[props.style, { bottom: baseBottom }, animatedStyle]}
+            pointerEvents={resolveNativePointerEventsProp('box-none')}
+            style={[props.style, { bottom: baseBottom }, animatedStyle, resolveWebPointerEventsStyle('box-none')]}
         >
             {props.children}
         </Animated.View>

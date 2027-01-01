@@ -4,6 +4,7 @@ import Animated, { useAnimatedStyle, type SharedValue } from 'react-native-reani
 import { LinearGradient } from 'expo-linear-gradient';
 import MaskedView from '@react-native-masked-view/masked-view';
 import Color from 'color';
+import { resolveNativePointerEventsProp, resolveWebPointerEventsStyle } from '@/utils/ui/pointerEvents';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { getBlurViewComponent, isNativeBlurAvailable } from '@/components/ui/glass/blurMaterial';
@@ -207,7 +208,7 @@ export const OverlayScrim = React.memo(function OverlayScrim(props: OverlayScrim
         // measurement the caller does not have.
         <Animated.View
             testID={props.testID}
-            pointerEvents="none"
+            pointerEvents={resolveNativePointerEventsProp('none')}
             style={[
                 {
                     position: 'absolute',
@@ -217,6 +218,7 @@ export const OverlayScrim = React.memo(function OverlayScrim(props: OverlayScrim
                     bottom: -SOLID_BOTTOM_EXTENSION,
                 },
                 animatedStyle,
+                resolveWebPointerEventsStyle('none'),
             ]}
         >
             {/* Full strength behind the surface itself. Invisible under an opaque card, and what

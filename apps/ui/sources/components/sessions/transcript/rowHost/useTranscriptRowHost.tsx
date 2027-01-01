@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { resolveNativePointerEventsProp, resolveWebPointerEventsStyle } from '@/utils/ui/pointerEvents';
 
 import type { Message, ToolCallMessage } from '@/sync/domains/messages/messageTypes';
 import type { TranscriptListOrientation } from '@/components/sessions/transcript/listOrientation';
@@ -569,9 +570,9 @@ export function useTranscriptItemsEdgeSlots(deps: TranscriptItemsEdgeSlotsDeps) 
         <>
             {prependRangeReservePx > 0 ? (
                 <View
-                    pointerEvents="none"
+                    pointerEvents={resolveNativePointerEventsProp('none')}
                     testID="transcript-web-prepend-range-reserve"
-                    style={{ height: prependRangeReservePx }}
+                    style={[{ height: prependRangeReservePx }, resolveWebPointerEventsStyle('none')]}
                 />
             ) : null}
             <ChatListFooterWithKeyboardInset

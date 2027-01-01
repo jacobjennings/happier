@@ -2,6 +2,8 @@ import * as React from 'react';
 import { Platform, type StyleProp, type ViewStyle } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 
+import { resolveNativePointerEventsProp, resolveWebPointerEventsStyle } from '@/utils/ui/pointerEvents';
+
 import { useComposerKeyboardLayout } from './ComposerKeyboardContext';
 import type { ComposerKeyboardLayout } from './ComposerKeyboardContext';
 
@@ -92,9 +94,9 @@ export function ComposerKeyboardScrollInset(props: Readonly<{
 
     return (
         <Animated.View
-            pointerEvents="none"
+            pointerEvents={resolveNativePointerEventsProp('none')}
             testID={props.testID}
-            style={[props.style, animatedInsetStyle]}
+            style={[props.style, animatedInsetStyle, resolveWebPointerEventsStyle('none')]}
         />
     );
 }

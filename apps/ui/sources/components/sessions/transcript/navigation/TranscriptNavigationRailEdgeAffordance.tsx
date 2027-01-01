@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Icon } from '@/components/ui/icons/Icon';
 import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
+import { resolveNativePointerEventsProp, resolveWebPointerEventsStyle } from '@/utils/ui/pointerEvents';
 import { t } from '@/text';
 
 import { resolveTranscriptNavigationRailSoftFadeStyle } from './useTranscriptNavigationRailSoftPresence';
@@ -76,13 +77,13 @@ export function TranscriptNavigationRailEdgeAffordance(props: TranscriptNavigati
         <View
             // Transparent to the pointer itself so the band never swallows a
             // marker hover; only the revealed chevron inside it is a target.
-            pointerEvents="box-none"
+            pointerEvents={resolveNativePointerEventsProp('box-none')}
             testID={`transcript-navigation-rail.edge.${props.edge}`}
-            style={[styles.edge, isTop ? styles.edgeTop : styles.edgeBottom]}
+            style={[styles.edge, isTop ? styles.edgeTop : styles.edgeBottom, resolveWebPointerEventsStyle('box-none')]}
         >
             <View
-                pointerEvents="none"
-                style={[styles.fade, isTop ? styles.fadeTop : styles.fadeBottom]}
+                pointerEvents={resolveNativePointerEventsProp('none')}
+                style={[styles.fade, isTop ? styles.fadeTop : styles.fadeBottom, resolveWebPointerEventsStyle('none')]}
             >
                 <ScrollEdgeFades
                     color={theme.colors.surface.base}

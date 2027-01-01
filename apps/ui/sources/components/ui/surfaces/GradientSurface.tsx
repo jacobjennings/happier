@@ -3,6 +3,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { StyleProp, ViewStyle } from 'react-native';
+import { resolveNativePointerEventsProp, resolveWebPointerEventsStyle } from '@/utils/ui/pointerEvents';
 
 export type SurfaceGradient = Readonly<{
     colors: readonly [string, string, ...string[]];
@@ -33,11 +34,11 @@ export const GradientSurface = React.memo(function GradientSurface(props: Gradie
         >
             {props.gradient ? (
                 <LinearGradient
-                    pointerEvents="none"
+                    pointerEvents={resolveNativePointerEventsProp('none')}
                     colors={props.gradient.colors}
                     start={props.gradient.start}
                     end={props.gradient.end}
-                    style={StyleSheet.absoluteFill}
+                    style={[StyleSheet.absoluteFill, resolveWebPointerEventsStyle('none')]}
                 />
             ) : null}
             {props.children}

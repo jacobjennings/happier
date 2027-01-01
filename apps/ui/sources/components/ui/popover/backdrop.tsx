@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { Platform, Pressable, View, type ViewStyle } from 'react-native';
+import { resolveNativePointerEventsProp, resolveWebPointerEventsStyle } from '@/utils/ui/pointerEvents';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { getBlurViewComponent } from '@/components/ui/glass/blurMaterial';
@@ -70,7 +71,7 @@ export function PopoverBackdrop(props: Readonly<{
             {props.backdropBlocksOutsidePointerEvents ? (
                 <Pressable
                     onPress={props.onRequestClose}
-                    pointerEvents={props.backdropPointerEventsEnabled ? 'auto' : 'none'}
+                    pointerEvents={resolveNativePointerEventsProp(props.backdropPointerEventsEnabled ? 'auto' : 'none')}
                     onMoveShouldSetResponderCapture={() => {
                         if (!props.closeOnBackdropPan || !props.onRequestClose) return false;
                         props.onRequestClose();
@@ -90,6 +91,7 @@ export function PopoverBackdrop(props: Readonly<{
                             portalSpaceHeight: props.portalSpaceHeight,
                         }),
                         props.backdropStyle,
+                        resolveWebPointerEventsStyle(props.backdropPointerEventsEnabled ? 'auto' : 'none'),
                     ]}
                 />
             ) : null}
@@ -97,8 +99,9 @@ export function PopoverBackdrop(props: Readonly<{
             {props.shouldPortal && props.backdropEffect !== 'none' && props.backdropAnchorOverlay && props.anchorRect ? (
                 <View
                     testID="popover-anchor-overlay"
-                    pointerEvents="none"
+                    pointerEvents={resolveNativePointerEventsProp('none')}
                     style={[
+                        resolveWebPointerEventsStyle('none'),
                         {
                             position: props.shouldPortalWeb ? props.portalPositionOnWeb : 'absolute',
                             left: (() => {
@@ -288,9 +291,10 @@ function PopoverBackdropEffectLayer(props: Readonly<{
                         // eslint-disable-next-line react/no-array-index-key
                         key={index}
                         testID="popover-backdrop-effect"
-                        pointerEvents="none"
+                        pointerEvents={resolveNativePointerEventsProp('none')}
                             style={[
                                 style,
+                                resolveWebPointerEventsStyle('none'),
                                 Platform.OS === 'web'
                                     ? (createBackdropWebStyle({
                                         backgroundColor: webBlurTint,
@@ -313,10 +317,11 @@ function PopoverBackdropEffectLayer(props: Readonly<{
                     // eslint-disable-next-line react/no-array-index-key
                     key={index}
                     testID="popover-backdrop-effect"
-                    pointerEvents="none"
+                    pointerEvents={resolveNativePointerEventsProp('none')}
                     style={[
                         style,
                         { backgroundColor: 'rgba(0,0,0,0.08)' },
+                        resolveWebPointerEventsStyle('none'),
                     ]}
                 />
             ))}

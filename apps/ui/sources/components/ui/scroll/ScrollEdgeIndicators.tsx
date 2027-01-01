@@ -3,6 +3,7 @@ import { View, type ViewStyle } from 'react-native';
 
 import { normalizeNodeForView } from '@/components/ui/rendering/normalizeNodeForView';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import { resolveNativePointerEventsProp } from '@/utils/ui/pointerEvents';
 
 export type ScrollEdgeIndicatorVisibility = Readonly<{
     top?: boolean;
@@ -35,7 +36,7 @@ export function ScrollEdgeIndicators(props: {
         <>
             {edges.top ? (
                 <View
-                    pointerEvents="none"
+                    pointerEvents={resolveNativePointerEventsProp('none')}
                     style={[
                         {
                             position: 'absolute',
@@ -56,7 +57,7 @@ export function ScrollEdgeIndicators(props: {
 
             {edges.bottom ? (
                 <View
-                    pointerEvents="none"
+                    pointerEvents={resolveNativePointerEventsProp('none')}
                     style={[
                         {
                             position: 'absolute',
@@ -77,7 +78,7 @@ export function ScrollEdgeIndicators(props: {
 
             {edges.left ? (
                 <View
-                    pointerEvents="none"
+                    pointerEvents={resolveNativePointerEventsProp('none')}
                     style={[
                         {
                             position: 'absolute',
@@ -100,7 +101,7 @@ export function ScrollEdgeIndicators(props: {
 
             {edges.right ? (
                 <View
-                    pointerEvents="none"
+                    pointerEvents={resolveNativePointerEventsProp('none')}
                     style={[
                         {
                             position: 'absolute',

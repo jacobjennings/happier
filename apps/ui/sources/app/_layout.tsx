@@ -9,6 +9,7 @@ import {
     PUSH_NOTIFICATION_ANDROID_CHANNEL_IDS,
 } from '@happier-dev/protocol';
 import { AuthProvider, useAuth } from '@/auth/context/AuthContext';
+import { resolveNativePointerEventsProp, resolveWebPointerEventsStyle } from '@/utils/ui/pointerEvents';
 import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { initialWindowMetrics, SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -838,16 +839,19 @@ function DesktopFallbackShellChrome(props: Readonly<{
 
     return (
         <View
-            pointerEvents="box-none"
-            style={{
-                position: 'absolute',
-                top: props.safeArea.top + 12,
-                left: props.safeArea.left + 16,
-                zIndex: 10,
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 10,
-            }}
+            pointerEvents={resolveNativePointerEventsProp('box-none')}
+            style={[
+                {
+                    position: 'absolute',
+                    top: props.safeArea.top + 12,
+                    left: props.safeArea.left + 16,
+                    zIndex: 10,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 10,
+                },
+                resolveWebPointerEventsStyle('box-none'),
+            ]}
             testID="desktop-fallback-shell-chrome"
         >
             <DesktopShellWindowControlsHost>

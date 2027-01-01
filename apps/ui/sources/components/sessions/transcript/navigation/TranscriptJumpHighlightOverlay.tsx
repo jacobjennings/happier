@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import { resolveNativePointerEventsProp, resolveWebPointerEventsStyle } from '@/utils/ui/pointerEvents';
 
 import {
     TRANSCRIPT_JUMP_HIGHLIGHT_DURATION_MS,
@@ -105,8 +106,8 @@ const TranscriptJumpAttentionRing = React.memo(function TranscriptJumpAttentionR
 
     return (
         <Animated.View
-            pointerEvents="none"
-            style={[styles.ring, { borderRadius: props.radius, opacity, transform: [{ scale }] }]}
+            pointerEvents={resolveNativePointerEventsProp('none')}
+            style={[styles.ring, { borderRadius: props.radius, opacity, transform: [{ scale }] }, resolveWebPointerEventsStyle('none')]}
             testID={TRANSCRIPT_JUMP_HIGHLIGHT_TEST_ID}
         />
     );

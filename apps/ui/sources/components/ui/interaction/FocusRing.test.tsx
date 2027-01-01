@@ -50,7 +50,8 @@ describe('FocusRing', () => {
         const style = Object.assign({}, ...[ring?.props.style].flat(Infinity).filter(Boolean));
         expect(style.borderColor).toBe(lightTheme.colors.focus.ring);
         expect(style.opacity).toBe(1);
-        expect(ring?.props.pointerEvents).toBe('none');
+        expect(ring?.props.pointerEvents).toBeUndefined();
+        expect(style.pointerEvents).toBe('none');
     });
 
     it('stays mounted at zero opacity after blur, so the exit can play out', async () => {
