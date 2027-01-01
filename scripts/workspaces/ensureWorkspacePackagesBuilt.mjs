@@ -21,6 +21,7 @@ import { createWorkspaceBuildWaitNotifier } from '../../apps/stack/scripts/utils
 import { run } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { collectWorkspacePackageJsonPaths } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
 import { resolveWorkspaceToolBinDirs } from '../../apps/stack/scripts/utils/proc/workspace_tool_bins.mjs';
+import { normalizeEnvPath, prependPathEntry } from '../../apps/stack/scripts/utils/proc/env_path.mjs';
 import { assertNoMissingLocalImports } from './distLocalImports.mjs';
 import { resolvePnpmCommandInvocation } from './execPnpmCommand.mjs';
 import { withWorkspaceOutputScriptArgs } from './workspaceOutputScriptArgs.mjs';
@@ -921,19 +922,9 @@ async function inspectWorkspacePackageOutput(packageDir, packageJson, {
   };
 }
 
-function prependPathEntry(env, entry) {
-  const candidate = String(entry ?? '').trim();
-  if (!candidate) return;
-  const delimiter = process.platform === 'win32' ? ';' : ':';
-  const current = String(env.PATH ?? '')
-    .split(delimiter)
-    .map((value) => value.trim())
-    .filter(Boolean);
-  env.PATH = [candidate, ...current.filter((value) => value !== candidate)].join(delimiter);
-}
-
 async function prepareWorkspaceBuildEnv(packageDir, envIn) {
   const env = { ...(envIn && typeof envIn === 'object' ? envIn : process.env) };
+  normalizeEnvPath(env);
   env.REDISMS_DISABLE_POSTINSTALL ??= '1';
   prependPathEntry(env, dirname(process.execPath));
   const workspaceToolBinDirs = await resolveWorkspaceToolBinDirs(packageDir);

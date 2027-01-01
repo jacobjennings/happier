@@ -10,6 +10,8 @@ on:
       - 'packages/sdk/**'
       - '.github/workflows/cli-smoke-test.yml'
       - 'scripts/pipeline/smoke/cli-smoke.mjs'
+      - 'scripts/workspaces/**'
+      - 'apps/stack/scripts/utils/proc/env_path.mjs'
   pull_request:
     branches: [ main, v0.3 ]
     paths:
@@ -19,6 +21,8 @@ on:
       - 'packages/sdk/**'
       - '.github/workflows/cli-smoke-test.yml'
       - 'scripts/pipeline/smoke/cli-smoke.mjs'
+      - 'scripts/workspaces/**'
+      - 'apps/stack/scripts/utils/proc/env_path.mjs'
   workflow_dispatch:
 
 permissions:
