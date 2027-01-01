@@ -1313,4 +1313,114 @@ describe('connectedServiceSwitchDeferralQueue', () => {
         expect(queue.getTurnLifecycleState('sess_1').forcedSwitchInterruptedLiveTurn).toBe(true);
         expect(queue.getForcedInterruptedTurnOriginId('sess_1')).toBe('turn_new');
     });
+
+    it('advances monotonic turn lifecycle sequences across turn boundaries while preserving them across clean restarts and same-turn task_started', async () => {
+        const queue = createConnectedServiceSwitchDeferralQueue({
+            timeoutMs: 60_000,
+            disableDeferral: false,
+        });
+
+        expect(queue.getTurnLifecycleSequence('sess_seq')).toBe(0);
+
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_seq',
+            event: 'prompt_or_steer',
+            turnId: 'turn-a',
+        })).toBe(true);
+        const seqAfterPromptA = queue.getTurnLifecycleSequence('sess_seq');
+        expect(seqAfterPromptA).toBeGreaterThan(0);
+
+        // Same-turn task_started continues turn A without superseding prompt_or_steer custody.
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_seq',
+            event: 'task_started',
+            turnId: 'turn-a',
+        })).toBe(true);
+        expect(queue.getTurnLifecycleSequence('sess_seq')).toBe(seqAfterPromptA);
+
+        // Terminal boundary advances the sequence; marker outcome and mismatch do not.
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_seq',
+            event: 'assistant_message_end',
+            turnId: 'turn-a',
+            trackedActiveTurnId: 'turn-a',
+            markerPersistencePending: true,
+        })).toBe(true);
+        const seqAfterTerminalA = queue.getTurnLifecycleSequence('sess_seq');
+        expect(seqAfterTerminalA).toBeGreaterThan(seqAfterPromptA);
+
+        queue.recordTerminalMarkerOutcome({
+            sessionId: 'sess_seq',
+            turnId: 'turn-a',
+            trackedActiveTurnId: 'turn-a',
+            markerWriteFailed: true,
+        });
+        expect(queue.getTurnLifecycleSequence('sess_seq')).toBe(seqAfterTerminalA);
+
+        // Marker retry and mismatched terminals do not advance the sequence.
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_seq',
+            event: 'assistant_message_end',
+            turnId: 'turn-a',
+            trackedActiveTurnId: 'turn-a',
+            markerWriteFailed: false,
+        })).toBe(true);
+        expect(queue.getTurnLifecycleSequence('sess_seq')).toBe(seqAfterTerminalA);
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_seq',
+            event: 'assistant_message_end',
+            turnId: 'turn-stale',
+        })).toBe(false);
+        expect(queue.getTurnLifecycleSequence('sess_seq')).toBe(seqAfterTerminalA);
+
+        // Clean restart preserves sequence so A's eligible recovery effects still settle.
+        await queue.cancelSession('sess_seq', 'session_restarting');
+        expect(queue.getTurnLifecycleSequence('sess_seq')).toBe(seqAfterTerminalA);
+
+        // A provisional admission that aborts leaves A current. A committed turn supersedes it.
+        const stagedToken = queue.stageDaemonServiceTurnAdmission({
+            sessionId: 'sess_seq',
+            turnId: 'turn-b',
+        });
+        expect(stagedToken).not.toBeNull();
+        expect(queue.getTurnLifecycleSequence('sess_seq')).toBe(seqAfterTerminalA);
+        expect(queue.abortDaemonServiceTurnAdmission({
+            sessionId: 'sess_seq',
+            token: stagedToken!,
+        })).toBe(true);
+        expect(queue.getTurnLifecycleSequence('sess_seq')).toBe(seqAfterTerminalA);
+
+        const committedToken = queue.stageDaemonServiceTurnAdmission({
+            sessionId: 'sess_seq',
+            turnId: 'turn-b',
+        });
+        expect(committedToken).not.toBeNull();
+        expect(queue.commitDaemonServiceTurnAdmission({
+            sessionId: 'sess_seq',
+            token: committedToken!,
+        })).toBe(true);
+        const seqAfterCommittedB = queue.getTurnLifecycleSequence('sess_seq');
+        expect(seqAfterCommittedB).toBeGreaterThan(seqAfterTerminalA);
+
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_seq',
+            event: 'task_started',
+            turnId: 'turn-c',
+        })).toBe(true);
+        const seqAfterTaskC = queue.getTurnLifecycleSequence('sess_seq');
+        expect(seqAfterTaskC).toBeGreaterThan(seqAfterCommittedB);
+
+        // Session termination and daemon shutdown clear the sequence.
+        await queue.cancelSession('sess_seq', 'session_terminated');
+        expect(queue.getTurnLifecycleSequence('sess_seq')).toBe(0);
+
+        expect(queue.recordTurnLifecycleEvent({
+            sessionId: 'sess_seq',
+            event: 'prompt_or_steer',
+            turnId: 'turn-d',
+        })).toBe(true);
+        expect(queue.getTurnLifecycleSequence('sess_seq')).toBeGreaterThan(0);
+        await queue.cancelAll('daemon_shutdown');
+        expect(queue.getTurnLifecycleSequence('sess_seq')).toBe(0);
+    });
 });

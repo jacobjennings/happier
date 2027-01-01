@@ -122,7 +122,7 @@ export const MachineActivityPage = React.memo(function MachineActivityPage(props
                     ))}
                 </ItemGroup>
             ))}
-            {list || nothingYet ? (
+            {list ? (
                 <ItemGroup surface="none" header="none">
                     <View style={styles.footer}>
                         {LONGER[range] ? <TextLinkButton testID="machine-activity-earlier" tone="strong" label={t('machineGuard.activity.showEarlier')}

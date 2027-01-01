@@ -19399,6 +19399,7 @@ describe('startDaemonSessionControlRuntime', () => {
         expect(removeRuntimeAuthFailureReportOutboxItemsForSessionMock).toHaveBeenCalledWith({
             sessionId: 'sess-cancelled',
             updatedBeforeMs: expect.any(Number),
+            shouldRemove: expect.any(Function),
         });
     });
 
@@ -19814,6 +19815,7 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(input).toEqual({
                 sessionId: 'sess-begin-custody',
                 updatedBeforeMs: expect.any(Number),
+                shouldRemove: expect.any(Function),
             });
             downstreamSettlementStarted();
             observeDownstreamSettlementStarted();
