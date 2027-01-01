@@ -2,12 +2,19 @@ import { existsSync } from 'node:fs';
 import { chmod, lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, extname, join, resolve } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
 
 import { coerceHappyMonorepoRootFromPath } from '../paths/paths.mjs';
 import { collectWorkspacePackageJsonPaths } from './workspace_package_manifests.mjs';
 
 const STACK_TOOLING_FALLBACK_PACKAGE_NAMES = ['typescript', 'tsx', 'prisma'];
 const NODE_BACKED_BIN_FILE_EXTENSIONS = /\.(?:[cm]?[jt]sx?)$/i;
+const WINDOWS_TRANSIENT_RENAME_CODES = new Set(['EACCES', 'EBUSY', 'EPERM']);
+const WINDOWS_RENAME_MAX_RETRIES = 8;
+const WINDOWS_RENAME_INITIAL_DELAY_MS = 25;
+const WINDOWS_RENAME_MAX_DELAY_MS = 400;
+
+const inFlightWritesByTargetPath = new Map();
 
 function unique(values) {
   return [...new Set((values ?? []).map((value) => String(value ?? '').trim()).filter(Boolean))];
@@ -132,7 +139,8 @@ async function resolveWorkspaceToolCommandSpecs(dir, { outputBinDir = null } = {
   return specs;
 }
 
-async function writeCommandShim({ binDir, commandName, targetPath }) {
+async function writeCommandShim({ binDir, commandName, targetPath, ...publishOptions }) {
+  const platform = publishOptions.platform ?? process.platform;
   const launchMode = await resolveCommandTargetLaunchMode(targetPath);
   await mkdir(binDir, { recursive: true });
   const unixShimPath = join(binDir, commandName);
@@ -143,9 +151,13 @@ async function writeCommandShim({ binDir, commandName, targetPath }) {
       : `exec ${JSON.stringify(targetPath)} "$@"`,
     '',
   ].join('\n');
-  await writeExecutableFileAtomically(unixShimPath, unixBody);
+  await publishShimFileAtomically(unixShimPath, unixBody, {
+    ...publishOptions,
+    executable: true,
+    platform,
+  });
 
-  if (process.platform === 'win32') {
+  if (platform === 'win32') {
     const cmdShimPath = join(binDir, `${commandName}.cmd`);
     const cmdBody = [
       '@echo off',
@@ -156,65 +168,136 @@ async function writeCommandShim({ binDir, commandName, targetPath }) {
         : `${JSON.stringify(targetPath)} %*`,
       '',
     ].join('\r\n');
-    await writeTextFileAtomically(cmdShimPath, cmdBody);
+    await publishShimFileAtomically(cmdShimPath, cmdBody, {
+      ...publishOptions,
+      executable: false,
+      platform,
+    });
   }
 }
 
-async function renameReplacing(sourcePath, targetPath) {
-  try {
-    await rename(sourcePath, targetPath);
-  } catch (error) {
-    if (error?.code !== 'EEXIST' && error?.code !== 'EPERM') {
-      throw error;
+function normalizeTargetLockKey(targetPath, platform) {
+  const resolvedPath = resolve(targetPath);
+  return platform === 'win32' ? resolvedPath.toLowerCase() : resolvedPath;
+}
+
+function serializeTargetWrite(targetPath, platform, operation) {
+  const key = normalizeTargetLockKey(targetPath, platform);
+  const previous = inFlightWritesByTargetPath.get(key) ?? Promise.resolve();
+  const next = previous.catch(() => {}).then(operation);
+  inFlightWritesByTargetPath.set(key, next);
+  const cleanup = () => {
+    if (inFlightWritesByTargetPath.get(key) === next) {
+      inFlightWritesByTargetPath.delete(key);
     }
-    await rm(targetPath, { force: true });
-    await rename(sourcePath, targetPath);
+  };
+  next.then(cleanup, cleanup);
+  return next;
+}
+
+function isPublishedShimCurrent(existing, contents, { executable, platform }) {
+  if (!existing || existing.contents !== contents) {
+    return false;
   }
+  // Windows/NTFS synthesizes POSIX execute bits solely from executable
+  // filename extensions (.exe/.cmd/.bat/.com); extensionless shell shims
+  // always stat as 0o100666 even after chmod(0o755).
+  if (executable && platform !== 'win32') {
+    return (existing.mode & 0o111) !== 0;
+  }
+  return true;
 }
 
 function createTempSiblingPath(targetPath) {
   return `${targetPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
-async function writeExecutableFileAtomically(targetPath, contents) {
-  const existing = await readRegularTextFile(targetPath);
-  if (existing?.contents === contents && (existing.mode & 0o111) !== 0) {
-    return;
-  }
-  const tempPath = createTempSiblingPath(targetPath);
-  try {
-    await writeFile(tempPath, contents, { encoding: 'utf-8', mode: 0o755 });
-    await chmod(tempPath, 0o755);
-    await renameReplacing(tempPath, targetPath);
-  } catch (error) {
-    await rm(tempPath, { force: true });
-    throw error;
-  }
+async function publishShimFileAtomically(
+  targetPath,
+  contents,
+  {
+    executable = false,
+    platform = process.platform,
+    chmodImpl = chmod,
+    lstatImpl = lstat,
+    readFileImpl = readFile,
+    renameImpl = rename,
+    rmImpl = rm,
+    writeFileImpl = writeFile,
+    waitImpl = wait,
+    maxRetries = WINDOWS_RENAME_MAX_RETRIES,
+  } = {},
+) {
+  return await serializeTargetWrite(targetPath, platform, async () => {
+    const readExisting = () => readRegularTextFile(targetPath, { lstatImpl, readFileImpl });
+    const existing = await readExisting();
+    if (isPublishedShimCurrent(existing, contents, { executable, platform })) {
+      return;
+    }
+
+    const tempPath = createTempSiblingPath(targetPath);
+    let published = false;
+    try {
+      await writeFileImpl(
+        tempPath,
+        contents,
+        executable && platform !== 'win32' ? { encoding: 'utf-8', mode: 0o755 } : 'utf-8',
+      );
+      if (executable && platform !== 'win32') {
+        await chmodImpl(tempPath, 0o755);
+      }
+
+      let retry = 0;
+      while (true) {
+        try {
+          await renameImpl(tempPath, targetPath);
+          published = true;
+          return;
+        } catch (error) {
+          if (platform !== 'win32' || !WINDOWS_TRANSIENT_RENAME_CODES.has(error?.code)) {
+            throw error;
+          }
+
+          const current = await readExisting();
+          if (isPublishedShimCurrent(current, contents, { executable, platform })) {
+            return;
+          }
+
+          if (retry >= maxRetries) {
+            throw error;
+          }
+
+          if (current && (current.mode & 0o200) === 0) {
+            await chmodImpl(targetPath, 0o666).catch(() => {});
+          }
+
+          await waitImpl(
+            Math.min(WINDOWS_RENAME_INITIAL_DELAY_MS * (2 ** retry), WINDOWS_RENAME_MAX_DELAY_MS),
+          );
+          retry += 1;
+
+          const currentAfterWait = await readExisting();
+          if (isPublishedShimCurrent(currentAfterWait, contents, { executable, platform })) {
+            return;
+          }
+        }
+      }
+    } finally {
+      if (!published) {
+        await rmImpl(tempPath, { force: true }).catch(() => {});
+      }
+    }
+  });
 }
 
-async function writeTextFileAtomically(targetPath, contents) {
-  const existing = await readRegularTextFile(targetPath);
-  if (existing?.contents === contents) {
-    return;
-  }
-  const tempPath = createTempSiblingPath(targetPath);
+async function readRegularTextFile(path, { lstatImpl = lstat, readFileImpl = readFile } = {}) {
   try {
-    await writeFile(tempPath, contents, 'utf-8');
-    await renameReplacing(tempPath, targetPath);
-  } catch (error) {
-    await rm(tempPath, { force: true });
-    throw error;
-  }
-}
-
-async function readRegularTextFile(path) {
-  try {
-    const fileStat = await lstat(path);
+    const fileStat = await lstatImpl(path);
     if (!fileStat.isFile()) {
       return null;
     }
     return {
-      contents: await readFile(path, 'utf-8'),
+      contents: await readFileImpl(path, 'utf-8'),
       mode: fileStat.mode,
     };
   } catch {
@@ -241,7 +324,8 @@ async function resolveCommandTargetLaunchMode(targetPath) {
 }
 
 async function ensureWorkspaceToolBins(dir, options = {}) {
-  const commandSpecs = await resolveWorkspaceToolCommandSpecs(dir, options);
+  const { outputBinDir = null, ...publishOptions } = options;
+  const commandSpecs = await resolveWorkspaceToolCommandSpecs(dir, { outputBinDir });
   if (commandSpecs.length === 0) {
     return [];
   }
@@ -251,12 +335,13 @@ async function ensureWorkspaceToolBins(dir, options = {}) {
       binDir: spec.binDir,
       commandName: spec.commandName,
       targetPath: spec.targetPath,
+      ...publishOptions,
     });
   }
   return unique(commandSpecs.map((spec) => spec.binDir));
 }
 
-export async function resolveWorkspaceToolBinDirs(dir, { outputBinDir = null } = {}) {
+export async function resolveWorkspaceToolBinDirs(dir, { outputBinDir = null, ...publishOptions } = {}) {
   // Installed package-manager bins are read-only inputs. Stack-owned shims live in one
   // checkout-local ignored directory so long-lived crawlers never observe us replacing
   // Yarn-owned symlinks while resolving commands.
@@ -265,6 +350,7 @@ export async function resolveWorkspaceToolBinDirs(dir, { outputBinDir = null } =
     outputBinDir ?? join(workspaceToolBinRoot, '.project', 'tmp', 'workspace-tool-bins'),
   );
   const createdBinDirs = await ensureWorkspaceToolBins(dir, {
+    ...publishOptions,
     outputBinDir: isolatedOutputBinDir,
   });
   return unique([isolatedOutputBinDir, ...createdBinDirs]).filter((candidate) => existsSync(candidate));
