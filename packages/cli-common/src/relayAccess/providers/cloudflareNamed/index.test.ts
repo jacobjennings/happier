@@ -1,12 +1,23 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
+import { createBuiltinRelayAccessSelection } from '../../catalog.js';
+import type { RelayAccessConfig } from '../../types.js';
 import { cloudflareNamedRelayAccessProvider } from './index.js';
 
+const selection = createBuiltinRelayAccessSelection('cloudflareNamed', { hostname: 'relay.example.test' }, [{
+  purpose: 'tunnel.manage',
+  credentialRef: {
+    kind: 'connectedAccount',
+    account: { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'account-a' },
+  },
+}]);
+
 describe('cloudflareNamedRelayAccessProvider', () => {
-  it('rejects missing hostname or token during status and configure', async () => {
+  it('rejects missing hostname or credential reference during status', () => {
+    const missingHostname: RelayAccessConfig = { ...selection, config: { hostname: '' } };
     expect(
       cloudflareNamedRelayAccessProvider.status({
-        config: { providerId: 'cloudflareNamed', hostname: '', token: 'secret' },
+        config: missingHostname,
         ctx: { env: process.env, upstreamUrl: null },
       }),
     ).toEqual({
@@ -16,7 +27,7 @@ describe('cloudflareNamedRelayAccessProvider', () => {
 
     expect(
       cloudflareNamedRelayAccessProvider.status({
-        config: { providerId: 'cloudflareNamed', hostname: 'relay.example.test', token: '' },
+        config: { ...selection, credentialRefs: [] },
         ctx: { env: process.env, upstreamUrl: null },
       }),
     ).toEqual({
@@ -25,10 +36,10 @@ describe('cloudflareNamedRelayAccessProvider', () => {
     });
   });
 
-  it('configures a valid named tunnel without requiring a cloudflared process', async () => {
+  it('configures a valid named tunnel without requiring a cloudflared process', () => {
     expect(
       cloudflareNamedRelayAccessProvider.configure?.({
-        config: { providerId: 'cloudflareNamed', hostname: 'relay.example.test', token: 'super-secret' },
+        config: selection,
         ctx: { env: process.env, upstreamUrl: 'http://127.0.0.1:3005' },
       }),
     ).toEqual({
@@ -40,10 +51,10 @@ describe('cloudflareNamedRelayAccessProvider', () => {
     });
   });
 
-  it('disables a valid named tunnel without mutating the global cloudflared home directory', async () => {
+  it('disables a valid named tunnel without mutating the global cloudflared home directory', () => {
     expect(
       cloudflareNamedRelayAccessProvider.disable?.({
-        config: { providerId: 'cloudflareNamed', hostname: 'relay.example.test', token: 'super-secret' },
+        config: selection,
         ctx: { env: process.env, upstreamUrl: null },
       }),
     ).toBeUndefined();

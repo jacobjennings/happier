@@ -12,6 +12,8 @@ export type DaemonAdmissionDrain = Readonly<{
     isFinalShutdown(): boolean;
     isPublicationQuiescing(): boolean;
     beginTemporaryDrain(): void;
+    /** Close admission during maintenance, then release it or retain it after dispatch. */
+    beginMaintenanceDrain(): (dispatched: boolean) => void;
     beginUnusedStopDrain(): void;
     resumeUnusedStop(): void;
     resume(): void;
@@ -27,6 +29,7 @@ export function createDaemonAdmissionDrain(params: Readonly<{
 }> = {}): DaemonAdmissionDrain {
     let state: 'open' | 'draining' | 'shutdown' = 'open';
     let unusedStop = false;
+    let maintenance: 'open' | 'pending' | 'dispatched' = 'open';
     const listeners = new Set<() => void>();
     const isFinalShutdown = () => state === 'shutdown' || params.isShutdownRequested?.() === true;
     const isPublicationQuiescing = () => isFinalShutdown() || params.isPluginHandoffQuiescing?.() === true;
@@ -37,10 +40,18 @@ export function createDaemonAdmissionDrain(params: Readonly<{
         for (const listener of listeners) listener();
     };
     return {
-        isQuiescing: () => unusedStop || state === 'draining' || isPublicationQuiescing(),
+        isQuiescing: () => unusedStop || state === 'draining' || maintenance !== 'open' || isPublicationQuiescing(),
         isFinalShutdown,
         isPublicationQuiescing,
         beginTemporaryDrain: () => change('draining'),
+        beginMaintenanceDrain: () => {
+            maintenance = 'pending';
+            for (const listener of listeners) listener();
+            return dispatched => {
+                maintenance = dispatched ? 'dispatched' : 'open';
+                for (const listener of listeners) listener();
+            };
+        },
         beginUnusedStopDrain: () => {
             if (unusedStop || isFinalShutdown()) return;
             unusedStop = true;

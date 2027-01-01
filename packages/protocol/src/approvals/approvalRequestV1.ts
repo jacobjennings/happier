@@ -1,6 +1,7 @@
 import * as zMini from 'zod/mini';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ApprovalRequestStatusSchema, ApprovalRequestV2StatusSchema } from './approvalRequestStatus.js';
+import { requiresLiveCliApprovalOrigin } from './liveCliOrigin.js';
 export { ApprovalRequestStatusSchema, ApprovalRequestV2StatusSchema, type ApprovalRequestStatus } from './approvalRequestStatus.js';
 import { z } from 'zod/mini';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
@@ -259,6 +260,12 @@ export const ApprovalExecutionOriginV1Schema = lazyZodSchema(() => z.strictObjec
   actionId: ActionIdSchema,
   requestId: z.string().check(z.trim(), z.minLength(1)),
 }).check(z.superRefine((value, ctx) => {
+  const starter = value.caller.kind === 'workflowRun' && !value.actionRequestAttributionV1
+    ? value.caller.authenticatedStarterV1 : undefined;
+  if (starter && (starter.requester.accountId !== value.accountId
+    || starter.requester.serverId !== (value.serverIdentityId ?? value.serverId))) {
+    ctx.addIssue({ code: 'custom', path: ['caller', 'authenticatedStarterV1'], message: 'Workflow starter must match its admitted Account and Home' });
+  }
   if (value.caller.kind === 'workflowRun' && value.caller.discussionModelReservation
     && value.actionId !== 'discussion.invite') {
     ctx.addIssue({ code: 'custom', path: ['caller', 'discussionModelReservation'], message: 'Reservation scope requires an invitation' });
@@ -416,6 +423,15 @@ export function resolveApprovalRequesterConfirmationV1(params: Readonly<{
   context?: ActionExecutorContext; actionId: ActionId; input: unknown; required: boolean;
 }>): Readonly<{ ok: true; requesterConfirmation: ApprovalRequesterConfirmationV1 | null }>
   | Readonly<{ ok: false; errorCode: 'approval_requester_unavailable'; error: typeof APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 }> {
+  const context = params.context;
+  const caller = context?.actionCaller;
+  if (context && caller?.kind === 'workflowRun' && !context.actionRequestAttributionV1?.requester) {
+    const starter = !context.actionRequestAttributionV1 ? caller.authenticatedStarterV1 : undefined;
+    if (!starter || starter.requester.accountId !== context.runtimeAccountId
+      || starter.requester.serverId !== (context.serverIdentityId ?? context.serverId)) {
+      return { ok: false, errorCode: 'approval_requester_unavailable', error: APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 };
+    }
+  }
   if (!params.required) return { ok: true, requesterConfirmation: null };
   const requesterConfirmation = params.context
     ? buildApprovalRequesterConfirmationV1({ ...params, context: params.context }) : null;
@@ -457,12 +473,22 @@ export async function admitApprovalRequesterDecisionV1(params: Readonly<{
   const subject = request.requesterConfirmation;
   if (!subject) {
     const origin = request.executionOriginV1;
+    const unsettled = !['executed', 'failed', 'outcome_unknown', 'rejected', 'canceled'].includes(request.status);
+    if (origin?.caller.kind === 'workflowRun' && !origin.actionRequestAttributionV1?.requester) {
+      const starter = !origin.actionRequestAttributionV1 ? origin.caller.authenticatedStarterV1 : undefined;
+      if (unsettled && !starter) {
+        return { ok: false, errorCode: 'approval_requester_unavailable', error: APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 };
+      }
+      if (starter && (context.authority !== 'present_user' || context.runtimeAccountId !== starter.requester.accountId
+        || (context.serverIdentityId ?? context.serverId) !== starter.requester.serverId)) {
+        return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
+      }
+    }
     // Session-only proof cannot authorize an ordinary Account-owned request.
     // Retained shared/unknown requests cannot infer a replacement approver;
     // attribution-absent history and settled observation retain their custody.
     if (context.requesterApprovalDecision
-      || !['executed', 'failed', 'rejected', 'canceled'].includes(request.status)
-        && origin?.actionRequestAttributionV1
+      || unsettled && origin?.actionRequestAttributionV1
         && (!origin.accountId || isSharedRequesterActionV1({
           actionRequestAttributionV1: origin.actionRequestAttributionV1, runtimeAccountId: origin.accountId,
         }))) {
@@ -717,6 +743,15 @@ export const ApprovalRequestSchema = lazyZodSchema(() => z.discriminatedUnion('v
   ApprovalRequestV2Schema,
 ]));
 export type ApprovalRequest = z.infer<typeof ApprovalRequestSchema>;
+
+/** Consent is recorded and no executor has claimed or settled the effect. */
+export function isApprovalAwaitingExecution(request: ApprovalRequest): boolean {
+  return request.status === 'approved' && request.decision?.kind === 'approve' && !request.execution;
+}
+
+export function isApprovalCanceledBeforeExecution(execution: ApprovalExecutionV1 | ApprovalExecutionV2 | undefined): boolean {
+  return execution?.ok === false && execution.errorCode === 'approval_canceled' && execution.effectAttempted === false;
+}
 export const StoredApprovalRequestSchema = createStoredReadSchema(ApprovalRequestSchema);
 
 /**
@@ -814,6 +849,7 @@ export function isSessionDiscussionApprovalPublicationV1(approval: ApprovalReque
  */
 export function requiresExactDaemonApprovalReplay(approval: ApprovalRequest): boolean {
   if (approval.v !== 2) return false;
+  if (requiresLiveCliApprovalOrigin(approval)) return false;
   if (approval.requesterConfirmation) return true;
   const origin = approval.executionOriginV1;
   const actionId = ActionIdSchema.safeParse(approval.actionId);
@@ -854,3 +890,12 @@ export function requiresExactDaemonApprovalReplay(approval: ApprovalRequest): bo
 }
 
 export { resolveApprovalExecutor } from './resolveApprovalExecutor.js';
+export {
+  LIVE_CLI_APPROVAL_DECIDE_METHOD,
+  LIVE_CLI_APPROVAL_ORIGIN_CLIENT_PURPOSE,
+  LiveCliApprovalDecisionSchema,
+  isLiveCliApprovalOriginMethod,
+  liveCliApprovalUnavailable,
+  readLiveCliApprovalOriginScope,
+  requiresLiveCliApprovalOrigin,
+} from './liveCliOrigin.js';

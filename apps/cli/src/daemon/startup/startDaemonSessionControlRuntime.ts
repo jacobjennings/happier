@@ -9110,14 +9110,6 @@ daemonWorkSignal: AbortSignal;
               return machine ? machine.executeMachineServiceAction(request)
                 : Promise.resolve({ kind: 'unavailable' as const, reason: 'admission_unavailable' as const });
             },
-            machineReboot: request => {
-              const machine = params.getApiMachineForSessions();
-              return machine ? machine.executeMachineRebootAction({ ...request, context: { ...request.context,
-                // Only this receiving factory possesses genuine transport custody.
-                machineAdmission: ingress.machineAdmission,
-                verifyMachineAdmissionCurrent: ingress.verifyMachineAdmissionCurrent,
-              } }) : Promise.resolve({ kind: 'unavailable' as const, reason: 'admission_unavailable' as const });
-            },
             invoke: async (method, request, options) => {
               const machine = params.getApiMachineForSessions();
               if (!machine) throw Object.assign(new Error('Machine transport is unavailable'), { code: 'machine_transport_unavailable' });
@@ -9260,6 +9252,7 @@ daemonWorkSignal: AbortSignal;
         readInstallationIdentityIfExistsSync()?.installationId ?? null,
       cleanupRequesterMachineSessions: cleanupSessions,
       cleanupRequesterMachineServices: cleanupServices,
+      resourceWatches: pluginRuntimeController,
     };
     if (params.onMachineAccessLossReceiverReady) {
       params.onMachineAccessLossReceiverReady(machineAccessLossReceiver);
@@ -11640,6 +11633,11 @@ daemonWorkSignal: AbortSignal;
       ? {
           currentServerId: params.serverId,
           currentServerHttpBaseUrl: params.serverBaseUrl,
+          invokeResource: async (method, request, context) => {
+            const apiMachine = params.getApiMachineForSessions();
+            if (!apiMachine) throw new PluginError({ code: 'service_admission_unavailable' });
+            return apiMachine.invokeLocalMachineAction(method, request, { signal: context.signal, rpcContext: context });
+          },
           acquirePluginRuntimeRegistryLease: acquireDaemonPluginRuntimeRegistryLease,
           resolvePluginExecutionOriginContext: () => params.resolveCurrentMachineExecutionOriginContext?.() ?? null,
           resolveAccountPluginExecutionSelection: async (pluginId, registry, signal) =>

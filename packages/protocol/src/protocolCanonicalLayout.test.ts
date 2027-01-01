@@ -1,9 +1,12 @@
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
+import * as externalActionApi from '@happier-dev/protocol/actions/externalActionApi';
+import * as externalActionLimits from '@happier-dev/protocol/actions/externalActionLimits';
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const requireFromTest = createRequire(import.meta.url);
@@ -55,17 +58,13 @@ describe('Protocol package runtime contracts', () => {
         expect(findDuplicateJsonObjectKeys(raw, packageJsonPath)).toEqual([]);
     });
 
-    it('keeps external Action response limits under one browser-safe owner', async () => {
-        const [api, limits] = await Promise.all([
-            import('@happier-dev/protocol/actions/externalActionApi'),
-            import('@happier-dev/protocol/actions/externalActionLimits'),
-        ]);
-        expect(api.EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES)
-            .toBe(limits.EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES);
-        expect(api.measureExternalActionResultResponseEnvelopeUtf8BytesV1)
-            .toBe(limits.measureExternalActionResultResponseEnvelopeUtf8BytesV1);
-        expect(api.isExternalActionResultWithinResponseEnvelopeLimitV1)
-            .toBe(limits.isExternalActionResultWithinResponseEnvelopeLimitV1);
+    it('keeps external Action response limits under one browser-safe owner', () => {
+        expect(externalActionApi.EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES)
+            .toBe(externalActionLimits.EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES);
+        expect(externalActionApi.measureExternalActionResultResponseEnvelopeUtf8BytesV1)
+            .toBe(externalActionLimits.measureExternalActionResultResponseEnvelopeUtf8BytesV1);
+        expect(externalActionApi.isExternalActionResultWithinResponseEnvelopeLimitV1)
+            .toBe(externalActionLimits.isExternalActionResultWithinResponseEnvelopeLimitV1);
     });
 
     it('resolves every published default subpath to its emitted runtime entrypoint', () => {
@@ -80,6 +79,22 @@ describe('Protocol package runtime contracts', () => {
             expect(requireFromTest.resolve(packageSpecifier), packageSpecifier)
                 .toBe(resolve(packageDir, target.default ?? ''));
         }
+    });
+
+    it.each([
+        { conditionArgs: ['--conditions=happier-source'], target: 'src/push/pushNotificationTest.ts' },
+        { conditionArgs: [], target: 'dist/push/pushNotificationTest.js' },
+    ])('loads the push diagnostic schema from $target through its package subpath', ({ conditionArgs, target }) => {
+        // A plain Node process exercises the actual export conditions without Vitest's source aliases.
+        execFileSync(process.execPath, [
+            ...conditionArgs, '--input-type=module', '--eval', `
+                import assert from 'node:assert/strict';
+                import { PushNotificationTestResultSchema } from '@happier-dev/protocol/push/pushNotificationTest';
+
+                assert.equal(import.meta.resolve('@happier-dev/protocol/push/pushNotificationTest'), process.argv[1]);
+                assert.deepEqual(PushNotificationTestResultSchema.parse({ status: 'accepted' }), { status: 'accepted' });
+            `, pathToFileURL(resolve(packageDir, target)).href,
+        ], { cwd: packageDir });
     });
 
     it('emits current Follow, permission, and Board helpers through their declared public entrypoints', async () => {

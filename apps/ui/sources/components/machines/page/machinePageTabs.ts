@@ -10,6 +10,7 @@ import type { TranslationKeyNoParams } from '@/text';
 import { MachineVitalsBarAccessory } from '@/components/machines/vitals/MachineVitalsRangeBar';
 
 import { MachineOverview } from './MachineOverview';
+import { MachineServicesTab } from '../services/MachineServicesTab';
 import type { MachinePageTabId, MachinePageTabParams, MachinePageTabBodyProps, MachinePageTabBarAccessoryProps } from './machinePageTabQuery';
 
 /**
@@ -58,6 +59,7 @@ export const MACHINE_PAGE_TABS: readonly MachinePageTabEntry[] = [
     { id: 'overview', titleKey: 'machineDetailPage.tabs.overview', Body: MachineOverview, BarAccessory: MachineVitalsBarAccessory, parseParams: () => OVERVIEW_PARAMS },
     { id: 'processes', titleKey: 'machineProcesses.tab', Body: MachineProcessesTab, suspendWhenHidden: true, parseParams: parseMachineProcessesParams },
     { id: 'storage', titleKey: 'machineStorage.tab', Body: MachineStorageTab, suspendWhenHidden: true, BarAccessory: StorageTabBarAccessory, parseParams: parseStorageParams },
+    { id: 'services', titleKey: 'machineDetailPage.tabs.services', Body: MachineServicesTab, suspendWhenHidden: true, parseParams: () => ({ id: 'services' }) },
     { id: 'guard', titleKey: 'machineGuard.tab', Body: GuardTab, suspendWhenHidden: true, BarAccessory: GuardBarAccessory, parseParams: parseGuardParams },
 ];
 

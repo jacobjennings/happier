@@ -103,13 +103,13 @@ export type MachineServiceActionDirectTargetInvocation = Parameters<NonNullable<
 }>;
 
 export type MachineActionDirectTargetTransport = Readonly<{
+  machineReboot?: NonNullable<ActionExecutorDeps['machineReboot']>;
   machineId: string;
   /** Only the installed registered owner consumes an already Home-admitted Project root. */
   openProject?: NonNullable<ActionExecutorDeps['projectsOpen']>;
   /** Exact installed service owner; never re-enter its receiving Machine RPC dispatcher. */
   machineServiceAction?: (request: MachineServiceActionDirectTargetInvocation) => ReturnType<NonNullable<ActionExecutorDeps['machineServiceAction']>>;
   /** Same receiving daemon lifecycle owner; never recursively invoke Machine RPC. */
-  machineReboot?: (request: import('@/daemon/lifecycle/machineReboot').MachineRebootDirectTargetInvocation) => Promise<unknown>;
   invoke: (
     method: string,
     request: unknown,

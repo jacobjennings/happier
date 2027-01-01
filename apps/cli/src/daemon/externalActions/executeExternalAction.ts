@@ -1,4 +1,8 @@
-import { isManagedControllerCodecActionV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isManagedCreationPolicyChildActionV1, matchesManagedCreationPolicyChildV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { sameMachineServiceLogsResourceInput, parseMachineServiceLogsResourceResponse } from './machineServiceLogsResource';
+import type { RpcHandlerContext } from '@/api/rpc/types';
+import { isManagedControllerCodecActionV1, isForeignEncryptedManagedCreationPolicyChildV1, openManagedControllerActionCodecV1, openManagedCreationActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { projectExternalActionWorkflowSessionLeafContextV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectExternalActionManagedAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -173,6 +177,8 @@ export async function executeExternalAction(input: Readonly<{
   externalActionMachineRequestPrivateKey?: string | Uint8Array;
   /** Host transport diagnostics only; never authority or Action input. */
   transportRequestId?: string;
+  /** Exact installed Resource dispatcher; only the verified original logs invocation reaches it. */
+  invokeResource?: (method: string, params: unknown, context: RpcHandlerContext) => Promise<unknown>;
   signal?: AbortSignal;
 }>): Promise<ExecuteExternalActionResult> {
   // Keep both public HTTP origins deterministic: first accept the bounded path
@@ -286,20 +292,30 @@ export async function executeExternalAction(input: Readonly<{
   // The opening target Home already proved for this root; an unchanged resolved
   // target spends that one admission rather than repeating the same POST.
   let rootAdmittedTarget: ExternalActionTargetV1 | undefined;
-  if (managedControllerCodec && executionAuthorization?.success) {
+  const managedCreationCodec = envelope.data.v === 2 ? envelope.data.managedCreationCodec : undefined;
+  const foreignPolicyChild = executionAuthorization?.success
+    && isForeignEncryptedManagedCreationPolicyChildV1(executionAuthorization.data.binding);
+  // Only a Home-authorized foreign policy child may present the installation carrier.
+  if (managedCreationCodec && !foreignPolicyChild) return { kind: 'invalid_request',
+    errorCode: 'invalid_encrypted_envelope', requestId: envelope.data.requestId };
+  if ((managedControllerCodec || managedCreationCodec) && executionAuthorization?.success) {
     const authorization = executionAuthorization.data;
-    const current = await runExternalActionPhase('managed_controller_codec_currentness', input.currentMachineId, () =>
+    const current = await runExternalActionPhase(managedCreationCodec ? 'managed_creation_codec_currentness' : 'managed_controller_codec_currentness', input.currentMachineId, () =>
       input.verifyExecutionAuthorization!({ authorization, effectActionId: actionId.data,
         target: authorization.binding.target, ...(input.signal ? { signal: input.signal } : {}) }));
-    const opened = current.ok && current.value && !input.signal?.aborted ? openManagedControllerActionCodecV1({
-      authorization, machineId: input.currentMachineId, installationId: input.currentInstallationId!,
-      includeInvocation: true,
-      serverIdentityId: authorization.binding.serverIdentityId,
-      installationPrivateKey: typeof input.externalActionMachineRequestPrivateKey === 'string'
-        ? decodeBase64(input.externalActionMachineRequestPrivateKey, 'base64url') : input.externalActionMachineRequestPrivateKey!,
-    }) : null;
-    envelopeCodecMaterial = opened?.material ?? null;
-    controllerInvocation = opened?.invocation;
+    if (current.ok && current.value && !input.signal?.aborted) {
+      const installation = { authorization, machineId: input.currentMachineId, installationId: input.currentInstallationId!,
+        installationPrivateKey: typeof input.externalActionMachineRequestPrivateKey === 'string'
+          ? decodeBase64(input.externalActionMachineRequestPrivateKey, 'base64url') : input.externalActionMachineRequestPrivateKey! };
+      if (managedCreationCodec && envelope.data.v === 2) {
+        envelopeCodecMaterial = openManagedCreationActionCodecV1({ ...installation, envelope: envelope.data });
+      } else {
+        const opened = openManagedControllerActionCodecV1({ ...installation, includeInvocation: true,
+          serverIdentityId: authorization.binding.serverIdentityId });
+        envelopeCodecMaterial = opened?.material ?? null;
+        controllerInvocation = opened?.invocation;
+      }
+    }
     if (!envelopeCodecMaterial) return { kind: 'invalid_request',
       errorCode: envelope.data.v === 2 ? 'invalid_encrypted_envelope' : 'invalid_envelope',
       ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}) };
@@ -319,7 +335,7 @@ export async function executeExternalAction(input: Readonly<{
   const prepareOwnAccount = executionAuthorization?.success && input.prepareRequesterAccountContext !== undefined
     && (isOriginalOwnAccountActionCustody(executionAuthorization.data.binding)
       || isOriginalSessionInputAccountActionCustody(executionAuthorization.data.binding));
-  if (!managedControllerCodec && executionAuthorization?.success && (executionAuthorization.data.requesterAccountContext || prepareOwnAccount)) {
+  if (!envelopeCodecMaterial && executionAuthorization?.success && (executionAuthorization.data.requesterAccountContext || prepareOwnAccount)) {
     const authorization = executionAuthorization.data;
     diagnoseSessionInput('requester_prepare', 'started');
     if (input.signal?.aborted || !input.prepareRequesterAccountContext) return { kind: 'invalid_request',
@@ -354,6 +370,7 @@ export async function executeExternalAction(input: Readonly<{
   }
   try {
   let decodedInput: unknown;
+  let logsOperands: Pick<NonNullable<ReturnType<typeof openExternalActionRequestV2>>, 'resourceContinuation' | 'machineServiceLogsGeneration'> = {};
   let prepare = preparedResponse;
   if (envelope.data.v === 2) {
     const request = envelope.data;
@@ -414,6 +431,8 @@ export async function executeExternalAction(input: Readonly<{
       return { kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope', requestId: request.requestId };
     }
     decodedInput = opened.input;
+    logsOperands = { ...(opened.resourceContinuation ? { resourceContinuation: opened.resourceContinuation } : {}),
+      ...(opened.machineServiceLogsGeneration ? { machineServiceLogsGeneration: opened.machineServiceLogsGeneration } : {}) };
     prepare = (response) => {
       const prepared = prepareExternalActionResponseV2({ binding, request, execution: response.execution,
         executedMachineId: input.currentMachineId, material: encryption.material, randomBytes });
@@ -422,11 +441,29 @@ export async function executeExternalAction(input: Readonly<{
   } else {
     diagnoseSessionInput('strict_envelope_open', 'plain_v1');
     decodedInput = envelope.data.input;
+    logsOperands = envelope.data;
   }
+
+  const hasProtectedLogsOperands = logsOperands.resourceContinuation !== undefined || logsOperands.machineServiceLogsGeneration !== undefined;
+  // The private Resource producer must retain this exact admitted invocation.
+  // Unsupported embeddings still refuse before native IO, never drop operands.
+  if (hasProtectedLogsOperands && (!requesterContext
+    || !accountPrincipal || !executionAuthorization?.success || logsOperands.resourceContinuation && !input.invokeResource
+    || !sameMachineServiceLogsResourceInput(decodedInput, logsOperands, input.currentMachineId, actionId.data))) return { kind: 'invalid_request',
+    errorCode: envelope.data.v === 2 ? 'invalid_encrypted_envelope' : 'invalid_envelope',
+    ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}) };
 
   // Signed outer admission facts and private opened input must describe the
   // same invocation before approval, native submission or Session birth.
   try {
+    const binding = executionAuthorization?.success ? executionAuthorization.data.binding : undefined;
+    if (binding?.managedContinuation && isManagedCreationPolicyChildActionV1(actionId.data)) {
+      const { enrollmentIdentity } = binding.managedContinuation;
+      if (!enrollmentIdentity || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId
+        || !matchesManagedCreationPolicyChildV1(actionId.data, decodedInput, {
+          homeId: binding.serverIdentityId, machineId: binding.machineId, enrollmentIdentity,
+        })) throw new TypeError('Managed creation policy does not match the retained review');
+    }
     if (projectExternalActionRunNowIdempotencyKeyV1(actionId.data, decodedInput) !== envelope.data.idempotencyKey
       || executionAuthorization?.success && executionAuthorization.data.binding.idempotencyKey !== envelope.data.idempotencyKey) {
       throw new TypeError('Manual retry identity mismatch');
@@ -434,7 +471,8 @@ export async function executeExternalAction(input: Readonly<{
     const managedAdmission = projectExternalActionManagedAdmissionV1(actionId.data, decodedInput);
     if (envelope.data.managedAdmission && !sameStrictJsonValue(managedAdmission, envelope.data.managedAdmission)) {
       throw new TypeError('Managed admission input mismatch');
-    } else if (managedAdmission && envelope.data.v === 2 && !envelope.data.managedAdmission) {
+    } else if (managedAdmission && managedAdmission.actionId !== 'machines.managed.bootstrap.retry'
+      && envelope.data.v === 2 && !envelope.data.managedAdmission) {
       throw new TypeError('Missing managed admission projection');
     }
     const recoveryAdmission = executionAuthorization?.success ? executionAuthorization.data.binding.managedAdmission : undefined;
@@ -660,6 +698,16 @@ export async function executeExternalAction(input: Readonly<{
         baseActionStartDiagnosticRecorder(event);
       }
     : undefined;
+  const originalRootCurrentness = hasProtectedLogsOperands
+    ? async () => !input.signal?.aborted && input.isInstallationCurrent?.() !== false
+    : undefined;
+  if (admittedAuthorization && requesterContext && originalRootCurrentness) {
+    admittedAuthorization = Object.defineProperties({ ...admittedAuthorization }, Object.getOwnPropertyDescriptors(admittedAuthorization));
+    Object.defineProperty(admittedAuthorization, 'requesterAccountExecutor', { value: requesterContext.executor, enumerable: false });
+    admittedAuthorization = retainVerifiedExternalActionRequester({ authorization: admittedAuthorization, isCurrent: originalRootCurrentness });
+  }
+  const logsReference = logsOperands.resourceContinuation?.params.resource;
+  const logsGeneration = logsOperands.machineServiceLogsGeneration?.expectedGeneration ?? logsReference?.expectedGeneration;
   const context: ActionExecutorContext = {
     ...(recordActionStartDiagnostic ? { recordActionStartDiagnostic } : {}),
     surface: pluginCaller ? 'plugin' : sessionActionOrigin ? 'agent' : apiTokenPrincipal
@@ -698,7 +746,7 @@ export async function executeExternalAction(input: Readonly<{
     ...(executionAuthorization?.success
       ? {
           externalActionExecutionAuthorization: admittedAuthorization!,
-          ...(actionId.data === 'projects.open' || isProjectWorkspaceSyncPreparationActionV1(actionId.data)
+          ...(hasProtectedLogsOperands || actionId.data === 'projects.open' || isProjectWorkspaceSyncPreparationActionV1(actionId.data)
             ? { originalActionEnvelope: envelope.data } : {}),
           signExternalActionApprovalInput: ({ actionId: approvalActionId, input: approvalInput, target: approvalTarget, requesterConfirmation, sessionTargetsV1 }) =>
             signExternalActionApprovalInputV1({
@@ -729,12 +777,28 @@ export async function executeExternalAction(input: Readonly<{
         ? { actionRequestId: envelope.data.requestId }
         : {}),
     ...(input.signal ? { signal: input.signal } : {}),
+    ...(logsGeneration !== undefined ? { machineServiceLogsResource: {
+      expectedGeneration: logsGeneration,
+      ...(logsReference ? { sourceRevision: logsReference.sourceRevision } : {}),
+    } } : {}),
   };
   let internalExecution: ActionExecuteResult;
   try {
     trace('action_execution.begin');
-    internalExecution = await withWebLatencyTrace(envelope.data.requestId, () => timeWebLatencyPhase('daemon.action.execute', () =>
-      (requesterContext?.executor ?? input.executor).execute(actionId.data, decodedInput, context)));
+    internalExecution = await withWebLatencyTrace(envelope.data.requestId, () => timeWebLatencyPhase('daemon.action.execute', async (): Promise<ActionExecuteResult> => {
+      const continuation = logsOperands.resourceContinuation;
+      if (!continuation) return (requesterContext?.executor ?? input.executor).execute(actionId.data, decodedInput, context);
+      if (context.surface !== 'ui' || context.actionCaller?.kind !== 'host' || !context.signal
+        || !originalRootCurrentness || !admittedAuthorization) return { ok: false, errorCode: 'service_admission_unavailable', error: 'service_admission_unavailable' };
+      const result = await input.invokeResource!(continuation.method, continuation.params, {
+        signal: context.signal, callerInputAuthorization: admittedAuthorization,
+        verifyMachineAdmissionCurrent: originalRootCurrentness,
+        machineServiceLogsActionContext: context,
+      });
+      const response = parseMachineServiceLogsResourceResponse(continuation.method, result);
+      return response.success ? { ok: true, result: response.data }
+        : { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+    }));
     trace('action_execution.end');
   } catch (error) {
     trace('action_execution.threw');
@@ -742,7 +806,9 @@ export async function executeExternalAction(input: Readonly<{
     refuseExternalActionPhase('action_execution', input.currentMachineId, error, { actionId: actionId.data, requestId });
     // Policy preparation runs before protocol execution. Preserve its known
     // refusal without exposing a schema error's input, cause or message.
-    const errorCode = error instanceof AccountSettingsContentInvalidError ? error.code
+    const errorCode = logsOperands.resourceContinuation && context.signal?.aborted ? 'cancelled'
+      : logsOperands.resourceContinuation && isPluginError(error) ? error.code
+      : error instanceof AccountSettingsContentInvalidError ? error.code
       : isPluginError(error) && error.code === 'project_requester_home_unavailable' ? error.code : 'internal_error';
     return prepare({
       v: 1,
@@ -778,7 +844,9 @@ export async function executeExternalAction(input: Readonly<{
       && execution.result.kind === 'approval_request_created'
     )
   ) {
-    const publicResult = SIGNED_ROOT_ACTION_OUTPUT_RUNTIME_SCHEMAS[actionId.data].safeParse(execution.result);
+    const publicResult = logsOperands.resourceContinuation
+      ? { success: true, data: execution.result }
+      : SIGNED_ROOT_ACTION_OUTPUT_RUNTIME_SCHEMAS[actionId.data].safeParse(execution.result);
     execution = publicResult.success
       ? { ok: true, result: publicResult.data }
       : { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };

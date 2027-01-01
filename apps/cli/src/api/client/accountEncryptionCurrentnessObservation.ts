@@ -51,6 +51,7 @@ type Observation = Readonly<{
     subscribeSessionFollowSources(listener: (sourceSessionId: string | null, receiver?: true, availabilityChanged?: boolean, sourceChanged?: false) => void): () => void;
     subscribeSessionInventory(listener: (event: RequesterSessionInventoryObservation) => void): () => void;
     subscribeEnvironmentAccess(listener: (event: RequesterEnvironmentAccessObservation) => void): () => void;
+    waitForEnvironmentAccessBaseline(signal: AbortSignal): Promise<void>;
     dispose(): Promise<void>;
 }>;
 type SharedObservation = Observation & {
@@ -188,6 +189,10 @@ export function acquireRequesterAccountEncryptionCurrentness(scope: Scope): Obse
             subscriptions.add(retire);
             return () => { subscriptions.delete(retire); release(); };
         },
+        waitForEnvironmentAccessBaseline(signal) {
+            if (released) throw new AccountEncryptionCurrentnessUnavailableError();
+            return owned.waitForEnvironmentAccessBaseline(AbortSignal.any([signal, retirement.signal]));
+        },
         async dispose() {
             if (released) return;
             released = true;
@@ -298,6 +303,7 @@ function createObservation(scope: Scope): SharedObservation {
                 const sessionIds = inventoryListeners.size ? new Set<string>() : null;
                 const environmentIds = new Set<string>();
                 let resetEnvironmentAccess = false;
+                let recheckEnvironmentAccess = false;
                 let environmentAccessRetired = false;
                 let resetInventory = false;
                 let inventoryUnavailable = false;
@@ -319,7 +325,7 @@ function createObservation(scope: Scope): SharedObservation {
                                     && (change.entityId === PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1
                                         || change.entityId === TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1
                                         || change.entityId === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1)) {
-                                    resetEnvironmentAccess = true;
+                                    recheckEnvironmentAccess = true;
                                 }
                             }
                             const receiver = readSessionFollowReceiverChangeV1(change);
@@ -369,6 +375,7 @@ function createObservation(scope: Scope): SharedObservation {
                         publishConnectedAccounts({ resetQuotaSchedule: true });
                         if (result.status === 'cursor-gone') {
                             followCursor = result.currentCursor;
+                            followCursorAcknowledged = true;
                             resetInventory = true;
                             resetEnvironmentAccess = true;
                         } else {
@@ -382,6 +389,7 @@ function createObservation(scope: Scope): SharedObservation {
                 if (current() && environmentAccessListeners.size) {
                     if (environmentAccessRetired) publishEnvironmentAccess({ kind: 'retired' });
                     else if (resetEnvironmentAccess) publishEnvironmentAccess({ kind: 'reset' });
+                    else if (recheckEnvironmentAccess) publishEnvironmentAccess({ kind: 'recheck' });
                     else if (environmentIds.size) publishEnvironmentAccess({ kind: 'changes', environmentIds: [...environmentIds] });
                 }
                 if (current() && inventoryListeners.size) publishInventory(inventoryUnavailable ? { kind: 'unavailable' }
@@ -555,6 +563,19 @@ function createObservation(scope: Scope): SharedObservation {
             if (!alreadyDemanded) syncFollowChanges();
             return () => { environmentAccessListeners.delete(listener); };
         },
+        async waitForEnvironmentAccessBaseline(signal) {
+            signal.throwIfAborted();
+            // The cursor catch-up may include historical hints. Subscribe first,
+            // settle that baseline, then admit the live read using current Home access.
+            const captured = lifetime;
+            if (!followSyncPending && !followCursorAcknowledged) syncFollowChanges();
+            const pending = followSyncPending;
+            if (pending) await waitForObservation(pending, signal);
+            signal.throwIfAborted();
+            if (disposed || !connected || !followCursorAcknowledged || captured !== lifetime) {
+                throw new AccountEncryptionCurrentnessUnavailableError();
+            }
+        },
         async releaseCredential(token) {
             if (disposed || token !== activeToken || references.has(token)) return;
             const nextToken = references.keys().next().value;
@@ -632,5 +653,6 @@ export function waitForObservation<T>(operation: Promise<T>, signal: AbortSignal
 
 export type RequesterEnvironmentAccessObservation =
     | Readonly<{ kind: 'changes'; environmentIds: readonly string[] }>
+    | Readonly<{ kind: 'recheck' }>
     | Readonly<{ kind: 'reset' }>
     | Readonly<{ kind: 'retired' }>;

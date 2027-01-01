@@ -4,7 +4,6 @@ import { createUsageSourceActionPort } from '@happier-dev/protocol/actions/execu
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { CliActionDepsParams } from './types';
 import type { CliMachineActionCall, CliMachineActionServerScopeCurrent } from './machineTransport';
-import { verifyManagedCreationAdminAccessInput, verifyManagedCreationAgentIsolationInput } from '@/api/externalActionExecutionAuthorization';
 import { executeCapturedMachineAction } from '@/api/machine/capturedMachineAction';
 import { MACHINE_VITALS_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineVitals';
 import { MACHINE_RESOURCES_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineResources';
@@ -22,8 +21,11 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { CliProjectAdmission, CliProjectAdmissionFailure } from './projectAdmission';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { createMachineServiceControlAction } from './machineServiceControl';
+import { observeMachineServiceLogEnvironmentAccess } from '@/daemon/local/services/launch/machineServiceLogEnvironmentAccess';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+
 export function createCliMachineResourceActionDeps(
-  params: Pick<CliActionDepsParams, 'credentials' | 'isCredentialCurrent' | 'token' | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey' | 'serverIdentityId' | 'machineActionDirectTargetTransport' | 'machineGuardAction' | 'savedSecretOperationContext' | 'serverHttpBaseUrl'>,
+  params: Pick<CliActionDepsParams, 'credentials' | 'isCredentialCurrent' | 'token' | 'machineActionDirectTargetTransport' | 'machineGuardAction' | 'savedSecretOperationContext' | 'serverHttpBaseUrl'>,
   { projectHomeAdmission, callMachineAction, assertProjectRequesterCurrent, projectAccountAdmission, withProjectHome, projectHomeId, deploymentStorage, executionRunActionFailure }: Readonly<{
     projectHomeAdmission: CliProjectAdmission['projectHomeAdmission'];
     callMachineAction: CliMachineActionCall;
@@ -34,7 +36,7 @@ export function createCliMachineResourceActionDeps(
     deploymentStorage: NonNullable<ActionExecutorDeps['deploymentAction']>;
     executionRunActionFailure: (code: string, message?: string, details?: unknown) => CliProjectAdmissionFailure;
   }>,
-): Pick<ActionExecutorDeps, 'machineReachabilityAction' | 'machineStorageAction' | 'machineProcessesAction' | 'machineVitalsAction' | 'machineAgentIsolationAction' | 'machineServiceAction' | 'machineServiceScope' | 'machineServiceControl' | 'machineServiceLogsRead' | 'machineAdminAccessAction' | 'machineReboot' | 'machineResourcesPolicyAction' | 'machineGuardAction' | 'usageSourceAction'> {
+): Pick<ActionExecutorDeps, 'machineReachabilityAction' | 'machineStorageAction' | 'machineProcessesAction' | 'machineVitalsAction' | 'machineAgentIsolationAction' | 'machineServiceAction' | 'machineServiceScope' | 'machineServiceControl' | 'machineServiceLogsRead' | 'machineReboot' | 'machineAdminAccessAction' | 'machineResourcesPolicyAction' | 'machineGuardAction' | 'usageSourceAction'> {
   // The incumbent log reader and inventory projection consume one captured Account read.
   // Keep log refusal codes unchanged; inventory receives only the resulting read fact.
   const canReadServiceEnvironment = async (serverId: string, environmentId: string,
@@ -48,30 +50,20 @@ export function createCliMachineResourceActionDeps(
     }
     return true;
   };
+  // The original log Action has already admitted the Machine. Environment access
+  // is an ordinary read by that exact retained requester, including after the
+  // finite Action proof has expired. Never borrow the Machine custodian's token.
+  const readLogEnvironment = (serverId: string, environmentId: string, context: ActionExecutorContext,
+    signal = context.signal) => {
+    const authorization = context.externalActionExecutionAuthorization;
+    const requester = readRequesterAccountActionContext(authorization);
+    const readContext = authorization?.binding.actionId === 'machines.services.logs.read'
+      && requester && requester.credentials.token === params.token && requester.credentials.token === params.credentials?.token
+      ? { surface: context.surface, authority: context.authority, signal }
+      : { ...context, signal };
+    return canReadServiceEnvironment(serverId, environmentId, readContext);
+  };
   return {
-    machineReboot: async ({ input, context, signal }) => {
-      const denied = await projectAccountAdmission(input.serverId, context);
-      if (denied) return denied;
-      return withProjectHome(() => executeCapturedMachineAction({ actionId: 'machines.reboot', assertCurrent: async () => {
-        signal?.throwIfAborted();
-        if (params.isCredentialCurrent && !await params.isCredentialCurrent())
-          throw Object.assign(new Error('scope-retired'), { code: 'scope-retired' });
-        await assertProjectRequesterCurrent(context);
-        signal?.throwIfAborted();
-      }, invoke: options => {
-        const direct = params.machineActionDirectTargetTransport;
-        // Only the receiving factory installs this private callback, with its
-        // genuine stamped ingress. Other local callers still traverse Home.
-        if (direct?.machineId === input.machineId && direct.machineReboot) return direct.machineReboot({ input, context,
-          canReadEnvironment: async environmentId => await canReadServiceEnvironment(input.serverId, environmentId, context) === true,
-          ...(signal ? { signal } : {}) });
-        return callMachineAction({ machineId: input.machineId, serverId: input.serverId,
-          method: RPC_METHODS.MACHINES_REBOOT, request: input, authority: context.authority,
-          context, effectActionId: 'machines.reboot', exactMachine: true, requireCurrentMachine: true,
-          ...(context.actionRequestId ? { requestId: context.actionRequestId } : {}),
-          ...(signal ? { signal } : {}), ...options });
-      } }));
-    },
     machineServiceControl: createMachineServiceControlAction({
       ...(params.machineActionDirectTargetTransport ? { directMachineId: params.machineActionDirectTargetTransport.machineId } : {}),
       serverId: projectHomeId, callMachineAction, admit: projectAccountAdmission,
@@ -216,11 +208,6 @@ export function createCliMachineResourceActionDeps(
       if (denied) return denied;
       return withProjectHome(async () => {
         const request = MACHINE_AGENT_ISOLATION_ACTION_INPUT_SCHEMAS[actionId].parse(input);
-        if (!await verifyManagedCreationAgentIsolationInput({ actionId, request, context,
-          serverHttpBaseUrl: resolveServerHttpBaseUrl(), daemonToken: params.token, serverIdentityId: params.serverIdentityId,
-          privateKey: params.externalActionMachineRequestPrivateKey, installationId: params.externalActionMachineInstallationId })) {
-          return { ok: false as const, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
-        }
         const assertCurrent = async () => {
           signal?.throwIfAborted();
           if (params.isCredentialCurrent && !await params.isCredentialCurrent()) throw Object.assign(new Error('scope-retired'), { code: 'scope-retired' });
@@ -258,7 +245,7 @@ export function createCliMachineResourceActionDeps(
           ...(signal ? { signal } : {}), ...options });
       } }));
     },
-    machineServiceScope: async ({ input, context }) => {
+    machineServiceScope: async ({ actionId, input, context }) => {
       const direct = params.machineActionDirectTargetTransport;
       if (!direct || direct.machineId !== input.machineId) return null;
       const denied = await projectAccountAdmission(input.serverId, context);
@@ -271,7 +258,8 @@ export function createCliMachineResourceActionDeps(
           await assertProjectRequesterCurrent(context);
         } }, async handle => {
         if (handle.kind === 'adopted') return handle.actionScope;
-        const allowed = await canReadServiceEnvironment(input.serverId, handle.environmentId, context);
+        const readEnvironment = actionId === 'machines.services.logs.read' ? readLogEnvironment : canReadServiceEnvironment;
+        const allowed = await readEnvironment(input.serverId, handle.environmentId, context);
         return allowed === true ? handle.actionScope : allowed;
       });
     },
@@ -291,45 +279,79 @@ export function createCliMachineResourceActionDeps(
           await assertProjectRequesterCurrent(context);
         } }, async handle => {
         if (!approvalScope) return { ok: false as const, errorCode: 'approval_stale', error: 'approval_stale' };
-        if (handle.kind !== 'adopted') {
-          const allowed = await canReadServiceEnvironment(input.serverId, handle.environmentId, context);
-          if (allowed !== true) return allowed;
-        }
-        const result = await (handle.readLogs?.({ ...(input.cursor ? { cursor: input.cursor } : {}), ...(signal ? { signal } : {}) })
-          ?? { kind: 'unavailable' as const, reason: 'unsupported' as const });
-        if (resource?.sourceRevision !== undefined && result.kind === 'page' && result.page.sourceRevision !== resource.sourceRevision)
-          return { kind: 'source-changed' as const, sourceRevision: result.page.sourceRevision };
         const observation = resource?.observation;
-        if (observation && result.kind === 'page') {
-          if (!handle.watchLogs) return { kind: 'unavailable' as const, reason: 'unsupported' as const };
-          const retired = () => observation.retire();
-          handle.retirementSignal.addEventListener('abort', retired, { once: true });
-          let subscription: Awaited<ReturnType<NonNullable<typeof handle.watchLogs>>>;
-          try {
-            subscription = await handle.watchLogs({ signal: observation.signal,
-              ...(input.cursor ? { cursor: input.cursor } : {}), emit: observation.emit });
-          } catch (error) { handle.retirementSignal.removeEventListener('abort', retired); throw error; }
-          observation.accept({ async dispose() {
-            handle.retirementSignal.removeEventListener('abort', retired);
-            await subscription.dispose();
-          } });
-          if (handle.retirementSignal.aborted || !handle.isCurrent()) observation.retire();
+        const readSignal = observation?.signal ?? signal;
+        let releaseEnvironmentAccess: (() => Promise<void>) | undefined;
+        try {
+          if (handle.kind !== 'adopted') {
+            if (observation) {
+              const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
+              if (!requester) return { ok: false as const, errorCode: 'service_admission_unavailable', error: 'service_admission_unavailable' };
+              releaseEnvironmentAccess = await observeMachineServiceLogEnvironmentAccess(requester, handle.environmentId, observation.signal,
+                async () => await readLogEnvironment(input.serverId, handle.environmentId, context, observation.signal) === true,
+                () => observation.emit({ kind: 'unavailable', reason: 'denied' }));
+            }
+            const allowed = await readLogEnvironment(input.serverId, handle.environmentId, context, readSignal);
+            if (allowed !== true) return allowed;
+          }
+          readSignal?.throwIfAborted();
+          const result = await (handle.readLogs?.({ ...(input.cursor ? { cursor: input.cursor } : {}), ...(readSignal ? { signal: readSignal } : {}) })
+            ?? { kind: 'unavailable' as const, reason: 'unsupported' as const });
+          if (resource?.sourceRevision !== undefined && result.kind === 'page' && result.page.sourceRevision !== resource.sourceRevision)
+            return { kind: 'source-changed' as const, sourceRevision: result.page.sourceRevision };
+          if (observation && result.kind === 'page') {
+            if (!handle.watchLogs) return { kind: 'unavailable' as const, reason: 'unsupported' as const };
+            const retired = () => observation.retire();
+            handle.retirementSignal.addEventListener('abort', retired, { once: true });
+            let subscription: Awaited<ReturnType<NonNullable<typeof handle.watchLogs>>>;
+            try {
+              observation.signal.throwIfAborted();
+              subscription = await handle.watchLogs({ signal: observation.signal,
+                ...(input.cursor ? { cursor: input.cursor } : {}), emit: observation.emit });
+            } catch (error) { handle.retirementSignal.removeEventListener('abort', retired); throw error; }
+            const releaseAccess = releaseEnvironmentAccess;
+            observation.accept({ async dispose() {
+              handle.retirementSignal.removeEventListener('abort', retired);
+              try { await subscription.dispose(); }
+              finally { await releaseAccess?.(); }
+            } });
+            releaseEnvironmentAccess = undefined;
+            if (handle.retirementSignal.aborted || !handle.isCurrent()) observation.retire();
+          }
+          return result;
+        } finally {
+          await releaseEnvironmentAccess?.();
         }
-        return result;
       });
+    },
+    machineReboot: async ({ input, context, signal }) => {
+      const denied = await projectAccountAdmission(input.serverId, context);
+      if (denied) return denied;
+      return withProjectHome(() => executeCapturedMachineAction({ actionId: 'machines.reboot', assertCurrent: async () => {
+        signal?.throwIfAborted();
+        if (params.isCredentialCurrent && !await params.isCredentialCurrent()) {
+          throw Object.assign(new Error('scope-retired'), { code: 'scope-retired' });
+        }
+        await assertProjectRequesterCurrent(context);
+        signal?.throwIfAborted();
+      }, invoke: options => {
+        const direct = params.machineActionDirectTargetTransport;
+        if (direct?.machineId === input.machineId && direct.machineReboot) {
+          return direct.machineReboot({ input, context, signal });
+        }
+        return callMachineAction({ machineId: input.machineId, serverId: input.serverId,
+          method: RPC_METHODS.MACHINES_REBOOT, request: input, authority: context.authority,
+          context, effectActionId: 'machines.reboot', exactMachine: true, requireCurrentMachine: true,
+          ...(input.attendInApp ? { timeoutMs: null } : {}),
+          ...(context.actionRequestId ? { requestId: context.actionRequestId } : {}),
+          ...(signal ? { signal } : {}), ...options });
+      } }));
     },
     machineAdminAccessAction: async ({ actionId, input, context, signal }) => {
       const serverId = input.serverId ?? context.serverId ?? projectHomeId;
       const denied = await projectAccountAdmission(serverId, context);
       if (denied) return denied;
       return withProjectHome(async () => {
-        if (actionId === 'machines.setup.adminAccess.set') {
-          if (!await verifyManagedCreationAdminAccessInput({ request: input, context,
-            serverHttpBaseUrl: resolveServerHttpBaseUrl(), daemonToken: params.token, serverIdentityId: params.serverIdentityId,
-            privateKey: params.externalActionMachineRequestPrivateKey, installationId: params.externalActionMachineInstallationId })) {
-            return { ok: false as const, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
-          }
-        }
         return executeCapturedMachineAction({ actionId, assertCurrent: async () => {
           signal?.throwIfAborted();
           if (params.isCredentialCurrent && !await params.isCredentialCurrent()) {

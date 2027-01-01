@@ -33,7 +33,7 @@ import { createCliPendingActionDeps } from '@/session/services/cliPendingActionD
 import { createCliLocalServiceActionDeps } from './cliActionDeps/localServices';
 import { createCliControlActionDeps } from '@/session/services/cliControlActionDeps';
 import { createCliPluginAdministrationActionDeps } from './cliActionDeps/pluginAdministration';
-import { createCliManagedMachineReferences, createCliMachineRebootReferenceReader } from './cliActionDeps/machineReferences';
+import { createCliMachineRebootReferenceReader, createCliManagedMachineReferences } from './cliActionDeps/machineReferences';
 import { createCliSessionCatalogActionDeps } from '@/session/catalogControls/cliActionDeps';
 import { createCliPromptsActionDeps } from './cliActionDeps/prompts';
 import { createCliUsageLimitRecoveryActionDeps } from '@/session/usageLimitRecoveryControls/cliActionDeps';
@@ -394,7 +394,6 @@ export function createCliActionDeps(params: CliActionDepsParams,
   } : undefined;
   const machineReferenceServerUrl = params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
   const managedMachineReferences = createCliManagedMachineReferences(params, { machineReferenceServerUrl, projectAccountAdmission, projectHomeId, readRawRoleSettings, roleArtifactStore });
-  const machineRebootReferences = createCliMachineRebootReferenceReader(params, { machineReferenceServerUrl, projectAccountAdmission, projectHomeId });
   const sourceReader = params.readRoleSources ?? createRoleSourceReader({
     artifactStore: roleArtifactStore, readPluginRoles: params.readPluginRoles,
     accountId: params.credentials ? readAccountIdFromToken(params.credentials.token) ?? undefined : undefined,
@@ -629,6 +628,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
   }) : undefined;
   const deploymentStorageDeps = createCliDeploymentActionDeps({
     serverHttpBaseUrl: todoHomeBaseUrl, admitAccount: admitAccountStorage,
+    resolveEnvironmentReadHomeId: resolveProjectHomeIdentity,
     resolveRequestHeaders: resolveAccountStorageHeaders,
     prepareEnvironment: async request => {
       if (!params.credentials) return executionRunActionFailure('client_required');
@@ -733,7 +733,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const rolesDeps = createCliRolesActionDeps(params, { artifactCallerContext, callSessionActionRpc, isWorkflowAuthorizationCurrent, prepareAccountRoleOverrides, readRawRoleSettings, readReadyAccountRoleOverrides, readRoleSources, resolveActionCallerSession, resolveAgentStartContext, resolveServerRequestHeaders, resolveTransportForSession, roleAccountLifetimeToken, roleAccountScopeKey, roleArtifactStore, sessionList, readAccountRoleOverrides }, () => readEffectiveDeps?.() ?? actionDeps);
   const { sessionUsageLimitWaitResumeEnable, sessionUsageLimitWaitResumeCancel, sessionUsageLimitCheckNow, sessionUsageLimitSwitchAccountNow, sessionUsageLimitConsumeResetCredit } = createCliUsageLimitRecoveryActionDeps(params, { callSessionRpcForTransport, normalizeStringValue, readTransportSessionOwnerMetadata, resolveTransportForSession });
   const promptsDeps = createCliPromptsActionDeps(params, { approvalsStore, callMachineAction, callSessionActionRpc, notSupported, projectHomeId, readCurrentMachineControlIdentity, requireLocalPromptActionMachine, resolveServerRequestHeaders, resolveTransportForSession,
-    readRegistryAppEnvironment: async (environmentId, context) => {
+    readRegistryAppEnvironment: async (demand, context) => {
       const [{ readDeploymentEnvironmentForHost }, { DeploymentEnvironmentGetResultV1Schema }] = await Promise.all([
         import('@/deployments/readEnvironmentForHost'), import('@happier-dev/protocol'),
       ]);
@@ -747,7 +747,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         }
       };
       await assertCurrent(context);
-      return readDeploymentEnvironmentForHost({ environmentId, context }, {
+      return readDeploymentEnvironmentForHost({ ...demand, context }, {
         readMetadata: async request => {
           const loaded = await deploymentStorage('deployments.environments.get', {
             serverId: projectHomeId, environmentId: request.environmentId,
@@ -1142,9 +1142,9 @@ export function createCliActionDeps(params: CliActionDepsParams,
     machineServiceScope: machineResourceDeps.machineServiceScope,
     machineServiceControl: machineResourceDeps.machineServiceControl,
     machineServiceLogsRead: machineResourceDeps.machineServiceLogsRead,
-    machineAdminAccessAction: machineResourceDeps.machineAdminAccessAction,
     machineReboot: machineResourceDeps.machineReboot,
-    machineRebootReferences,
+    machineRebootReferences: createCliMachineRebootReferenceReader(params, { machineReferenceServerUrl, projectAccountAdmission, projectHomeId }),
+    machineAdminAccessAction: machineResourceDeps.machineAdminAccessAction,
     machineResourcesPolicyAction: machineResourceDeps.machineResourcesPolicyAction,
     machineGuardAction: machineResourceDeps.machineGuardAction,
     usageSourceAction: machineResourceDeps.usageSourceAction,

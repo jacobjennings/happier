@@ -796,6 +796,7 @@ const VOICE_CLIENT_CREDENTIAL_METHODS = [
 ] as const;
 
 const MACHINE_MANAGEMENT_METHODS = new Set<string>([
+  RPC_METHODS.MACHINE_ADMIN_ACCESS_SET,
   RPC_METHODS.STOP_DAEMON,
   RPC_METHODS.DAEMON_MEMORY_SETTINGS_SET,
   RPC_METHODS.DAEMON_MEMORY_CLEAR_INDEX,
@@ -815,6 +816,8 @@ const MACHINE_MANAGEMENT_METHODS = new Set<string>([
 ]);
 
 const MACHINE_CUSTODIAN_ONLY_METHODS = new Set<string>([
+  RPC_METHODS.MACHINES_REBOOT,
+  RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH,
   RPC_METHODS.SCM_DIFF_SUMMARY_REVIEWED_MARK,
   RPC_METHODS.SCM_DIFF_SUMMARY_REVIEWED_UNMARK,
   RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_DELETE,
@@ -927,6 +930,12 @@ export const MACHINE_RPC_ROUTE_POLICIES = Object.freeze([
   actionSpecServerRequired(RPC_METHODS.DAEMON_LSP_RENAME_APPLY, 'destructive_or_recovery_mutation', 'Semantic rename requires reviewed hashes and its canonical Action admission.', 'code.rename.apply'),
   actionSpecServerRequired(RPC_METHODS.DAEMON_LSP_FILE_RENAME_APPLY, 'destructive_or_recovery_mutation', 'File rename and importer edits require their canonical Action admission.', 'code.file.rename.apply'),
   actionSpecServerRequired(RPC_METHODS.DAEMON_LSP_CODE_ACTION_APPLY, 'destructive_or_recovery_mutation', 'Server code actions require explicit mutation authority through their canonical Action.', 'code.codeAction.apply'),
+  actionSpecServerRequired(RPC_METHODS.DAEMON_LSP_FORMAT_APPLY, 'destructive_or_recovery_mutation', 'Reviewed formatting uses guarded edits through the canonical Action.', 'code.format.apply'),
+  actionSpecServerRequired(RPC_METHODS.DAEMON_LSP_IMPORTS_ORGANIZE_APPLY, 'destructive_or_recovery_mutation', 'Reviewed import organization uses guarded edits through the canonical Action.', 'code.imports.organize'),
+  actionSpecServerRequired(RPC_METHODS.MACHINE_ADMIN_ACCESS_INSPECT, 'auth', 'Machine admission binds administrator access observation to the installed daemon.', 'machines.setup.adminAccess.inspect'),
+  actionSpecServerRequired(RPC_METHODS.MACHINE_ADMIN_ACCESS_SET, 'destructive_or_recovery_mutation', 'Manage admits the administrator policy update at the target metadata writer and host reconciler.', 'machines.setup.adminAccess.set'),
+  serverRequired(RPC_METHODS.MACHINES_REBOOT, 'destructive_or_recovery_mutation', 'Reboot requires the current custodian and the exact installed Machine lifecycle owner.'),
+  actionSpecServerRequired(RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH, 'auth', 'Provider usage requires the installed Machine and exact requester Account custody.', 'providers.usage.refresh'),
   actionSpecServerRequired(RPC_METHODS.PROJECTS_OPEN, 'auth', 'Project Open requires current requester Account and exact Machine admission before SCM/Sync realization and Account ref acceptance.', 'projects.open'),
   ...Object.entries(PROJECT_FINITE_ACTION_RPC_METHODS_V1).map(([actionId, method]) => actionSpecServerRequired(method, 'auth',
     'Finite Project execution requires its original admitted Action and exact Machine authority before the incumbent finite operation accepts work.', actionId)),

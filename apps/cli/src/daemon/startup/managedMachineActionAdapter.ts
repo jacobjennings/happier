@@ -1,5 +1,6 @@
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps, ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks';
 import { ManagedAcquireInputV1Schema, ManagedControllerUpdateInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -13,11 +14,12 @@ import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externa
 import { isOriginalLocalManagedSetupContext } from '@/api/externalActionExecutionAuthorization';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { logger } from '@/ui/logger';
-import { ManagedRetentionWaitSuperseded } from '@/machines/managed/controllerErrors';
+import { MANAGED_ADMINISTRATOR_LOCKED_FAILURE, ManagedRetentionWaitSuperseded } from '@/machines/managed/controllerErrors';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { ManagedIntentResultSchema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 
-import { prepareInstalledWorkflowActionAuthorization, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
+import { prepareInstalledWorkflowActionAuthorization, type ExternalActionMachineRequestSigningKey, type ManagedCreationPolicyChild } from '@/api/externalActionExecutionAuthorization';
+import type { ManagedMachineAcquisitionDriverInput } from '@/machines/managed/acquire';
 import type { StoredCredentials } from '@/persistence';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
@@ -42,6 +44,8 @@ type ManagedMachineActionAdapterParams = Readonly<{
     observeSessionStartApproval?: (args: Readonly<{ artifactId: string; context: ActionExecutorContext;
         machine: ManagedMachineV1; isCurrent(): Promise<boolean> }>) => Promise<ActionExecuteResult>;
     observeEnvironmentSetupApproval?: ManagedMachineActionAdapterParams['observeSessionStartApproval'];
+    observeEnrollmentPolicyApproval?: ManagedMachineAcquisitionDriverInput['observeEnrollmentPolicyApproval'];
+    resolveEnrollmentPolicyEncryption?: ManagedMachineAcquisitionDriverInput['resolveEnrollmentPolicyEncryption'];
     preflightSessionStart?: (context: ActionExecutorContext) => Promise<boolean>;
     resolveCurrentMachineExecutionOriginContext?: (signal?: AbortSignal) => Promise<CurrentMachineExecutionOriginContext | null>;
     installationIdentity: Readonly<{ installationId: string; privateKey: ExternalActionMachineRequestSigningKey }> | null;
@@ -69,7 +73,7 @@ function isManagedMachinePolicyRetentionSatisfiedAbort(reason: unknown): boolean
 
 /** Captures this runtime's own requester Account services, never borrowed custodian credentials. */
 export function createManagedSessionStartApprovalObserver(params: Readonly<{
-    actionId?: 'session.spawn_new' | 'machines.environment.apply';
+    actionId?: 'session.spawn_new' | 'machines.environment.apply' | 'machines.setup.apply' | ManagedCreationPolicyChild['actionId'];
     credentials: StoredCredentials;
     machineId: string;
     observeRecordedApprovalExecution(args: RecordedApprovalExecutionObservationArgs): Promise<ActionExecuteResult>;
@@ -139,6 +143,8 @@ async function withBoundDriver<T>(params: ManagedMachineActionAdapterParams, sig
                 controller: { machineId: params.machineId, installationId: params.installationIdentity.installationId },
                 runtimeRegistry: lease.registry,
                 externalActionMachineRequestPrivateKey: params.installationIdentity.privateKey,
+                observeEnrollmentPolicyApproval: params.observeEnrollmentPolicyApproval,
+                resolveEnrollmentPolicyEncryption: params.resolveEnrollmentPolicyEncryption,
                 managedProviderOperationAuthority: params.managedProviderOperationAuthority,
                 credentials: controllerCredentials,
                 homeTarget,
@@ -240,7 +246,12 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                         context.operationOwnerUpdate?.update({ observation: null });
                     }
                 } } : {}),
-            }));
+            })).catch((error: unknown) => {
+                if (error instanceof SystemTaskExecutionError && error.code === MANAGED_ADMINISTRATOR_LOCKED_FAILURE.errorCode) {
+                    return MANAGED_ADMINISTRATOR_LOCKED_FAILURE;
+                }
+                throw error;
+            });
         if (actionId !== 'machines.managed.controller.update') return result;
         const machine = ManagedMachineV1Schema.parse(result);
         try {

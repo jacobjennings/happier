@@ -64,10 +64,16 @@ Machine target. A received content ACK survives later cancellation or projection
 failure; preview/read content still requires the captured Account to be current.
 
 Plugin declarations are read-only locations from the existing lazy contribution
-catalog. Their Account union retains proven Machine suppliers, including retained
-offline declarations for the same Account. Supplier retirement removes the
-declaration. Enablement is Account state, not permission to edit the declaration
-or disclose credentials. See [plugin ownership](plugin-platform.md).
+catalog. A packaged app source declares a portable package-relative catalog
+path. The supplying Machine resolves it inside the admitted package root before
+reading. Registry RPC requests identify the source without carrying filesystem
+paths. The Account union retains proven Machine suppliers, including retained
+offline declarations for the same Account. A supplier's changed package
+materialization or runtime occurrence invalidates cached catalog results, even
+at the same package version. The serving Machine stamps the item reference
+with its installation identity. Supplier retirement removes the declaration.
+Enablement is Account state, not permission to edit the declaration or disclose
+credentials. See [plugin ownership](plugin-platform.md).
 
 ## Fetch and installation
 
@@ -223,10 +229,15 @@ act directly; deletion and installation follow their declared confirmations.
 Agent, CLI and MCP requests ask by default. The generated Action reference owns
 the exact inputs and outputs.
 
-Read memos are scoped to the captured Account and source revision. They do not
-grant access or replace current source authority. Failed refresh can preserve
-last-known items only for the same Account/query/source identity; removal,
-disablement or supplier retirement withdraws old results and install authority.
+In 0.3 development, mounted reads and UI memos track the sources each read
+selects by kind and, when given, source ID. Reads of packaged items also track
+the supplying installations and runtime occurrences. Replacing a package at
+the same version refreshes reads that include its catalog. Other reads keep
+their warm results. Memo entries belong to the captured Account. A failed
+refresh can preserve last-known items for the same Account, query, and source
+revision. An acknowledged source edit invalidates affected memo entries even
+when the reads are unmounted. Removal, disablement, or supplier retirement
+withdraws affected results and install authority.
 Acknowledged content/native exports survive a later failure as explicit partial
 receipts: callers must repair the unfinished step rather than repeat the write.
 
@@ -257,6 +268,18 @@ pins, environment edits and session defaults, and duplicate observations write
 nothing. A registry Agent update remains an explicitly approved
 `agents.acp.backends.installFromRegistry` Action. Plugins retain their existing
 update policy.
+An explicit packaged app check selects Environment ids and expected revisions.
+In v0.3, Home reads live Environment metadata after checking project source read
+access. A signed Machine Action binds the selected ids and revisions. Its
+Artifact read opens only the matching Environment content revision, with the
+caller's existing Artifact access. The selected Machine opens the saved template
+pin using the ordinary Artifact codec. A stale revision requires a fresh
+Environment selection. The check reports
+changes to the selected entry's content across package versions, including when
+the same declaration moves its catalog file. It reports
+removal only after reading a catalog that omits the entry. The observations
+leave the Environment pin intact. App checks have no background inventory.
+
 The registry Action declarations admit original Account roots so this transport
 can reach the daemon while retaining Account placement, strict inputs and the
 existing approval policy. Expected upstream failures return per-item `unchecked`

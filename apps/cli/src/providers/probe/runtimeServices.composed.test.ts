@@ -1,3 +1,17 @@
+import { configuration } from '@/configuration';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { resolveProviderContributionRegistryView } from '@/providers/registry/contributions';
+import type { ProviderContributionRegistryView } from '@/providers/registry/types';
+import { createPluginRegistrationScope } from '@happier-dev/plugin-sdk/host/registration';
+import { derivePluginDaemonContributionRegistrationRights } from '@happier-dev/protocol/plugins/contributions/catalog';
+import { parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
+import { DaemonProviderUsageRefreshResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
+import type { RpcHandlerContext, RpcHandlerMap } from '@/api/rpc/types';
+import { registerMachineProviderUsageRpcHandler } from '@/api/machine/rpcHandlers.providerUsage';
+import { createCliProviderActionExecuteV1 } from '@/session/actions/cliActionDeps/createCliProviderActionDeps';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +24,7 @@ import * as persistence from '@/persistence';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_PROVIDER_SETTINGS_V1,
+  encryptSecretStringV1,
   AccountSettingsSchema,
   FeaturesResponseSchema,
   sealSavedSecretResourceStoredContentV1,
@@ -98,13 +113,16 @@ function providerSnapshot(providerSettings: ProviderSettingsV1): ActiveAccountSe
   };
 }
 
-function grantedSettings(providerRegistry = registry) {
+function grantedSettings(providerRegistry: ProviderContributionRegistryView = registry, sourceKey = contributionKey, options?: {
+  apiKeyRef: string;
+}) {
   const base = ProviderSettingsV1Schema.parse({
     ...DEFAULT_PROVIDER_SETTINGS_V1,
     connections: [{
-      v: 1, id: connectionId, source: { kind: 'contribution', contributionKey }, role: 'default',
+      v: 1, id: connectionId, source: { kind: 'contribution', contributionKey: sourceKey }, role: 'default',
       displayName: 'Static provider', displayNameMode: 'automatic', revision: 0, createdAt: 1, updatedAt: 1,
     }],
+    ...(options ? { secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: options.apiKeyRef } } } } : {}),
     manualModelsByConnectionId: {
       pc_static: [{ id: 'manual-a', name: 'Manual A', addedAt: 1 }],
     },
@@ -114,7 +132,10 @@ function grantedSettings(providerRegistry = registry) {
     machineId: 'machine-a',
     providerSettings: base,
     registry: providerRegistry,
-    dnsEvidenceByEndpointUrl: new Map([['https://models.example/v1', ['1.1.1.1']]]),
+    dnsEvidenceByEndpointUrl: new Map(
+      (providerRegistry.providersByContributionKey.get(sourceKey)?.definition.endpointTemplates ?? [])
+        .flatMap(endpoint => endpoint.baseUrl ? [[endpoint.baseUrl, ['1.1.1.1']] as const] : []),
+    ),
   });
   if (resolution.status !== 'resolved') throw new Error('Expected resolved connection');
   return ProviderSettingsV1Schema.parse({
@@ -1401,4 +1422,244 @@ describe('runtime provider services', () => {
     // Join the real advisory demand before removing its runtime-store directory.
     await services.scheduleDemandRefresh({ connectionId: localConnectionId, machineId: 'machine-a' }, 'detail_open');
   });
+});
+
+it('refreshes declared Provider usage through the Machine Action with exact requester scope', async () => {
+  const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-provider-usage-'));
+  temporaryPaths.push(happyHomeDir);
+  const providerId = 'static-provider-'.repeat(7).slice(0, -1);
+  const usageKey = `${contribution.pluginId}/${providerId}`;
+  const parserId = 'key.usage';
+  const billingSlot = 'billing';
+  const privateMarker = 'fixture "provider workspace"';
+  expect(parseProviderActionRequestV1('providers.connections.secrets.bind', {
+    action: 'bindSecret', connectionId, machineId: 'machine-a', scope: 'machine',
+    credentialSlotId: billingSlot, savedSecretId: 'billing-key',
+  }).input).toMatchObject({ credentialSlotId: billingSlot });
+  const usageDefinition = ProviderContributionV1Schema.parse({ ...definition, id: providerId,
+    endpointTemplates: definition.endpointTemplates.map(endpoint => ({
+      ...endpoint, publicHeaders: { 'x-workspace': privateMarker },
+    })), usageSources: [{
+    id: 'key-usage', endpointTemplateId: 'chat', path: '/v1/key', parser: parserId,
+  }, {
+    id: 'credits', endpointTemplateId: 'chat', path: '/v1/credits', parser: parserId,
+    billingCredential: { slotId: billingSlot, destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' } },
+  }] });
+  const scope = createPluginRegistrationScope({
+    pluginId: contribution.pluginId, target: { realm: 'daemon' },
+    rights: derivePluginDaemonContributionRegistrationRights({ providers: [usageDefinition] }),
+  });
+  scope.api.providers.registerUsageParser(providerId, parserId, body => ({ meters: [{
+    meterId: 'spend', label: (body as { label?: string }).label ?? 'Spend',
+    used: Number((body as { used: number }).used), limit: null,
+    unit: 'usd', utilizationPct: null, resetsAt: null, status: 'ok', source: 'provider_api', confidence: 'exact', details: {},
+  }] }));
+  const [registration] = scope.commit();
+  if (registration?.family !== 'providers' || !registration.value.usageParsers) {
+    throw new Error('The declared usage parser was not registered');
+  }
+  const parsersByFormat = registration.value.usageParsers;
+  const usageRegistry = { providersByContributionKey: new Map([[usageKey, {
+    ...contribution, identity: { pluginId: contribution.pluginId, localId: providerId }, definition: usageDefinition,
+  }]]) };
+  const snapshot = providerSnapshot(grantedSettings(usageRegistry, usageKey));
+  const upstream = vi.fn(async (_request: ProviderProbeTransportRequest) => ({
+    status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from('{"used":7}'),
+  }));
+  const services = createRuntimeProviderServices({
+    happyHomeDir, machineId: 'machine-a', registry: usageRegistry,
+    getAccountSettingsSnapshot: () => snapshot,
+    resolveAddresses: async () => ['1.1.1.1'],
+    client: createProviderProbeHttpClient({ resolveAddresses: async () => ['1.1.1.1'], transport: upstream }),
+    featureGate: { isEnabled: () => true },
+    resolveContributedUsageParsers: async () => ({ isCurrent: () => true, parsersByFormat }),
+  });
+  const handlers: RpcHandlerMap = new Map();
+  const method = RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH;
+  registerMachineProviderUsageRpcHandler({
+    rpcHandlerManager: { registerHandler(name, handler) { handlers.set(name, handler); } },
+    machineId: 'machine-a', isEnabled: () => true,
+    usage: { refresh: services.refreshUsage, resolveInstalledScope: async () => ({ getAccountSettingsSnapshot: () => snapshot }) },
+  });
+  expect(resolveMachineRpcRoutePolicy(method)).toMatchObject({
+    actionSpecId: 'providers.usage.refresh', sharedMachineAccess: 'custodian_only',
+  });
+  const context: RpcHandlerContext = {
+    signal: new AbortController().signal,
+    machineAdmission: { machineId: 'machine-a', installationId: 'installation-a', actorAccountId: 'account-a',
+      custodianAccountId: 'account-a', role: 'use', encryptionMode: 'plain' },
+    verifyMachineAdmissionCurrent: async () => true,
+  };
+  let ingress: RpcHandlerContext = context;
+  const execute = createCliProviderActionExecuteV1({
+    credentials: { token: 'fixture', encryption: null }, serverId: 'provider-home', serverHttpBaseUrl: 'https://provider-usage.test',
+    // Replace the Home transport with its exact authenticated ingress stamp.
+    callMachineAction: async ({ method: rpc, request }) => {
+      const handler = handlers.get(rpc);
+      if (!handler) throw new Error('Machine method was not registered');
+      return handler(request, ingress);
+    },
+  });
+  const refresh = (machineId: string) => execute({ actionId: 'providers.usage.refresh', input: { connectionId, machineId } },
+    { surface: 'cli', authority: 'present_user' });
+  const result = await refresh('machine-a');
+  expect(result.ok && DaemonProviderUsageRefreshResponseV1Schema.parse(result.result)).toMatchObject({
+    status: 'success', sources: [
+      { sourceId: 'key-usage', status: 'ok', snapshot: { providerId, meters: [{ used: 7 }] } },
+      { sourceId: 'credits', status: 'not_configured' },
+    ],
+  });
+  expect(upstream).toHaveBeenCalledTimes(1);
+  expect(upstream.mock.calls[0]?.[0].url).toBe('https://models.example/v1/key');
+  await expect(refresh('machine-b')).resolves.toMatchObject({ ok: true, result: {
+    status: 'error', error: { code: 'provider_not_enabled_on_machine' },
+  } });
+  ingress = { ...context, machineAdmission: { ...context.machineAdmission!, actorAccountId: 'account-b' } };
+  await expect(refresh('machine-a')).resolves.toMatchObject({ ok: true, result: {
+    status: 'error', error: { code: 'provider_authorization_changed' },
+  } });
+  expect(upstream).toHaveBeenCalledTimes(1);
+
+  ingress = context;
+  upstream.mockResolvedValueOnce({
+    status: 200, headers: { 'content-type': 'application/json' },
+    body: Buffer.from(JSON.stringify({ used: 7, label: privateMarker })),
+  });
+  await expect(refresh('machine-a')).resolves.toMatchObject({ ok: true, result: {
+    status: 'success', sources: [
+      { sourceId: 'key-usage', status: 'error', error: { code: 'provider_probe_response_invalid' } },
+      { sourceId: 'credits', status: 'not_configured' },
+    ],
+  } });
+  expect(upstream).toHaveBeenCalledTimes(2);
+});
+
+const bundledUsageCases = [
+  {
+    name: 'OpenRouter key usage with optional billing unbound',
+    providerId: 'openrouter',
+    requestUrl: 'https://openrouter.ai/api/v1/key',
+    authorization: 'Bearer fixture-inference-key',
+    body: { data: { usage_daily: 7, limit: 10, limit_remaining: 3 } },
+    sourceId: 'key-usage',
+    meters: [expect.objectContaining({ meterId: 'key-spend-daily', used: 7 })],
+    otherSources: [{ sourceId: 'account-credits', status: 'not_configured' }],
+  },
+  {
+    name: 'DeepSeek balance',
+    providerId: 'deepseek',
+    requestUrl: 'https://api.deepseek.com/user/balance',
+    authorization: 'Bearer fixture-inference-key',
+    body: { is_available: true, balance_infos: [{ currency: 'CNY', total_balance: '110.00' }] },
+    sourceId: 'balance',
+    meters: [expect.objectContaining({ meterId: 'balance-CNY', remaining: 110, currency: 'CNY' })],
+    otherSources: [],
+  },
+  {
+    name: 'Z.AI credit-based quota',
+    providerId: 'zai',
+    requestUrl: 'https://api.z.ai/api/monitor/usage/quota/limit',
+    authorization: 'fixture-inference-key',
+    body: { code: 200, data: { limits: [
+      { type: 'CREDIT_LIMIT', unit: 3, number: 5, percentage: 28 },
+      { type: 'CREDIT_LIMIT', unit: 6, number: 1, percentage: 14 },
+    ] } },
+    sourceId: 'coding-plan-quota',
+    meters: [
+      expect.objectContaining({ meterId: 'coding-plan-5-hour', utilizationPct: 28 }),
+      expect.objectContaining({ meterId: 'coding-plan-weekly', utilizationPct: 14 }),
+    ],
+    otherSources: [],
+  },
+  {
+    name: 'Z.AI token-based quota',
+    providerId: 'zai',
+    requestUrl: 'https://api.z.ai/api/monitor/usage/quota/limit',
+    authorization: 'fixture-inference-key',
+    body: { code: 200, data: { limits: [
+      { type: 'TOKENS_LIMIT', percentage: 42 },
+      { type: 'TIME_LIMIT', percentage: 72 },
+    ] } },
+    sourceId: 'coding-plan-quota',
+    meters: [expect.objectContaining({ meterId: 'coding-plan-5-hour', utilizationPct: 42 })],
+    otherSources: [],
+  },
+];
+
+it.each(bundledUsageCases)('refreshes declared Provider usage from bundled $name', async entry => {
+  const pluginId = `happier.provider.${entry.providerId}`;
+  const key = `${pluginId}/${entry.providerId}`;
+  const happyHomeDir = configuration.happyHomeDir;
+  const fixture = await createAdmittedPluginRuntimeFixture({
+    happyHomeDir,
+    controller: pluginReloadController,
+    runtimeOptions: { pluginIds: [pluginId] },
+  });
+  try {
+    const bundledRegistry = resolveProviderContributionRegistryView(
+      fixture.registry.contributes,
+      fixture.registry.generation,
+      fixture.registry.readPluginOccurrenceId,
+    );
+    const apiKeyRef = 'fixture-provider-key';
+    const apiKey = 'fixture-inference-key';
+    const readKey = new Uint8Array(32).fill(7);
+    const baseSnapshot = providerSnapshot(grantedSettings(bundledRegistry, key, { apiKeyRef }));
+    const snapshot = {
+      ...baseSnapshot,
+      settings: AccountSettingsSchema.parse({ ...baseSnapshot.settings, secrets: [{
+        id: apiKeyRef, name: 'Fixture Provider key', kind: 'apiKey', createdAt: 1, updatedAt: 1,
+        encryptedValue: { _isSecretValue: true, encryptedValue: encryptSecretStringV1(
+          apiKey, readKey, length => new Uint8Array(length).fill(8),
+        ) },
+      }] }),
+      settingsSecretsReadKeys: [readKey],
+    };
+    const upstream = vi.fn(async (_request: ProviderProbeTransportRequest) => ({
+      status: 200, headers: { 'content-type': 'application/json' },
+      body: Buffer.from(JSON.stringify(entry.body)),
+    }));
+    const resolveAddresses = async () => ['1.1.1.1'];
+    const services = createRuntimeProviderServices({
+      happyHomeDir, machineId: 'machine-a', registry: bundledRegistry,
+      getAccountSettingsSnapshot: () => snapshot, resolveAddresses,
+      client: createProviderProbeHttpClient({ resolveAddresses, transport: upstream }),
+      featureGate: { isEnabled: () => true },
+    });
+    const handlers: RpcHandlerMap = new Map();
+    registerMachineProviderUsageRpcHandler({
+      rpcHandlerManager: { registerHandler(name, handler) { handlers.set(name, handler); } },
+      machineId: 'machine-a', isEnabled: () => true,
+      usage: { refresh: services.refreshUsage, resolveInstalledScope: async () => ({ getAccountSettingsSnapshot: () => snapshot }) },
+    });
+    const execute = createCliProviderActionExecuteV1({
+      credentials: { token: 'fixture', encryption: null }, serverId: 'provider-home',
+      serverHttpBaseUrl: 'https://provider-usage.test',
+      callMachineAction: async ({ method, request }) => {
+        const handler = handlers.get(method);
+        if (!handler) throw new Error('Machine method was not registered');
+        return handler(request, {
+          signal: new AbortController().signal,
+          machineAdmission: { machineId: 'machine-a', installationId: 'installation-a', actorAccountId: 'account-a',
+            custodianAccountId: 'account-a', role: 'use', encryptionMode: 'e2ee' },
+          verifyMachineAdmissionCurrent: async () => true,
+        });
+      },
+    });
+    const result = await execute({ actionId: 'providers.usage.refresh', input: { connectionId, machineId: 'machine-a' } },
+      { surface: 'cli', authority: 'present_user' });
+    expect(result.ok && DaemonProviderUsageRefreshResponseV1Schema.parse(result.result)).toMatchObject({
+      status: 'success', sources: [
+        { sourceId: entry.sourceId, status: 'ok', snapshot: { providerId: entry.providerId, state: 'loaded_data',
+          meters: expect.arrayContaining(entry.meters) } },
+        ...entry.otherSources,
+      ],
+    });
+    expect(upstream).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      url: entry.requestUrl,
+      headers: expect.objectContaining({ authorization: entry.authorization }),
+    }));
+  } finally {
+    await fixture.dispose();
+  }
 });

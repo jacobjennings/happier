@@ -1,17 +1,12 @@
+import { isForeignEncryptedManagedCreationPolicyRootV1, matchesManagedCreationPolicyRootV1, sealManagedCreationActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isManagedCreationPolicyChildActionV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedControllerContextOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { createDeploymentChildExecutionProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { type WorkspaceSyncSourceExecutionV1 } from '@happier-dev/protocol/socketRpc';
 import { isMachineSetupPlanRpcChildV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isDeploymentChildRootActionIdV1, deploymentChildEffectActionIdForRootV1, type DeploymentChildRoutingV1 } from '@happier-dev/protocol';
-import { type MachineAdminAccessActionInput } from '@happier-dev/protocol';
-import { type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import axios from '@/api/client/credentialAxios';
-import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { matchesManagedMachineEnrollmentAdminAccessV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { type MachineAgentIsolationPreviewInputV1 } from '@happier-dev/protocol';
-import { type MachineAgentIsolationSetInputV1 } from '@happier-dev/protocol';
-import { matchesManagedMachineEnrollmentAgentIsolationV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { readMachineSetupPlanChildInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isSessionStopChildRootV1 } from '@happier-dev/protocol/actions/sessionSections';
 import { isSessionStopChildV1 } from '@happier-dev/protocol/actions/sessionSections';
@@ -19,10 +14,11 @@ import { type MachineSetupPlanInputV1 } from '@happier-dev/protocol/machines/man
 import { matchesMachineSetupCreationSourcesV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import { type MachineSetupApplyInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { RecordedApprovalExecutionObservationArgs } from '@/session/actions/createCliActionExecutorHarness';
-import { MachineAdminAccessSetInputV1Schema } from '@happier-dev/protocol';
+import { MachineAdminAccessSetInputV1Schema, MachineAgentIsolationPreviewInputV1Schema, MachineAgentIsolationSetInputV1Schema } from '@happier-dev/protocol';
 import { readHostReviewedParentV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { ExternalActionRequesterInvocationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { observeManagedChildApprovalExecution } from './managedChildApproval';
+import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readDeploymentChildRpcV1 } from '@happier-dev/protocol';
 import { doesDeploymentChildInputMatchRootV1 } from '@happier-dev/protocol';
@@ -353,10 +349,10 @@ export function requiresOriginalAccountMachineActionProof(actionId: string, inpu
     || ACTION_ID_FAMILIES_V1.machine_work_summary.some(id => id === actionId)
     || ACTION_ID_FAMILIES_V1.usage_sources.some(id => id === actionId && id !== 'usage.sources.dismiss')
     || ACTION_ID_FAMILIES_V1.machine_agent_install.some(id => id === actionId)
-    || detachedRunLaunch
+    || detachedRunLaunch || actionId === 'workflow.run.start'
     || actionId === 'projects.worker.status' || actionId === 'projects.worker.copy.inspect' || actionId === 'projects.worker.copy.retire'
     || actionId === 'projects.execution.output.read' || actionId === 'projects.execution.output.copy'
-    || actionId === 'machines.environment.apply' || isMachineTerminalActionId(actionId)
+    || actionId === 'machines.environment.apply' || actionId === 'machines.reboot' || isMachineTerminalActionId(actionId)
     || actionId === 'machines.managed.acquire' || actionId === 'machines.managed.inspect'
     || actionId === 'machines.managed.bootstrap.retry' || MANAGED_CONTROL_ACTION_IDS_V1.some(id => id === actionId);
 }
@@ -1099,7 +1095,12 @@ export function isManagedSessionStartTransportAvailable(params: Readonly<{
   material?: Extract<AccountScopedCryptoMaterial, Readonly<{ type: 'dataKey' }>>;
 }>): boolean {
   const root = params.authorization?.binding;
-  return root?.actionId === 'machines.managed.acquire' && root.installationId === params.installationId
+  return root?.actionId === 'machines.managed.acquire' && hasManagedChildTransport(params);
+}
+
+function hasManagedChildTransport(params: Parameters<typeof isManagedSessionStartTransportAvailable>[0]): boolean {
+  const root = params.authorization?.binding;
+  return !!root && root.installationId === params.installationId
     && root.target.kind === 'machine' && root.target.machineId === root.machineId
     && (root.accountEncryptionMode === 'plain' || (root.accountEncryptionMode === 'e2ee' && params.material?.machineKey.length === 32));
 }
@@ -1120,18 +1121,33 @@ export async function dispatchManagedSessionStart(params: ManagedChildDispatchPa
     targetMachineId: params.input.executionTarget.machineId });
 }
 
-async function dispatchManagedChild(params: Omit<ManagedChildDispatchParams, 'input'> & Readonly<{
-  input: SessionSpawnNewInputV2 | MachineEnvironmentApplyInputV1;
-  actionId: 'session.spawn_new' | 'machines.environment.apply'; serverId: string; targetMachineId: string;
-}>): Promise<ActionExecuteResult> {
+export type ManagedCreationPolicyChild = Readonly<
+  { actionId: 'machines.setup.adminAccess.set'; input: ReturnType<typeof MachineAdminAccessSetInputV1Schema.parse> }
+  | { actionId: 'machines.agentIsolation.preview'; input: ReturnType<typeof MachineAgentIsolationPreviewInputV1Schema.parse> }
+  | { actionId: 'machines.agentIsolation.set'; input: ReturnType<typeof MachineAgentIsolationSetInputV1Schema.parse> }>;
+
+export async function dispatchManagedCreationPolicy(params: Omit<ManagedChildDispatchParams, 'input'> & ManagedCreationPolicyChild
+  & Readonly<{ homeTarget: ResolvedHomeTarget }>): Promise<ActionExecuteResult> {
+  return dispatchManagedChild({ ...params, serverId: params.authorization.binding.serverIdentityId, targetMachineId: params.input.machineId });
+}
+
+async function dispatchManagedChild(params: Omit<ManagedChildDispatchParams, 'input'> & (
+  ManagedCreationPolicyChild | Readonly<{ actionId: 'session.spawn_new'; input: SessionSpawnNewInputV2 }>
+  | Readonly<{ actionId: 'machines.environment.apply'; input: MachineEnvironmentApplyInputV1 }>
+) & Readonly<{ serverId: string; targetMachineId: string; homeTarget?: ResolvedHomeTarget }>): Promise<ActionExecuteResult> {
   const fail = (code: string): ActionExecuteResult => ({ ok: false, errorCode: code, error: code });
   const root = params.authorization.binding;
-  if (!isManagedSessionStartTransportAvailable(params)
-    || root.requestId !== params.continuation.creationRequestId) return fail('admission_unavailable');
+  const policyChild = isManagedCreationPolicyChildActionV1(params.actionId) ? params.actionId : undefined;
+  const recipientPolicyAction = isForeignEncryptedManagedCreationPolicyRootV1(root) ? policyChild : undefined;
+  if (root.installationId !== params.installationId || (!recipientPolicyAction && !hasManagedChildTransport(params))
+    || (policyChild ? !matchesManagedCreationPolicyRootV1(root, params.continuation)
+      : root.actionId !== 'machines.managed.acquire' || root.requestId !== params.continuation.creationRequestId)) {
+    return fail('admission_unavailable');
+  }
   if (params.signal?.aborted) return fail('cancelled');
-  let input: SessionSpawnNewInputV2 | MachineEnvironmentApplyInputV1;
+  let input: typeof params.input;
   try {
-    const home = await resolveCliHomeTarget({ kind: 'saved_profile', profileRef: params.serverId });
+    const home = params.homeTarget ?? await resolveCliHomeTarget({ kind: 'saved_profile', profileRef: params.serverId });
     const serverIdentityId = assertResolvedHomeTargetIdentity(home, root.serverIdentityId);
     const destination = normalizeServerHttpBaseUrl(params.serverHttpBaseUrl);
     const capturedHome = params.authorization.requesterHttpProjection;
@@ -1145,9 +1161,15 @@ async function dispatchManagedChild(params: Omit<ManagedChildDispatchParams, 'in
     if (params.actionId === 'session.spawn_new') {
       const parsed = SessionSpawnNewInputV2Schema.parse(params.input);
       input = { ...parsed, executionTarget: { ...parsed.executionTarget, serverId: serverIdentityId } };
-    } else {
+    } else if (params.actionId === 'machines.environment.apply') {
       const parsed = MachineEnvironmentApplyInputV1Schema.parse(params.input);
       if (parsed.homeId !== serverIdentityId || parsed.machineId !== params.targetMachineId) return fail('target_unavailable');
+      input = parsed;
+    } else {
+      const schema = params.actionId === 'machines.setup.adminAccess.set' ? MachineAdminAccessSetInputV1Schema
+        : params.actionId === 'machines.agentIsolation.preview' ? MachineAgentIsolationPreviewInputV1Schema : MachineAgentIsolationSetInputV1Schema;
+      const parsed = schema.parse(params.input);
+      if (parsed.serverId !== serverIdentityId || parsed.machineId !== params.targetMachineId) return fail('target_unavailable');
       input = parsed;
     }
   } catch (error) { refuseExternalActionPhase('managed_child_projection', params.targetMachineId, error); return fail('target_unavailable'); }
@@ -1160,15 +1182,44 @@ async function dispatchManagedChild(params: Omit<ManagedChildDispatchParams, 'in
     accountId: root.accountId, actionId: params.actionId, requestId, target,
     ...('authentication' in root ? { authentication: { kind: root.authentication.kind, tokenEpoch: root.authentication.tokenEpoch } }
       : { credentialId: root.credentialId }) };
-  const envelope = root.accountEncryptionMode === 'e2ee'
-    ? sealExternalActionRequestV2({ binding, input, material: params.material!, randomBytes,
-        ...(params.actionId === 'session.spawn_new' ? { sessionSpawnAdmission: projectApiTokenSessionSpawnAdmissionV1(SessionSpawnNewInputV2Schema.parse(input)) } : {}) })
-    : { v: 1 as const, requestId, target, input };
+  const material = recipientPolicyAction ? { type: 'dataKey' as const, machineKey: randomBytes(32) } : params.material;
+  let envelope: ExternalActionRequestEnvelope;
+  try {
+    if (root.accountEncryptionMode === 'e2ee') {
+      if (!material) return fail('admission_unavailable');
+      const base = sealExternalActionRequestV2({ binding, input, material, randomBytes,
+        ...(params.actionId === 'session.spawn_new' ? { sessionSpawnAdmission: projectApiTokenSessionSpawnAdmissionV1(SessionSpawnNewInputV2Schema.parse(input)) } : {}) });
+      envelope = base;
+      if (recipientPolicyAction) {
+        const path = '/v1/machines/managed/controller/context';
+        const body = { homeId: root.serverIdentityId, managedId: params.continuation.managedId,
+          expectedIntentRevision: params.continuation.expectedIntentRevision,
+          controller: { machineId: root.machineId, installationId: root.installationId }, includeEnrollmentInstallation: true };
+        const response = await axios.post<unknown>(`${params.serverHttpBaseUrl}${path}`, body, {
+          headers: createExternalActionAuthorizedRequestHeaders({ authorization: params.authorization, effectActionId: root.actionId,
+            target: root.target, installationId: params.installationId, method: 'POST', path, body, privateKey: params.privateKey }),
+          ...(params.signal ? { signal: params.signal } : {}), validateStatus: () => true,
+        });
+        if (params.signal?.aborted) return fail('cancelled');
+        const context = ManagedControllerContextOutputV1Schema.safeParse(response.data);
+        if (response.status !== 200 || !context.success || context.data.requestId !== params.continuation.creationRequestId
+          || context.data.enrollmentInstallation?.machineId !== target.machineId) return fail('admission_unavailable');
+        envelope = sealManagedCreationActionCodecV1({ authorization: params.authorization, actionId: recipientPolicyAction,
+          continuation: params.continuation, acquireRequestEnvelopeDigest: context.data.acquireRequestEnvelopeDigest,
+          envelope: base, recipient: context.data.enrollmentInstallation, material, randomBytes });
+      }
+    } else {
+      envelope = { v: 1, requestId, target, input };
+    }
+  } catch (error) {
+    refuseExternalActionPhase('managed_child_projection', params.targetMachineId, error);
+    return fail(params.signal?.aborted ? 'cancelled' : 'admission_unavailable');
+  }
   const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1, machineId: target.machineId,
     envelope, managedContinuation: params.continuation });
   const path = `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${params.actionId}`;
   const headers = createExternalActionAuthorizedRequestHeaders({ authorization: params.authorization,
-    effectActionId: 'machines.managed.acquire', target: root.target, installationId: params.installationId,
+    effectActionId: root.actionId, target: root.target, installationId: params.installationId,
     method: 'POST', path, body, privateKey: params.privateKey });
   try {
     const response = await axios.post<unknown>(`${params.serverHttpBaseUrl}${path}`, body, {
@@ -1186,8 +1237,8 @@ async function dispatchManagedChild(params: Omit<ManagedChildDispatchParams, 'in
       }
       return fail(error.success ? 'code' in error.data ? error.data.code : error.data.error : 'target_unavailable');
     }
-    if (envelope.v === 2 && params.material) return openExternalActionResponseV2({ envelope: response.data,
-      binding, request: envelope, material: params.material }) ?? fail('invalid_encrypted_envelope');
+    if (envelope.v === 2 && material) return openExternalActionResponseV2({ envelope: response.data,
+      binding, request: envelope, material }) ?? fail('invalid_encrypted_envelope');
     const responseEnvelope = ExternalActionResponseEnvelopeV1Schema.safeParse(response.data);
     return responseEnvelope.success && responseEnvelope.data.actionId === params.actionId
       && responseEnvelope.data.requestId === requestId ? responseEnvelope.data.execution : fail('invalid_envelope');

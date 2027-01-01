@@ -21,19 +21,24 @@ async function readDeploymentReferencePage(serverUrl: string, input: MachineDepl
   return MachineDeploymentReferencesPageV1Schema.parse(response.data);
 }
 
-/** Exact requester role read, independent of managed-allocation/artifact/profile setup. */
 export function createCliMachineRebootReferenceReader(params: Pick<CliActionDepsParams, 'credentials'>,
   owner: Readonly<{ machineReferenceServerUrl: string; projectHomeId: string;
     projectAccountAdmission: CliProjectAdmission['projectAccountAdmission'] }>): NonNullable<ActionExecutorDeps['machineRebootReferences']> {
   return async ({ input, context, cursor, signal }) => {
-    if (!params.credentials || await owner.projectAccountAdmission(owner.projectHomeId, context)) throw new Error('requester_authority_unavailable');
+    const credentials = params.credentials;
+    if (!credentials) throw new Error('requester_authority_unavailable');
+    const assertRequester = async () => {
+      const denied = await owner.projectAccountAdmission(input.serverId, context);
+      if (denied) throw Object.assign(new Error(denied.error), { code: denied.errorCode });
+    };
+    await assertRequester();
     return await runWithServerHttpBaseUrl(owner.machineReferenceServerUrl, async () => {
       const { buildCurrentAccountStoredContentCompatibilityHttpHeaders } = await import('@/api/clientCompatibility/cliClientCompatibility');
-      const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${params.credentials!.token}` };
+      const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${credentials.token}` };
       const page = await readDeploymentReferencePage(owner.machineReferenceServerUrl, {
-        homeId: owner.projectHomeId, machineId: input.machineId, ...(cursor ? { cursor } : {}),
+        homeId: context.serverIdentityId ?? owner.projectHomeId, machineId: input.machineId, ...(cursor ? { cursor } : {}),
       }, headers, signal);
-      if (await owner.projectAccountAdmission(owner.projectHomeId, context)) throw new Error('requester_authority_unavailable');
+      await assertRequester();
       return page;
     });
   };

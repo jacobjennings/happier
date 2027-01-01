@@ -45,6 +45,8 @@ import {
 } from './actionOperationDetailPresentation';
 import { resumeActionOperationHandoff } from './resumeActionOperationHandoff';
 import { ActionOperationDetailControls } from './ActionOperationDetailControls';
+import { readActionOperationRebootQuestionV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { RebootAdministratorQuestion } from './RebootAdministratorQuestion';
 import { ProjectCommandOutputPane } from './ProjectCommandOutputPane';
 import { projectActionOperationSourceContext } from './actionOperationSourceContext';
 
@@ -172,6 +174,7 @@ export const ActionOperationDetailModal = React.memo(function ActionOperationDet
     }
 
     const { snapshot, observation } = operation;
+    const rebootQuestion = readActionOperationRebootQuestionV1(snapshot);
     const sourceContext = projectActionOperationSourceContext({
         serverId: operation.serverId,
         snapshot,
@@ -400,6 +403,16 @@ export const ActionOperationDetailModal = React.memo(function ActionOperationDet
                         />
                     ) : null}
                 </ItemGroup>
+            ) : null}
+
+            {rebootQuestion ? (
+                <RebootAdministratorQuestion
+                    key={JSON.stringify([operation.serverId, snapshot.scope.accountId, snapshot.operationId, rebootQuestion.installationId, rebootQuestion.task.id])}
+                    {...rebootQuestion}
+                    serverId={operation.serverId}
+                    accountId={snapshot.scope.accountId}
+                    operationId={snapshot.operationId}
+                />
             ) : null}
 
             <ActionOperationDetailControls

@@ -104,15 +104,17 @@ export async function readSavedSecretReferenceInContext(
     context: SavedSecretReferenceAccountContext,
     reference: string,
     signal?: AbortSignal,
+    disclosure?: Readonly<{ expectedRevision: number }>,
 ): Promise<SavedSecretReferenceReadResult> {
-    const read = await readSavedSecretReferencesInContext(context, [reference], signal);
+    const read = await readSavedSecretReferencesInContext(context, [reference], signal, disclosure);
     return read.ok ? { ok: true, ...read.values.get(reference)! } : read;
 }
 
-async function readSavedSecretReferencesInContext(
+export async function readSavedSecretReferencesInContext(
     context: SavedSecretReferenceAccountContext,
     references: readonly string[],
     signal?: AbortSignal,
+    disclosure?: Readonly<{ expectedRevision: number }>,
 ): Promise<Readonly<{ ok: true; values: ReadonlyMap<string, Readonly<{ value: string; revision: number }>> }>
     | Readonly<{ ok: false; reason: 'unavailable' | 'changed' }>> {
     try {
@@ -127,6 +129,8 @@ async function readSavedSecretReferencesInContext(
             'resourceId' in row && references.includes(row.entry.ref));
         if (resources.length !== references.length || resources.some(resource => resource.entry.materialStatus !== 'ready' || !resource.entry.capabilities.use
             || resource.entry.revision === null)) return { ok: false, reason: 'unavailable' };
+        if (disclosure && resources.some(({ entry }) => !entry.capabilities.manageAccess
+            || entry.revision !== disclosure.expectedRevision)) return { ok: false, reason: 'unavailable' };
 
         // Resource protection is independent of Account Settings protection. Only an
         // encrypted resource requires this Account's recipient-envelope material.
@@ -136,6 +140,7 @@ async function readSavedSecretReferencesInContext(
             const storage = await resolveAccountStorageContext(context.credentials, { encryption, request: context.request, usage: 'identity' });
             if (storage.mode !== accountMode) return { ok: false, reason: 'unavailable' };
         }
+        signal?.throwIfAborted();
         context.assertCurrent();
 
         const opened = await materializeSavedSecretResources({

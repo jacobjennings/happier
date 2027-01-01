@@ -2515,6 +2515,8 @@ export type ActionExecutorDeps = Readonly<{
   }>) => Promise<
     | { decision: 'approve'; request: ApprovalRequest; decisionAuthority?: ActionRequiredAuthority;
         requesterApprovalDecision?: ActionExecutorContext['requesterApprovalDecision'];
+        /** Releases the original CLI's decision route after the execution claim or settlement. Host-local only. */
+        releaseLiveOrigin?: () => void | Promise<void>;
         tokenExecution?: import('../blockingApprovalCoordinator.js').BlockingApprovalTokenExecution }
     | { decision: 'reject'; request: ApprovalRequest; reason?: string }
     | { decision: 'canceled'; request: ApprovalRequest; reason?: string }
@@ -2874,7 +2876,7 @@ export type ActionExecutorDeps = Readonly<{
   savedSecretRevealAction?: (args: Readonly<{
     input: import('../../account/settings/savedSecretResourceActionsV1.js').SharedSavedSecretRevealInputV1;
     context: ActionExecutorContext;
-  }>) => Promise<unknown>;
+  }>) => Promise<import('../../account/settings/savedSecretResourceActionsV1.js').SharedSavedSecretRevealOutputV1 | ActionExecuteFailure>;
   /** The answering client's platform external URL opener. */
   externalUrlOpen?: (args: Readonly<{ url: string; signal?: AbortSignal }>) => Promise<
     Readonly<{ status: 'opened' }> | ActionExecuteFailure

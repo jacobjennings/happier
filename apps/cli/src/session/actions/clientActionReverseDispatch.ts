@@ -5,6 +5,7 @@ import {
   UiActionDispatchRequestV1Schema,
   clientActionUnavailable,
   clientActionAmbiguous,
+  isClientReviewProposalSurface,
   currentUiContextCommandClientRpcMethod,
   currentUiContextReadClientRpcMethod,
   mountedWorkReadClientRpcMethod,
@@ -44,7 +45,6 @@ export function createClientActionReverseDispatcher(
       ok: false as const, errorCode, error: errorCode,
     });
     const client = getMachineClient();
-    // Voice and Settings use the answering Account client's owners even when
     const mountedDiagnosticsActionId = MOUNTED_BROWSER_DIAGNOSTICS_ACTION_IDS.find(id => id === actionId);
     if (mountedDiagnosticsActionId) {
       // The Action has already been admitted here. Continue at its exact mounted
@@ -63,9 +63,18 @@ export function createClientActionReverseDispatcher(
         : parseClientActionDispatchResult(actionId, { v: 1, execution: { ok: true, result } })
           ?? { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
     }
+    // Account Actions use the answering client's owner even when
     // the invoking Agent's Session is in the background. View-specific Actions
     // still require the App viewing their exact Session, without fallback.
-    const accountClientAction = isVoiceConversationActionId(actionId) || isSettingsDeclarationActionIdV1(actionId);
+    const spec = getActionSpec(actionId);
+    const reviewProposal = spec.originalExecution?.clientOwnsReview && isClientReviewProposalSurface(context.surface);
+    const requester = context.externalActionExecutionAuthorization?.binding;
+    if (reviewProposal && requester && requester.accountId !== requester.custodianAccountId) {
+      return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+    }
+    const accountClientAction = isVoiceConversationActionId(actionId) || isSettingsDeclarationActionIdV1(actionId)
+      || reviewProposal
+      || actionId === 'machines.add.local.start' || actionId === 'machines.managed.bootstrap.respond';
     const composerAction = actionId === 'ui.prompts.picker.open' || actionId === 'composer.transaction.apply'
       || actionId === 'composer.attachments.pick';
     const composerRef = composerAction && input && typeof input === 'object'
@@ -104,7 +113,8 @@ export function createClientActionReverseDispatcher(
     if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
     const actionCaller = context.actionCaller ? projectApprovalExecutionOriginCaller(context.actionCaller) : undefined;
     if (context.actionCaller && !actionCaller) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-    const request = UiActionDispatchRequestV1Schema.safeParse({ v: 1, actionId, input, context: {
+    const request = UiActionDispatchRequestV1Schema.safeParse({ v: 1, actionId, input,
+      ...(reviewProposal ? { reviewProposal: true } : {}), context: {
       surface: context.surface ?? 'agent', authority: context.authority ?? 'account_automation',
       ...(context.defaultSessionId ? { defaultSessionId: context.defaultSessionId } : {}),
       ...(context.defaultSessionMachineId ? { defaultSessionMachineId: context.defaultSessionMachineId } : {}),
@@ -112,11 +122,13 @@ export function createClientActionReverseDispatcher(
       ...(actionCaller ? { actionCaller } : {}),
       ...(context.actionRequestId ? { actionRequestId: context.actionRequestId } : {}),
       ...(context.externalActionCredential ? { externalActionCredential: context.externalActionCredential } : {}),
-      ...(context.externalActionTarget ? { externalActionTarget: context.externalActionTarget } : {}),
+      // The daemon target has already served ingress. An App proposal names
+      // its own Action operands and carries no daemon continuation target.
+      ...(!reviewProposal && context.externalActionTarget ? { externalActionTarget: context.externalActionTarget } : {}),
     } });
     if (!request.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
     let issued = false;
-    const sideEffectClass = getActionSpec(actionId).sideEffectClass;
+    const sideEffectClass = spec.sideEffectClass;
     const mayHaveEffect = sideEffectClass !== 'read' && sideEffectClass !== 'none';
     const failureWithCause = (reason: 'client_rpc_transport_failure' | 'client_rpc_invalid_response', code?: string, error?: unknown) => {
       const parsedCode = ClientActionRpcFailureCodeV1Schema.safeParse(code);

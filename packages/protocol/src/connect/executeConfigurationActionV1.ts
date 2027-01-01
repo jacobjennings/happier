@@ -26,23 +26,10 @@ import { normalizeConnectedAccountConfigurationV1, normalizeConnectedAccountConf
 export { normalizeConnectedAccountConfigurationV1, normalizeConnectedAccountConfiguredOrigin, replaceConnectedServiceConfigurationCatalogV1 } from './connectedServiceConfigurationCatalogV1.js';
 export type { ConnectedServiceConfigurationCatalogHostV1, ConnectedServiceConfigurationCatalogWriteV1 } from './connectedServiceConfigurationCatalogV1.js';
 
-import type { PluginConnectedAccountAuthenticationModeV2 } from './pluginConnectedAccountAuthenticationV2.js';
-import type { SharedSavedSecretReferenceSelectionV1 } from '../account/settings/savedSecretReferenceV1.js';
-import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '../plugins/actions/jsonSchemaValidation.js';
+import { saveAccountDirectCredential, type AccountDirectCredentialSaveHost } from './accountDirectCredentialSave.js';
+export { areConnectedAccountManualFieldsValidV1, areConnectedAccountSelectedManualFieldsValidV1 } from './accountDirectCredentialSave.js';
 
 type QuotaResetInput = ReturnType<(typeof inputs)['connectedServices.quota.reset']['parse']>;
-/** One field admission for daemon authentication and declared Account-direct credentials. */
-export function areConnectedAccountManualFieldsValidV1(mode: Extract<PluginConnectedAccountAuthenticationModeV2, { kind: 'manual' }>,
-  values: Readonly<Record<string, string>>, selectedSecrets: Readonly<Record<string, SharedSavedSecretReferenceSelectionV1>> = {}): boolean {
-  const ids = new Set(mode.fields.map(field => field.id));
-  try {
-    return Object.keys(values).every(id => ids.has(id))
-      && Object.keys(selectedSecrets).every(id => ids.has(id) && !Object.hasOwn(values, id)
-        && mode.fields.some(field => field.id === id && field.secret))
-      && mode.fields.every(field => Object.hasOwn(selectedSecrets, field.id)
-        || isValidPluginJsonSchemaValue(compilePluginJsonSchema(field.schema), values[field.id] ?? ''));
-  } catch { return false; }
-}
 export type ConnectedAccountPurposeMutationV1 = Readonly<{
   purposeBindings: QualifiedConnectedAccountPurposeBindingsV1;
   legacySettingsDelta: Omit<NonNullable<ReturnType<typeof writeAgentDefaultChoice>>, 'connectedAccountPurposeBindingsV1'>;
@@ -53,9 +40,10 @@ export type ConnectedServiceConfigurationActionHostV1 = Readonly<{
   /** Held, admitted descriptors only: never activate or probe a Machine to enumerate setup. */
   readSetupCatalog?(): Promise<ReturnType<(typeof outputs)['connectedServices.catalog.list']['parse']>>;
   configurationCatalog?: ConnectedServiceConfigurationCatalogHostV1;
+  credentialSave?: AccountDirectCredentialSaveHost;
   /** Authenticated transport for the invocation's exact Home. */
   request(input: Readonly<{ method: 'GET' | 'POST' | 'PATCH' | 'DELETE'; path: string; body?: unknown;
-    expectedEffect?: 'qualified-connected-group-delete' }>): Promise<unknown>;
+    expectedEffect?: 'qualified-connected-group-delete' | 'qualified-connected-credential-write' }>): Promise<unknown>;
   /** One acknowledged catalog CAS, atomically retiring any changed predecessor default carriers. */
   mutatePurposeBindings(mutate: ConnectedAccountPurposeMutationIntentV1): Promise<void>;
   resolveAgent(agentId: string, machineId?: string): Promise<AgentDefaultChoiceAgent | null>;
@@ -155,6 +143,8 @@ export async function executeConnectedServiceConfigurationActionV1(
   }
   try {
   switch (actionId) {
+    case 'connectedServices.accounts.credentials.save':
+      return await saveAccountDirectCredential(host, input);
     case 'connectedServices.accounts.list': {
       const args = inputs[actionId].parse(input);
       const raw = await host.request({ method: 'GET', path: '/v1/account/profile' });
@@ -551,10 +541,20 @@ export async function executeConnectedServiceConfigurationActionV1(
       return { applied: true };
     }
   }
-  host.assertCurrent();
-  return { applied: true };
+  return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
   } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'qualified_connected_accounts_inconsistent_peer') {
+    if (error instanceof Error && 'code' in error && (
+      error.code === 'qualified_connected_accounts_inconsistent_peer'
+      || (actionId === 'connectedServices.accounts.credentials.save' && (
+        error.code === 'connect_credential_mutation_superseded'
+        || error.code === 'connect_saved_secret_changed'
+        || error.code === 'connect_credential_not_found'
+        || error.code === 'present_user_required'
+        || error.code === 'connected_account_credential_secret_unavailable'
+        || error.code === 'connect_authentication_mode_mismatch'
+        || error.code === 'connect_reconnect_provider_identity_mismatch'
+      ))
+    )) {
       return { ok: false, errorCode: error.code, error: error.code };
     }
     throw error;

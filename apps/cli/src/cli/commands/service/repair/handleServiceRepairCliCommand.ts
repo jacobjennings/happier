@@ -11,6 +11,7 @@ import type { DoctorSnapshot } from '@/ui/doctorSnapshot';
 import { formatReleaseChannel } from '@/ui/format/releaseChannel';
 import { bold, muted } from '@/ui/format/styles';
 import { configuration } from '@/configuration';
+import { argvBeforeOptionTerminator } from '@/cli/commands/shared/argvFlags';
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { getServerProfile } from '@/server/serverProfiles';
 
@@ -234,11 +235,12 @@ export async function handleServiceRepairCliCommand(params: Readonly<{
   argv: readonly string[];
   commandPath: string;
 }>): Promise<void> {
-  if (params.argv.includes('--help') || params.argv.includes('-h')) {
+  const optionArgs = argvBeforeOptionTerminator(params.argv);
+  if (optionArgs.includes('--help') || optionArgs.includes('-h')) {
     printServiceRepairHelp(params.commandPath);
     return;
   }
-  const parsed = parseRepairInvocation(params.argv);
+  const parsed = parseRepairInvocation(optionArgs);
   const systemUser = resolveBackgroundServiceRepairSystemUser({
     preferredMode: parsed.mode,
     systemUser: parsed.systemUser,

@@ -1,3 +1,4 @@
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -26,8 +27,9 @@ it('resolves Machine Action adapters after the daemon startup executor is publis
   const directory = await mkdtemp(join(tmpdir(), 'happier-machine-actions-startup-'));
   const serverId = 'machine-actions-home';
   const machineId = 'machine-actions-target';
+  // The daemon stores a terminal credential. The CLI reader retires persisted Account bearers.
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 0,
-    provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+    provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
   let active: ApiMachineClient | null = null;
   vi.spyOn(axios, 'get').mockImplementation(async url => {
     if (new URL(url).pathname === '/v1/account/encryption') {
@@ -77,6 +79,11 @@ it('resolves Machine Action adapters after the daemon startup executor is publis
   try {
     const owner = fixture.runtime.externalActionIngressOwner;
     if (!owner) throw new Error('Missing startup-composed Action owner');
+    // The protected Action phase recognizes this canonical error type; a bare
+    // Error with a code property would instead become an internal_error.
+    await expect(owner.invokeResource?.(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ, {}, {
+      signal: new AbortController().signal,
+    })).rejects.toBeInstanceOf(PluginError);
 
     const context = {
       surface: 'ui' as const,
@@ -102,6 +109,9 @@ it('resolves Machine Action adapters after the daemon startup executor is publis
       daemonState: null,
       daemonStateVersion: 0,
     });
+    await expect(owner.invokeResource?.(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ, {}, {
+      signal: new AbortController().signal,
+    })).resolves.toMatchObject({ ok: false, reason: 'invalid_payload' });
     const filesystemExecute = vi.fn(async () => ({
       success: true as const,
       content: Buffer.from('ready').toString('base64'),

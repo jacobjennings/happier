@@ -51,7 +51,9 @@ import { promoteSavedSecretsWithConnectedAccountCatalog, refreshSavedSecretCatal
 import { type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import {
   createSavedSecretMaterializerFromSnapshotV1,
+  readSavedSecretRevisionsFromSnapshotV1,
 } from '@/settings/secrets/savedSecretCatalog';
+import { readSavedSecretMaterializerForOperation } from '@/settings/secrets/savedSecretCatalogRead';
 import {
   parseConnectedAccountConfigurationRecordContent,
 } from '@happier-dev/cli-common/connectedAccounts';
@@ -232,10 +234,34 @@ export function createAccountSettingsConnectedAccountSecrets(input: Readonly<{
     if (resolved.status !== 'ready') return null;
     options?.signal?.throwIfAborted();
     return readSnapshot() === snapshot
-      ? Object.freeze({ value: resolved.value, fingerprint: resolved.fingerprint })
+      ? Object.freeze({
+        value: resolved.value,
+        fingerprint: resolved.fingerprint,
+        catalogFingerprint: resolved.catalogFingerprint,
+      })
       : null;
   };
   return Object.freeze({
+    async admitCredentialReplacement(references, options) {
+      const { snapshot, materializer } = await readSavedSecretMaterializerForOperation({
+        ...input,
+        references: references.map(ref => ({ ref })),
+        signal: options?.signal,
+      });
+      const captured = readSavedSecretRevisionsFromSnapshotV1(snapshot, references, {
+        isCurrent: () => readSnapshot() === snapshot,
+      });
+      if (captured.status !== 'ready') throw new Error('saved_secret_reference_revision_unavailable');
+      return {
+        resourcesByRef: captured.resourcesByRef,
+        async read(reference) {
+          options?.signal?.throwIfAborted();
+          if (input.operationContext && !await input.operationContext.isCurrent(options?.signal)) return null;
+          const resolved = materializer.resolve(reference);
+          return resolved.status === 'ready' ? resolved.value : null;
+        },
+      };
+    },
     async admit(secretIds, options) {
       // A record without references has nothing to admit; the admission owner
       // itself resolves personal-only batches without a Home request.

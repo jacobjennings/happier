@@ -122,7 +122,7 @@ import { readSessionOwnerMetadataView } from "@/sync/domains/session/readSession
 import { getSessionStorageKind } from "@/sync/domains/session/sessionStorageKind";
 import { readSessionPresentationAgentId } from "@/sync/domains/session/presentation/readSessionPresentationAgentId";
 import { sync } from "@/sync/sync";
-import { acceptPendingMessageComposerAdmission, abandonPendingMessageComposerAdmission, preparePendingMessageComposerAdmission } from "@/sync/ops/pendingMessageComposerAdmission";
+import { editPendingMessageWithComposerAdmission } from "@/sync/ops/actions/pendingEdit";
 import { filterReviewCommentDraftsIncludedInPrompt } from "@/sync/domains/input/reviewComments/reviewCommentPrompt";
 import { buildReviewCommentsOutboundMessage } from "@/sync/domains/input/reviewComments/buildReviewCommentsOutboundMessage";
 import { buildReviewCommentsV1MetaPayload } from "@happier-dev/protocol/messages/structured/reviewCommentsInput";
@@ -153,7 +153,7 @@ import { mergeBrowserContextMessageMetaOverrides } from "@/sync/domains/session/
 import { type SessionBrowserContextRuntime } from "@/components/sessions/browser/sessionBrowserContextRuntime";
 import { tryBuildWorkspaceCacheKey } from "@/sync/domains/workspaces/workspaceScope";
 import { nowServerMs } from "@/sync/runtime/time";
-import { decidePendingMessageComposerRotation, derivePendingMessageComposerSuccessorEditState, hydratePendingMessageComposerAttachmentDrafts, readPendingMessageComposerSemanticDraftFieldsToRestore, type PendingMessageComposerEditState, type PendingMessageComposerExposedSuccessor, type PendingMessageComposerSemanticDraftSnapshot as ComposerSemanticDraftSnapshot } from "@/components/sessions/shell/pendingMessageComposerEditSnapshot";
+import { decidePendingMessageComposerRotation, derivePendingMessageComposerSuccessorEditState, hydratePendingMessageComposerAttachmentDrafts, readPendingMessageComposerSemanticDraftFieldsToRestore, reconcileAcceptedPendingComposerAttachments, type PendingMessageComposerEditState, type PendingMessageComposerExposedSuccessor, type PendingMessageComposerSemanticDraftSnapshot as ComposerSemanticDraftSnapshot } from "@/components/sessions/shell/pendingMessageComposerEditSnapshot";
 import { resolveHappierReplayConfig } from "@/sync/domains/session/resume/happierReplayPrompt";
 import { openNewSessionSourceContextNavigation } from "@/components/sessions/new/navigation/newSessionSourceContextNavigation";
 import { buildLiveSessionAuthoringContext } from "@/components/sessions/authoring/context/buildLiveSessionAuthoringContext";
@@ -254,7 +254,6 @@ import { captureSessionComposerMessageAttachments, readSessionComposerMessageInt
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from "@happier-dev/protocol/runtime/input/structuredInputV1";
 import { sanitizeSessionUserMessageSendMeta } from "@happier-dev/protocol/sessions/userMessageRpc";
 import type { ComposerAttachmentDraftV1, ComposerAttachmentInputV1 } from "@happier-dev/protocol/runtime/input/composerAttachmentV1";
-import type { SessionPendingMessageComposerAdmissionAbandonedRequestV1 } from "@happier-dev/protocol/sessions/userMessageRpc";
 import type { ComposerRefV1 } from "@happier-dev/protocol/plugins/ui/composerRef";
 import type { ComposerSnapshotV1, ComposerTransactionResultV1 } from "@happier-dev/protocol/plugins/ui/composer";
 import { SESSION_RUNNER_RUNTIME_METADATA_KEY, SessionRunnerRuntimeStateV1Schema } from "@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1";
@@ -3816,14 +3815,30 @@ export function useSessionComposerController({
         sessionId,
         updatePendingMessageComposerDocument,
     ]);
-    const cancelPendingMessageEdit = React.useCallback(() => {
-        const edit = pendingMessageEditRef.current;
-        if (!edit) return;
+    const releasePendingComposerStages = React.useCallback((
+        edit: PendingMessageComposerEditState,
+        retained: PendingMessageComposerEditState['admittedDocument']['attachments'],
+    ) => {
+        for (const released of readReleasedComposerStagedMediaHandles({
+            composer: { kind: 'pendingMessage', sessionId, localId: edit.localId },
+            previous: edit.document.attachments,
+            next: retained,
+        })) {
+            releaseComposerStagedMedia(released.handle, released.claimant);
+        }
+    }, [sessionId]);
+    const closePendingMessageEdit = React.useCallback((edit: PendingMessageComposerEditState, accepted: boolean) => {
         pendingMessageEditRef.current = null;
         pendingComposerDocumentOwnerRef.current = null;
+        pendingComposerEditExposedSuccessorRef.current = null;
         setPendingMessageEdit(null);
+        releasePendingComposerStages(edit, accepted ? [] : edit.admittedDocument.attachments);
         clearPendingMessageEditDrainHold(edit);
-    }, [clearPendingMessageEditDrainHold]);
+    }, [clearPendingMessageEditDrainHold, releasePendingComposerStages]);
+    const cancelPendingMessageEdit = React.useCallback(() => {
+        const edit = pendingMessageEditRef.current;
+        if (edit) closePendingMessageEdit(edit, false);
+    }, [closePendingMessageEdit]);
     const pendingWithdrawalControllersRef = React.useRef(new Set<AbortController>());
     React.useEffect(() => () => {
         for (const controller of pendingWithdrawalControllersRef.current) controller.abort();
@@ -3847,6 +3862,7 @@ export function useSessionComposerController({
         const attachmentHydration = hydratePendingMessageComposerAttachmentDrafts(
             readObjectRecord(request.message.rawRecord)?.meta,
             editText,
+            { retainAdmittedMedia: request.mode !== 'withdraw' },
         );
         if (attachmentHydration.status !== 'ready') {
             Modal.alert(
@@ -3905,14 +3921,9 @@ export function useSessionComposerController({
             return recovery;
         }
         const previousEdit = pendingMessageEditRef.current;
-        if (previousEdit && previousEdit.pendingId !== request.id) {
-            clearPendingMessageEditDrainHold(previousEdit);
-        }
-        if (previousEdit?.pendingId !== request.id) {
-            // A successor identity belongs to the row that exposed it.
-            pendingComposerEditExposedSuccessorRef.current = null;
-        }
         const localId = request.message.localId ?? request.id;
+        if (previousEdit?.pendingId === localId) return;
+        if (previousEdit) closePendingMessageEdit(previousEdit, false);
         const pendingRef = { kind: 'pendingMessage' as const, sessionId, localId };
         const pendingOwner = createPendingMessageComposerDocumentOwner({
             ref: pendingRef,
@@ -3934,9 +3945,9 @@ export function useSessionComposerController({
             revision: pendingOwner.read().revision,
         } satisfies PendingMessageComposerEditState['document'];
         const nextEdit: PendingMessageComposerEditState = {
-            pendingId: request.id,
+            pendingId: localId,
             localId,
-            holdId: previousEdit?.pendingId === request.id ? previousEdit.holdId : randomUUID(),
+            holdId: randomUUID(),
             accountScope: accountLifetime?.scope ?? null,
             accountLifetime,
             document,
@@ -3960,24 +3971,20 @@ export function useSessionComposerController({
         sessionAccountLifetime,
         sessionAccountScope,
         sessionRouteServerId,
-        clearPendingMessageEditDrainHold,
+        closePendingMessageEdit,
         externalSessionOperationShell.blocksNewOperation,
         sessionId,
     ]);
     React.useEffect(() => {
         const edit = pendingMessageEditRef.current;
-        if (!edit) return;
+        // A Home update can replace the predecessor before the PATCH handoff
+        // finishes settling its daemon receipt. Let the handoff rejoin first.
+        if (!edit || isComposerSending) return;
         const stillQueued = pendingMessages.some((pending) =>
             pending.id === edit.pendingId || pending.localId === edit.pendingId
         );
-        if (stillQueued) return;
-
-        pendingMessageEditRef.current = null;
-        pendingComposerDocumentOwnerRef.current = null;
-        pendingComposerEditExposedSuccessorRef.current = null;
-        setPendingMessageEdit(null);
-        clearPendingMessageEditDrainHold(edit);
-    }, [clearPendingMessageEditDrainHold, pendingMessages]);
+        if (!stillQueued) closePendingMessageEdit(edit, false);
+    }, [closePendingMessageEdit, isComposerSending, pendingMessages]);
     React.useEffect(() => {
         if (!pendingMessageEdit) return;
         publishPendingMessageEditDrainHold(pendingMessageEdit);
@@ -3992,20 +3999,21 @@ export function useSessionComposerController({
         if (!edit) return;
         clearPendingMessageEditDrainHold(edit);
     }, [clearPendingMessageEditDrainHold]);
-    const preparePendingComposerAdmissionCandidate = React.useCallback((
+    const resolvePendingComposerEditReplacement = React.useCallback((
         edit: PendingMessageComposerEditState,
         snapshot: ComposerSubmissionSnapshot,
-    ): Readonly<{
-        attachments: readonly ComposerAttachmentDraftV1[];
-        localId: string;
-        replacementLocalId?: string;
-    }> => {
-        const attachments = snapshot.attachments.map(composerAttachmentViewToDraft);
+        attachments: readonly ComposerAttachmentDraftV1[],
+        requiresReplacement: boolean,
+    ): string | undefined => {
         const admittedByInstanceId = new Map(
             edit.admittedDocument.attachments.map((attachment) => [attachment.instanceId, attachment]),
         );
         const requiresPreparation = attachments.some((attachment) => {
             const admitted = admittedByInstanceId.get(attachment.instanceId);
+            if (admitted?.content?.kind === 'sessionMedia' && !attachment.content) {
+                const { content: _content, ...portable } = admitted;
+                if (sameStrictJsonValue(portable, attachment)) return false;
+            }
             if (sameStrictJsonValue(admitted, attachment)) return false;
             const entry = resolveCurrentComposerAttachmentCatalogEntry(
                 attachment,
@@ -4024,7 +4032,7 @@ export function useSessionComposerController({
         const rotation = decidePendingMessageComposerRotation({
             pendingId: edit.pendingId,
             fingerprint,
-            requiresPreparation,
+            requiresPreparation: requiresReplacement || requiresPreparation,
             exposed: pendingComposerEditExposedSuccessorRef.current,
             allocateLocalId: () => randomUUID(),
         });
@@ -4032,11 +4040,7 @@ export function useSessionComposerController({
         // snapshots keep it, while a changed payload gets a new candidate rather
         // than reusing a potentially admitted one.
         pendingComposerEditExposedSuccessorRef.current = rotation.exposed;
-        return {
-            localId: rotation.replacementLocalId ?? edit.pendingId,
-            ...(rotation.replacementLocalId ? { replacementLocalId: rotation.replacementLocalId } : {}),
-            attachments,
-        };
+        return rotation.replacementLocalId;
     }, [
         composerAttachmentAvailabilityEntriesById,
     ]);
@@ -6333,8 +6337,10 @@ export function useSessionComposerController({
                         const pendingComposerSnapshot = readPendingMessageComposerSnapshot(activePendingEdit);
                         setIsComposerSending(true);
                         try {
-                                let acceptedReplacementLocalId: string | null = null;
-                                let acceptedPreparedAttachments: readonly ComposerAttachmentInputV1[] | null = null;
+                                let acceptedEdit: Readonly<{
+                                    localId: string;
+                                    attachments: readonly ComposerAttachmentInputV1[];
+                                }> | null = null;
                                 let postAcceptanceError: unknown = null;
                                 const result = await submitComposerSnapshot({
                                     snapshot: pendingComposerSnapshot,
@@ -6364,157 +6370,94 @@ export function useSessionComposerController({
                                             if (snapshot.ref.kind !== 'pendingMessage' || !isStructuredInputCurrent()) {
                                                 return { status: 'rejected' };
                                             }
-                                            const candidate = preparePendingComposerAdmissionCandidate(
-                                                activePendingEdit,
-                                                snapshot,
-                                            );
-                                            if (!isStructuredInputCurrent()) {
-                                                return { status: 'rejected' };
-                                            }
-                                            const rawStructuredInput = RawIngressStructuredInputV1Schema.parse({
-                                                v: 1,
-                                                mentions: snapshot.references,
-                                                composerAttachments: candidate.attachments,
+                                            const attachments = snapshot.attachments.map(composerAttachmentViewToDraft);
+                                            const { admission, settlement, settlementError } = await editPendingMessageWithComposerAdmission({
+                                                sessionId,
+                                                pendingId: activePendingEdit.pendingId,
+                                                sourceComposerRef: snapshot.ref,
+                                                text: snapshot.text,
+                                                structuredInput: RawIngressStructuredInputV1Schema.parse({
+                                                    v: 1,
+                                                    mentions: snapshot.references,
+                                                    composerAttachments: attachments,
+                                                }),
+                                                resolveReplacementLocalId: required => resolvePendingComposerEditReplacement(
+                                                    activePendingEdit, snapshot, attachments, required,
+                                                ),
+                                                serverId: sessionRouteServerId,
+                                                signal: composerPluginActionScopeSignal,
+                                                isCurrent: isStructuredInputCurrent,
+                                                ...(pendingAccountLifetime ? { accountLifetime: pendingAccountLifetime, session } : {}),
                                             });
-                                            let preparedForAbandon: Extract<
-                                                import('@happier-dev/protocol').SessionPendingMessageComposerAdmissionPrepareResponseV1,
-                                                { ok: true }
-                                            > | null = null;
-                                            let pendingPatchAccepted = false;
-                                            let preparedAbandoned = false;
-                                            const abandonPrepared = async (): Promise<void> => {
-                                                if (preparedAbandoned || !preparedForAbandon?.sessionMediaCleanup) return;
-                                                if (pendingAccountLifetime && !pendingAccountLifetime.isCurrent()) return;
-                                                const abandonment: SessionPendingMessageComposerAdmissionAbandonedRequestV1 = {
-                                                    sessionId,
-                                                    localId: candidate.localId,
-                                                    structuredInput: preparedForAbandon.structuredInput,
-                                                    stagedMediaHandles: preparedForAbandon.stagedMediaHandles ?? [],
-                                                    ...(preparedForAbandon.stagedMediaReleaseIntents
-                                                        ? { stagedMediaReleaseIntents: preparedForAbandon.stagedMediaReleaseIntents }
-                                                        : {}),
-                                                    sessionMediaCleanup: preparedForAbandon.sessionMediaCleanup,
-                                                };
-                                                await abandonPendingMessageComposerAdmission(sessionId, abandonment, {
-                                                    serverId: sessionRouteServerId,
-                                                    ...(pendingAccountLifetime ? { accountLifetime: pendingAccountLifetime } : {}),
-                                                });
-                                                preparedAbandoned = true;
+                                            acceptedEdit = {
+                                                localId: admission.localId,
+                                                attachments: admission.structuredInput.composerAttachments ?? [],
                                             };
-                                            try {
-                                                const prepared = await preparePendingMessageComposerAdmission(sessionId, {
-                                                    localId: candidate.localId,
-                                                    text: snapshot.text,
-                                                    structuredInput: rawStructuredInput,
-                                                    sourceComposerRef: snapshot.ref,
-                                                }, {
-                                                    serverId: sessionRouteServerId,
-                                                    signal: composerPluginActionScopeSignal,
-                                                    ...(pendingAccountLifetime ? { accountLifetime: pendingAccountLifetime } : {}),
-                                                });
-                                                if (prepared.ok) preparedForAbandon = prepared;
-                                                if (!prepared.ok || !isStructuredInputCurrent()) {
-                                                    await abandonPrepared();
-                                                    return { status: 'rejected' };
-                                                }
-                                                const acceptedComposerAdmission = await sync.updatePendingMessage(
-                                                    sessionId,
-                                                    activePendingEdit.pendingId,
-                                                    prepared.text,
-                                                    prepared.structuredInput,
-                                                    {
-                                                        ...(candidate.replacementLocalId
-                                                            ? { replacementLocalId: candidate.replacementLocalId }
-                                                            : {}),
-                                                        preparedComposerAdmission: {
-                                                            stagedMediaHandles: prepared.stagedMediaHandles ?? [],
-                                                            ...(prepared.stagedMediaReleaseIntents
-                                                                ? { stagedMediaReleaseIntents: prepared.stagedMediaReleaseIntents }
-                                                                : {}),
-                                                            ...(prepared.sessionMediaMetadata
-                                                                ? { sessionMediaMetadata: prepared.sessionMediaMetadata }
-                                                                : {}),
-                                                        },
-                                                        serverId: sessionRouteServerId,
-                                                        ...(pendingAccountLifetime ? {
-                                                            accountLifetime: pendingAccountLifetime,
-                                                            session,
-                                                        } : {}),
-                                                    },
-                                                );
-                                                if (!acceptedComposerAdmission) {
-                                                    await abandonPrepared();
-                                                    throw new Error('Pending Composer PATCH accepted without its canonical admission fact');
-                                                }
-                                                pendingPatchAccepted = true;
-                                                acceptedReplacementLocalId = acceptedComposerAdmission.localId === activePendingEdit.localId
-                                                    ? null
-                                                    : acceptedComposerAdmission.localId;
-                                                acceptedPreparedAttachments = acceptedComposerAdmission.structuredInput.composerAttachments ?? [];
-                                                try {
-                                                    if (pendingAccountLifetime && !pendingAccountLifetime.isCurrent()) {
-                                                        return { status: 'accepted' };
-                                                    }
-                                                    await acceptPendingMessageComposerAdmission(sessionId, acceptedComposerAdmission, {
-                                                        serverId: sessionRouteServerId,
-                                                        ...(pendingAccountLifetime ? { accountLifetime: pendingAccountLifetime } : {}),
-                                                    });
-                                                } catch (error) {
-                                                    // The Pending PATCH is already authoritative. Keep
-                                                    // the accepted outcome while surfacing settlement/
-                                                    // notification failure to the user below.
-                                                    postAcceptanceError = error;
-                                                }
-                                                return { status: 'accepted' };
-                                            } catch (error) {
-                                                if (!pendingPatchAccepted) {
-                                                    await abandonPrepared().catch(() => undefined);
-                                                }
-                                                throw error;
-                                            }
+                                            if (settlement === 'failed') postAcceptanceError = settlementError;
+                                            return { status: 'accepted' };
                                         },
                                     },
                                     clearAcceptedSnapshot: (snapshot) => {
                                         const currentEdit = pendingMessageEditRef.current;
-                                        if (!currentEdit || currentEdit.pendingId !== activePendingEdit.pendingId) return false;
+                                        const owner = pendingComposerDocumentOwnerRef.current;
+                                        if (!acceptedEdit || !owner || !currentEdit
+                                            || currentEdit.holdId !== activePendingEdit.holdId) return false;
                                         if (pendingAccountLifetime && !pendingAccountLifetime.isCurrent()) return false;
                                         if (isPendingMessageComposerSubmissionSnapshotCurrent(currentEdit, snapshot)) {
-                                            pendingMessageEditRef.current = null;
-                                            pendingComposerDocumentOwnerRef.current = null;
-                                            setPendingMessageEdit(null);
-                                            clearPendingMessageEditDrainHold(currentEdit);
+                                            closePendingMessageEdit(currentEdit, true);
                                             return true;
                                         }
-                                        if (acceptedReplacementLocalId && acceptedPreparedAttachments) {
-                                            // The successor row is a new document owner, so the
-                                            // edit state publishes ITS canonical snapshot; carrying
-                                            // the retired owner's revision across would make the
-                                            // presentation revision, the submission currentness
-                                            // compare and the owner's own CAS disagree.
+                                        const admitted = {
+                                            text: snapshot.text,
+                                            mentions: composerStructuredMentionsFromReferences({
+                                                references: snapshot.references,
+                                                existing: currentEdit.admittedDocument.mentions,
+                                            }),
+                                            attachments: acceptedEdit.attachments,
+                                        };
+                                        const attachments = reconcileAcceptedPendingComposerAttachments({
+                                            current: currentEdit.document.attachments,
+                                            submitted: snapshot.attachments.map(composerAttachmentViewToDraft),
+                                            admitted: admitted.attachments,
+                                        });
+                                        let nextEdit: PendingMessageComposerEditState;
+                                        if (currentEdit.localId === acceptedEdit.localId
+                                            || attachments.some(attachment => attachment.content?.kind === 'stagedMedia')) {
+                                            // Newer stages still belong to this mounted document. Only the
+                                            // Pending row identity moves until its stages are sent or removed.
+                                            const revision = owner.replaceDocument({
+                                                text: currentEdit.document.text,
+                                                structuredInputMentions: currentEdit.document.mentions,
+                                                composerAttachments: attachments,
+                                            });
+                                            nextEdit = {
+                                                ...currentEdit,
+                                                pendingId: acceptedEdit.localId,
+                                                document: { ...currentEdit.document, attachments, revision },
+                                                admittedDocument: { ...admitted, revision },
+                                            };
+                                        } else {
                                             const successor = derivePendingMessageComposerSuccessorEditState({
-                                                current: currentEdit,
-                                                sessionId,
-                                                successorLocalId: acceptedReplacementLocalId,
-                                                admitted: {
-                                                    text: snapshot.text,
-                                                    mentions: composerStructuredMentionsFromReferences({
-                                                        references: snapshot.references,
-                                                        existing: currentEdit.admittedDocument.mentions,
-                                                    }),
-                                                    attachments: acceptedPreparedAttachments,
+                                                current: {
+                                                    ...currentEdit,
+                                                    document: { ...currentEdit.document, attachments },
                                                 },
+                                                sessionId,
+                                                successorLocalId: acceptedEdit.localId,
+                                                admitted,
                                                 readMountedEditLocalId: () => pendingMessageEditRef.current?.localId ?? null,
                                             });
-                                            const nextEdit = successor.edit;
                                             pendingComposerDocumentOwnerRef.current = successor.owner;
-                                            pendingMessageEditRef.current = nextEdit;
-                                            setPendingMessageEdit(nextEdit);
-                                            notifyComposerPresentationTargetChanged({
-                                                kind: 'pendingMessage',
-                                                sessionId,
-                                                localId: nextEdit.localId,
-                                            });
+                                            nextEdit = successor.edit;
                                         }
+                                        pendingMessageEditRef.current = nextEdit;
+                                        setPendingMessageEdit(nextEdit);
+                                        releasePendingComposerStages(currentEdit, nextEdit.document.attachments);
+                                        notifyComposerPresentationTargetChanged({
+                                            kind: 'pendingMessage',
+                                            sessionId,
+                                            localId: nextEdit.localId,
+                                        });
                                         return false;
                                     },
                                 });
