@@ -165,6 +165,11 @@ describe('runtime-v2 connected-service continuation composition', () => {
 
     // Identified forced turn uses current queue custody rather than stale explicit/marker origin.
     turnDeferralQueue.recordTurnLifecycleEvent({ sessionId: 'session-1', event: 'task_started', turnId: 'turn-live' });
+    expect(resolveConnectedServiceContinuationOriginForSwitch({
+      sessionId: 'session-1',
+      interruption: 'provider_failed_turn',
+      turnDeferralQueue,
+    })).toBeNull();
     await turnDeferralQueue.requestSwitch({
       sessionId: 'session-1',
       policy: 'defer_until_turn_boundary',
@@ -174,7 +179,13 @@ describe('runtime-v2 connected-service continuation composition', () => {
     });
     expect(resolveConnectedServiceContinuationOriginForSwitch({
       sessionId: 'session-1',
-      interruption: 'forced_turn_cancelled',
+      interruption: resolveConnectedServiceContinuationInterruptionForSwitch({
+        sessionId: 'session-1',
+        interruptedSessionId: 'session-1',
+        action: 'restart_requested',
+        failureDriven: true,
+        turnDeferralQueue,
+      }),
       explicitOriginId: 'stale-marker',
       fallbackPid: 4242,
       turnDeferralQueue,
@@ -191,7 +202,13 @@ describe('runtime-v2 connected-service continuation composition', () => {
     });
     expect(resolveConnectedServiceContinuationOriginForSwitch({
       sessionId: 'session-2',
-      interruption: 'forced_turn_cancelled',
+      interruption: resolveConnectedServiceContinuationInterruptionForSwitch({
+        sessionId: 'session-2',
+        interruptedSessionId: 'session-2',
+        action: 'restart_requested',
+        groupSwitchTriggerReason: 'usage_limit',
+        turnDeferralQueue,
+      }),
       explicitOriginId: 'stale-marker',
       fallbackPid: 7777,
       turnDeferralQueue,

@@ -55,16 +55,13 @@ export function createConnectedServiceContinuationHandler(
       typeof updateSessionMetadataWithRetry
     >[0]['credentials'];
     isCurrent?: () => Promise<boolean>;
-    interruptedOriginId?: string | null;
-    resolveInterruptedOriginId?: (
+    resolveInterruptedOriginId: (
       input: Readonly<{
         sessionId: string;
-        action: 'hot_applied' | 'restart_requested';
-        switchReason?: ConnectedServiceSessionAuthSwitchReason;
         interruption: ConnectedServiceContinuationInterruption;
       }>,
     ) => string | null;
-    resumePromptMode: SessionContinuationResumePromptModeV1;
+    resumePromptMode: SessionContinuationResumePromptModeV1 | (() => Promise<SessionContinuationResumePromptModeV1>);
     customResumePrompt?: string | null;
     recoveryKind?: ConnectedServiceRuntimeFailureClassification['kind'] | null;
     resolveInterruption: (
@@ -103,23 +100,20 @@ export function createConnectedServiceContinuationHandler(
       action: input.action,
       switchReason: input.switchReason,
     });
-    const interruptedOriginId = (
-      params.resolveInterruptedOriginId
-        ? params.resolveInterruptedOriginId({
-            sessionId: input.sessionId,
-            action: input.action,
-            switchReason: input.switchReason,
-            interruption,
-          })
-        : params.interruptedOriginId
-    )?.trim() ?? '';
+    const interruptedOriginId = params.resolveInterruptedOriginId({
+      sessionId: input.sessionId,
+      interruption,
+    })?.trim() ?? '';
     if (!interruptedOriginId) return;
+    const resumePromptMode = typeof params.resumePromptMode === 'function'
+      ? await params.resumePromptMode()
+      : params.resumePromptMode;
     await continuationMessageDispatcher.enqueueInterruptedOriginContinuation({
       sessionId: input.sessionId,
       attemptId: input.attemptId,
       interruptedOriginId,
       interruption,
-      resumePromptMode: params.resumePromptMode,
+      resumePromptMode,
       customResumePrompt: params.customResumePrompt,
       recoveryKind: params.recoveryKind,
     });
@@ -177,6 +171,13 @@ export function resolveConnectedServiceContinuationInterruptionForSwitch(
     return 'none';
   }
   if (
+    input.action === 'restart_requested' &&
+    input.switchReason !== 'pre_turn_group_policy' &&
+    input.turnDeferralQueue.getTurnLifecycleState(input.sessionId).forcedSwitchInterruptedLiveTurn
+  ) {
+    return 'forced_turn_cancelled';
+  }
+  if (
     input.interruptedSessionId === input.sessionId &&
     (input.failureDriven === true ||
       input.groupSwitchTriggerReason === 'usage_limit' ||
@@ -191,10 +192,7 @@ export function resolveConnectedServiceContinuationInterruptionForSwitch(
   ) {
     return 'none';
   }
-  return input.turnDeferralQueue.getTurnLifecycleState(input.sessionId)
-    .forcedSwitchInterruptedLiveTurn
-    ? 'forced_turn_cancelled'
-    : 'clean_boundary';
+  return 'clean_boundary';
 }
 
 export function resolveConnectedServiceContinuationOriginForSwitch(
@@ -232,9 +230,5 @@ export function resolveConnectedServiceContinuationOriginForSwitch(
     }
     return null;
   }
-  const explicitOriginId = input.explicitOriginId?.trim() ?? '';
-  if (explicitOriginId) return explicitOriginId;
-  const activeTurnId =
-    input.turnDeferralQueue.getActiveTurnId(input.sessionId)?.trim() ?? '';
-  return activeTurnId || null;
+  return input.explicitOriginId?.trim() || null;
 }

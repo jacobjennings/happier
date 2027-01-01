@@ -1375,18 +1375,6 @@ describe('requestPlannedRunnerRestart connected-service boundary reporting on 0.
             });
           },
         });
-        const sendMessage = vi.fn(async (input: { localId?: string }) => ({
-          ok: true as const,
-          sessionId: 'sess-1',
-          localId: input.localId ?? 'missing',
-          waited: false,
-          admissionResult: { status: 'accepted' as const, localId: input.localId ?? 'missing' },
-        }));
-        const dispatcher = createConnectedServiceContinuationMessageDispatcher({
-          credentials: { token: 'token-1', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } } as StoredCredentials,
-          sendMessage: sendMessage as typeof import('@/session/services/sendSessionMessage').sendSessionMessage,
-        });
-
         let releaseGate!: () => void;
         const gateReady = new Promise<void>((resolve) => {
           releaseGate = resolve;
@@ -1486,8 +1474,6 @@ describe('requestPlannedRunnerRestart connected-service boundary reporting on 0.
           turnDeferralQueue,
         });
         expect(originId).toBeNull();
-        expect(sendMessage).not.toHaveBeenCalled();
-        expect(dispatcher).toBeDefined();
       } finally {
         kill.mockRestore();
         vi.useRealTimers();

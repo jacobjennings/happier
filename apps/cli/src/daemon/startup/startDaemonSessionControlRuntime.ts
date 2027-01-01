@@ -5786,7 +5786,6 @@ daemonWorkSignal: AbortSignal;
                 serviceId: restartInput.serviceId,
                 failurePhase: 'hot_apply',
               });
-          let restartedPid: number | null = null;
           const signalRestart = async () => {
             await assertSessionAccountCurrent(
               builderInput.sessionId,
@@ -5809,7 +5808,7 @@ daemonWorkSignal: AbortSignal;
             );
             // The FSM's restart-resume fallback when hot-apply is ineligible is
             // gated through deferral and spawn-time reachability.
-            const restart = await requestConnectedServiceRestartWithDeferral({
+            return await requestConnectedServiceRestartWithDeferral({
               sessionId: builderInput.sessionId,
               tracked,
               source: 'automatic',
@@ -5834,10 +5833,6 @@ daemonWorkSignal: AbortSignal;
               onSignalFailureLogMessage:
                 '[DAEMON RUN] Failed to restart connected-service auth group session',
             });
-            if (restart.signaled) {
-              restartedPid = tracked.pid;
-            }
-            return restart;
           };
           const signalRestartWithoutConfirmedApply =
             async (): Promise<ConnectedServiceAuthGroupGenerationApplyFailure> => {
@@ -6064,13 +6059,12 @@ daemonWorkSignal: AbortSignal;
                     );
                     return true;
                   },
-                  interruptedOriginId: builderInput.interruptedOriginId,
                   resolveInterruptedOriginId: ({ sessionId, interruption }) =>
                     resolveConnectedServiceContinuationOriginForSwitch({
                       sessionId,
                       interruption,
                       explicitOriginId: builderInput.interruptedOriginId,
-                      fallbackPid: restartedPid ?? tracked?.pid ?? null,
+                      fallbackPid: tracked?.pid ?? null,
                       turnDeferralQueue: connectedServiceTurnDeferralQueue,
                     }),
                   resumePromptMode: await resolveContinuationResumePromptMode({
@@ -8320,32 +8314,34 @@ daemonWorkSignal: AbortSignal;
             reason: 'runtime_auth_service_key_unparseable',
           };
         }
+        const resolveRecoveryResumePromptMode = () => resolveContinuationResumePromptMode({
+          serviceId: runtimeAuthServiceKey,
+          groupId: input.classification.groupId,
+          explicit: input.resumePromptMode,
+          readAccountSettings: accountContext
+            ? () => accountContext.readAccountSettingsSnapshot().settings
+            : undefined,
+          loadGroupPolicy: input.classification.groupId
+            ? async () =>
+                (
+                  await readQualifiedConnectedServiceAuthGroup({
+                    serviceId: runtimeAuthServiceKey,
+                    groupId: input.classification.groupId!,
+                    sessionId: input.sessionId,
+                  })
+                )?.policy ?? null
+            : undefined,
+        });
+        const customResumePrompt = readContinuationCustomResumePrompt(
+          accountContext
+            ? accountContext.readAccountSettingsSnapshot().settings
+            : (getActiveAccountSettingsSnapshot()?.settings ?? null),
+        );
         const interruptedContinuation = interruptedOriginId
           ? {
               interruptedOriginId,
-              resumePromptMode: await resolveContinuationResumePromptMode({
-                serviceId: runtimeAuthServiceKey,
-                groupId: input.classification.groupId,
-                explicit: input.resumePromptMode,
-                readAccountSettings: accountContext
-                  ? () => accountContext.readAccountSettingsSnapshot().settings
-                  : undefined,
-                loadGroupPolicy: input.classification.groupId
-                  ? async () =>
-                      (
-                        await readQualifiedConnectedServiceAuthGroup({
-                          serviceId: runtimeAuthServiceKey,
-                          groupId: input.classification.groupId!,
-                          sessionId: input.sessionId,
-                        })
-                      )?.policy ?? null
-                  : undefined,
-              }),
-              customResumePrompt: readContinuationCustomResumePrompt(
-                accountContext
-                  ? accountContext.readAccountSettingsSnapshot().settings
-                  : (getActiveAccountSettingsSnapshot()?.settings ?? null),
-              ),
+              resumePromptMode: await resolveRecoveryResumePromptMode(),
+              customResumePrompt,
               recoveryKind: input.classification.kind,
             }
           : null;
@@ -8356,7 +8352,6 @@ daemonWorkSignal: AbortSignal;
               await assertSessionAccountCurrent(input.sessionId, accountContext);
               return true;
             },
-            interruptedOriginId,
             resolveInterruptedOriginId: ({ sessionId, interruption }) =>
               resolveConnectedServiceContinuationOriginForSwitch({
                 sessionId,
@@ -8365,9 +8360,8 @@ daemonWorkSignal: AbortSignal;
                 fallbackPid: trackedRecoverySession?.pid ?? null,
                 turnDeferralQueue: connectedServiceTurnDeferralQueue,
               }),
-            resumePromptMode: interruptedContinuation?.resumePromptMode ?? 'off',
-            customResumePrompt:
-              interruptedContinuation?.customResumePrompt ?? null,
+            resumePromptMode: interruptedContinuation?.resumePromptMode ?? resolveRecoveryResumePromptMode,
+            customResumePrompt,
             recoveryKind: input.classification.kind,
             resolveInterruption: ({ sessionId, action, switchReason }) =>
               resolveConnectedServiceContinuationInterruptionForSwitch({

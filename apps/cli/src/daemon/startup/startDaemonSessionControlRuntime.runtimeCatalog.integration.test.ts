@@ -19709,7 +19709,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 terminalStatus: 'completed',
             })).resolves.toEqual({
                 status: 'continue',
-                turnCustody: { status: 'ignored_turn_mismatch', activeTurnId: 'session-turn:held-1' },
+                turnCustody: { status: 'ignored_turn_mismatch', activeTurnId: null },
             });
         } finally {
             releaseTerminalMarker(false);

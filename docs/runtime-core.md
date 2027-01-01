@@ -526,9 +526,11 @@ interruption marker without resurrecting `inFlight` or replaying a
 continuation. Once signal admission commits a forced boundary for a live turn
 and the signal is delivered, post-admission `turn_cancelled` and
 `session_restarting` events preserve the interruption witness and current live
-turn origin for recovery continuation (falling back to the interrupted runner
-PID for legacy ID-less turns rather than borrowing an older persisted marker). The selected result and its interruption witness survive a
-failure or deadline while recording the completion event.
+turn origin for recovery continuation. A forced interruption takes precedence
+over an earlier provider failure for the same session. Legacy ID-less turns use
+the interrupted runner PID as their continuation origin. The selected result and
+its interruption witness survive a failure or deadline while recording the
+completion event.
 Busy restart results identify the activity source in their existing diagnostics.
 An unavailable child-activity observation refuses replacement with a partial
 failure, rather than claiming that a turn is in progress.

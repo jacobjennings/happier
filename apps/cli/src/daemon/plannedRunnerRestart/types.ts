@@ -74,8 +74,6 @@ export type PlannedRunnerRestartDeferralQueue = Readonly<{
     resolveCompletionOutcome?: (result: unknown) => ConnectedServiceSwitchDeferralCompletionResolution;
   }>) => Promise<unknown>;
   getTurnLifecycleState?: (sessionId: string) => ConnectedServiceSwitchTurnLifecycleState;
-  getActiveTurnId?: (sessionId: string) => string | null;
-  getForcedInterruptedTurnOriginId?: (sessionId: string) => string | null;
 }>;
 
 export type PlannedRunnerRestartDeferral =
