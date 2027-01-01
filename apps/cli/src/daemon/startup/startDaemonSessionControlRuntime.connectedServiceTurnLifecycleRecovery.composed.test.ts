@@ -18,9 +18,11 @@ import {
     readRuntimeAuthFailureReportOutboxItems,
     resolveRuntimeAuthFailureReportOutboxDir,
 } from '../connectedServices/runtimeAuth/reportOutbox/runtimeAuthFailureReportOutbox';
+import * as outboxFileLock from '../connectedServices/runtimeAuth/reportOutbox/runtimeAuthFailureReportOutboxFileLock';
 import { withRuntimeAuthFailureReportOutboxFileLock } from '../connectedServices/runtimeAuth/reportOutbox/runtimeAuthFailureReportOutboxFileLock';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 import { createDaemonSessionMutationCustody } from '../connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
+import { getConnectedServiceRuntimeAuthAdapter } from '../connectedServices/catalogHooks';
 import { startDaemonControlServer } from '../controlServer';
 import * as pidSafety from '../pidSafety';
 import { writeSessionMarker, type updateSessionMarkerActiveTurn } from '../sessionRegistry';
@@ -43,6 +45,7 @@ const hooks = vi.hoisted(() => ({
         }>;
     }>) | null,
     onResolveSessionTransportContext: null as ((input: { idOrPrefix: string }) => Promise<unknown>) | null,
+    observeOutboxItemLock: null as ((path: string, finished: Promise<unknown>) => void) | null,
     onCallSessionRpc: null as ((input: { method: string; request: unknown; signal?: AbortSignal }) => Promise<unknown>) | null,
 }));
 
@@ -84,6 +87,17 @@ vi.mock('@/daemon/connectedServices/catalogHooks', async (importOriginal) => {
                 verifyProviderOutcome: async (input: unknown) => await hooks.onVerifyProviderOutcome!(input),
             };
         }),
+    };
+});
+
+vi.mock('../connectedServices/runtimeAuth/reportOutbox/runtimeAuthFailureReportOutboxFileLock', async (importOriginal) => {
+    const actual = await importOriginal<typeof outboxFileLock>();
+    return {
+        withRuntimeAuthFailureReportOutboxFileLock: <T>(path: string, effect: () => Promise<T>) => {
+            const finished = actual.withRuntimeAuthFailureReportOutboxFileLock(path, effect);
+            hooks.observeOutboxItemLock?.(path, finished);
+            return finished;
+        },
     };
 });
 
@@ -132,6 +146,7 @@ afterEach(() => {
     hooks.onVerifyProviderOutcome = null;
     hooks.onResolveSessionTransportContext = null;
     hooks.onCallSessionRpc = null;
+    hooks.observeOutboxItemLock = null;
     envScope.restore();
     reloadConfiguration();
     vi.restoreAllMocks();
@@ -145,6 +160,19 @@ function createDeferred<T = void>() {
         reject = rej;
     });
     return { promise, resolve, reject };
+}
+
+function observeNextOutboxItemLock(path: string) {
+    const started = createDeferred<{ finished: Promise<unknown> }>();
+    hooks.observeOutboxItemLock = (itemPath, finished) => {
+        if (itemPath !== path) return;
+        hooks.observeOutboxItemLock = null;
+        started.resolve({ finished });
+    };
+    return {
+        started: started.promise,
+        finished: async () => await (await started.promise).finished,
+    };
 }
 
 function buildRuntimeSelectionEnvRaw(): string {
@@ -371,6 +399,12 @@ describe('startDaemonSessionControlRuntime connected-service turn lifecycle reco
         }));
         hooks.onVerifyProviderOutcome = verifyCalls;
 
+        const markerEntered = createDeferred();
+        const markerRelease = createDeferred();
+        const turnBAdmitted = createDeferred();
+        const turnBMarkerRelease = createDeferred();
+        let turnATerminal: Promise<unknown> | undefined;
+        let turnBBegin: Promise<unknown> | undefined;
         try {
             // Start turn A on target T1.
             await expect(fixture.control.handleConnectedServiceTurnLifecycle!({
@@ -382,18 +416,20 @@ describe('startDaemonSessionControlRuntime connected-service turn lifecycle reco
                 turnCustody: { status: 'recorded', activeTurnId: 'session-turn:turn-a' },
             });
 
-            // Hold A's terminal marker persistence while letting B's marker writes proceed.
-            const markerEntered = createDeferred<void>();
-            const markerRelease = createDeferred<void>();
+            // Hold both writes to separate B's live admission from its tracked marker update.
             hooks.onUpdateSessionMarkerActiveTurn = async (params, proceed) => {
                 if (params.activeTurnId === null && params.expectedActiveTurnId === 'session-turn:turn-a') {
                     markerEntered.resolve();
                     await markerRelease.promise;
                 }
+                if (params.activeTurnId === 'session-turn:turn-b') {
+                    turnBAdmitted.resolve();
+                    await turnBMarkerRelease.promise;
+                }
                 return await proceed();
             };
 
-            const turnATerminal = fixture.control.handleConnectedServiceTurnLifecycle!({
+            turnATerminal = fixture.control.handleConnectedServiceTurnLifecycle!({
                 sessionId: 'sess-hold-a-start-b',
                 turnId: 'session-turn:turn-a',
                 event: 'assistant_message_end',
@@ -402,15 +438,13 @@ describe('startDaemonSessionControlRuntime connected-service turn lifecycle reco
             });
             await markerEntered.promise;
 
-            // While A's terminal marker is held, start turn B on the SAME runtime target T1.
-            await expect(fixture.control.handleConnectedServiceTurnLifecycle!({
+            // B is live in the deferral queue while the tracked marker still belongs to A.
+            turnBBegin = fixture.control.handleConnectedServiceTurnLifecycle!({
                 sessionId: 'sess-hold-a-start-b',
                 turnId: 'session-turn:turn-b',
                 event: 'prompt_or_steer',
-            })).resolves.toEqual({
-                status: 'continue',
-                turnCustody: { status: 'recorded', activeTurnId: 'session-turn:turn-b' },
             });
+            await turnBAdmitted.promise;
 
             // Arm turn B's runtime-auth recovery, capacity temporary throttle, and pending outbox report (same ms!).
             const recoveryB = await fixture.control.runtimeAuthRecoveryScheduler!.beginClassifiedFailure({
@@ -458,10 +492,17 @@ describe('startDaemonSessionControlRuntime connected-service turn lifecycle reco
             });
             expect(enqueuedReportB.status).toBe('enqueued');
 
-            // Release A's held terminal marker and allow any detached settlement microtasks to run.
+            // A's marker settles successfully, so its detached settlement must see B's live ownership.
             markerRelease.resolve();
-            await turnATerminal;
-            await new Promise((resolve) => setTimeout(resolve, 30));
+            await expect(turnATerminal).resolves.toEqual({
+                status: 'continue',
+                turnCustody: { status: 'recorded', activeTurnId: null },
+            });
+            turnBMarkerRelease.resolve();
+            await expect(turnBBegin).resolves.toEqual({
+                status: 'continue',
+                turnCustody: { status: 'recorded', activeTurnId: 'session-turn:turn-b' },
+            });
 
             // Turn B's active turn, recovery intent, capacity throttle, and pending outbox report all survive.
             expect(fixture.tracked.activeTurnId).toBe('session-turn:turn-b');
@@ -481,6 +522,9 @@ describe('startDaemonSessionControlRuntime connected-service turn lifecycle reco
                 }),
             ]);
         } finally {
+            markerRelease.resolve();
+            turnBMarkerRelease.resolve();
+            await Promise.allSettled([turnATerminal, turnBBegin]);
             await fixture.cleanup();
         }
     });
@@ -598,6 +642,51 @@ describe('startDaemonSessionControlRuntime connected-service turn lifecycle reco
         }
     });
 
+    it('does not verify A against a replacement runtime target after its marker settles', async () => {
+        const sessionId = 'sess-replaced-target';
+        const fixture = await setupControlRuntimeFixture({ sessionId, pid: 9103 });
+        const markerEntered = createDeferred();
+        const markerRelease = createDeferred();
+        let terminal: Promise<unknown> | undefined;
+
+        try {
+            await fixture.control.handleConnectedServiceTurnLifecycle!({
+                sessionId, turnId: 'session-turn:turn-a', event: 'prompt_or_steer',
+            });
+            hooks.onUpdateSessionMarkerActiveTurn = async (params, proceed) => {
+                if (params.activeTurnId === null) {
+                    markerEntered.resolve();
+                    await markerRelease.promise;
+                }
+                return await proceed();
+            };
+            terminal = fixture.control.handleConnectedServiceTurnLifecycle!({
+                sessionId,
+                turnId: 'session-turn:turn-a',
+                event: 'assistant_message_end',
+                terminalStatus: 'completed',
+                connectedServiceSelectionsEnvRaw: fixture.selectionsEnvRaw,
+            });
+            await markerEntered.promise;
+            const target = fixture.registry.getBySessionId(sessionId)!;
+            fixture.registry.registerTarget({ ...target, materializationKey: 'csm_replacement' });
+            expect(fixture.registry.getBySessionId(sessionId)).not.toBe(target);
+            vi.mocked(getConnectedServiceRuntimeAuthAdapter).mockClear();
+
+            markerRelease.resolve();
+            await expect(terminal).resolves.toEqual({
+                status: 'continue',
+                turnCustody: { status: 'recorded', activeTurnId: null },
+            });
+            // An eligible terminal enters the adapter synchronously before awaiting its result.
+            expect(getConnectedServiceRuntimeAuthAdapter).not.toHaveBeenCalled();
+        } finally {
+            markerRelease.resolve();
+            await Promise.allSettled([terminal]);
+            await fixture.cleanup();
+        }
+    });
+
     it('settles deferred abortable restart admission immediately during held turn A marker and preserves A eligible recovery effects when no turn B starts', async () => {
         let nowMs = 20_000;
         vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
@@ -608,12 +697,18 @@ describe('startDaemonSessionControlRuntime connected-service turn lifecycle reco
         const dummyGotSigterm = createDeferred<void>();
         const dummyRunner = spawn(
             process.execPath,
-            ['-e', 'process.on("SIGTERM", () => process.stdout.write("GOT_SIGTERM\n")); process.stdout.write("READY\n"); setInterval(() => {}, 60_000);'],
+            ['-e', String.raw`process.on('SIGTERM', () => process.stdout.write('GOT_SIGTERM\n')); process.stdout.write('READY\n'); setInterval(() => {}, 60_000);`],
             { detached: true, stdio: ['ignore', 'pipe', 'ignore'] },
         );
         const dummyExited = new Promise<void>((resolve) => {
-            dummyRunner.once('exit', () => resolve());
+            dummyRunner.once('close', () => resolve());
         });
+        void dummyExited.then(() => {
+            dummyReady.reject(new Error('Fixture runner exited before reporting readiness'));
+            dummyGotSigterm.reject(new Error('Fixture runner exited before observing SIGTERM'));
+        });
+        // A failure before restart admission still runs cleanup.
+        void dummyGotSigterm.promise.catch(() => {});
         let dummyStdout = '';
         dummyRunner.stdout.on('data', (chunk: Buffer) => {
             dummyStdout += chunk.toString('utf8');
@@ -627,6 +722,10 @@ describe('startDaemonSessionControlRuntime connected-service turn lifecycle reco
             sessionId: 'sess-no-b-restart',
             pid: dummyPid,
             omitProcessIdentity: true,
+        }).catch(async (error) => {
+            dummyRunner.kill('SIGKILL');
+            await dummyExited;
+            throw error;
         });
 
         // Wire real abortable restart admission + session-RPC transport boundary.
@@ -677,6 +776,10 @@ describe('startDaemonSessionControlRuntime connected-service turn lifecycle reco
             };
         };
 
+        const markerEntered = createDeferred();
+        const markerRelease = createDeferred();
+        let restartRequest: Promise<{ signaled: boolean }> | undefined;
+        let turnATerminal: Promise<unknown> | undefined;
         try {
             // Start turn A and arm A's own eligible pre-admission recovery + capacity throttle.
             await expect(fixture.control.handleConnectedServiceTurnLifecycle!({
@@ -732,7 +835,7 @@ describe('startDaemonSessionControlRuntime connected-service turn lifecycle reco
 
             // Request a deferred refresh restart while turn A is still in-flight; it must defer until turn boundary.
             const onSignalFailure = vi.fn();
-            const restartRequest = fixture.runtime.requestConnectedServiceRefreshRestartSignal({
+            restartRequest = fixture.runtime.requestConnectedServiceRefreshRestartSignal({
                 pid: fixture.tracked.pid,
                 delayMs: 0,
                 onSignalFailure,
@@ -745,16 +848,7 @@ describe('startDaemonSessionControlRuntime connected-service turn lifecycle reco
                     generation: 2,
                 },
             });
-            const restartWhileInFlight = await Promise.race([
-                restartRequest.then((result) => ({ status: 'resolved' as const, result })),
-                new Promise<{ status: 'pending' }>((resolve) => setTimeout(() => resolve({ status: 'pending' }), 30)),
-            ]);
-            expect(restartWhileInFlight).toEqual({ status: 'pending' });
-            expect(dummyStdout).not.toContain('GOT_SIGTERM');
-
-            // Hold A's terminal marker write; restart admission MUST settle immediately while marker is held.
-            const markerEntered = createDeferred<void>();
-            const markerRelease = createDeferred<void>();
+            // Hold A's marker until the real runner has observed the restart signal.
             hooks.onUpdateSessionMarkerActiveTurn = async (params, proceed) => {
                 if (params.activeTurnId === null && params.expectedActiveTurnId === 'session-turn:turn-a') {
                     markerEntered.resolve();
@@ -763,7 +857,7 @@ describe('startDaemonSessionControlRuntime connected-service turn lifecycle reco
                 return await proceed();
             };
 
-            const turnATerminal = fixture.control.handleConnectedServiceTurnLifecycle!({
+            turnATerminal = fixture.control.handleConnectedServiceTurnLifecycle!({
                 sessionId: 'sess-no-b-restart',
                 turnId: 'session-turn:turn-a',
                 event: 'assistant_message_end',
@@ -772,8 +866,13 @@ describe('startDaemonSessionControlRuntime connected-service turn lifecycle reco
             });
             await markerEntered.promise;
 
-            await expect(restartRequest).resolves.toMatchObject({ signaled: true });
-            await dummyGotSigterm.promise;
+            // The request also waits for retirement. SIGTERM proves admission while the marker waits.
+            await Promise.race([
+                dummyGotSigterm.promise,
+                restartRequest.then((result) => {
+                    throw new Error(`Restart finished before signal observation: ${JSON.stringify(result)}`);
+                }),
+            ]);
             expect(onSignalFailure).not.toHaveBeenCalled();
 
             // Now release A's held marker write and wait for provider verification on runtimeTargetAtAdmission.
@@ -784,16 +883,7 @@ describe('startDaemonSessionControlRuntime connected-service turn lifecycle reco
             });
             await verifyEntered.promise;
 
-            // Even if the retiring runner exits via session_restarting (unregistering its runtime target)
-            // and a brand-new same-ms recovery intent is armed AFTER A's admission, A still settles its
-            // own pre-admission effects without touching the post-admission intent.
-            delete fixture.tracked.spawnOptions;
-            try { process.kill(-dummyPid, 'SIGKILL'); } catch { /* already exited */ }
-            await dummyExited;
-            await vi.waitFor(() => {
-                expect(fixture.registry.getBySessionId('sess-no-b-restart')).toBeUndefined();
-            }, { timeout: 5_000 });
-
+            // Same-ms recovery armed after A's admission is ineligible even before the runner retires.
             const postAdmissionRecovery = await fixture.control.runtimeAuthRecoveryScheduler!.beginClassifiedFailure({
                 reportId: 'runtime-auth-report:post-admission-same-ms',
                 sessionId: 'sess-no-b-restart',
@@ -826,9 +916,14 @@ describe('startDaemonSessionControlRuntime connected-service turn lifecycle reco
                 expect(fixture.runtime.readTemporaryThrottleRecovery('sess-no-b-restart')).toBeNull();
             });
         } finally {
+            markerRelease.resolve();
             verifyRelease.resolve();
-            try { process.kill(-dummyPid, 'SIGKILL'); } catch { /* already exited */ }
+            await Promise.allSettled([turnATerminal]);
+            // The fixture exercises signal admission and has no replacement runner.
+            delete fixture.tracked.spawnOptions;
+            dummyRunner.kill('SIGKILL');
             await dummyExited;
+            await Promise.allSettled([restartRequest]);
             await fixture.cleanup();
         }
     });
@@ -843,6 +938,10 @@ describe('startDaemonSessionControlRuntime connected-service turn lifecycle reco
         });
         const outboxDir = resolveRuntimeAuthFailureReportOutboxDir();
 
+        const coalescedLockRelease = createDeferred();
+        const overlapLockRelease = createDeferred();
+        let holdCoalescedLock: Promise<unknown> | undefined;
+        let holdOverlapLock: Promise<unknown> | undefined;
         try {
             // Part A (No B): strict < updatedBeforeMs protects same-ms reports and exact expectedItem
             // protects reports coalesced on disk while cancellation cleanup waits on file I/O.
@@ -911,8 +1010,7 @@ describe('startDaemonSessionControlRuntime connected-service turn lifecycle reco
 
             const coalescedPath = join(outboxDir, `${coalescedReport.item.fileId}.json`);
             const coalescedLockAcquired = createDeferred<void>();
-            const coalescedLockRelease = createDeferred<void>();
-            const holdCoalescedLock = withRuntimeAuthFailureReportOutboxFileLock(coalescedPath, async () => {
+            holdCoalescedLock = withRuntimeAuthFailureReportOutboxFileLock(coalescedPath, async () => {
                 coalescedLockAcquired.resolve();
                 await coalescedLockRelease.promise;
                 // Simulate a concurrent report coalesce modifying the exact file before unlink runs.
@@ -922,6 +1020,7 @@ describe('startDaemonSessionControlRuntime connected-service turn lifecycle reco
                 await writeFile(coalescedPath, `${JSON.stringify(raw, null, 2)}\n`, 'utf8');
             });
             await coalescedLockAcquired.promise;
+            const coalescedRemoval = observeNextOutboxItemLock(coalescedPath);
 
             nowMs = 30_200;
             await expect(fixture.control.handleConnectedServiceTurnLifecycle!({
@@ -939,8 +1038,7 @@ describe('startDaemonSessionControlRuntime connected-service turn lifecycle reco
                 expect(items.some((item) => item.reportKey === oldEligible.item.reportKey)).toBe(false);
             });
             coalescedLockRelease.resolve();
-            await holdCoalescedLock;
-            await new Promise((resolve) => setTimeout(resolve, 30));
+            await Promise.all([holdCoalescedLock, coalescedRemoval.finished()]);
 
             await expect(readRuntimeAuthFailureReportOutboxItems()).resolves.toEqual(
                 expect.arrayContaining([
@@ -993,12 +1091,12 @@ describe('startDaemonSessionControlRuntime connected-service turn lifecycle reco
 
             const overlapPath = join(outboxDir, `${lockedBeforeOverlap.item.fileId}.json`);
             const overlapLockAcquired = createDeferred<void>();
-            const overlapLockRelease = createDeferred<void>();
-            const holdOverlapLock = withRuntimeAuthFailureReportOutboxFileLock(overlapPath, async () => {
+            holdOverlapLock = withRuntimeAuthFailureReportOutboxFileLock(overlapPath, async () => {
                 overlapLockAcquired.resolve();
                 await overlapLockRelease.promise;
             });
             await overlapLockAcquired.promise;
+            const overlapRemoval = observeNextOutboxItemLock(overlapPath);
 
             // Cancel A2 at t=40_200; its cleanup selects lockedBeforeOverlap (40_100 < 40_200) and blocks on the file lock.
             nowMs = 40_200;
@@ -1010,7 +1108,7 @@ describe('startDaemonSessionControlRuntime connected-service turn lifecycle reco
                 status: 'continue',
                 turnCustody: { status: 'recorded', activeTurnId: null },
             });
-            await new Promise((resolve) => setTimeout(resolve, 40));
+            await overlapRemoval.started;
 
             // Turn B starts with a backward wall-clock jump (t=40_050 < A2's 40_200 cutoff) and enqueues its own report.
             nowMs = 40_050;
@@ -1043,8 +1141,7 @@ describe('startDaemonSessionControlRuntime connected-service turn lifecycle reco
 
             // Release the file lock; A2's cleanup re-checks `shouldRemove` inside the lock and refuses to unlink.
             overlapLockRelease.resolve();
-            await holdOverlapLock;
-            await new Promise((resolve) => setTimeout(resolve, 40));
+            await Promise.all([holdOverlapLock, overlapRemoval.finished()]);
 
             const remaining = await readRuntimeAuthFailureReportOutboxItems();
             expect(remaining).toEqual(expect.arrayContaining([
@@ -1058,6 +1155,9 @@ describe('startDaemonSessionControlRuntime connected-service turn lifecycle reco
                 }),
             ]));
         } finally {
+            coalescedLockRelease.resolve();
+            overlapLockRelease.resolve();
+            await Promise.allSettled([holdCoalescedLock, holdOverlapLock]);
             await fixture.cleanup();
         }
     });

@@ -272,12 +272,10 @@ export async function removeRuntimeAuthFailureReportOutboxItem(input: Readonly<{
 }>): Promise<void> {
   const reportKey = readBoundedString(input.reportKey);
   if (!reportKey) return;
-  if (input.shouldRemove && !input.shouldRemove()) return;
   const outboxDir = resolveOutboxDir(input);
   const fileId = buildFileId(reportKey);
   const path = itemPath(outboxDir, fileId);
   await withRuntimeAuthFailureReportOutboxFileLock(path, async () => {
-    if (input.shouldRemove && !input.shouldRemove()) return;
     if (input.expectedItem) {
       const current = await readExistingItem(outboxDir, fileId);
       if (!current || stableStringify(current) !== stableStringify(input.expectedItem)) return;

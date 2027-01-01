@@ -1377,19 +1377,30 @@ describe('connectedServiceSwitchDeferralQueue', () => {
         await queue.cancelSession('sess_seq', 'session_restarting');
         expect(queue.getTurnLifecycleSequence('sess_seq')).toBe(seqAfterTerminalA);
 
-        // Staged daemon-service admission or a standalone task_started for turn B advances sequence.
+        // A provisional admission that aborts leaves A current. A committed turn supersedes it.
         const stagedToken = queue.stageDaemonServiceTurnAdmission({
             sessionId: 'sess_seq',
             turnId: 'turn-b',
         });
         expect(stagedToken).not.toBeNull();
-        const seqAfterStagedB = queue.getTurnLifecycleSequence('sess_seq');
-        expect(seqAfterStagedB).toBeGreaterThan(seqAfterTerminalA);
+        expect(queue.getTurnLifecycleSequence('sess_seq')).toBe(seqAfterTerminalA);
         expect(queue.abortDaemonServiceTurnAdmission({
             sessionId: 'sess_seq',
             token: stagedToken!,
         })).toBe(true);
-        expect(queue.getTurnLifecycleSequence('sess_seq')).toBe(seqAfterStagedB);
+        expect(queue.getTurnLifecycleSequence('sess_seq')).toBe(seqAfterTerminalA);
+
+        const committedToken = queue.stageDaemonServiceTurnAdmission({
+            sessionId: 'sess_seq',
+            turnId: 'turn-b',
+        });
+        expect(committedToken).not.toBeNull();
+        expect(queue.commitDaemonServiceTurnAdmission({
+            sessionId: 'sess_seq',
+            token: committedToken!,
+        })).toBe(true);
+        const seqAfterCommittedB = queue.getTurnLifecycleSequence('sess_seq');
+        expect(seqAfterCommittedB).toBeGreaterThan(seqAfterTerminalA);
 
         expect(queue.recordTurnLifecycleEvent({
             sessionId: 'sess_seq',
@@ -1397,7 +1408,7 @@ describe('connectedServiceSwitchDeferralQueue', () => {
             turnId: 'turn-c',
         })).toBe(true);
         const seqAfterTaskC = queue.getTurnLifecycleSequence('sess_seq');
-        expect(seqAfterTaskC).toBeGreaterThan(seqAfterStagedB);
+        expect(seqAfterTaskC).toBeGreaterThan(seqAfterCommittedB);
 
         // Session termination and daemon shutdown clear the sequence.
         await queue.cancelSession('sess_seq', 'session_terminated');

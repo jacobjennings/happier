@@ -10780,10 +10780,11 @@ daemonWorkSignal: AbortSignal;
     // Exit settlement can retain a tracked entry after its purpose lease is
     // disposed, or remove it before unregistering the target. Registry
     // membership alone cannot authorize Session rematerialization.
-    if (!connectedServiceRuntimeRegistry.isRunTarget(target)) {
+    if (connectedServiceRuntimeRegistry.getByPid(target.pid) === target) {
       const tracked = params.pidToTrackedSession.get(target.pid);
-      if (!tracked || tracked.reportMarkerCustody?.retiring === true) return false;
+      return Boolean(tracked && tracked.reportMarkerCustody?.retiring !== true);
     }
+    if (!connectedServiceRuntimeRegistry.isRunTarget(target)) return false;
     return connectedServiceRuntimeRegistry
       .listTargets()
       .some((candidate) => candidate === target);
@@ -14986,7 +14987,7 @@ daemonWorkSignal: AbortSignal;
         );
         const currentTemporaryThrottleAtAdmission =
           isProviderActivity && input.terminalStatus === 'completed'
-            ? temporaryThrottleScheduler.read(input.sessionId)
+            ? temporaryThrottleScheduler.read(input.sessionId, { schedule: false })
             : null;
         const capturedTemporaryThrottle =
           currentTemporaryThrottleAtAdmission?.continuation?.recoveryKind ===
@@ -14999,25 +15000,10 @@ daemonWorkSignal: AbortSignal;
               }
             : null;
         const capturedRuntimeAuthRecoveryAttempts = isProviderActivity
-          ? runtimeAuthRecoveryScheduler
-              .readForSession(input.sessionId)
-              .filter(
-                (intent) =>
-                  (intent.status === 'waiting' ||
-                    intent.status === 'checking' ||
-                    intent.status === 'resumed_awaiting_proof' ||
-                    intent.status === 'exhausted') &&
-                  lifecycleObservedAtMs >= intent.armedAtMs,
-              )
-              .map((intent) => ({
-                serviceId: intent.serviceId,
-                profileId: intent.profileId,
-                groupId: intent.groupId,
-                ...(intent.attemptId !== undefined
-                  ? { attemptId: intent.attemptId }
-                  : {}),
-                armedAtMs: intent.armedAtMs,
-              }))
+          ? runtimeAuthRecoveryScheduler.captureProviderActivityProofAttempts(
+              input.sessionId,
+              lifecycleObservedAtMs,
+            )
           : [];
         let acceptedLifecycleSequence =
           connectedServiceTurnDeferralQueue.getTurnLifecycleSequence(
@@ -15184,24 +15170,16 @@ daemonWorkSignal: AbortSignal;
           ) {
             return connectedServiceTurnLifecycleContinue(settledTurnCustody);
           }
-          const isStopRequestedForSession = (): boolean => {
-            if (trackedSession?.stopRequestedAtMs !== undefined) return true;
-            for (const session of params.pidToTrackedSession.values()) {
-              if (
-                session.happySessionId === input.sessionId &&
-                session.stopRequestedAtMs !== undefined
-              ) {
-                return true;
-              }
-            }
-            return false;
-          };
           const isCurrentLifecycle = (): boolean =>
             !controlRuntimeResourcesDisposed &&
-            !isStopRequestedForSession() &&
+            trackedSession?.stopRequestedAtMs === undefined &&
             connectedServiceTurnDeferralQueue.getTurnLifecycleSequence(
               input.sessionId,
-            ) === acceptedLifecycleSequence;
+            ) === acceptedLifecycleSequence &&
+            connectedServiceRuntimeRegistry.getBySessionId(input.sessionId) ===
+              runtimeTargetAtAdmission &&
+            (runtimeTargetAtAdmission === null ||
+              isCurrentRuntimeGenerationTarget(runtimeTargetAtAdmission));
           // Exact marker custody is the control response boundary. Provider proof and report-outbox
           // supersession are downstream settlement: keep their established order, but do not let
           // either strand the runner's accepted begin/terminal lifecycle acknowledgement.

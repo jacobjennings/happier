@@ -851,7 +851,6 @@ export function createConnectedServiceSwitchDeferralQueue(
         // Reserve deferral while the marker write is pending. The committed
         // turn and its forced-restart boundary keep their identity until commit.
         state.stagedAdmission = { token, turnId: normalizedTurnId };
-        advanceTurnLifecycleSequence(sessionId);
         return token;
     };
 

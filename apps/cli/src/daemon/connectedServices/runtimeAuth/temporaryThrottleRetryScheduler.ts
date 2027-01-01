@@ -429,8 +429,8 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
     };
   }
 
-  read(sessionId: string): ConnectedServiceTemporaryThrottleRetryIntent | null {
-    return this.#scheduler.read(sessionId);
+  read(sessionId: string, options?: Readonly<{ schedule?: boolean }>): ConnectedServiceTemporaryThrottleRetryIntent | null {
+    return this.#scheduler.read(sessionId, options);
   }
 
   async finishRun(runId: string): Promise<void> {

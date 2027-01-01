@@ -1691,6 +1691,24 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     return this.#readForSession(sessionId);
   }
 
+  captureProviderActivityProofAttempts(
+    sessionId: string,
+    observedAtMs: number,
+  ): ReadonlyArray<RuntimeAuthRecoveryProofAttemptOwner> {
+    return this.#readForSession(sessionId, { schedule: false })
+      .filter((intent) => (
+        (isPendingRuntimeAuthRecoveryStatus(intent.status) || intent.status === 'exhausted')
+        && observedAtMs >= intent.armedAtMs
+      ))
+      .map(({ serviceId, profileId, groupId, attemptId, armedAtMs }) => ({
+        serviceId,
+        profileId,
+        groupId,
+        ...(attemptId !== undefined ? { attemptId } : {}),
+        armedAtMs,
+      }));
+  }
+
   async wake(input: Readonly<{ sessionId: string; reason: 'timer' | 'manual'; attemptId?: string; resumePromptMode?: 'standard' | 'off' | 'custom' }>): Promise<Readonly<{ status: string }>> {
     const intents = this.#readForSession(input.sessionId);
     let intent = input.attemptId !== undefined
