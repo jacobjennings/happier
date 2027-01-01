@@ -20,6 +20,7 @@ import {
   resolveOpenCodeManagedServerDialect,
   type OpenCodeSystemToolResolver,
 } from '../../../runtime/server/managedServerDialect.js';
+import { toNativeResponse } from '../../../runtime/server/transport.js';
 import {
   projectOpenCodeExternalSessionSource,
   type OpenCodeExternalSessionSource,
@@ -155,11 +156,7 @@ export async function resolveOpenCodeExternalSessionsDialect(params: Readonly<{
         ...(params.signal ? { signal: params.signal } : {}),
       });
       if (!response.ok) return false;
-      const body = await new Response(response.body, {
-        status: response.status,
-        statusText: response.statusText,
-        headers: response.headers,
-      }).json().catch(() => null);
+      const body = await toNativeResponse(response).json().catch(() => null);
       return pathAndQuery === '/api/info'
         ? readsOpenCodeV2ServerInfo(body)
         : readsOpenCodeHealthyMarker(body);

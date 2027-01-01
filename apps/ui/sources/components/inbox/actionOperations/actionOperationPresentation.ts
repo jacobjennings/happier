@@ -1,6 +1,7 @@
+import { readActionOperationRebootQuestionV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import {
-    SessionSpawnNewResultV1Schema,
+    SessionSpawnNewActionResultV1Schema,
     type SessionSpawnNewInitialInputDispositionV1,
 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
@@ -55,7 +56,7 @@ export function classifyActionOperationSection(
     snapshot: ActionOperationSnapshot,
     observation: ActionOperationObservation = 'available',
 ): ActionOperationSection {
-    if (!isActionOperationTerminal(snapshot.state) && snapshot.setupReview) return 'needsAttention';
+    if (readActionOperationRebootQuestionV1(snapshot) || (!isActionOperationTerminal(snapshot.state) && snapshot.setupReview)) return 'needsAttention';
     if (!isActionOperationTerminal(snapshot.state) && resolveActionOperationObservation(snapshot, observation) === 'unavailable') return 'needsAttention';
     if (snapshot.actionId.startsWith('sessions.external.') && snapshot.progress?.kind === 'phase'
         && ['awaiting_user_resume', 'failed', 'reconciliation_required'].includes(snapshot.progress.phase)) return 'needsAttention';
@@ -71,7 +72,7 @@ export function resolveActionOperationStatus(
     if (snapshot.state === 'failed') return { tone: 'danger', label: { kind: 'host', value: 'failed' } };
     if (snapshot.state === 'cancelled') return { tone: 'muted', label: { kind: 'host', value: 'cancelled' } };
     if (snapshot.state === 'succeeded') return { tone: 'success', label: { kind: 'host', value: 'succeeded' } };
-    if (snapshot.setupReview) return { tone: 'muted', label: { kind: 'host', value: 'needs_review' } };
+    if (snapshot.setupReview || readActionOperationRebootQuestionV1(snapshot)) return { tone: 'muted', label: { kind: 'host', value: 'needs_review' } };
     // The owner submitted the work and lost its acknowledgement: neither running nor failed, and never a guess.
     if (snapshot.observation?.kind === 'outcome_uncertain') return { tone: 'muted', label: { kind: 'host', value: 'outcome_uncertain' } };
     observation = resolveActionOperationObservation(snapshot, observation);
@@ -120,7 +121,7 @@ export function readActionOperationSessionSpawnNewInitialInput(
     snapshot: ActionOperationSnapshot,
 ): SessionSpawnNewInitialInputDispositionV1 | null {
     if (snapshot.state !== 'succeeded' || snapshot.actionId !== 'session.spawn_new') return null;
-    const result = SessionSpawnNewResultV1Schema.safeParse(snapshot.result);
+    const result = SessionSpawnNewActionResultV1Schema.safeParse(snapshot.result);
     return result.success && result.data.type === 'success'
         ? result.data.initialInput
         : null;

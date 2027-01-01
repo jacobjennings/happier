@@ -26,6 +26,7 @@ export async function admitRuntimeProviderSavedSecret(input: Readonly<{
   getAccountSettingsSnapshot: () => ActiveAccountSettingsSnapshot | null;
   lifetime: ProviderOperationLifetime;
   operationContext?: SavedSecretOperationContextV1 | null;
+  usageSourceId?: string;
 }>): Promise<Readonly<
   | { ok: true; snapshot: ActiveAccountSettingsSnapshot }
   | { ok: false; error: ProviderErrorV1 }
@@ -36,9 +37,14 @@ export async function admitRuntimeProviderSavedSecret(input: Readonly<{
     return { ok: false, error: createProviderErrorV1(connection.authorization.errorCode, context) };
   }
   if (connection.deployment.kind === 'managedLocal') return { ok: true, snapshot };
-  const credential = connection.source.kind === 'contribution'
-    ? connection.source.definition.credential
-    : connection.source.template.credential;
+  const definition = connection.source.kind === 'contribution' ? connection.source.definition : connection.source.template;
+  const source = input.usageSourceId !== undefined && connection.source.kind === 'contribution'
+    ? connection.source.definition.usageSources?.find(source => source.id === input.usageSourceId)
+    : undefined;
+  if (input.usageSourceId !== undefined && !source) {
+    return { ok: false, error: createProviderErrorV1('provider_probe_authorization_invalid', context) };
+  }
+  const credential = source?.billingCredential ?? definition.credential;
   if (!credential) return { ok: true, snapshot };
   try {
     const ref = resolveProviderSecretBindingIdV1(

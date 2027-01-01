@@ -22,7 +22,15 @@ export function sameMachineServiceLogsResourceInput(input: unknown, operands: Op
 }
 
 /** Resource phases keep their existing closed responses; finite Action output stays unchanged. */
-export function parseMachineServiceLogsResourceResponse(method: NonNullable<Operands['resourceContinuation']>['method'], value: unknown) {
+export function parseMachineServiceLogsResourceResponse(
+  method: NonNullable<Operands['resourceContinuation']>['method'],
+  value: unknown,
+): ReturnType<
+  (typeof DaemonMachineServiceLogsResourceReadResponseSchema
+  | typeof DaemonPluginUiResourceWatchOpenResponseSchema
+  | typeof DaemonPluginUiResourceWatchNextResponseSchema
+  | typeof DaemonPluginUiResourceWatchCloseResponseSchema)['safeParse']
+> {
   switch (method) {
     case RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ: return DaemonMachineServiceLogsResourceReadResponseSchema.safeParse(value);
     case RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN: return DaemonPluginUiResourceWatchOpenResponseSchema.safeParse(value);

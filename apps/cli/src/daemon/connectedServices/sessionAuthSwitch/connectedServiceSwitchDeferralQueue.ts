@@ -119,8 +119,11 @@ type PendingSwitch = {
 type ProvisionalForcedBoundary = {
     readonly state: SessionTurnState;
     readonly version: number;
-    readonly previousLastEvent: ConnectedServiceTurnLifecycleEvent | null;
+    turnId: string | null;
+    readonly previousLastClosedTurnId: string | null;
+    previousLastEvent: ConnectedServiceTurnLifecycleEvent | null;
     readonly previousForcedSwitchInterruptedLiveTurn: boolean;
+    readonly previousForcedInterruptedTurnOriginId: string | null;
     readonly previousForcedInterruptionOwner: ProvisionalForcedBoundary | null;
     completedAtBoundary: boolean;
     committed: boolean;
@@ -138,10 +141,12 @@ export type IdleWitnessSnapshot = Readonly<{
 
 type SessionTurnState = {
     version: number;
+    lifecycleSequence: number;
     inFlight: boolean;
     activeTurnId: string | null;
     lastClosedTurnId: string | null;
     retainedTurnIdAfterMarkerFailure?: string | null;
+    pendingTerminalMarkerTurnId?: string | null;
     lastEvent: ConnectedServiceTurnLifecycleEvent | null;
     hasProviderActivityThisTurn: boolean;
     // True when a deferred switch's forced-boundary timeout closed a LIVE turn (the switch genuinely
@@ -149,6 +154,11 @@ type SessionTurnState = {
     // forced close (inFlight already false there). Cleared when the next turn starts or when a real
     // terminal turn event closes the turn before signal admission/commit.
     forcedSwitchInterruptedLiveTurn: boolean;
+    // Exact live queue turn origin captured for the active/committed forced interruption (null when
+    // the interrupted live turn had no turn ID). Preserved across signal-induced turn_cancelled and
+    // session_restarting so post-restart continuation uses current queue custody rather than a stale
+    // disk marker.
+    forcedInterruptedTurnOriginId: string | null;
     // Active provisional forced close awaiting signal admission/settlement. A real terminal turn
     // event arriving while this is set downgrades the forced timeout to a natural boundary.
     provisionalForcedBoundary: ProvisionalForcedBoundary | null;
@@ -286,10 +296,20 @@ export type ConnectedServiceSwitchDeferralQueue = Readonly<{
         activeTurnIdWitness?: string | null;
         expectedEpoch?: number;
         markerWriteFailed?: boolean;
+        markerPersistencePending?: boolean;
     }>) => boolean;
+    recordTerminalMarkerOutcome: (input: Readonly<{
+        sessionId: string;
+        turnId: string;
+        trackedActiveTurnId?: string | null;
+        markerWriteFailed: boolean;
+    }>) => void;
     isTurnInFlight: (sessionId: string) => boolean;
     isTrackedTurnClosed: (sessionId: string, trackedTurnId: string) => boolean;
+    getActiveTurnId: (sessionId: string) => string | null;
+    getForcedInterruptedTurnOriginId: (sessionId: string) => string | null;
     getTurnLifecycleState: (sessionId: string) => ConnectedServiceSwitchTurnLifecycleState;
+    getTurnLifecycleSequence: (sessionId: string) => number;
     cancelSession: (sessionId: string, reason: 'session_terminated' | 'session_restarting') => Promise<void>;
     cancelAll: (reason: 'daemon_shutdown') => Promise<void>;
 }>;
@@ -301,7 +321,7 @@ export function createConnectedServiceSwitchDeferralQueue(
     const nowMs = params.nowMs ?? Date.now;
     const turnStateBySessionId = new Map<string, SessionTurnState>();
     const pendingBySessionId = new Map<string, PendingSwitch>();
-
+    let nextTurnLifecycleSequence = 0;
     const emit = (sessionId: string, event: unknown): void | Promise<void> => (
         params.emitSessionEvent?.(sessionId, event)
     );
@@ -311,12 +331,14 @@ export function createConnectedServiceSwitchDeferralQueue(
         if (existing) return existing;
         const created: SessionTurnState = {
             version: 0,
+            lifecycleSequence: 0,
             inFlight: false,
             activeTurnId: null,
             lastClosedTurnId: null,
             lastEvent: null,
             hasProviderActivityThisTurn: false,
             forcedSwitchInterruptedLiveTurn: false,
+            forcedInterruptedTurnOriginId: null,
             provisionalForcedBoundary: null,
             forcedInterruptionOwner: null,
             stagedAdmission: null,
@@ -332,12 +354,18 @@ export function createConnectedServiceSwitchDeferralQueue(
         const boundary: ProvisionalForcedBoundary = {
             state,
             version: state.version,
+            turnId: state.activeTurnId,
+            previousLastClosedTurnId: state.lastClosedTurnId,
             previousLastEvent: state.lastEvent,
             previousForcedSwitchInterruptedLiveTurn: state.forcedSwitchInterruptedLiveTurn,
+            previousForcedInterruptedTurnOriginId: state.forcedInterruptedTurnOriginId,
             previousForcedInterruptionOwner: state.forcedInterruptionOwner,
             completedAtBoundary: false,
             committed: false,
         };
+        // Preserve the last known closed turn ID across a legacy ID-less forced boundary so older
+        // terminal notices cannot clear or downgrade a newer ID-less forced boundary.
+        state.lastClosedTurnId = state.activeTurnId ?? state.lastClosedTurnId;
         state.inFlight = false;
         // Retain exact identity until the runner ends the turn or retires.
         state.lastEvent = 'turn_cancelled';
@@ -348,6 +376,7 @@ export function createConnectedServiceSwitchDeferralQueue(
         // if the switch skips, fails, or recovers an already-exited runner without delivering a
         // signal, this provisional marker is cleared.
         state.forcedSwitchInterruptedLiveTurn = true;
+        state.forcedInterruptedTurnOriginId = state.activeTurnId;
         state.provisionalForcedBoundary = boundary;
         state.forcedInterruptionOwner = boundary;
         return boundary;
@@ -375,6 +404,10 @@ export function createConnectedServiceSwitchDeferralQueue(
             boundary.completedAtBoundary = false;
             if (turnStateBySessionId.get(sessionId) === boundary.state) {
                 boundary.state.forcedSwitchInterruptedLiveTurn = true;
+                boundary.state.forcedInterruptedTurnOriginId =
+                    boundary.state.version === boundary.version
+                        ? (boundary.state.activeTurnId ?? boundary.turnId)
+                        : boundary.state.activeTurnId;
                 boundary.state.forcedInterruptionOwner = boundary;
             }
         }
@@ -396,16 +429,22 @@ export function createConnectedServiceSwitchDeferralQueue(
         }
         if (boundary.state.forcedInterruptionOwner === boundary) {
             boundary.state.forcedSwitchInterruptedLiveTurn = boundary.previousForcedSwitchInterruptedLiveTurn;
+            boundary.state.forcedInterruptedTurnOriginId = boundary.previousForcedInterruptedTurnOriginId;
             boundary.state.forcedInterruptionOwner = boundary.previousForcedInterruptionOwner;
         }
     };
 
     const createExecutionContext = (
-        boundary: ProvisionalForcedBoundary | null | undefined,
+        boundaryRef: { current: ProvisionalForcedBoundary | null },
         sessionId: string,
     ): ConnectedServiceSwitchExecutionContext => ({
         commitForcedBoundary: () => {
-            commitForcedBoundary(boundary, sessionId, { interruptedLiveTurnAtAdmission: true });
+            if (!boundaryRef.current) {
+                boundaryRef.current = closeTurnForForcedSwitch(sessionId);
+            }
+            if (boundaryRef.current) {
+                commitForcedBoundary(boundaryRef.current, sessionId, { interruptedLiveTurnAtAdmission: true });
+            }
         },
     });
 
@@ -419,8 +458,11 @@ export function createConnectedServiceSwitchDeferralQueue(
             || boundary.state.forcedInterruptionOwner !== boundary) return;
         if (boundary.state.version === boundary.version) {
             boundary.state.inFlight = true;
+            boundary.state.activeTurnId = boundary.turnId;
+            boundary.state.lastClosedTurnId = boundary.previousLastClosedTurnId;
             boundary.state.lastEvent = boundary.previousLastEvent;
             boundary.state.forcedSwitchInterruptedLiveTurn = boundary.previousForcedSwitchInterruptedLiveTurn;
+            boundary.state.forcedInterruptedTurnOriginId = boundary.previousForcedInterruptedTurnOriginId;
             boundary.state.forcedInterruptionOwner = boundary.previousForcedInterruptionOwner;
             return;
         }
@@ -428,6 +470,7 @@ export function createConnectedServiceSwitchDeferralQueue(
         // the real turn state intact (never resurrect inFlight), but clear this switch's own
         // interruption marker because the switch did not proceed.
         boundary.state.forcedSwitchInterruptedLiveTurn = false;
+        boundary.state.forcedInterruptedTurnOriginId = null;
         boundary.state.forcedInterruptionOwner = null;
     };
 
@@ -497,10 +540,13 @@ export function createConnectedServiceSwitchDeferralQueue(
         // outcome after the deadline is ignored via the settled guard; the switch machinery downstream is
         // generation-guarded against a stale completion racing a newer request. The completion event
         // reuses the existing wire reason 'aborted_after_timeout' — no new wire enum member.
+        const forcedBoundaryRef: { current: ProvisionalForcedBoundary | null } = {
+            current: forcedBoundaryRestore ?? null,
+        };
         const executionDeadline = setTimeout(() => {
             if (!abortPendingExecution(pending)) return;
             executionTimedOut = true;
-            restoreForcedBoundaryIfUnchanged(forcedBoundaryRestore, pending.sessionId);
+            restoreForcedBoundaryIfUnchanged(forcedBoundaryRef.current, pending.sessionId);
             void (async () => {
                 try {
                     admitPendingEvent(pending, {
@@ -522,30 +568,30 @@ export function createConnectedServiceSwitchDeferralQueue(
         try {
             const result = await pending.runSwitch(
                 pending.executionCancellation.signal,
-                createExecutionContext(forcedBoundaryRestore, pending.sessionId),
+                createExecutionContext(forcedBoundaryRef, pending.sessionId),
             );
             const resolution = normalizeCompletionResolution(pending.resolveCompletionOutcome?.(result));
             if (pending.settled || (executionTimedOut && resolution.outcome !== 'proceeded')) {
                 if (resolution.outcome !== 'proceeded') {
-                    restoreForcedBoundaryIfUnchanged(forcedBoundaryRestore, pending.sessionId);
+                    restoreForcedBoundaryIfUnchanged(forcedBoundaryRef.current, pending.sessionId);
                 } else if (!resolution.interruptedLiveTurn) {
-                    settleForcedBoundaryWithoutInterruption(forcedBoundaryRestore, pending.sessionId);
+                    settleForcedBoundaryWithoutInterruption(forcedBoundaryRef.current, pending.sessionId);
                 }
                 return;
             }
             pending.selectedResult = result;
             pending.effectApplied = true;
             if (resolution.outcome !== 'proceeded') {
-                restoreForcedBoundaryIfUnchanged(forcedBoundaryRestore, pending.sessionId);
+                restoreForcedBoundaryIfUnchanged(forcedBoundaryRef.current, pending.sessionId);
             } else if (!resolution.interruptedLiveTurn) {
-                settleForcedBoundaryWithoutInterruption(forcedBoundaryRestore, pending.sessionId);
+                settleForcedBoundaryWithoutInterruption(forcedBoundaryRef.current, pending.sessionId);
             } else {
-                commitForcedBoundary(forcedBoundaryRestore, pending.sessionId);
+                commitForcedBoundary(forcedBoundaryRef.current, pending.sessionId);
             }
             const effectiveReason: ConnectedServiceSwitchDeferralCompletionReason = (
                 reason === 'aborted_after_timeout'
                 && (
-                    forcedBoundaryRestore?.completedAtBoundary
+                    forcedBoundaryRef.current?.completedAtBoundary
                     || (resolution.outcome === 'proceeded' && !resolution.interruptedLiveTurn)
                 )
                     ? 'completed_at_boundary'
@@ -561,7 +607,7 @@ export function createConnectedServiceSwitchDeferralQueue(
             settlePending(pending, 'resolve');
         } catch (error) {
             if (!pending.effectApplied) {
-                restoreForcedBoundaryIfUnchanged(forcedBoundaryRestore, pending.sessionId);
+                restoreForcedBoundaryIfUnchanged(forcedBoundaryRef.current, pending.sessionId);
             }
             settlePending(pending, 'reject', error);
         } finally {
@@ -635,25 +681,25 @@ export function createConnectedServiceSwitchDeferralQueue(
             return await deferred.promise;
         }
         if (shouldRunImmediately(input)) {
-            const forcedBoundaryRestore = params.disableDeferral
-                ? closeTurnForForcedSwitch(sessionId)
-                : null;
+            const forcedBoundaryRef: { current: ProvisionalForcedBoundary | null } = {
+                current: params.disableDeferral ? closeTurnForForcedSwitch(sessionId) : null,
+            };
             try {
                 const result = await input.runSwitch(
                     undefined,
-                    createExecutionContext(forcedBoundaryRestore, sessionId),
+                    createExecutionContext(forcedBoundaryRef, sessionId),
                 );
                 const resolution = normalizeCompletionResolution(input.resolveCompletionOutcome?.(result));
                 if (resolution.outcome !== 'proceeded') {
-                    restoreForcedBoundaryIfUnchanged(forcedBoundaryRestore, sessionId);
+                    restoreForcedBoundaryIfUnchanged(forcedBoundaryRef.current, sessionId);
                 } else if (!resolution.interruptedLiveTurn) {
-                    settleForcedBoundaryWithoutInterruption(forcedBoundaryRestore, sessionId);
+                    settleForcedBoundaryWithoutInterruption(forcedBoundaryRef.current, sessionId);
                 } else {
-                    commitForcedBoundary(forcedBoundaryRestore, sessionId);
+                    commitForcedBoundary(forcedBoundaryRef.current, sessionId);
                 }
                 return result;
             } catch (error) {
-                restoreForcedBoundaryIfUnchanged(forcedBoundaryRestore, sessionId);
+                restoreForcedBoundaryIfUnchanged(forcedBoundaryRef.current, sessionId);
                 throw error;
             }
         }
@@ -774,6 +820,13 @@ export function createConnectedServiceSwitchDeferralQueue(
                 activeTurnId,
             };
         }
+        const hasOpenLegacyTurn = state === undefined
+            || state.lastEvent === null
+            || state.inFlight
+            || (state.provisionalForcedBoundary !== null && !state.provisionalForcedBoundary.committed);
+        if (!hasOpenLegacyTurn) {
+            return { status: 'mismatch', activeTurnId };
+        }
         return {
             status: state?.retainedTurnIdAfterMarkerFailure === turnId ? 'mismatch' : 'boundary',
             activeTurnId,
@@ -805,6 +858,12 @@ export function createConnectedServiceSwitchDeferralQueue(
         if (!state || state.stagedAdmission?.token !== input.token) return false;
         const { turnId } = state.stagedAdmission;
         state.stagedAdmission = null;
+        if (state.provisionalForcedBoundary && state.provisionalForcedBoundary.turnId !== turnId) {
+            state.provisionalForcedBoundary = null;
+            state.forcedSwitchInterruptedLiveTurn = false;
+            state.forcedInterruptedTurnOriginId = null;
+            state.forcedInterruptionOwner = null;
+        }
         recordTurnLifecycleEvent({ sessionId, event: 'prompt_or_steer', turnId });
         state.awaitingTaskStartedTurnId = turnId;
         return true;
@@ -868,6 +927,7 @@ export function createConnectedServiceSwitchDeferralQueue(
         activeTurnIdWitness?: string | null;
         expectedEpoch?: number;
         markerWriteFailed?: boolean;
+        markerPersistencePending?: boolean;
     }>): boolean => {
         const sessionId = String(input.sessionId ?? '').trim();
         if (!sessionId) return false;
@@ -892,10 +952,12 @@ export function createConnectedServiceSwitchDeferralQueue(
                 state.awaitingTaskStartedTurnId = null;
                 state.lastClosedTurnId = state.activeTurnId ?? trackedActiveTurnId ?? state.lastClosedTurnId;
                 delete state.retainedTurnIdAfterMarkerFailure;
+                delete state.pendingTerminalMarkerTurnId;
                 state.activeTurnId = null;
                 state.inFlight = false;
                 state.lastEvent = input.event;
                 state.forcedSwitchInterruptedLiveTurn = false;
+                state.forcedInterruptedTurnOriginId = null;
                 const provisional = state.provisionalForcedBoundary;
                 if (provisional && !provisional.committed) {
                     provisional.completedAtBoundary = true;
@@ -903,21 +965,57 @@ export function createConnectedServiceSwitchDeferralQueue(
                 state.provisionalForcedBoundary = null;
                 state.forcedInterruptionOwner = null;
                 state.hasProviderActivityThisTurn = false;
+                state.lifecycleSequence = ++nextTurnLifecycleSequence;
                 return true;
             }
             const witnessedTurnId = normalizeTurnId(input.activeTurnIdWitness);
+            const incomingTurnId = correlationTurnId ?? witnessedTurnId;
+            const provisional = state.provisionalForcedBoundary;
+            const hasActiveProvisional = provisional !== null && !provisional.committed;
             const previousActiveTurnId = state.lastEvent === null
                 ? trackedActiveTurnId
-                : state.inFlight ? state.activeTurnId : null;
-            const nextActiveTurnId = correlationTurnId ?? witnessedTurnId ?? previousActiveTurnId;
+                : (state.inFlight || hasActiveProvisional) ? state.activeTurnId : null;
+            const nextActiveTurnId = incomingTurnId ?? previousActiveTurnId;
+            const continuesProvisionalTurn = hasActiveProvisional && (
+                provisional.turnId !== null
+                    ? (incomingTurnId === null || incomingTurnId === provisional.turnId)
+                    : (input.event === 'task_started' || incomingTurnId === null || provisional.previousLastEvent === 'prompt_or_steer')
+            );
+            if (continuesProvisionalTurn) {
+                // Same-turn follow-up starts (e.g. provider task_started reusing the prompt_or_steer turn
+                // ID, or a follow-up start without a new turn ID) belong to the provisionally timed-out
+                // turn. Retain the provisional forced boundary so a matching terminal before signal
+                // admission still downgrades to completed_at_boundary without blocking forced admission
+                // or losing live-turn restoration if the switch skips.
+                provisional.turnId = nextActiveTurnId;
+                provisional.previousLastEvent = input.event;
+                state.activeTurnId = nextActiveTurnId;
+                state.lastClosedTurnId = nextActiveTurnId ?? state.lastClosedTurnId;
+                state.forcedInterruptedTurnOriginId = nextActiveTurnId;
+                delete state.retainedTurnIdAfterMarkerFailure;
+                delete state.pendingTerminalMarkerTurnId;
+                if (input.event === 'task_started') {
+                    state.awaitingTaskStartedTurnId = null;
+                    state.hasProviderActivityThisTurn = true;
+                } else if (state.awaitingTaskStartedTurnId !== nextActiveTurnId) {
+                    state.awaitingTaskStartedTurnId = null;
+                }
+                return true;
+            }
             const sameLiveTurn = state.inFlight && nextActiveTurnId !== null && state.activeTurnId === nextActiveTurnId;
+            const continuesInFlightTurnStart = input.event === 'task_started'
+                && state.inFlight
+                && state.lastEvent === 'prompt_or_steer'
+                && (incomingTurnId === null || previousActiveTurnId === null || incomingTurnId === previousActiveTurnId);
             state.version += 1;
             state.activeTurnId = nextActiveTurnId;
             delete state.retainedTurnIdAfterMarkerFailure;
+            delete state.pendingTerminalMarkerTurnId;
             state.inFlight = true;
             state.lastEvent = input.event;
             // A new turn supersedes any recorded forced-boundary interruption of a previous turn.
             state.forcedSwitchInterruptedLiveTurn = false;
+            state.forcedInterruptedTurnOriginId = null;
             state.provisionalForcedBoundary = null;
             state.forcedInterruptionOwner = null;
             if (input.event === 'prompt_or_steer') {
@@ -932,6 +1030,9 @@ export function createConnectedServiceSwitchDeferralQueue(
                 state.awaitingTaskStartedTurnId = null;
                 state.hasProviderActivityThisTurn = true;
             }
+            if (!continuesInFlightTurnStart) {
+                state.lifecycleSequence = ++nextTurnLifecycleSequence;
+            }
             return true;
         }
 
@@ -944,7 +1045,10 @@ export function createConnectedServiceSwitchDeferralQueue(
             return false;
         }
         if (terminal.status === 'marker_retry') {
-            if (!input.markerWriteFailed) delete state.retainedTurnIdAfterMarkerFailure;
+            if (!input.markerWriteFailed) {
+                delete state.retainedTurnIdAfterMarkerFailure;
+                delete state.pendingTerminalMarkerTurnId;
+            }
             return true;
         }
         state.version += 1;
@@ -952,8 +1056,13 @@ export function createConnectedServiceSwitchDeferralQueue(
         state.lastClosedTurnId = correlationTurnId ?? terminal.activeTurnId ?? state.lastClosedTurnId;
         if ((input.markerWriteFailed || (!normalizedTurnId && normalizedFallbackTurnId !== null)) && trackedActiveTurnId) {
             state.retainedTurnIdAfterMarkerFailure = trackedActiveTurnId;
+            delete state.pendingTerminalMarkerTurnId;
+        } else if (input.markerPersistencePending && trackedActiveTurnId) {
+            state.pendingTerminalMarkerTurnId = trackedActiveTurnId;
+            delete state.retainedTurnIdAfterMarkerFailure;
         } else {
             delete state.retainedTurnIdAfterMarkerFailure;
+            delete state.pendingTerminalMarkerTurnId;
         }
         state.lastEvent = input.event;
         state.inFlight = false;
@@ -966,10 +1075,12 @@ export function createConnectedServiceSwitchDeferralQueue(
             state.provisionalForcedBoundary = null;
             if (state.forcedInterruptionOwner === provisional) {
                 state.forcedSwitchInterruptedLiveTurn = provisional.previousForcedSwitchInterruptedLiveTurn;
+                state.forcedInterruptedTurnOriginId = provisional.previousForcedInterruptedTurnOriginId;
                 state.forcedInterruptionOwner = provisional.previousForcedInterruptionOwner;
             }
         }
         if (state.stagedAdmission) return false;
+        state.lifecycleSequence = ++nextTurnLifecycleSequence;
         const pending = pendingBySessionId.get(sessionId);
         if (!pending) return true;
         void executePendingSwitch(pending, 'completed_at_boundary');
@@ -983,13 +1094,59 @@ export function createConnectedServiceSwitchDeferralQueue(
         return state !== undefined && (state.inFlight || state.stagedAdmission !== null);
     };
 
+    const recordTerminalMarkerOutcome = (input: Readonly<{
+        sessionId: string;
+        turnId: string;
+        trackedActiveTurnId?: string | null;
+        markerWriteFailed: boolean;
+    }>): void => {
+        const sessionId = String(input.sessionId ?? '').trim();
+        const normalizedTurnId = normalizeTurnId(input.turnId);
+        if (!sessionId || !normalizedTurnId) return;
+        const state = turnStateBySessionId.get(sessionId);
+        if (
+            !state
+            || state.inFlight
+            || state.activeTurnId !== null
+            || state.lastClosedTurnId !== normalizedTurnId
+        ) {
+            return;
+        }
+        delete state.pendingTerminalMarkerTurnId;
+        if (input.markerWriteFailed) {
+            const normalizedTrackedTurnId = normalizeTurnId(input.trackedActiveTurnId);
+            if (normalizedTrackedTurnId) {
+                state.retainedTurnIdAfterMarkerFailure = normalizedTrackedTurnId;
+            } else {
+                delete state.retainedTurnIdAfterMarkerFailure;
+            }
+        } else {
+            delete state.retainedTurnIdAfterMarkerFailure;
+        }
+    };
+
     const isTrackedTurnClosed = (sessionId: string, trackedTurnId: string): boolean => {
         const normalizedSessionId = String(sessionId ?? '').trim();
         const normalizedTurnId = normalizeTurnId(trackedTurnId);
         if (!normalizedSessionId || !normalizedTurnId) return false;
         const state = turnStateBySessionId.get(normalizedSessionId);
-        if (!state || state.inFlight) return false;
-        return state.retainedTurnIdAfterMarkerFailure === normalizedTurnId;
+        if (!state || state.inFlight || state.stagedAdmission !== null) return false;
+        return state.retainedTurnIdAfterMarkerFailure === normalizedTurnId
+            || state.pendingTerminalMarkerTurnId === normalizedTurnId;
+    };
+
+    const getActiveTurnId = (sessionId: string): string | null => {
+        const normalizedSessionId = String(sessionId ?? '').trim();
+        if (!normalizedSessionId) return null;
+        return turnStateBySessionId.get(normalizedSessionId)?.activeTurnId ?? null;
+    };
+
+    const getForcedInterruptedTurnOriginId = (sessionId: string): string | null => {
+        const normalizedSessionId = String(sessionId ?? '').trim();
+        if (!normalizedSessionId) return null;
+        const state = turnStateBySessionId.get(normalizedSessionId);
+        if (!state?.forcedSwitchInterruptedLiveTurn) return null;
+        return state.forcedInterruptedTurnOriginId;
     };
 
     const getTurnLifecycleState = (sessionId: string): ConnectedServiceSwitchTurnLifecycleState => {
@@ -1011,6 +1168,12 @@ export function createConnectedServiceSwitchDeferralQueue(
         };
     };
 
+    const getTurnLifecycleSequence = (sessionId: string): number => {
+        const normalizedSessionId = String(sessionId ?? '').trim();
+        if (!normalizedSessionId) return 0;
+        return turnStateBySessionId.get(normalizedSessionId)?.lifecycleSequence ?? 0;
+    };
+
     const cancelSession = async (
         sessionId: string,
         reason: 'session_terminated' | 'session_restarting',
@@ -1026,6 +1189,7 @@ export function createConnectedServiceSwitchDeferralQueue(
             if (state) {
                 state.version += 1;
                 delete state.retainedTurnIdAfterMarkerFailure;
+                delete state.pendingTerminalMarkerTurnId;
                 state.stagedAdmission = null;
                 state.awaitingTaskStartedTurnId = null;
                 state.inFlight = false;
@@ -1063,9 +1227,13 @@ export function createConnectedServiceSwitchDeferralQueue(
         captureIdleWitnessSnapshot,
         isIdleWitnessEpochCurrent,
         recordTurnLifecycleEvent,
+        recordTerminalMarkerOutcome,
         isTurnInFlight,
         isTrackedTurnClosed,
+        getActiveTurnId,
+        getForcedInterruptedTurnOriginId,
         getTurnLifecycleState,
+        getTurnLifecycleSequence,
         cancelSession,
         cancelAll,
     };

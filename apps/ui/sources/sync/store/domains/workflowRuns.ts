@@ -614,12 +614,25 @@ function selectCurrentSummaryProjection(
             summary = { ...summary, origin: { ...summary.origin, discussion } };
         }
     }
-    // Attention is an indexed child-row fact. A demanded server read can
-    // refresh it without moving the parent's control revision or timestamp.
-    // Projections that did not read membership cannot clear known attention.
-    const attentionRequired = parentCurrent ? incoming.summary.attentionRequired ?? stored.summary.attentionRequired : stored.summary.attentionRequired;
-    if (attentionRequired !== undefined && summary.attentionRequired !== attentionRequired) {
-        summary = { ...summary, attentionRequired };
+    // The Home can acknowledge a failure or change a child hold without moving
+    // the parent revision or timestamp. Keep both facts from the canonical read.
+    const attention = parentCurrent ? incoming.summary : stored.summary;
+    const sameFailure = summary.state === 'failed' && summary.finishedAt != null
+        && stored.summary.finishedAt === summary.finishedAt;
+    const alreadySeen = sameFailure && stored.summary.attentionSeenFailureAt === summary.finishedAt;
+    const invocationAttentionRequired = attention.invocationAttentionRequired ?? stored.summary.invocationAttentionRequired;
+    const failureUnseen = alreadySeen ? false
+        : attention.failureUnseen ?? (sameFailure ? stored.summary.failureUnseen : undefined);
+    const attentionSeenFailureAt = alreadySeen ? summary.finishedAt
+        : attention.attentionSeenFailureAt === undefined && sameFailure
+            ? stored.summary.attentionSeenFailureAt : attention.attentionSeenFailureAt;
+    // A delayed read of this failure can still carry the old notice. Its
+    // independent hold remains usable even when the seen marker takes precedence.
+    const attentionRequired = alreadySeen && attention.failureUnseen === true && invocationAttentionRequired !== undefined
+        ? invocationAttentionRequired : attention.attentionRequired ?? stored.summary.attentionRequired;
+    if (summary.attentionRequired !== attentionRequired || summary.failureUnseen !== failureUnseen
+        || summary.invocationAttentionRequired !== invocationAttentionRequired || summary.attentionSeenFailureAt !== attentionSeenFailureAt) {
+        summary = { ...summary, attentionRequired, failureUnseen, invocationAttentionRequired, attentionSeenFailureAt };
     }
     // Private list projections are opened by the authorized list host, including
     // progress which can advance without a parent control revision. Omission by

@@ -8,6 +8,7 @@ import type { PermissionMode, ModelMode } from '@/sync/domains/permissions/permi
 import type { Settings } from '@/sync/domains/settings/settings';
 import type { UseMachineEnvPresenceResult } from '@/hooks/machine/useMachineEnvPresence';
 import { AccountApiTokenSelfV1Schema, ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1, FeaturesResponseSchema, PendingLocalIdSchema, PendingRequestedActionV1Schema, SessionCurrentProjectionRecordV1Schema, SessionStoredMessageContentSchema, SessionSpawnNewInputV2Schema, type SessionSpawnNewInputV2, type SessionSpawnNewResultV1 } from '@happier-dev/protocol';
+import { projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { createDeferred, flushHookEffects, renderHook } from '@/dev/testkit';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -272,9 +273,9 @@ describe('useCreateNewSession (embedded new chat)', () => {
         targets: { sessions: [], machines: ['m1'] }, approve: false, origins: ['https://parent.example'],
         models: null, permissionModes: null,
         create: { machineId: 'm1', agentTargetKey: 'agent:happier.agent.codex/codex', directory: 'managed',
-          placement: { folderId: null, tagIds: [] } } },
+          placement: { folderId: 'section-embed', tagIds: ['tag-embed'] } } },
       embedConfig: { v: 1, ui: { attachments: true }, newChat: { enabled: true },
-        organization: { folderId: null, tagIds: [] }, style: null },
+        organization: { folderId: 'section-embed', tagIds: ['tag-embed'] }, style: null },
     });
     const sessionSelf = AccountApiTokenSelfV1Schema.parse({ ...creationSelf,
       credentialId: '00000000-0000-4000-8000-000000000002', parentTokenId: creationSelf.credentialId,
@@ -296,7 +297,11 @@ describe('useCreateNewSession (embedded new chat)', () => {
       if (path === '/v1/actions/session.spawn_new') {
         spawnRequests.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
         return json({ v: 1, actionId: 'session.spawn_new', execution: { ok: true,
-          result: { ...spawnSuccess('embed-created'), initialInput: { status: 'notRequested' } } } });
+          result: projectSessionSpawnNewActionResultV1({
+            ...spawnSuccess('embed-created'),
+            organizationPlacement: { folderId: 'section-embed', tagIds: ['tag-embed'] },
+            initialInput: { status: 'notRequested' },
+          }) } });
       }
       if (path === '/v1/features/authenticated') return json(FeaturesResponseSchema.parse({ features: {},
         capabilities: { session: { pendingInput: { protocolVersion: 3 } } } }));
@@ -410,6 +415,8 @@ describe('useCreateNewSession (embedded new chat)', () => {
     ]));
     expect(spawnRequests).toHaveLength(1);
     expect(spawnRequests[0].input).not.toHaveProperty('initialInput');
+    expect(spawnRequests[0].input).toMatchObject({ organizationPlacement: { sectionId: 'section-embed', tagIds: ['tag-embed'] } });
+    expect(spawnRequests[0].input).not.toHaveProperty('organizationPlacement.folderId');
     expect(pendingRequests).toEqual([expect.objectContaining({ localId: firstTurnLocalId })]);
     expect(handedOffPendingLocalIds).toEqual([firstTurnLocalId]);
     // The frame's admitted Account, not saved ambient credentials, binds the
@@ -504,7 +511,7 @@ describe('useCreateNewSession (embedded new chat)', () => {
       if (path === '/v1/actions/session.spawn_new') {
         spawnRequests.push(JSON.parse(String(init?.body)));
         return new Response(JSON.stringify({ v: 1, actionId: 'session.spawn_new', execution: { ok: true,
-          result: { ...spawnSuccess('embed-created'), initialInput: { status: 'notRequested' } } } }));
+          result: projectSessionSpawnNewActionResultV1({ ...spawnSuccess('embed-created'), initialInput: { status: 'notRequested' } }) } }));
       }
       throw new Error(`Unexpected request: ${path}`);
     });

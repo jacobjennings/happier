@@ -1,4 +1,5 @@
-import { readExternalActionManagedControlAdmission } from '@/app/auth/externalActionManagedAdmission';
+import { isForeignEncryptedManagedCreationPolicyRootV1, matchesManagedCreationPolicyRootV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { readExternalActionManagedRecoveryAdmission } from '@/app/auth/externalActionManagedAdmission';
 import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { timeWebLatencyPhase, withWebLatencyTrace } from '@/utils/webLatencyTrace';
@@ -7,7 +8,8 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HTTP_PATH_TEMPLATE_V1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_VERIFY_HTTP_PATH_TEMPLATE_V1, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionActionIdV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, ExternalActionExecutionAuthorizationRequestV1Schema, externalActionExecutionAuthorizationRequestSchemaForActionV1, ExternalActionExecutionAuthorizationVerifyRequestV1Schema, ExternalActionRequestEnvelopeSchema, isExternalActionRequestWithinLimit, isExternalActionRequestVersionAllowedForAccountModeV1, type ExternalActionServerPrincipalV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionRequestEnvelope, type PreparedExternalActionResponseEnvelope, projectExternalActionHttpError, projectExternalActionResponseEnvelopeV1, type ExternalActionHttpErrorCode, prepareExternalActionResponseEnvelopeV1, readExternalActionProtectedRequestId } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { projectExternalActionPendingResetStartEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectExternalActionPendingResetStartEnvelopeAdmissionV1,
+    projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
 import {
     type ExternalActionDaemonDispatcher,
@@ -37,7 +39,8 @@ import { verifyCurrentExternalActionPrincipal, verifyCurrentExternalActionPrinci
     readCurrentExternalActionHandoffBindingInTx, hasCurrentExternalActionSessionSource,
     isExternalActionAuthorizationBoundToEnvelope, projectExternalActionBoundPrincipal,
     readExternalActionSessionProposalSurface, hasCurrentExternalActionWorkflowOriginInTx } from '@/app/auth/externalActionExecutionAuthorization';
-import { ManagedMachineError, readManagedAdmissionState, projectManagedMachine, requireCurrentManagedMachineInTx, sameManagedInput } from '@/app/machines/managed/managedRows';
+import { isManagedCreationPolicyChildActionV1, matchesManagedCreationPolicyChildV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedMachineError, readManagedAdmissionState, readManagedEnrollmentPolicy, requireManagedEnrollmentInstallationInTx, projectManagedMachine, requireCurrentManagedMachineInTx, sameManagedInput } from '@/app/machines/managed/managedRows';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { logUnexpectedRequestError } from '@/app/api/utils/logUnexpectedRequestError';
 import { readDatabaseErrorCode } from '@/app/api/utils/enableErrorHandlers';
@@ -398,7 +401,7 @@ async function readHandoffPreflight(request: FastifyRequest, actionId: string,
     return principal ? { binding: child, principal } : null;
 }
 
-/** The controller root may originate only its retained creation's actual guest. */
+/** The controller may continue a retained review only on its exact enrolled guest. */
 async function readManagedGuestContinuation(
     request: FastifyRequest,
     actionId: string,
@@ -408,7 +411,8 @@ async function readManagedGuestContinuation(
     managedContinuation: NonNullable<ExternalActionExecutionAuthorizationBindingV1['managedContinuation']>;
     sessionActionSource?: ExternalActionExecutionAuthorizationBindingV1['sessionActionSource'];
 }> | null> {
-    if (!body.managedContinuation || !['session.spawn_new', 'machines.environment.apply'].includes(actionId)
+    const policyChild = isManagedCreationPolicyChildActionV1(actionId);
+    if (!body.managedContinuation || !(policyChild || actionId === 'session.spawn_new' || actionId === 'machines.environment.apply')
         || request.externalActionExecutionAuthorized !== true) return null;
     const token = request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER];
     if (typeof token !== 'string') return null;
@@ -422,33 +426,43 @@ async function readManagedGuestContinuation(
         try { spawnAdmission = projectApiTokenSessionSpawnAdmissionV1(body.envelope.input); }
         catch { return null; }
     }
-    if (!root || root.actionId !== 'machines.managed.acquire'
-        || request.externalActionEffectActionId !== root.actionId
-        || root.accountId !== request.userId || root.requestId !== body.managedContinuation.creationRequestId
+    if (!root || request.externalActionEffectActionId !== root.actionId
+        || root.accountId !== request.userId
+        || root.target.kind !== 'machine' || root.target.machineId !== root.machineId
         || body.envelope.target?.kind !== 'machine' || body.envelope.target.machineId !== body.machineId
         || actionId === 'session.spawn_new' && (!spawnAdmission || spawnAdmission.executionTarget?.machineId !== body.machineId
             || spawnAdmission.executionTarget?.serverId !== root.serverIdentityId)) return null;
+    const continuation = body.managedContinuation;
+    if (policyChild ? !matchesManagedCreationPolicyRootV1(root, continuation)
+        : root.actionId !== 'machines.managed.acquire' || root.requestId !== continuation.creationRequestId) return null;
+    const codec = body.envelope.v === 2 ? body.envelope.managedCreationCodec : undefined;
+    if (Boolean(codec) !== (policyChild && isForeignEncryptedManagedCreationPolicyRootV1(root))) return null;
     const principal = await verifyCurrentExternalActionPrincipal(root);
     if (!principal) return null;
     // An accepted Session caller's request identity is part of its installed
     // provenance. Its guest start continues that identity, not a rewritten turn.
-    if (root.sessionActionOrigin && body.envelope.requestId !== root.requestId) return null;
+    if ((policyChild || root.sessionActionOrigin) && body.envelope.requestId !== root.requestId) return null;
     const controller = { machineId: root.machineId, installationId: root.installationId };
-    await inTx(async tx => {
+    const review = await inTx(async tx => {
         const row = await requireCurrentManagedMachineInTx(tx, { homeId: root.serverIdentityId,
-            managedId: body.managedContinuation!.managedId,
-            expectedIntentRevision: body.managedContinuation!.expectedIntentRevision,
-            requestId: root.requestId, controller }, { requestAuthority: 'creation' });
+            managedId: continuation.managedId,
+            expectedIntentRevision: continuation.expectedIntentRevision,
+            requestId: continuation.creationRequestId, controller }, { requestAuthority: 'creation' });
         const acquisition = readManagedAdmissionState(row.admittedInput);
         const setup = projectManagedMachine(row).environmentSetup;
-        const digest = actionId === 'machines.environment.apply' ? acquisition.environmentSetup?.requestEnvelopeDigest
+        const policy = policyChild ? readManagedEnrollmentPolicy(acquisition) : null;
+        const digest = policyChild ? policy?.digest
+            : actionId === 'machines.environment.apply' ? acquisition.environmentSetup?.requestEnvelopeDigest
             : acquisition.continuation?.requestEnvelopeDigest;
         if (row.custodianAccountId !== root.custodianAccountId || row.enrolledMachineId !== body.machineId
             || row.allocation !== 'bound' || !row.resource || row.desired === 'delete'
-            || digest !== root.requestEnvelopeDigest
+            || !digest || (root.actionId === 'machines.managed.acquire' && digest !== root.requestEnvelopeDigest)
             || actionId === 'session.spawn_new' && setup && !['succeeded', 'skipped'].includes(setup.state)
             || actionId === 'machines.environment.apply' && (!setup || ['succeeded', 'skipped'].includes(setup.state))) {
             throw new ManagedMachineError('request_conflict');
+        }
+        if (codec && (await requireManagedEnrollmentInstallationInTx(tx, row)).installationId !== codec.installationId) {
+            throw new ManagedMachineError('enrollment_retired');
         }
         // The sealed input is opened only on the guest, then checked again by
         // environment/resolve. Plain inputs can establish this exact snapshot now.
@@ -459,6 +473,11 @@ async function readManagedGuestContinuation(
                 throw new ManagedMachineError('request_conflict');
             }
         }
+        if (policyChild && policy && body.envelope.v === 1 && !matchesManagedCreationPolicyChildV1(actionId,
+            body.envelope.input, { homeId: row.homeId, machineId: body.machineId, enrollmentIdentity: policy.enrollmentIdentity })) {
+            throw new ManagedMachineError('request_conflict');
+        }
+        return { digest, enrollmentIdentity: policy?.enrollmentIdentity };
     });
     // The shared projector retains the accepted root grant and can only lower
     // the current principal by this signed invocation's captured ceiling.
@@ -466,8 +485,9 @@ async function readManagedGuestContinuation(
     if (!continuationPrincipal) return null;
     return { principal: continuationPrincipal,
         ...(root.sessionActionOrigin ? { sessionActionSource: root.sessionActionSource } : {}),
-        managedContinuation: { ...body.managedContinuation, controller,
-            acquireRequestEnvelopeDigest: root.requestEnvelopeDigest } };
+        managedContinuation: { ...continuation, controller,
+            ...(review.enrollmentIdentity ? { enrollmentIdentity: review.enrollmentIdentity } : {}),
+            acquireRequestEnvelopeDigest: review.digest } };
 }
 
 /**
@@ -563,12 +583,16 @@ export function registerExternalActionRoutes(
                 machineId: body.data.machineId,
             };
             let pendingResetStartAdmission: ExternalActionExecutionAuthorizationBindingV1['pendingResetStartAdmission'];
+            let registryAppUpdateAdmission: ExternalActionExecutionAuthorizationBindingV1['registryAppUpdateAdmission'];
             try {
                 pendingResetStartAdmission = projectExternalActionPendingResetStartEnvelopeAdmissionV1({
                     actionId: actionId.data, envelope: body.data.envelope, target });
+                registryAppUpdateAdmission = projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1({
+                    actionId: actionId.data, envelope: body.data.envelope });
+                if (registryAppUpdateAdmission && target.kind !== 'machine') throw new TypeError('Expected Machine target');
             } catch { return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId); }
             let managedAdmission: ExternalActionExecutionAuthorizationBindingV1['managedAdmission'];
-            try { managedAdmission = readExternalActionManagedControlAdmission(actionId.data, body.data.envelope); }
+            try { managedAdmission = readExternalActionManagedRecoveryAdmission(actionId.data, body.data.envelope); }
             catch { return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId); }
             let handoffAdmission: ExternalActionExecutionAuthorizationBindingV1['handoffAdmission'];
             if (body.data.envelope.handoffAdmission) {
@@ -627,6 +651,7 @@ export function registerExternalActionRoutes(
                     ...(body.data.envelope.idempotencyKey === undefined ? {} : { idempotencyKey: body.data.envelope.idempotencyKey }),
                     target,
                     ...(pendingResetStartAdmission ? { pendingResetStartAdmission } : {}),
+                    ...(registryAppUpdateAdmission ? { registryAppUpdateAdmission } : {}),
                     ...(managedAdmission ? { managedAdmission } : {}),
                     ...(handoffAdmission ? { handoffAdmission } : {}),
                     ...(handoffPreflight ? { handoffPreflight: handoffPreflight.binding.handoffPreflight,
@@ -646,8 +671,13 @@ export function registerExternalActionRoutes(
                     ? mintInput.authentication.kind === 'account'
                         ? { ...mintInput, authentication: mintInput.authentication }
                         : { ...mintInput, authentication: mintInput.authentication }
-                    : mintInput, { input: body.data.envelope.v === 1 ? body.data.envelope.input : body.data.envelope.sessionSpawnAdmission ?? managedAdmission?.input,
-                    resolveCurrentSessionMachine: app.resolveCurrentSessionMachine });
+                    : mintInput, {
+                    input: body.data.envelope.v === 1 ? body.data.envelope.input : body.data.envelope.sessionSpawnAdmission ?? managedAdmission?.input,
+                    ...(actionId.data === 'session.spawn_new' && body.data.envelope.v === 1 && !continuation && !handoffContinuation
+                        ? { sessionSpawnInputKind: 'public_api' as const }
+                        : {}),
+                    resolveCurrentSessionMachine: app.resolveCurrentSessionMachine,
+                });
                 const managedFiniteWake = Object.hasOwn(PROJECT_FINITE_ACTION_RPC_METHODS_V1, authorization.binding.actionId)
                     ? await inTx(tx => readCurrentManagedFiniteWakeCustodyInTx(tx, { actionOrigin: authorization })) : null;
                 return reply.header("cache-control", "no-store").send(managedFiniteWake

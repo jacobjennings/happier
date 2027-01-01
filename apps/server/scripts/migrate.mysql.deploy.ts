@@ -213,7 +213,7 @@ async function readMigrationStates(
             latestRows.set(migrationName, row);
         }
     }
-    return new Map(MYSQL_TRIGGER_MIGRATIONS.map(({ migrationName }) => {
+    return new Map<string, MigrationState>(MYSQL_TRIGGER_MIGRATIONS.map(({ migrationName }) => {
         const row = latestRows.get(migrationName);
         if (!row || readRowValue(row, "rolled_back_at") != null) {
             return [migrationName, { status: "pending" } as const];

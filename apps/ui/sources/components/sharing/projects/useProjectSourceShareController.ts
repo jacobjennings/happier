@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { readProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { sessionAccessSubjectKey } from '@/components/sessions/access/projectSessionAccessEditorSnapshot';
 import { useSessionAccessDirectory } from '@/components/sessions/access/useSessionAccessDirectory';
@@ -74,12 +75,12 @@ export function useProjectSourceShareController(input: Readonly<{
                 operation: scopedOperations[principal.key] ?? IDLE };
         });
     }, [source?.audience, scopedOperations, directory.sections, scope.accountId, viewerProfile]);
-    const ownerRef = source ? { kind: 'account' as const, accountId: source.createdByAccountId } : null;
+    const ownerRef = source ? readProjectSourceOwnerV1(source) : null;
     const model: ShareSheetModel = {
         revision: source?.revision ?? 0, editable: sourceState.canManage && sourceState.detailStatus === 'ready'
             && source !== null && sourceState.conflict === null && sourceState.mutation === 'idle',
         stale: sourceState.detailStatus === 'offline', owner: ownerRef ? { principal: presentSharePrincipal({ ref: ownerRef,
-            viewerAccountId: scope.accountId, profile: ownerRef.accountId === scope.accountId ? viewerProfile : null }) } : null,
+            viewerAccountId: scope.accountId, profile: ownerRef.kind === 'account' && ownerRef.accountId === scope.accountId ? viewerProfile : null }) } : null,
         grants, directory: { query: operationIdentity.current === identity ? query : '', sections: directory.sections },
     };
     const actions: ShareSheetActions = {

@@ -1135,15 +1135,17 @@ remain separate evidence.
 The shared Source catalog is a disclosed, server-readable metadata exception for
 both plain and E2EE Accounts. `ProjectSource` stores the name, credential-free SCM
 repository selection, optional default revision and contained folder, current
-audience references, creator, revision, and purpose-tagged Artifact references.
+owner, audience references, nullable creator attribution, revision, and
+purpose-tagged Artifact references.
 It does not store repository bytes, setup commands, Git credentials, Artifact
 keys, or Machine encryption material. Source metadata is not converted into a
 private Account-row envelope when the Account changes encryption mode.
 
 The Source owner in `app/projects/sources/projectSourceService.ts` admits reads
-from current Account, Team and group membership. Management belongs to the
-creator or current Team administration; an audience grant supplies view/use,
-not edits or Machine authority. Strict writes select supported credential-free
+from current Account, Team and group membership. Management follows the current
+Account owner and admitted Team administration. Audience members receive
+view/use, while Team administrators retain the management rights of their role.
+Machine access has its own admission. Strict writes select supported credential-free
 locator fields, and stored readers drop nested unknown fields. Metadata edits
 and exact attachment intents use the Source revision CAS.
 Creation reuses the existing actor-scoped request identity and RepeatKey retention;
@@ -1820,8 +1822,17 @@ the receiver checks that projection against the opened request before effects.
 Agent text and guest startup instructions remain protected. An offline admission
 receipt contains only the durable managed id, not a manufactured encrypted Action
 result. Exact enrolled-guest continuation uses the same signed dispatcher with
-current creation and guest authority checks. These are source contracts; the
-composed ordinary-client/controller/guest journey remains unverified.
+current creation and guest authority checks. In 0.3 development, when a foreign
+encrypted Acquire or Retry first enrolls a dedicated-user guest, the controller
+seals each reviewed administrator or Agent isolation Action with a fresh key.
+Home returns the admitted guest's public installation identity and, for Retry,
+the retained acquisition digest. Each Retry child carries the Retry request ID
+alongside the original creation ID and review digest. The guest verifies the
+signed child and matches it against Home's retained review before applying
+policy. The requester keeps its Account keys, and the child result uses the same
+fresh key.
+This path requires matching controller, Home and guest support for the sealed
+carrier. These are source contracts, with installed-runtime verification pending.
 
 ### Native password credential (0.3 development)
 
@@ -4686,8 +4697,19 @@ In 0.3 development, the Saved Secrets settings row can reveal a shared value aft
 the person confirms the named secret. The mounted row opens material only when
 the current Home response permits management at the selected revision. The
 client-only `secrets.shared.reveal` Action carries the reference and revision and
-returns a display receipt. The row holds the displayed value until it is hidden,
-the row is left, or its Account lifetime ends.
+returns a display receipt. An explicit UI **Ask First** preference keeps the
+original invocation and its display callback active while the row presents the
+approval. The approval record contains the reference, revision, and value-free
+settlement. Dismissing the approval or retiring the row withdraws the pending
+invocation. The row holds the displayed value until it is hidden, the row is
+left, or its Account lifetime ends.
+
+On a current Home the display receipt includes a history ID. The Home creates
+and settles a resource-owned reveal record under the same management admission.
+It stores the resource identity, revision, request time and outcome. Settings
+loads those facts when the owner opens Reveal history. A request interrupted
+before settlement remains unconfirmed. History does not advance the resource
+revision and is deleted with the resource.
 
 Deleting a shared Saved Secret runs the same owner-side reference census first. The Home cannot
 semantically inspect an E2EE owner's Settings, so the owner client refuses the delete while its own

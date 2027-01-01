@@ -1180,7 +1180,6 @@
     "sources/components/machines/storage/MachineStorageTab.tsx",
     "sources/components/machines/storage/StorageCategoryPage.tsx",
     "sources/components/machines/storage/StorageProtectedFoldersPage.tsx",
-    "sources/components/machines/storage/StorageScanStartNotice.tsx",
     "sources/components/machines/storage/StorageSuggestionsPage.tsx",
     "sources/components/machines/storage/StorageTidySettings.tsx",
     "sources/components/machines/storage/StorageWholeDiskView.tsx",

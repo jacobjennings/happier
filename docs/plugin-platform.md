@@ -915,9 +915,9 @@ Machine-placed Actions retain their existing exact-occurrence schema transport.
 Cancellation, Account retirement and replaced registration still refuse entry.
 Ordinary host read dependencies use that same current-context registration and
 the shared read-observation dispatcher, with input-sensitive read-only admission.
-They do not execute the Action handler or fabricate a Resource caller. The
-Session trigger hook observes the public Channels Watch Action rather than its
-private collection name; cancellation and Account retirement release the observer.
+They do not execute the Action handler or fabricate a Resource caller. The planned
+Session trigger hook depends on registration of the public Channels Watch Action.
+It will release its observer on cancellation or Account retirement.
 
 In 0.3 development source, the native Host API adapter consumes immutable surface snapshots from the host
 context factory. Equal content retains the existing surface and nested-object
@@ -1100,8 +1100,11 @@ registry. The registry source owner merges these with built-ins and the
 Account `registry-sources` row, retaining supplier identity and read-only
 plugin ownership. A declaration gives either a credential-free HTTPS location
 or a package-relative `happier-catalog` path for `app` items. The Machine that
-supplies the plugin reads its packaged catalog. Source enablement does
-not grant execution or credential authority.
+supplies the plugin reads its packaged catalog. When selectable installations
+disagree, the Account withholds the packaged catalog until an exact supplier
+is selected. Remote declarations shared by those installations remain readable
+during the conflict. Source enablement does not grant execution or credential
+authority.
 
 In 0.3 development source, `skills` is a descriptor-only declaration family
 through that same lazy catalog. Authors use
@@ -3011,9 +3014,23 @@ the selected native generation. Read and watch continuations also bind the
 source revision returned by that page. The installed daemon routes the admitted
 continuations through its Resource handlers. Watch events carry an invalidation
 digest, and the page read obtains redacted bytes through the same Action.
-A retired generation or source stops follow for that selection. The Machine
-page closes the watch when Services is hidden and checks the selected
-generation again when the tab is shown.
+For systemd, a cursorless read or watch selects a bounded window of recent
+journal entries and presents them in chronological order. Each window carries
+a forward continuation from its newest entry, including the remaining bytes
+when that entry exceeds the page budget. The daemon's Machine-native filesystem
+service observes journal metadata through the shared file watcher. The mounted
+tab refreshes the window when the watch reports a change.
+A retired generation or source stops follow for that selection. The daemon
+also releases the requester's watches when Home reports final Machine access
+loss, including between polls. An Environment-backed watch retains the
+requester's Account change subscription. A matching Environment change or an
+Account-wide access hint prompts a fresh Home Environment read for that watch.
+A successful read preserves the producer and its pending invalidation. If Home
+refuses the read or the feed loses continuity, the Resource owner ends that
+watch and drops queued digests. Opening again requires a fresh Environment
+read. The Machine page
+closes the watch when Services is hidden and checks the selected generation
+again when the tab is shown.
 
 Preparation must establish read admission, not merely prepare remote delivery.
 The current API-token preparation path defers server grant checks until
@@ -3365,6 +3382,16 @@ final send to Channels while retaining `happier.triage/entry`; Channels remains
 the sender and delivery-custody owner. This is an unreleased host implementation
 rule, with no new SDK option, protocol field or grant.
 
+In 0.3 development, the mounted Pending editor and the reviewed
+`session.pending.edit` Action submit through the same Pending write and
+settlement path. A text edit carries forward an unchanged attachment's
+already admitted SessionMedia reference and descriptor. New staged media
+goes through Session admission, and the Home PATCH writes the selected
+references and descriptors together. The daemon settles newly prepared media
+after acceptance or abandons its preparation after a definitive refusal.
+A removed attachment's durable file follows the existing Session media
+lifecycle.
+
 ### Composer inline references and decorations (0.3 development)
 
 The host's composer document is the one owner of text, selection, typed
@@ -3607,7 +3634,12 @@ carry the same `deployment-review` page/subPath destination: neither label impli
 a deployment decision or permission Action. Host control-row visual composition
 remains separate from this development-source data and dispatch contract.
 
-Triage's 0.3 development declaration is `session-pull-request-inbox-v1`, paired
+The following Channels Watch and Triage Inbox design requires the Account
+Action registration and its matching Protocol, SDK and Collection contracts.
+The `v0.3` integration branch currently registers PR linking through
+`session-pull-request-binding-v1`.
+
+The design declares `session-pull-request-inbox-v1`, paired
 with the same-plugin Session detail `session-pull-request-status-v1`. Both execute
 in the portable Account artifact `triage-account-runtime`. The index consumes
 Channels' public `session-pull-request-watch-v1` `list` Action: one page of
@@ -3619,12 +3651,11 @@ projection and latest retained summary. Demanded detail alone acquires native
 status through its existing configured-source owner. The host folds landings
 into existing Session/request rows, honors the existing explicit settled
 standing, and uses loaded Session title/privacy and update time when available.
-The former Channels Inbox/detail declarations and private host collection
-reader are retired rather than retained as competing producers. SDK/package
-publication and composed runtime validation remain integration boundaries;
-this describes development source, not a released availability claim.
+The design retires the former Channels Inbox/detail declarations and private
+host collection reader. SDK/package publication and composed runtime validation
+remain integration work.
 
-Configured PR Fix sends in 0.3 development use the same Channels Watch Action's
+The design routes configured PR Fix sends through the same Channels Watch Action's
 `deliverConfiguredFix` arm. The caller retains choice, source preparation,
 linking and recovery; it supplies the exact Session, binding revision, PR,
 head and resolved SDK forge evidence with its delivery idempotency key and text.
@@ -3637,25 +3668,24 @@ idempotency key for recovery; outstanding or exhausted work returns a typed
 hold. Compose-only drafts stay with the caller and never enter this send arm.
 The Action retains its existing UI/agent policy and confirmation.
 
-In development, exhausted Watch bindings contribute localized Continue/Stop
+The design lets exhausted Watch bindings contribute localized Continue/Stop
 controls on that same Triage row through the shared declarative button contract.
-Continue declares the existing Channels Watch `retryFix`; Stop declares
+Continue declares the Channels Watch `retryFix` arm. Stop declares
 `configure` with the retained policy changed only to Off. Each carries the exact
 Session, binding and expected revision. The host, not plugin JavaScript,
 dispatches the press with the viewer's captured Home/Account and ordinary Action
 policy/confirmation. Watch's binding CAS owns stale/replayed refusal and grants
 the current effective finite allowance once. This AM-QC1 continuation is not a
 C1 question or answer consequence; no second Inbox producer or answer writer is
-introduced. Current controls remain an incomplete presentation contract:
+introduced. The presentation contract still needs work:
 the shared localized label accepts only a string or `{key,fallback}`, without
 interpolation values or per-control PR context. Showing an unambiguous PR and
 "Continue N more" therefore requires the shared label/presentation owner to
 publish a consumable generic contract; the host must not parse Action input or
-branch on a plugin id to recover that context. This source producer is not
-complete rendered continuation UX.
+branch on a plugin id to recover that context.
 
-The retained PR ingress leader sends push-only `update` attention through C1's
-existing notifications service, using its stable leader id and the authorized
+For Watch, the design has the retained PR ingress leader send push-only `update`
+attention through C1's existing notifications service, using its stable leader id and the authorized
 Session summary's exact Home address. It creates no notice/item id and does not
 replace question, approval or Follow consequence delivery. Notify/status-only
 updates retain retry custody for a transient unavailable destination or sender;
@@ -3664,7 +3694,7 @@ Already-accepted agent input settles first: its subsequent push is best-effort,
 and a failed/unknown push is logged without reopening or resending that input.
 Retained live PR context is independent of phone delivery.
 
-The development Watch-at-open offer reads the existing `plugins.settings.list`
+The planned Watch-at-open offer reads the existing `plugins.settings.list`
 Action for Channels' Account scope/target. That Settings owner supplies declared
 effective values in one snapshot; Triage validates the policy and fix limit with
 the public Watch schemas rather than maintaining another default policy. Its
@@ -3673,9 +3703,9 @@ requests the values with its cancellation signal. Unavailable or malformed
 Settings remain unavailable, not an invented Notify choice, and canonical
 pending approval is preserved. Reading defaults never configures a binding.
 
-A newly committed provider-credential failure updates the existing connection
-readiness and sends best-effort `blocked` attention through that same C1 helper
-to its captured, still-current watched PR Sessions. Repeated blocked polls do
+In the Watch design, a newly committed provider-credential failure updates the
+existing connection readiness and sends best-effort `blocked` attention through
+that same C1 helper to its captured, still-current watched PR Sessions. Repeated blocked polls do
 not republish the transition or push again. The helper rechecks the caller's
 captured connection/binding admission after resolving the exact Session/Home;
 retargeted, Off and ordinary chat bindings do not receive this attention.
@@ -5372,6 +5402,11 @@ refresh lease, staging, CAS and distribution lifecycle; it neither rotates token
 nor provides positive authentication/quota evidence. A successful rotation without
 fresh attested context removes old organization metadata instead of preserving it.
 
+When an established refresh changes an inline credential field, its V4 write
+carries the retained Saved Secret references and their captured resource
+revisions. The credential writer checks that custody with the existing lease
+and revision fences. The Saved Secret records keep their values and revisions.
+
 Credential settlement removes old profile and pool usage aliases when context
 changes. The UI's canonical qualified quota store checks current public credential
 metadata before presenting quota, invalidates the exact binding after a changed
@@ -5494,10 +5529,30 @@ credential revision acknowledged by the V4 writer. Creation expects an absent
 credential. Replacement supplies the last observed credential revision and
 requires the credential to have no Account-specific configuration. A stale
 revision returns the writer's typed conflict. The receipt confirms storage only.
-This fork's V4 writer takes live field values and cannot atomically verify
-Saved Secret selection revisions, so this Action refuses those selections.
-`accountDirectSave` controls eligibility for this Action. Creating a credential
-here leaves it without the contribution version required for Team direct export.
+A declared secret field stores a Saved Secret reference in the credential. The
+Action can reuse a selected resource at its captured revision, create an owned
+resource for an entered value, or rotate the resource already held by that
+credential. When reusing a resource, the client opens the selected revision
+through its Saved Secret material reader and checks the value against the
+declared manual field schema before writing. The V4 writer checks that same
+revision and commits resource changes and the credential together.
+A stale resource or credential revision refuses the save and preserves both
+records. Resource creation and rotation require present-user authority. A
+Saved Secret stays in use while one of its owner's credentials references it.
+Reference-bearing credentials require qualified readers.
+`accountDirectSave` controls eligibility for this Action. Team direct export also
+requires `directExport` and the current occurrence of the exact contribution
+that supplied the mode, as identified by the existing runtime registry. The
+Account-wide UI catalog combines declarations across Machines and supplies
+no exact occurrence. The CLI can supply one from its active runtime registry.
+When provenance is unavailable or retires before write admission, the Action
+can still save the credential and explicitly clears any prior export opt-in on
+replacement. The Team owner compares the recorded version with the exporting
+runtime's source version before accepting direct material. For credentials
+that hold Saved Secrets, the source version includes the revisions of the exact
+resources opened by the exporter. The Home verifies those revisions and the
+custodian's current resource grants before delivering a Team copy. A rotation
+or lost grant makes the old copy unavailable on the next acquisition.
 Machine-backed submission keeps the existing attempt contract.
 
 The Codex and Claude token-exchange owners classify HTTP 429 and unsuccessful

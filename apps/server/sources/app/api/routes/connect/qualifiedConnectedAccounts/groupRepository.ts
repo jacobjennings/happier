@@ -352,6 +352,7 @@ export type QualifiedConnectedAccountGroupSourceSnapshot = Readonly<{
             | typeof CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1
             | null;
         contributionContractVersion: string | null;
+        savedSecretResourceIds?: readonly string[];
         priority: number;
         enabled: boolean;
     }>[];
@@ -406,6 +407,7 @@ function projectQualifiedConnectedAccountGroupSourceSnapshot(
                 directExportContract: sourceMetadata.directExportContract,
                 contributionContractVersion:
                     sourceMetadata.contributionContractVersion,
+                ...(sourceMetadata.savedSecretResourceIds?.length ? { savedSecretResourceIds: sourceMetadata.savedSecretResourceIds } : {}),
                 priority: member.priority,
                 enabled: member.enabled,
             });

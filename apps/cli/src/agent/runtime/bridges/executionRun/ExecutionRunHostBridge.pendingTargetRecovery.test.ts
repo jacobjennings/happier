@@ -22,6 +22,7 @@ import { buildReviewEngineInventoryItems } from '@/session/actions/inventory/bui
 import type { ExecutionRunAdmittedPendingInputV1, ExecutionRunPendingInputBinding } from '@/api/session/client/transport/sessionClientInteractionApi';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import type { SessionProviderInputOutcome } from '@/agent/runtime/session/input/providerInputOutcome';
+import type { PendingQueueV2DeliveryStatusEntry } from '@/api/session/pendingQueueV2Transport';
 import { ScmComparisonSchema, SessionInputAdmissionResultV1Schema, ScmDiffSummaryRefineInputSchema, ExecutionRunGetResponseSchema,
   type SessionInputAdmissionResultV1, type ScmActionExecute } from '@happier-dev/protocol';
 import { getAgentStaticModels } from '@happier-dev/agents';
@@ -34,6 +35,7 @@ import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/di
 import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createDeferred } from '@/testkit/async/deferred';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -183,12 +185,13 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
   let consume: ExecutionRunPendingInputBinding['consume'] | undefined;
   const acceptedInputs = new Set<string>();
   const inputOutcomes: SessionProviderInputOutcome[] = [];
+  const firstInputOutcome = createDeferred<SessionProviderInputOutcome>();
   const pendingInputs: ExecutionRunAdmittedPendingInputV1[] = [];
   const enqueueSessionUserMessageWithDisposition = vi.fn<(input: { text: string; localId: string }) => Promise<SessionInputAdmissionResultV1>>(
     async (input) => ({ status: 'accepted', localId: input.localId }));
   let observeFirstEnqueuedInput: () => void = () => undefined;
   const firstEnqueuedInput = new Promise<void>(resolve => { observeFirstEnqueuedInput = resolve; });
-  const listExecutionRunPendingDeliveryStatuses = vi.fn(async () => [
+  const listExecutionRunPendingDeliveryStatuses = vi.fn(async (): Promise<PendingQueueV2DeliveryStatusEntry[]> => [
     { localId: 'queued-1', status: 'queued' as const, deliveryStatus: { status: 'queued' as const } },
     { localId: 'blocked-1', status: 'blocked' as const, deliveryStatus: { status: 'blocked' as const, reason: 'session_input_target_unavailable' as const } },
   ]);
@@ -221,6 +224,7 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
           observeFirstEnqueuedInput();
           return disposition;
         },
+        markPendingProviderInputDispatched: () => {},
         bindExecutionRunPendingInput: (binding: ExecutionRunPendingInputBinding) => {
           consume = input => {
             const admitted = binding.consume(input);
@@ -238,9 +242,13 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
             observeProviderInputSettlement: async (outcome: SessionProviderInputOutcome) => {
               inputOutcomes.push(outcome);
               if (outcome.kind === 'accepted') acceptedInputs.add(outcome.localId);
+              firstInputOutcome.resolve(outcome);
               return true;
             },
-            readDurableProviderInputAcceptanceV1: async (localId: string) => acceptedInputs.has(localId) ? 'accepted' as const : 'unknown' as const,
+            readDurableProviderInputAcceptanceV1: async (localId: string) => acceptedInputs.has(localId) ? 'accepted'
+              : binding.recoveryLocalId === localId
+                && inputOutcomes.some(outcome => outcome.localId === localId && outcome.kind === 'rejected_before_effect')
+                ? 'not_accepted' : 'unknown',
             dispose() {} };
         },
         listExecutionRunPendingDeliveryStatuses,
@@ -263,6 +271,7 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
     enqueueSessionUserMessageWithDisposition,
     firstEnqueuedInput,
     inputOutcomes,
+    firstInputOutcome: firstInputOutcome.promise,
     pendingInputs,
     consume: (input: ExecutionRunAdmittedPendingInputV1) => consume?.(input),
   };
@@ -1223,6 +1232,57 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       expect(harness.blockExecutionRunPendingDelivery).not.toHaveBeenCalled();
     } finally { await harness.manager.dispose(); }
   });
+  it('classifies inherited exact bounded recovery custody without reopening the native Run', async () => {
+    const harness = createHarness();
+    harness.runs.set('run-1', runState({ runClass: 'bounded', status: 'failed', finishedAtMs: 2 }));
+    harness.listExecutionRunPendingDeliveryStatuses.mockResolvedValue([
+      { localId: 'ordinary', status: 'delivering', deliveryStatus: { status: 'delivering' } },
+      { localId: 'inherited', status: 'delivering', deliveryStatus: { status: 'delivering' },
+        requestedAction: { v: 2, kind: 'recover_execution_run' } },
+    ]);
+
+    await harness.manager.reconcilePendingExecutionRunTarget('run-1');
+
+    expect(harness.blockExecutionRunPendingDelivery.mock.calls).toEqual([
+      ['run-1', 'inherited', 'delivery_outcome_uncertain'],
+    ]);
+    expect(nativeOpen).not.toHaveBeenCalled();
+  });
+
+  it('releases the exact bounded recovery occurrence after a native pre-effect refusal', async () => {
+    const send = vi.fn<AgentSessionRuntime['send']>(async () => ({
+      status: 'rejected', retryable: false, diagnostic: { code: 'fixture_native_refusal', severity: 'error' },
+    }));
+    nativeOpen.mockImplementation(async () => ({
+      watch(next) {
+        next({ kind: 'provider-session-id', providerSessionId: 'provider-session-1', sequence: 1,
+          sessionId: 'session-parent', emittedAtMs: 1 });
+        return { dispose() {} };
+      },
+      send,
+      async dispose() {},
+    }));
+    const harness = createHarness();
+    const requestedAction = { v: 2, kind: 'recover_execution_run' } as const;
+    harness.runs.set('run-1', runState({ runClass: 'bounded', status: 'failed', finishedAtMs: 2 }));
+    harness.listExecutionRunPendingDeliveryStatuses.mockResolvedValueOnce([
+      { localId: 'refused', status: 'queued', deliveryStatus: { status: 'queued' }, requestedAction },
+    ]).mockResolvedValue([]);
+    harness.pendingInputs.push({ role: 'user', content: { type: 'text', text: 'Recover this Run' },
+      localId: 'refused', authorAccountId: 'account-1', inputAdmissionReceipt: null,
+      pendingProviderAction: 'send', pendingRequestedAction: requestedAction });
+
+    await harness.manager.reconcilePendingExecutionRunTarget('run-1');
+    expect(await harness.firstInputOutcome).toMatchObject({
+      kind: 'rejected_before_effect', localId: 'refused', diagnostic: expect.objectContaining({ code: 'fixture_native_refusal' }),
+    });
+    await harness.manager.waitForTerminal('run-1');
+    expect(harness.controllers.has('run-1')).toBe(false);
+    expect(harness.inputOutcomes).not.toContainEqual(expect.objectContaining({ kind: 'accepted' }));
+    expect(harness.enqueueSessionUserMessageWithDisposition).not.toHaveBeenCalled();
+    expect(send.mock.calls.map(([request]) => request.inputIds)).toEqual([['refused']]);
+  });
+
   it('leaves an unknown target queued without ensure or block', async () => {
     const harness = createHarness();
     const ensure = vi.spyOn(harness.manager, 'ensure');

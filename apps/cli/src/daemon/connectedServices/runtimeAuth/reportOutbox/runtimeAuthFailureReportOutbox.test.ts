@@ -11,6 +11,7 @@ import {
   removeRuntimeAuthFailureReportOutboxItem,
   removeRuntimeAuthFailureReportOutboxItemsForSession,
 } from './runtimeAuthFailureReportOutbox';
+import { withRuntimeAuthFailureReportOutboxFileLock } from './runtimeAuthFailureReportOutboxFileLock';
 
 const classifiedFailure = {
   kind: 'usage_limit',
@@ -530,6 +531,90 @@ describe('runtimeAuthFailureReportOutbox', () => {
           classification: expect.objectContaining({
             expectedCredentialRevision: 'csr_bcdefghijklmnopqrstuvw',
           }),
+        }),
+      ]);
+    } finally {
+      await removeTempDir(outboxDir);
+    }
+  });
+
+  it('keeps reports at the exact cutoff timestamp and stops unlinking when shouldRemove turns false during file lock wait', async () => {
+    const outboxDir = await createTempDir('happier-runtime-auth-report-outbox-custody-');
+    try {
+      const older = await enqueueRuntimeAuthFailureReportOutboxItem({
+        outboxDir,
+        report: {
+          sessionId: 'sess_custody',
+          switchesThisTurn: 1,
+          classification: {
+            ...classifiedFailure,
+            expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuv',
+          },
+        },
+        nowMs: () => 150,
+      });
+      const exactCutoff = await enqueueRuntimeAuthFailureReportOutboxItem({
+        outboxDir,
+        report: {
+          sessionId: 'sess_custody',
+          switchesThisTurn: 1,
+          classification: {
+            ...classifiedFailure,
+            expectedCredentialRevision: 'csr_bcdefghijklmnopqrstuvw',
+          },
+        },
+        nowMs: () => 200,
+      });
+      expect(older.status).toBe('enqueued');
+      expect(exactCutoff.status).toBe('enqueued');
+      if (older.status !== 'enqueued' || exactCutoff.status !== 'enqueued') {
+        throw new Error('Expected outbox items to enqueue');
+      }
+
+      // Hold the file lock on the older item while removal starts, then revoke custody before unlink.
+      let releaseLock!: () => void;
+      const lockHeld = new Promise<void>((resolve) => {
+        releaseLock = resolve;
+      });
+      let markLockAcquired!: () => void;
+      const lockAcquired = new Promise<void>((resolve) => {
+        markLockAcquired = resolve;
+      });
+      const lockedPath = join(outboxDir, `${older.item.fileId}.json`);
+      const holdLock = withRuntimeAuthFailureReportOutboxFileLock(lockedPath, async () => {
+        markLockAcquired();
+        await lockHeld;
+      });
+      await lockAcquired;
+
+      let stillCurrent = true;
+      const removal = removeRuntimeAuthFailureReportOutboxItemsForSession({
+        outboxDir,
+        sessionId: 'sess_custody',
+        updatedBeforeMs: 200,
+        shouldRemove: () => stillCurrent,
+      });
+
+      // Give the scan time to read disk and wait on the file lock, then supersede turn custody.
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      stillCurrent = false;
+      releaseLock();
+      await Promise.all([holdLock, removal]);
+
+      // Both the locked pre-cutoff report (custody revoked before unlink) and exact-cutoff report survive.
+      await expect(readRuntimeAuthFailureReportOutboxItems({ outboxDir })).resolves.toHaveLength(2);
+
+      // With active custody, only the strictly older report (< 200) is removed; exact cutoff (200) survives.
+      await removeRuntimeAuthFailureReportOutboxItemsForSession({
+        outboxDir,
+        sessionId: 'sess_custody',
+        updatedBeforeMs: 200,
+        shouldRemove: () => true,
+      });
+      await expect(readRuntimeAuthFailureReportOutboxItems({ outboxDir })).resolves.toEqual([
+        expect.objectContaining({
+          reportKey: exactCutoff.item.reportKey,
+          updatedAtMs: 200,
         }),
       ]);
     } finally {

@@ -8,6 +8,8 @@ import { registerArtifactEditProposalRoutes } from './artifactEditProposalRoutes
 import { readArtifactAccountEncryptionMigrationInventoryInTx } from '@/app/artifacts/artifactAccountEncryptionMigrationInventory';
 import { eventRouter, buildNewArtifactUpdate, buildUpdateArtifactUpdate, buildDeleteArtifactUpdate } from "@/app/events/eventRouter";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
+import { readRegistryAppArtifactRevisionInTx } from '@/app/deployments/deploymentEnvironmentRead';
+import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import {
     commitArtifactRecipientKeyEnvelopesInTx,
     listArtifactAccessGrants,
@@ -393,7 +395,13 @@ export function artifactsRoutes(app: Fastify) {
         const userId = request.userId;
         const { id } = request.params;
 
-        const read = await readArtifactForCaller({ actorAccountId: userId, artifactId: id });
+        const binding = request.externalActionExecutionAuthorizationBinding;
+        const admission = binding?.registryAppUpdateAdmission;
+        const expectedRevision = binding && admission ? await inReadSnapshot(tx => readRegistryAppArtifactRevisionInTx(tx, {
+            accountId: userId, serverId: binding.serverIdentityId, authentication: readTeamOperationAuthenticationFromRequest(request),
+        }, admission, id)) : undefined;
+        if (admission && !expectedRevision) return reply.code(404).send({ error: 'Artifact not found' });
+        const read = await readArtifactForCaller({ actorAccountId: userId, artifactId: id, expectedRevision });
         if (!read.ok) {
             const refusal = projectArtifactHttpReadFailure(read, userId);
             return reply.code(refusal.status).send({ error: refusal.error });

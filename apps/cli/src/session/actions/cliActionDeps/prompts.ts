@@ -38,7 +38,7 @@ export function createCliPromptsActionDeps(
     callSessionActionRpc: (transport: ResolvedSessionTransport, method: string, input: unknown, context: ActionExecutorContext) => Promise<unknown>;
     notSupported: () => never;
     projectHomeId: string;
-    readRegistryAppEnvironment: (environmentId: string, context: ActionExecutorContext) =>
+    readRegistryAppEnvironment: (demand: import('@happier-dev/protocol/registries').RegistryAppUpdateDemandV1, context: ActionExecutorContext) =>
       Promise<import('@/registries/updates/trackers/appRegistryUpdateTracker').RegistryAppUpdateEnvironmentV1>;
     readCurrentMachineControlIdentity: () => Promise<CurrentMachineControlIdentity>;
     requireLocalPromptActionMachine: (machineId: string) => Promise<Readonly<{
@@ -121,7 +121,7 @@ export function createCliPromptsActionDeps(
         port:approvalsStore?.promptLibraryStore.organization,signal:context.signal,operationContext:params.savedSecretOperationContext,
         updates: filter => createCliRegistryUpdateCheck({ credentials: params.credentials!, serverId: params.serverId,
           serverHttpBaseUrl: params.serverHttpBaseUrl, signal: context.signal, operationContext: params.savedSecretOperationContext,
-          readEnvironment: environmentId => readRegistryAppEnvironment(environmentId, context) }).checkNow(filter),
+          readEnvironment: demand => readRegistryAppEnvironment(demand, context) }).checkNow(filter),
       }).execute(actionId,input);
     },
     promptDocGet: async ({ artifactId, signal }) => {

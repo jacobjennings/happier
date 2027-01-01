@@ -5,10 +5,10 @@ import * as privacyKit from 'privacy-kit';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import {
-    ProjectSourceGrantV1Schema, ProjectSourceV1StoredSchema, PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1,
+    ProjectSourceGrantV1Schema, ProjectSourceOwnerV1Schema, ProjectSourceV1StoredSchema, PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1,
     ProjectSourcesCreateInputV1Schema, ProjectSourcesReadInputV1Schema,
     ProjectSourcesUpdateInputV1Schema, ProjectSourcesDeleteInputV1Schema, ProjectSourcesListInputV1Schema,
-    type ProjectSourceV1, type ProjectSourceGrantV1, type SourceAttachmentV1,
+    type ProjectSourceV1, type ProjectSourceOwnerV1, type ProjectSourceGrantV1, type SourceAttachmentV1,
     type ProjectSourceAttachmentIntentV1, type ProjectSourcesFailureV1,
     type ProjectSourcesReadOutputV1, type ProjectSourcesListOutputV1, type ProjectSourcesDeleteOutputV1,
 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -30,6 +30,8 @@ import {
     resolveEffectiveTeamGroupIdsForAccountInTx, EFFECTIVE_TEAM_GROUP_MEMBERSHIP_WHERE,
 } from '@/app/teams/groups/effectiveGroupMembership';
 
+import { hasProjectSourceOwnerContinuityInTx } from './projectSourceOwnerContinuity';
+
 const storedAudience = createStoredReadSchema(z.array(ProjectSourceGrantV1Schema));
 type Authentication = Partial<TeamOperationAuthenticationContext>;
 type SourceRow = NonNullable<Awaited<ReturnType<Tx['projectSource']['findUnique']>>>;
@@ -39,20 +41,36 @@ const unavailable = (): ProjectSourcesFailureV1 & { error: 'source_unavailable' 
 const invalid = (): ProjectSourcesFailureV1 & { error: 'source_invalid' } => ({ ok: false, error: 'source_invalid' });
 const denied = (): ProjectSourcesFailureV1 & { error: 'source_access_denied' } => ({ ok: false, error: 'source_access_denied' });
 
+function sourceOwnerFromRow(row: SourceRow) {
+    return ProjectSourceOwnerV1Schema.safeParse(row.ownerAccountId !== null && row.ownerTeamId === null
+        ? { kind: 'account', accountId: row.ownerAccountId }
+        : row.ownerTeamId !== null && row.ownerAccountId === null
+            ? { kind: 'team', teamId: row.ownerTeamId }
+            : null);
+}
+
+function sourceOwnerWrite(owner: ProjectSourceOwnerV1) {
+    return owner.kind === 'account'
+        ? { ownerAccountId: owner.accountId, ownerTeamId: null }
+        : { ownerAccountId: null, ownerTeamId: owner.teamId };
+}
+
 function sourceFromRow(row: SourceRow) {
+    const owner = sourceOwnerFromRow(row);
+    if (!owner.success) return owner;
     return ProjectSourceV1StoredSchema.safeParse({
         id: row.id, revision: row.revision, name: row.name, repository: row.repository,
         ...(row.defaultRef === null ? {} : { defaultRef: row.defaultRef }),
         ...(row.subdir === null ? {} : { subdir: row.subdir }),
-        audience: row.audience, createdByAccountId: row.createdByAccountId, attachments: row.attachments,
+        owner: owner.data, audience: row.audience, createdByAccountId: row.createdByAccountId, attachments: row.attachments,
     });
 }
 
 /** Current membership and credential owners decide; Home governance never grants Source management. */
-async function admissionInTx(tx: Tx, actorAccountId: string, grants: readonly ProjectSourceGrantV1[], authentication: Authentication) {
+async function admissionInTx(tx: Tx, actorAccountId: string, grants: readonly ProjectSourceGrantV1[], authentication: Authentication, owners: readonly ProjectSourceOwnerV1[] = []) {
     const account = await tx.account.findUnique({ where: { id: actorAccountId }, select: { status: true } });
     const active = account?.status === 'active';
-    const teamIds = [...new Set(grants.flatMap(({ principal }) => principal.kind === 'account' ? [] : [principal.teamId]))];
+    const teamIds = [...new Set([...grants.map(grant => grant.principal), ...owners].flatMap(principal => principal.kind === 'account' ? [] : [principal.teamId]))];
     const contexts = await resolveTeamActorContextsInTx(tx, { teamIds, actorAccountId });
     const qualified = await qualifyTeamOperationAuthenticationsInTx(tx, { contexts: [...contexts.values()], ...authentication });
     const groups = new Map(await Promise.all(teamIds.map(async teamId => [teamId,
@@ -62,23 +80,25 @@ async function admissionInTx(tx: Tx, actorAccountId: string, grants: readonly Pr
         return context?.membership && isEffectiveTeamMembership({ accountStatus: context.accountStatus,
             membershipStatus: context.membership.status, teamArchivedAt: context.team.archivedAt }) ? context : undefined;
     };
+    const canManageOwner = (owner: ProjectSourceOwnerV1) => active && (owner.kind === 'account'
+        ? owner.accountId === actorAccountId : admittedTeam(owner.teamId)?.teamCapabilities.manageSettings === true);
+    const canReadPrincipal = (principal: ProjectSourceGrantV1['principal']) => {
+        if (principal.kind === 'account') return principal.accountId === actorAccountId;
+        const context = admittedTeam(principal.teamId);
+        if (context?.teamCapabilities.manageSettings === true) return true;
+        if (!context?.membership) return false;
+        return principal.kind === 'team' ? isTeamPrincipalRoleV1(context.membership.role)
+            : groups.get(principal.teamId)?.has(principal.groupId) === true;
+    };
     return {
-        active,
-        canManage(creator: string, audience: readonly ProjectSourceGrantV1[]) {
-            return active && (creator === actorAccountId || audience.some(({ principal }) => principal.kind !== 'account'
+        active, canManageOwner, admittedTeam,
+        canManage(owner: ProjectSourceOwnerV1, audience: readonly ProjectSourceGrantV1[]) {
+            return active && (canManageOwner(owner) || audience.some(({ principal }) => principal.kind !== 'account'
                 && admittedTeam(principal.teamId)?.teamCapabilities.manageSettings === true));
         },
-        canRead(creator: string, audience: readonly ProjectSourceGrantV1[]) {
-            return active && (creator === actorAccountId || audience.some(({ principal }) => {
-                if (principal.kind === 'account') return principal.accountId === actorAccountId;
-                const context = admittedTeam(principal.teamId);
-                if (context?.teamCapabilities.manageSettings === true) return true;
-                if (!context?.membership) return false;
-                return principal.kind === 'team' ? isTeamPrincipalRoleV1(context.membership.role)
-                    : groups.get(principal.teamId)?.has(principal.groupId) === true;
-            }));
+        canRead(owner: ProjectSourceOwnerV1, audience: readonly ProjectSourceGrantV1[]) {
+            return active && (canReadPrincipal(owner) || audience.some(({ principal }) => canReadPrincipal(principal)));
         },
-        admittedTeam,
     };
 }
 
@@ -98,8 +118,10 @@ async function validateAudienceInTx(tx: Tx, actorAccountId: string, audience: re
 
 /** Content-free AccountChange invalidation reuses the existing commit-boundary publisher. */
 async function publishInTx(tx: Tx, sources: readonly ProjectSourceV1[]): Promise<void> {
-    const accountIds = new Set(sources.map(source => source.createdByAccountId));
-    for (const source of sources) for (const { principal } of source.audience) {
+    const accountIds = new Set<string>();
+    for (const source of sources) for (const principal of [
+        ...source.audience.map(grant => grant.principal), ...(source.owner ? [source.owner] : []),
+    ]) {
         if (principal.kind === 'account') accountIds.add(principal.accountId);
         else if (principal.kind === 'team') {
             const members = await tx.teamMembership.findMany({ where: { teamId: principal.teamId, status: 'active', account: { status: 'active' }, team: { archivedAt: null } }, select: { accountId: true } });
@@ -121,11 +143,13 @@ async function loadInTx(tx: Tx, actorAccountId: string, sourceId: string, authen
     if (!row) return { ok: false as const, failure: unavailable() };
     const audience = storedAudience.safeParse(row.audience);
     const grants = audience.success ? audience.data : [];
-    const admission = await admissionInTx(tx, actorAccountId, grants, authentication);
-    if (!admission.canRead(row.createdByAccountId, grants)) return { ok: false as const, failure: unavailable() };
+    const owner = sourceOwnerFromRow(row);
+    if (!owner.success) return { ok: false as const, failure: unavailable() };
+    const admission = await admissionInTx(tx, actorAccountId, grants, authentication, [owner.data]);
+    if (!admission.canRead(owner.data, grants)) return { ok: false as const, failure: unavailable() };
     const parsed = sourceFromRow(row);
     if (!parsed.success) return { ok: false as const, failure: invalid() };
-    return { ok: true as const, source: parsed.data, canManage: admission.canManage(row.createdByAccountId, grants) };
+    return { ok: true as const, source: parsed.data, owner: owner.data, canManageOwner: admission.canManageOwner(owner.data), canManage: admission.canManage(owner.data, grants) };
 }
 
 function exactRef(a: SourceAttachmentV1, b: SourceAttachmentV1, serverId: string): boolean {
@@ -188,13 +212,16 @@ async function applyAttachmentInTx(tx: Tx, actorAccountId: string, serverId: str
 /** Create metadata once per actor's intent; replay reads current admitted state, never duplicates an unavailable row. */
 export async function createProjectSourceInTx(tx: Tx, actorAccountId: string, input: unknown, authentication: Authentication = {}): Promise<ProjectSourcesReadOutputV1> {
     const parsed = ProjectSourcesCreateInputV1Schema.safeParse(input);
-    if (!parsed.success) return invalid();
+    if (!parsed.success || !parsed.data.repository) return invalid();
     const audience = parsed.data.audience ?? [];
     const actor = await tx.account.findUnique({ where: { id: actorAccountId }, select: { status: true } });
     if (actor?.status !== 'active') return denied();
+    const owner = parsed.data.owner ?? { kind: 'account' as const, accountId: actorAccountId };
+    if (owner.kind === 'account' ? owner.accountId !== actorAccountId
+        : !(await admissionInTx(tx, actorAccountId, [], authentication, [owner])).canManageOwner(owner)) return denied();
     const requestKey = `projects.sources.create:${actorAccountId}:${parsed.data.requestKey}`;
     const digest = createHash('sha256').update(JSON.stringify([parsed.data.serverId, parsed.data.name,
-        parsed.data.repository, parsed.data.defaultRef ?? null, parsed.data.subdir ?? null, audience])).digest('base64url');
+        parsed.data.repository, parsed.data.defaultRef ?? null, parsed.data.subdir ?? null, audience, ...(owner.kind === 'team' ? [owner] : [])])).digest('base64url');
     const now = await readTransactionDatabaseTime(tx);
     const recorded = await fetchRepeatKey(tx, requestKey, now);
     if (recorded !== null) {
@@ -205,7 +232,7 @@ export async function createProjectSourceInTx(tx: Tx, actorAccountId: string, in
             : { ok: false, error: 'source_conflict' };
     }
     if (!(await validateAudienceInTx(tx, actorAccountId, audience, authentication))) return denied();
-    const row = await tx.projectSource.create({ data: { createdByAccountId: actorAccountId,
+    const row = await tx.projectSource.create({ data: { createdByAccountId: actorAccountId, ...sourceOwnerWrite(owner),
         name: parsed.data.name, repository: json(parsed.data.repository), defaultRef: parsed.data.defaultRef,
         subdir: parsed.data.subdir, audience: json(audience), attachments: [] } });
     const source = sourceFromRow(row);
@@ -233,8 +260,18 @@ export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, in
     const source = loaded.source;
     if (source.revision !== parsed.data.expectedRevision) return { ok: false, error: 'source_conflict', current: source };
     const patch = parsed.data.patch;
+    if (patch.repository === null) return invalid();
+    const owner = patch.owner ?? loaded.owner;
+    const ownerChanged = !isDeepStrictEqual(owner, loaded.owner);
+    if (ownerChanged && (!loaded.canManageOwner || loaded.owner.kind !== 'account' || owner.kind !== 'team'
+        || (authentication.authenticationAuthority !== undefined && authentication.authenticationAuthority !== 'present_user')
+        || Object.keys(patch).length !== 1)) return denied();
+    const nextAdmission = ownerChanged || patch.audience
+        ? await admissionInTx(tx, actorAccountId, patch.audience ?? source.audience, authentication, [owner])
+        : null;
+    if (ownerChanged && !nextAdmission?.canManageOwner(owner)) return denied();
     if (patch.audience && !(await validateAudienceInTx(tx, actorAccountId, patch.audience, authentication))) return denied();
-    const next: ProjectSourceV1 = { ...source, ...(patch.name === undefined ? {} : { name: patch.name }),
+    const next: ProjectSourceV1 = { ...source, owner, ...(patch.name === undefined ? {} : { name: patch.name }),
         ...(patch.repository === undefined ? {} : { repository: patch.repository }),
         ...(patch.audience === undefined ? {} : { audience: patch.audience }) };
     if (patch.defaultRef !== undefined) { delete next.defaultRef; if (patch.defaultRef !== null) next.defaultRef = patch.defaultRef; }
@@ -244,9 +281,12 @@ export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, in
         if (!applied.ok) return applied.failure;
         next.attachments = applied.attachments;
     }
+    if (ownerChanged && owner.kind === 'team' && !await hasProjectSourceOwnerContinuityInTx(tx, {
+        actorAccountId, serverId: parsed.data.serverId, source: next, owner,
+    })) return { ok: false, error: 'source_backend_unavailable' };
     const changed = !isDeepStrictEqual(source, next);
     const result = await tx.projectSource.updateMany({ where: { id: source.id, revision: source.revision }, data: {
-        name: next.name, repository: json(next.repository), defaultRef: next.defaultRef ?? null,
+        name: next.name, ...(ownerChanged ? sourceOwnerWrite(owner) : {}), repository: json(next.repository), defaultRef: next.defaultRef ?? null,
         subdir: next.subdir ?? null, audience: json(next.audience), attachments: json(next.attachments ?? []),
         ...(changed ? { revision: { increment: 1 } } : {}),
     } });
@@ -255,8 +295,7 @@ export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, in
         return current.ok ? { ok: false, error: 'source_conflict', current: current.source } : current.failure;
     }
     if (changed) { next.revision++; await publishInTx(tx, [source, next]); }
-    const admission = await admissionInTx(tx, actorAccountId, next.audience, authentication);
-    return { ok: true, source: next, canManage: admission.canManage(next.createdByAccountId, next.audience) };
+    return { ok: true, source: next, canManage: nextAdmission?.canManage(owner, next.audience) ?? loaded.canManage };
 }
 
 /** Removing metadata never invokes daemon, filesystem, setup, or Artifact deletion. */
@@ -281,23 +320,25 @@ export async function listProjectSourcesInTx(tx: Tx, actorAccountId: string, inp
     const parsed = ProjectSourcesListInputV1Schema.safeParse(input);
     if (!parsed.success) return invalid();
     const rows = await tx.projectSource.findMany({ orderBy: { id: 'asc' }, ...(parsed.data.cursor ? { where: { id: { gt: parsed.data.cursor } } } : {}) });
-    const admission = await admissionInTx(tx, actorAccountId, rows.flatMap(row => {
+    const entries = rows.flatMap(row => {
+        const owner = sourceOwnerFromRow(row);
         const audience = storedAudience.safeParse(row.audience);
-        return audience.success ? audience.data : [];
-    }), authentication);
+        return owner.success ? [{ row, owner: owner.data, grants: audience.success ? audience.data : [] }] : [];
+    });
+    const admission = await admissionInTx(tx, actorAccountId, entries.flatMap(entry => entry.grants),
+        authentication, entries.map(entry => entry.owner));
     if (!admission.active) return unavailable();
     const admitted: ProjectSourceV1[] = [];
-    for (const row of rows) {
-        const audience = storedAudience.safeParse(row.audience);
-        if (!admission.canRead(row.createdByAccountId, audience.success ? audience.data : [])) continue;
+    for (const { row, owner, grants } of entries) {
+        if (!admission.canRead(owner, grants)) continue;
         const source = sourceFromRow(row);
         if (!source.success) return invalid();
         admitted.push(source.data);
     }
     const query = parsed.data.query?.trim().toLocaleLowerCase();
-    const sources = admitted.filter(source => admission.canRead(source.createdByAccountId, source.audience)
-        && (!parsed.data.audience || source.audience.some(grant => isDeepStrictEqual(grant.principal, parsed.data.audience)))
-        && (!query || [source.name, source.repository.repository.nameWithOwner, source.defaultRef, source.subdir].some(value => value?.toLocaleLowerCase().includes(query))));
+    const sources = admitted.filter(source => (!parsed.data.audience || isDeepStrictEqual(source.owner, parsed.data.audience)
+            || source.audience.some(grant => isDeepStrictEqual(grant.principal, parsed.data.audience)))
+        && (!query || [source.name, source.repository?.repository.nameWithOwner, source.defaultRef, source.subdir].some(value => value?.toLocaleLowerCase().includes(query))));
     const page = parsed.data.limit === undefined ? sources : sources.slice(0, parsed.data.limit);
     const complete = page.length === sources.length;
     return { ok: true, sources: page, coverage: { complete, nextCursor: complete ? null : page.at(-1)?.id ?? null } };

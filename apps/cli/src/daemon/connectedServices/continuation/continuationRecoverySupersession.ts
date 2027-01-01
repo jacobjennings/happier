@@ -7,6 +7,7 @@ export function createConnectedServiceRecoverySupersessionCleaner(params: Readon
   removeReportOutboxItemsForSession: (input: Readonly<{
     sessionId: string;
     updatedBeforeMs?: number;
+    shouldRemove?: () => boolean;
   }>) => Promise<void> | void;
   logDebug?: (message: string, error: unknown) => void;
 }>) {
@@ -14,6 +15,7 @@ export function createConnectedServiceRecoverySupersessionCleaner(params: Readon
     sessionId: string;
     event: RuntimeAuthFailureReportOutboxSupersessionEvent;
     updatedBeforeMs?: number;
+    shouldRemove?: () => boolean;
   }>): Promise<void> => {
     await clearRuntimeAuthFailureReportOutboxForSupersession({
       sessionId: input.sessionId,
@@ -24,6 +26,9 @@ export function createConnectedServiceRecoverySupersessionCleaner(params: Readon
           ...(input.updatedBeforeMs === undefined
             ? {}
             : { updatedBeforeMs: input.updatedBeforeMs }),
+          ...(input.shouldRemove === undefined
+            ? {}
+            : { shouldRemove: input.shouldRemove }),
         });
       },
     }).catch((error) => {

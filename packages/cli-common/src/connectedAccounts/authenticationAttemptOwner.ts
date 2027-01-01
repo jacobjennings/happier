@@ -15,12 +15,12 @@ import type {
 } from './authenticationTypes.js';
 import type { ConnectedAccountConfigurationOwner } from './configurationOwner.js';
 import type { ConnectedAccountAttemptTransactionRecord } from './attemptTransactionApi.js';
-import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, listConnectedAccountSecretCredentialKeysV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { type CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, listConnectedAccountSecretCredentialKeysV1, readConnectedAccountDirectExportContractV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { QualifiedConnectedAccountIdSchema, sameQualifiedConnectedAccountRef,
     connectedAccountSourceCustodyV1Equal, type ConnectedAccountSourceCustodyV1 } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { PluginConnectedAccountAuthenticationModeV2, QualifiedConnectedAccountCredentialSnapshotV4 } from '@happier-dev/protocol';
 import type { MachineTargetV1 } from '@happier-dev/protocol/machines/machineAccessV1';
-import { areConnectedAccountManualFieldsValidV1 } from '@happier-dev/protocol/connect/execute-configuration-action';
+import { areConnectedAccountManualFieldsValidV1, areConnectedAccountSelectedManualFieldsValidV1 } from '@happier-dev/protocol/connect/execute-configuration-action';
 
 import { ConnectedAccountRuntimeInvocationNotStartedError } from './runtimeInvocationError.js';
 import type { SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -2036,10 +2036,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
             service: attempt.admission.service,
             accountId,
             authenticationModeId: attempt.admission.modeId,
-            directExportContract:
-                attempt.admission.descriptor.kind === 'manual'
-                    ? attempt.admission.descriptor.directExport?.contractVersion ?? null
-                    : null,
+            directExportContract: readConnectedAccountDirectExportContractV1(attempt.admission.descriptor),
             expectedCredentialRevision: attempt.expectedCredentialRevision,
             expectedCredentialConfigurationRevision:
                 attempt.expectedCredentialConfigurationRevision,
@@ -2405,9 +2402,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
                     throw new Error('connected_account_credential_secret_unavailable');
                 }
                 const selectedFields = await params.readSelectedSecrets(manualSelections, signal);
-                const selectedMode = { ...attempt.admission.descriptor,
-                    fields: attempt.admission.descriptor.fields.filter(field => Object.hasOwn(manualSelections, field.id)) };
-                if (!areConnectedAccountManualFieldsValidV1(selectedMode, selectedFields)) {
+                if (!areConnectedAccountSelectedManualFieldsValidV1(attempt.admission.descriptor, manualSelections, selectedFields)) {
                     throw new Error('connected_account_credential_secret_unavailable');
                 }
                 operation = { ...operation, fields: Object.freeze({ ...operation.fields, ...selectedFields }) };

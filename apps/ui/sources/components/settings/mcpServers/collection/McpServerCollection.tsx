@@ -1,10 +1,13 @@
 import * as React from 'react';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
-import { View } from 'react-native';
+import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
+import { defineSettingsCollectionAdapter } from '@/components/settings/shell/settingsCollectionAdapter';
+import { useSettingsColumnFilter, useSettingsColumnSearch } from '@/components/settings/shell/useSettingsColumnFilter';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
@@ -28,7 +31,7 @@ import { useWhereItsOnNames } from '@/components/capabilities/where/useWhereItsO
 import { useReachMachines } from '@/sync/domains/capabilities/reach/useReachProjection';
 import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
 import { useOpenMcpAddModal } from '../add/useOpenMcpAddModal';
-import { usePluginMcpServerItems } from './usePluginMcpServerItems';
+import { usePluginMcpServerItemsSnapshot } from './usePluginMcpServerItems';
 import type { McpPluginItemMetadataV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import {
     buildMcpServerCollection,
@@ -48,6 +51,7 @@ import { McpServersEmpty, McpServersHomeHero } from '../home/McpServersHome';
 
 /** The collection offers a search field only once it no longer fits at a glance. */
 const SEARCH_THRESHOLD = 8;
+const mcpColumnAdapter = defineSettingsCollectionAdapter(['status', 'runsOn']);
 
 /**
  * The MCP servers collection: what other agents run on your machines (Found) first, the Account's
@@ -62,25 +66,66 @@ export const McpServerCollection = React.memo(function McpServerCollection(props
     const { theme } = useUnistyles();
     const router = useRouter();
     const pathname = usePathname().replace(/\/+$/, '');
-    const { settings, scope } = useMcpServersSettings();
-    const [query, setQuery] = React.useState('');
+    const { settings, scope, snapshot } = useMcpServersSettings();
+    const lifetime = useActiveServerAccountScopeLifetime();
+    const [query, setQuery] = useSettingsColumnSearch(lifetime);
     const rows = React.useMemo(() => buildMcpServerCollection(settings, query), [query, settings]);
-    const inUse = React.useMemo(() => rows.filter((row) => !row.unbound), [rows]);
-    const off = React.useMemo(() => rows.filter((row) => row.unbound), [rows]);
     const { machines: reachMachines } = useReachMachines();
     const placeMachines = React.useMemo(() => reachMachines.map((machine) => ({ machineId: machine.machineId, name: machine.name ?? machine.machineId })), [reachMachines]);
     const agentIds = React.useMemo(() => [...new Set(reachMachines.flatMap((machine) => machine.agentIds))], [reachMachines]);
     const { names } = useWhereItsOnNames({ agentIds, machines: placeMachines });
     const savedSecretCatalog = useSavedSecretCatalog({ scope });
     const signInOf = useMcpSignInViewOf(settings, scope);
-    const pluginItems = usePluginMcpServerItems();
-    const plugins = React.useMemo(() => {
+    const statuses = React.useMemo(() => new Map(rows.map(row => [row.server.id,
+        row.unbound ? null : mcpServerAttentionStatus({ entry: row.server, signIn: mcpSignInFact(signInOf(row.server.id)), savedSecretCatalog }),
+    ])), [rows, savedSecretCatalog, signInOf]);
+    const runsOnByServer = React.useMemo(() => {
+        const ids = new Map<string, Set<string>>();
+        for (const binding of settings.bindings) {
+            if (!binding.enabled || binding.target.t !== 'machine') continue;
+            const placed = ids.get(binding.serverId) ?? new Set<string>();
+            placed.add(binding.target.machineId);
+            ids.set(binding.serverId, placed);
+        }
+        return ids;
+    }, [settings.bindings]);
+    const { items: pluginItems, coverage: pluginCoverage } = usePluginMcpServerItemsSnapshot();
+    const queriedPlugins = React.useMemo(() => {
         const normalizedQuery = query.trim().toLocaleLowerCase();
         return pluginItems
             .filter((item) => !normalizedQuery || (item.title ?? item.name).toLocaleLowerCase().includes(normalizedQuery))
-            .slice()
             .sort((a, b) => (a.title ?? a.name).localeCompare(b.title ?? b.name));
     }, [pluginItems, query]);
+    const facts = React.useMemo(() => [
+        ...rows.map(row => {
+            const status = row.unbound ? 'off' : statuses.get(row.server.id)?.kind;
+            return { key: `managed:${row.server.id}`, fields: {
+                // An Account row can be checked and have no attention status.
+                status: status ? [status] : [],
+                runsOn: [...(runsOnByServer.get(row.server.id) ?? [])],
+            } };
+        }),
+        ...queriedPlugins.map(item => ({ key: `plugin:${item.id}`, fields: {
+            status: null,
+            runsOn: [...(runsOnByServer.get(item.id) ?? [])],
+        } })),
+    ], [queriedPlugins, rows, runsOnByServer, statuses]);
+    const columnFilter = useSettingsColumnFilter({
+        column: 'mcp',
+        lifetime,
+        presented: lifetime != null && areServerAccountScopesEqual(lifetime.scope, scope),
+        adapter: mcpColumnAdapter,
+        facts,
+        coverage: snapshot.status === 'ready' && !snapshot.stale && pluginCoverage === 'complete' ? 'complete'
+            : snapshot.value || pluginCoverage !== 'unavailable' ? 'partial' : 'unavailable',
+        search: { value: query, set: setQuery },
+    });
+    const { active, matches } = columnFilter;
+    const filteredRows = React.useMemo(() => active ? rows.filter(row => matches(`managed:${row.server.id}`)) : rows, [active, matches, rows]);
+    const inUse = React.useMemo(() => filteredRows.filter(row => !row.unbound), [filteredRows]);
+    const off = React.useMemo(() => filteredRows.filter(row => row.unbound), [filteredRows]);
+    const plugins = React.useMemo(() => active ? queriedPlugins.filter(item => matches(`plugin:${item.id}`)) : queriedPlugins,
+        [active, matches, queriedPlugins]);
     const total = settings.servers.length;
     const rail = props.variant === 'rail';
 
@@ -107,7 +152,7 @@ export const McpServerCollection = React.memo(function McpServerCollection(props
                     ...(toolCount !== undefined ? { cost: { toolCount, ...(tokens ? { tokensPerTurn: tokens } : {}) } } : {}),
                     extra: [row.server.transport === 'stdio' ? t('capabilities.mcp.local') : t('capabilities.mcp.remote')],
                 }}
-                status={row.unbound ? null : mcpServerAttentionStatus({ entry: row.server, signIn: mcpSignInFact(signInOf(row.server.id)), savedSecretCatalog })}
+                status={statuses.get(row.server.id) ?? null}
                 density={rail ? 'rail' : 'page'}
                 selected={rail ? selected : undefined}
                 onPress={() => navigate(mcpServerRoute(row.server.id))}
@@ -192,7 +237,7 @@ export const McpServerCollection = React.memo(function McpServerCollection(props
             onPress={() => openAdd()}
         />
     );
-    const searchable = total > SEARCH_THRESHOLD;
+    const searchable = total > SEARCH_THRESHOLD || query.trim().length > 0;
     const search = {
         testID: 'settings.mcpServers.search',
         value: query,

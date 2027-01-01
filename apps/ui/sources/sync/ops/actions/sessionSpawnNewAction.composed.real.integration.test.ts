@@ -20,6 +20,8 @@ import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_M
     signMachineInstallationProof, SessionSpawnNewInputV2Schema, SessionSpawnNewResultV1Schema,
     MachineOperationProtocolCapabilitiesV1Schema, SessionTurnsProjectionV1Schema, PluginManifestV2Schema,
     SessionTurnMutationActionV1Schema, SessionTurnMutationDecisionV1Schema, SessionTurnMutationV1Schema } from '@happier-dev/protocol';
+import { projectSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { readSessionSpawnNewActionResultV1, SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { RpcHandler, RpcHandlerRegistrar } from '../../../../../cli/src/api/rpc/types';
@@ -829,7 +831,7 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
                 expect(carried.executionAuthorization?.binding.accountId).toBe(carried.principal.accountId);
             } else {
                 expect(carried.principal.accountId).toBe(requester.id);
-                expect(SessionSpawnNewInputV2Schema.parse(carried.envelope.input).agentTarget?.identity.pluginId).toBe(fixturePluginId);
+                expect(SessionSpawnNewActionInputV2Schema.parse(carried.envelope.input).agentTarget?.identity.pluginId).toBe(fixturePluginId);
             }
             const binding = carried.executionAuthorization?.binding;
             if ('authentication' in carried.principal && binding && 'authentication' in binding) expect(sameStrictJsonValue(
@@ -888,6 +890,7 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
             const creationKey = buildManualSessionCreationKey(requestId);
             const input = { ...SessionSpawnNewInputV2Schema.parse({ creationKey,
                 executionTarget: { serverId: homeId, machineId: machine.id }, directory: { kind: 'path', path: database.baseDir },
+                organizationPlacement: { folderId: null, tagIds: [] },
                 connectedServices: selectedServices,
                 ...(unavailableArtifactId ? { promptStack: [{ id: 'optional-context', ref: { kind: 'doc', artifactId: unavailableArtifactId },
                     enabled: true, placement: 'system_append', required: false }] } : {}),
@@ -954,8 +957,11 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
                 const account = await captureLazyActionAccountContext(learnedProfile.id);
                 try {
                     const execution = await executeOriginalAccountMachineAction({ account,
-                        actionId: 'session.spawn_new', requestId, machineId: machine.id, input, authority: 'present_user' });
-                    return execution.ok ? { ok: true as const, result: SessionSpawnNewResultV1Schema.parse(execution.result) } : execution;
+                        actionId: 'session.spawn_new', requestId, machineId: machine.id,
+                        input: projectSessionSpawnNewActionInputV2(input), authority: 'present_user' });
+                    return execution.ok
+                        ? { ok: true as const, result: readSessionSpawnNewActionResultV1(SessionSpawnNewActionResultV1Schema.parse(execution.result)) }
+                        : execution;
                 } finally { account.dispose(); }
             })()]) : await executeSessionSpawnNewAction(input, {
                 surface: 'ui', authority: 'present_user', actionRequestId: requestId,

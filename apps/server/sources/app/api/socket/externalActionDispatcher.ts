@@ -1,4 +1,4 @@
-import { readExternalActionManagedControlAdmission } from '@/app/auth/externalActionManagedAdmission';
+import { readExternalActionManagedRecoveryAdmission } from '@/app/auth/externalActionManagedAdmission';
 import { randomUUID } from "node:crypto";
 
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, parseExternalActionDaemonDispatchResult, type ExternalActionActionIdV1, type ExternalActionDaemonDispatchRequest, type ParsedExternalActionDaemonDispatchResult, type ExternalActionDaemonPlacementV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1, type ExternalActionRequestEnvelope, type ExternalActionServerPrincipalV1, prepareExternalActionResponseEnvelopeV1, isExternalActionRequestVersionAllowedForAccountModeV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -7,7 +7,8 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { supportsMachineOperationProtocolCapabilityV1, supportsMachineSessionInputAdmissionProtocolVersion } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { ManagedAcquireInputV1Schema, ManagedAdmissionComputeInputV1Schema, resolveManagedAcquireReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
-import { projectExternalActionPendingResetStartEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectExternalActionPendingResetStartEnvelopeAdmissionV1,
+    projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
 import type { Server } from "socket.io";
 
@@ -583,7 +584,15 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 ...(request.envelope.requestId ? { requestId: request.envelope.requestId } : {}) };
         }
         const pendingResetStartAdmission = pendingReset.value;
-        if (pendingResetStartAdmission) {
+        let registryAppUpdateAdmission: ExternalActionExecutionAuthorizationBindingV1['registryAppUpdateAdmission'];
+        try {
+            registryAppUpdateAdmission = projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1(request);
+            if (registryAppUpdateAdmission && target.kind !== 'machine') throw new TypeError('Expected Machine target');
+        } catch {
+            return { kind: 'invalid_request', errorCode: 'invalid_envelope',
+                ...(request.envelope.requestId ? { requestId: request.envelope.requestId } : {}) };
+        }
+        if (pendingResetStartAdmission || registryAppUpdateAdmission) {
             const account = await db.account.findUnique({ where: { id: request.principal.accountId }, select: { encryptionMode: true } });
             const mode = account ? resolveEffectiveAccountEncryptionModeFromAccountRow(account) : null;
             if (mode?.status !== 'ready' || !isExternalActionRequestVersionAllowedForAccountModeV1({
@@ -635,20 +644,26 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 ? await readCurrentExternalActionHandoffBindingInTx(db, { accountId: request.principal.accountId,
                     handoffAdmission: request.envelope.handoffAdmission, requireSourceOnline: true }) : null;
             if (request.envelope.handoffAdmission && !handoffAdmission) throw new Error('handoff_admission_unavailable');
-            const managedAdmission = readExternalActionManagedControlAdmission(request.actionId, request.envelope);
+            const managedAdmission = readExternalActionManagedRecoveryAdmission(request.actionId, request.envelope);
             const routing = {
                 serverIdentityId: await getServerIdentityId(), machineId,
                 actionId: request.actionId, requestId: request.envelope.requestId ?? randomUUID(),
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope), target,
                 ...(request.envelope.idempotencyKey === undefined ? {} : { idempotencyKey: request.envelope.idempotencyKey }),
                 ...(pendingResetStartAdmission ? { pendingResetStartAdmission } : {}),
+                ...(registryAppUpdateAdmission ? { registryAppUpdateAdmission } : {}),
                 ...(managedAdmission ? { managedAdmission } : {}),
                 ...(handoffAdmission ? { handoffAdmission } : {}),
                 ...(request.managedContinuation ? { managedContinuation: request.managedContinuation } : {}),
                 ...(request.sessionActionSource ? { sessionActionSource: request.sessionActionSource } : {}),
             };
-            const context = { input: request.envelope.v === 1 ? request.envelope.input : request.envelope.sessionSpawnAdmission ?? managedAdmission?.input,
-                ...(request.sessionActionSource ? { resolveCurrentSessionMachine: resolveSessionMachine } : {}) };
+            const context = {
+                input: request.envelope.v === 1 ? request.envelope.input : request.envelope.sessionSpawnAdmission ?? managedAdmission?.input,
+                ...(request.actionId === 'session.spawn_new' && request.envelope.v === 1 && !request.managedContinuation
+                    ? { sessionSpawnInputKind: 'public_api' as const }
+                    : {}),
+                ...(request.sessionActionSource ? { resolveCurrentSessionMachine: resolveSessionMachine } : {}),
+            };
             const principal = request.principal;
             if ('authentication' in principal) {
                 const { authority: _authority, authentication, ...provenance } = principal;

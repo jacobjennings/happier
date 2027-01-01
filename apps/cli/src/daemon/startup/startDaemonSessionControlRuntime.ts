@@ -4,8 +4,8 @@ import { persistExplicitSessionStopUsageLimitRecoveryCancellation } from '@/daem
 import { tryReadSessionMetadataRecord, resolvePersistedConnectedServiceSwitchSessionState, resolveInactiveConnectedServiceSessionContext } from '@/daemon/connectedServices/sessionAuthSwitch/persistedState';
 import { resolveConnectedServiceMaterializationIdentityFromTrackedSession, resolveSessionConnectedServiceSwitchContinuity } from '@/daemon/connectedServices/sessionAuthSwitch/continuity';
 export { resolveSessionConnectedServiceSwitchContinuity } from '@/daemon/connectedServices/sessionAuthSwitch/continuity';
-import { resolveContinuationResumePromptMode, resolveConnectedServiceContinuationOriginId, readContinuationCustomResumePrompt, createConnectedServiceContinuationHandler, createSelectionPostSwitchRecoveryHandler, resolveConnectedServiceContinuationInterruptionForSwitch } from '@/daemon/connectedServices/continuation/switchRecovery';
-export { resolveContinuationResumePromptMode, resolveConnectedServiceContinuationOriginId, resolveConnectedServiceContinuationInterruptionForSwitch } from '@/daemon/connectedServices/continuation/switchRecovery';
+import { resolveContinuationResumePromptMode, resolveConnectedServiceContinuationOriginId, readContinuationCustomResumePrompt, createConnectedServiceContinuationHandler, createSelectionPostSwitchRecoveryHandler, resolveConnectedServiceContinuationInterruptionForSwitch, resolveConnectedServiceContinuationOriginForSwitch } from '@/daemon/connectedServices/continuation/switchRecovery';
+export { resolveContinuationResumePromptMode, resolveConnectedServiceContinuationOriginId, resolveConnectedServiceContinuationInterruptionForSwitch, resolveConnectedServiceContinuationOriginForSwitch } from '@/daemon/connectedServices/continuation/switchRecovery';
 
 export { isRetainedManagedProviderInvocationCurrent, isManagedProviderSessionInvocationCurrent } from '@/providers/broker/invocationCurrentness';
 import { isSupersededRuntimeAuthFailure, settleSupersedingRuntimeAuthGenerationForSource } from '@/daemon/connectedServices/runtimeAuth/supersedingGeneration';
@@ -5245,12 +5245,20 @@ daemonWorkSignal: AbortSignal;
   const resolveSessionRunnerActivity = (
     sessionId: string,
     childRuns?: readonly Parameters<typeof isExecutionRunActive>[0][],
+    options?: Readonly<{ allowForcedForegroundTurn?: boolean }>,
   ) => {
     const busy = (busySource: string, details: Record<string, unknown> = {}) => ({
       reasonCode: 'turn_in_progress' as const, diagnostics: { busySource, ...details },
     });
     if (childRuns?.some(isExecutionRunActive)) return busy('child_turn');
-    if (hasPendingTurnBegin(sessionId)) return busy('pending_foreground_begin');
+    const allowForcedForegroundTurn =
+      options?.allowForcedForegroundTurn === true &&
+      !connectedServiceTurnDeferralQueue.isTurnInFlight(sessionId) &&
+      connectedServiceTurnDeferralQueue.getTurnLifecycleState(sessionId)
+        .forcedSwitchInterruptedLiveTurn;
+    if (!allowForcedForegroundTurn && hasPendingTurnBegin(sessionId)) {
+      return busy('pending_foreground_begin');
+    }
     const tracked = findTrackedSessionByHappySessionId(
       params.pidToTrackedSession.values(),
       sessionId,
@@ -5267,8 +5275,9 @@ daemonWorkSignal: AbortSignal;
         trackedActivity.diagnostics?.busySource === 'interrupted_foreground_turn';
       if (
         !isForegroundTurnActivity ||
-        !trackedTurnId ||
-        !connectedServiceTurnDeferralQueue.isTrackedTurnClosed(sessionId, trackedTurnId)
+        (!allowForcedForegroundTurn &&
+          (!trackedTurnId ||
+            !connectedServiceTurnDeferralQueue.isTrackedTurnClosed(sessionId, trackedTurnId)))
       ) {
         return trackedActivity;
       }
@@ -5280,10 +5289,12 @@ daemonWorkSignal: AbortSignal;
   const resolveSessionRunnerActivityDisabledReason = (
     sessionId: string,
     childRuns?: readonly Parameters<typeof isExecutionRunActive>[0][],
-  ): SessionRunnerRestartDisabledReason | null => resolveSessionRunnerActivity(sessionId, childRuns)?.reasonCode ?? null;
+    options?: Readonly<{ allowForcedForegroundTurn?: boolean }>,
+  ): SessionRunnerRestartDisabledReason | null => resolveSessionRunnerActivity(sessionId, childRuns, options)?.reasonCode ?? null;
   const waitForSessionRunnerChildTurns = async (
     sessionId: string,
     signal: AbortSignal,
+    options?: Readonly<{ allowForcedForegroundTurn?: boolean }>,
   ): Promise<PlannedRunnerRestartSignalGateResult> => {
     const tracked = findTrackedSessionByHappySessionId(params.pidToTrackedSession.values(), sessionId);
     if (!tracked) return 'activity_observation_unavailable';
@@ -5312,10 +5323,10 @@ daemonWorkSignal: AbortSignal;
                 : await callSessionRpc({ ...request, mode: 'e2ee', ctx: transport.ctx });
               const { runs } = ExecutionRunListResponseSchema.parse(raw);
               await assertSessionAccountCurrent(sessionId, accountContext);
-              const reason = resolveSessionRunnerActivityDisabledReason(sessionId, runs);
+              const reason = resolveSessionRunnerActivityDisabledReason(sessionId, runs, options);
               if (!reason) return true;
               // Foreground activity retains its existing busy/retry semantics.
-              if (resolveSessionRunnerActivityDisabledReason(sessionId)) return reason;
+              if (resolveSessionRunnerActivityDisabledReason(sessionId, undefined, options)) return reason;
               if (await changed === 'aborted') return 'activity_observation_unavailable';
             } finally { observation.abort(); }
           }
@@ -5467,9 +5478,11 @@ daemonWorkSignal: AbortSignal;
         captureRunnerRemainder: captureSessionRunnerRemainder,
         canSignal: async signal => {
           await assertSessionAccountCurrent(input.sessionId, accountContext);
-          return resolveSessionRunnerActivityDisabledReason(input.sessionId)
+          const activityOptions = { allowForcedForegroundTurn: true } as const;
+          return resolveSessionRunnerActivityDisabledReason(input.sessionId, undefined, activityOptions)
             ?? await waitForSessionRunnerChildTurns(input.sessionId,
-              AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]));
+              AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]),
+              activityOptions);
         },
         requestSignal: async (signalInput) => {
           // This raw SIGTERM is the gated restart primitive's signal. It
@@ -6046,7 +6059,14 @@ daemonWorkSignal: AbortSignal;
                     );
                     return true;
                   },
-                  interruptedOriginId: builderInput.interruptedOriginId,
+                  resolveInterruptedOriginId: ({ sessionId, interruption }) =>
+                    resolveConnectedServiceContinuationOriginForSwitch({
+                      sessionId,
+                      interruption,
+                      explicitOriginId: builderInput.interruptedOriginId,
+                      fallbackPid: tracked?.pid ?? null,
+                      turnDeferralQueue: connectedServiceTurnDeferralQueue,
+                    }),
                   resumePromptMode: await resolveContinuationResumePromptMode({
                     serviceId: restartInput.serviceId,
                     groupId:
@@ -8167,14 +8187,22 @@ daemonWorkSignal: AbortSignal;
         accountContext?.bootstrap.credentials ?? params.credentials;
       return await withSessionAccountHome(accountContext, async () => {
         const runtimeFailureAtMs = Date.now();
+        const queueActiveTurnId =
+          connectedServiceTurnDeferralQueue.getActiveTurnId(input.sessionId);
+        const queueHasObservedLifecycle =
+          connectedServiceTurnDeferralQueue.getTurnLifecycleState(
+            input.sessionId,
+          ).lastEvent !== null;
         const interruptedOriginId = resolveConnectedServiceContinuationOriginId({
           source:
             input.recoveryInvocationSource === 'scheduler_retry'
               ? 'scheduler_retry'
               : 'daemon_report',
-          activeTurnId: Array.from(params.pidToTrackedSession.values()).find(
-            (tracked) => tracked.happySessionId === input.sessionId,
-          )?.activeTurnId,
+          activeTurnId: queueHasObservedLifecycle
+            ? queueActiveTurnId
+            : Array.from(params.pidToTrackedSession.values()).find(
+                (tracked) => tracked.happySessionId === input.sessionId,
+              )?.activeTurnId,
           reportId: input.interruptedOriginId,
         });
         const authorizedTracked =
@@ -8286,32 +8314,34 @@ daemonWorkSignal: AbortSignal;
             reason: 'runtime_auth_service_key_unparseable',
           };
         }
+        const resolveRecoveryResumePromptMode = () => resolveContinuationResumePromptMode({
+          serviceId: runtimeAuthServiceKey,
+          groupId: input.classification.groupId,
+          explicit: input.resumePromptMode,
+          readAccountSettings: accountContext
+            ? () => accountContext.readAccountSettingsSnapshot().settings
+            : undefined,
+          loadGroupPolicy: input.classification.groupId
+            ? async () =>
+                (
+                  await readQualifiedConnectedServiceAuthGroup({
+                    serviceId: runtimeAuthServiceKey,
+                    groupId: input.classification.groupId!,
+                    sessionId: input.sessionId,
+                  })
+                )?.policy ?? null
+            : undefined,
+        });
+        const customResumePrompt = readContinuationCustomResumePrompt(
+          accountContext
+            ? accountContext.readAccountSettingsSnapshot().settings
+            : (getActiveAccountSettingsSnapshot()?.settings ?? null),
+        );
         const interruptedContinuation = interruptedOriginId
           ? {
               interruptedOriginId,
-              resumePromptMode: await resolveContinuationResumePromptMode({
-                serviceId: runtimeAuthServiceKey,
-                groupId: input.classification.groupId,
-                explicit: input.resumePromptMode,
-                readAccountSettings: accountContext
-                  ? () => accountContext.readAccountSettingsSnapshot().settings
-                  : undefined,
-                loadGroupPolicy: input.classification.groupId
-                  ? async () =>
-                      (
-                        await readQualifiedConnectedServiceAuthGroup({
-                          serviceId: runtimeAuthServiceKey,
-                          groupId: input.classification.groupId!,
-                          sessionId: input.sessionId,
-                        })
-                      )?.policy ?? null
-                  : undefined,
-              }),
-              customResumePrompt: readContinuationCustomResumePrompt(
-                accountContext
-                  ? accountContext.readAccountSettingsSnapshot().settings
-                  : (getActiveAccountSettingsSnapshot()?.settings ?? null),
-              ),
+              resumePromptMode: await resolveRecoveryResumePromptMode(),
+              customResumePrompt,
               recoveryKind: input.classification.kind,
             }
           : null;
@@ -8322,10 +8352,16 @@ daemonWorkSignal: AbortSignal;
               await assertSessionAccountCurrent(input.sessionId, accountContext);
               return true;
             },
-            interruptedOriginId,
-            resumePromptMode: interruptedContinuation?.resumePromptMode ?? 'off',
-            customResumePrompt:
-              interruptedContinuation?.customResumePrompt ?? null,
+            resolveInterruptedOriginId: ({ sessionId, interruption }) =>
+              resolveConnectedServiceContinuationOriginForSwitch({
+                sessionId,
+                interruption,
+                explicitOriginId: interruptedOriginId,
+                fallbackPid: trackedRecoverySession?.pid ?? null,
+                turnDeferralQueue: connectedServiceTurnDeferralQueue,
+              }),
+            resumePromptMode: interruptedContinuation?.resumePromptMode ?? resolveRecoveryResumePromptMode,
+            customResumePrompt,
             recoveryKind: input.classification.kind,
             resolveInterruption: ({ sessionId, action, switchReason }) =>
               resolveConnectedServiceContinuationInterruptionForSwitch({
@@ -9252,6 +9288,7 @@ daemonWorkSignal: AbortSignal;
         readInstallationIdentityIfExistsSync()?.installationId ?? null,
       cleanupRequesterMachineSessions: cleanupSessions,
       cleanupRequesterMachineServices: cleanupServices,
+      resourceWatches: pluginRuntimeController,
     };
     if (params.onMachineAccessLossReceiverReady) {
       params.onMachineAccessLossReceiverReady(machineAccessLossReceiver);
@@ -10743,10 +10780,11 @@ daemonWorkSignal: AbortSignal;
     // Exit settlement can retain a tracked entry after its purpose lease is
     // disposed, or remove it before unregistering the target. Registry
     // membership alone cannot authorize Session rematerialization.
-    if (!connectedServiceRuntimeRegistry.isRunTarget(target)) {
+    if (connectedServiceRuntimeRegistry.getByPid(target.pid) === target) {
       const tracked = params.pidToTrackedSession.get(target.pid);
-      if (!tracked || tracked.reportMarkerCustody?.retiring === true) return false;
+      return Boolean(tracked && tracked.reportMarkerCustody?.retiring !== true);
     }
+    if (!connectedServiceRuntimeRegistry.isRunTarget(target)) return false;
     return connectedServiceRuntimeRegistry
       .listTargets()
       .some((candidate) => candidate === target);
@@ -14297,10 +14335,7 @@ daemonWorkSignal: AbortSignal;
               ? accountContext.readAccountSettingsSnapshot().settings
               : (getActiveAccountSettingsSnapshot()?.settings ?? null);
           return await withSessionAccountHome(accountContext, async () => {
-            const interruptedOriginId =
-              Array.from(params.pidToTrackedSession.values())
-                .find((tracked) => tracked.happySessionId === input.sessionId)
-                ?.activeTurnId?.trim() || null;
+            let restartedPid: number | null = null;
             await connectedServiceRecoverySupersessionCleaner({
               sessionId: input.sessionId,
               event: { kind: 'manual_session_supersession', reason: 'switch' },
@@ -14481,7 +14516,7 @@ daemonWorkSignal: AbortSignal;
                 );
                 // Manual restart-resume fallback (hot-apply ineligible) is gated
                 // through deferral and spawn-time reachability.
-                return await requestConnectedServiceRestartWithDeferral({
+                const restart = await requestConnectedServiceRestartWithDeferral({
                   sessionId: input.sessionId,
                   tracked,
                   source: 'manual',
@@ -14512,6 +14547,10 @@ daemonWorkSignal: AbortSignal;
                   onSignalFailureLogMessage:
                     '[DAEMON RUN] Failed to restart connected-service auth-switched session',
                 });
+                if (restart.signaled) {
+                  restartedPid = tracked.pid;
+                }
+                return restart;
               },
               persistSessionBindings: async ({
                 sessionId,
@@ -14562,7 +14601,13 @@ daemonWorkSignal: AbortSignal;
                     );
                     return true;
                   },
-                  interruptedOriginId,
+                  resolveInterruptedOriginId: ({ sessionId, interruption }) =>
+                    resolveConnectedServiceContinuationOriginForSwitch({
+                      sessionId,
+                      interruption,
+                      fallbackPid: restartedPid,
+                      turnDeferralQueue: connectedServiceTurnDeferralQueue,
+                    }),
                   resumePromptMode: await resolveContinuationResumePromptMode({
                     readAccountSettings: readSessionSettings,
                   }),
@@ -14917,9 +14962,85 @@ daemonWorkSignal: AbortSignal;
           });
         }
 
+        const isMatchedLiveTerminal =
+          isTerminal &&
+          Boolean(normalizedTurnId) &&
+          trackedSession !== null &&
+          !controlRuntimeResourcesDisposed &&
+          liveTerminal?.status === 'boundary' &&
+          liveTerminal.activeTurnId === normalizedTurnId;
+        const isTerminalMarkerRetry =
+          isTerminal &&
+          Boolean(normalizedTurnId) &&
+          trackedSession !== null &&
+          !controlRuntimeResourcesDisposed &&
+          liveTerminal?.status === 'marker_retry';
+        // Snapshot the admitted runtime target and pre-existing recovery attempt ownership
+        // BEFORE releasing deferral or awaiting marker persistence so a newer turn or newer
+        // recovery armed while custody/verification settles can never be claimed by this lifecycle.
+        const runtimeTargetAtAdmission =
+          connectedServiceRuntimeRegistry.getBySessionId(input.sessionId) ??
+          null;
+        const isProviderActivity = isProviderActivityTurnLifecycleEvent(
+          input.event,
+          input.terminalStatus,
+        );
+        const currentTemporaryThrottleAtAdmission =
+          isProviderActivity && input.terminalStatus === 'completed'
+            ? temporaryThrottleScheduler.read(input.sessionId, { schedule: false })
+            : null;
+        const capturedTemporaryThrottle =
+          currentTemporaryThrottleAtAdmission?.continuation?.recoveryKind ===
+            'capacity' &&
+          lifecycleObservedAtMs >= currentTemporaryThrottleAtAdmission.armedAtMs
+            ? {
+                issueFingerprint:
+                  currentTemporaryThrottleAtAdmission.issueFingerprint,
+                armedAtMs: currentTemporaryThrottleAtAdmission.armedAtMs,
+              }
+            : null;
+        const capturedRuntimeAuthRecoveryAttempts = isProviderActivity
+          ? runtimeAuthRecoveryScheduler.captureProviderActivityProofAttempts(
+              input.sessionId,
+              lifecycleObservedAtMs,
+            )
+          : [];
+        let acceptedLifecycleSequence =
+          connectedServiceTurnDeferralQueue.getTurnLifecycleSequence(
+            input.sessionId,
+          );
+        let deferralAccepted = true;
+        if (isMatchedLiveTerminal) {
+          // Settle matched terminal custody in the live deferral queue BEFORE awaiting marker
+          // persistence so a waiting or forced restart observes the clean turn boundary immediately
+          // while disk I/O is held (and marker failure still cannot wedge deferral).
+          deferralAccepted =
+            connectedServiceTurnDeferralQueue.recordTurnLifecycleEvent({
+              sessionId: input.sessionId,
+              event: input.event,
+              turnId: normalizedTurnId!,
+              trackedActiveTurnId,
+              markerPersistencePending: true,
+            });
+          if (!deferralAccepted) {
+            return connectedServiceTurnLifecycleContinue({
+              status: 'ignored_turn_mismatch',
+              activeTurnId:
+                connectedServiceTurnDeferralQueue.inspectTerminalTurn({
+                  sessionId: input.sessionId,
+                  turnId: normalizedTurnId!,
+                  trackedActiveTurnId,
+                }).activeTurnId,
+            });
+          }
+          acceptedLifecycleSequence =
+            connectedServiceTurnDeferralQueue.getTurnLifecycleSequence(
+              input.sessionId,
+            );
+        }
+
         const pendingBegin = { sessionId: input.sessionId };
         let turnCustody: TrackedSessionTurnLifecycleResult | null = null;
-        let deferralAccepted = true;
         let markerWriteThrew = false;
         try {
           if (
@@ -14937,6 +15058,12 @@ daemonWorkSignal: AbortSignal;
                 fallbackTurnId,
                 trackedActiveTurnId,
               });
+            if (deferralAccepted) {
+              acceptedLifecycleSequence =
+                connectedServiceTurnDeferralQueue.getTurnLifecycleSequence(
+                  input.sessionId,
+                );
+            }
           }
           try {
             turnCustody = await applyTrackedSessionTurnLifecycle({
@@ -14944,8 +15071,7 @@ daemonWorkSignal: AbortSignal;
               sessionId: input.sessionId,
               event: input.event,
               ...(input.turnId ? { turnId: input.turnId } : {}),
-              ...(normalizedTurnId &&
-              (liveTerminal?.status === 'marker_retry' || liveTerminal?.activeTurnId)
+              ...(normalizedTurnId && (isTerminalMarkerRetry || isMatchedLiveTerminal)
                 ? { admittedTerminalTurnId: normalizedTurnId }
                 : {}),
               ...(promptActiveTurnWitness !== undefined
@@ -14955,50 +15081,65 @@ daemonWorkSignal: AbortSignal;
                 if (controlRuntimeResourcesDisposed) return;
                 pendingTurnBegins.add(pendingBegin);
                 // Use the exact identity admitted by the marker owner before disk I/O.
-                connectedServiceTurnDeferralQueue.recordTurnLifecycleEvent({
-                  sessionId: input.sessionId,
-                  event: input.event,
-                  turnId,
-                  trackedActiveTurnId,
-                });
+                const startAccepted =
+                  connectedServiceTurnDeferralQueue.recordTurnLifecycleEvent({
+                    sessionId: input.sessionId,
+                    event: input.event,
+                    turnId,
+                    trackedActiveTurnId,
+                  });
+                if (startAccepted) {
+                  acceptedLifecycleSequence =
+                    connectedServiceTurnDeferralQueue.getTurnLifecycleSequence(
+                      input.sessionId,
+                    );
+                }
               },
             });
           } catch (error) {
             markerWriteThrew = true;
             throw error;
           } finally {
-            const shouldSettleExactTerminalInDeferralQueue =
-              isTerminal &&
-              Boolean(normalizedTurnId) &&
-              trackedSession !== null &&
-              !controlRuntimeResourcesDisposed &&
-              (markerWriteThrew ||
-                turnCustody?.status === 'recorded' ||
-                turnCustody?.status === 'ignored_marker_not_updated');
-            const shouldSettleFallbackTerminalInDeferralQueue =
-              isTerminal &&
-              !normalizedTurnId &&
-              Boolean(fallbackTurnId) &&
-              trackedSession !== null &&
-              !controlRuntimeResourcesDisposed &&
-              turnCustody?.status === 'ignored_missing_exact_turn';
             if (
-              shouldSettleExactTerminalInDeferralQueue ||
-              shouldSettleFallbackTerminalInDeferralQueue
+              (isMatchedLiveTerminal || isTerminalMarkerRetry) &&
+              !controlRuntimeResourcesDisposed
             ) {
-              // Recheck against any start observed during persistence, and settle on
-              // marker-write failure or correlated runner-local fallback so neither can wedge deferral.
-              deferralAccepted =
-                connectedServiceTurnDeferralQueue.recordTurnLifecycleEvent({
+              const markerWriteFailed =
+                markerWriteThrew ||
+                turnCustody?.status === 'ignored_marker_not_updated';
+              if (markerWriteFailed || turnCustody?.status === 'recorded') {
+                connectedServiceTurnDeferralQueue.recordTerminalMarkerOutcome({
                   sessionId: input.sessionId,
-                  event: input.event,
-                  ...(normalizedTurnId ? { turnId: normalizedTurnId } : {}),
-                  ...(fallbackTurnId ? { fallbackTurnId } : {}),
+                  turnId: normalizedTurnId!,
                   trackedActiveTurnId,
-                  markerWriteFailed:
-                    markerWriteThrew ||
-                    turnCustody?.status === 'ignored_marker_not_updated',
+                  markerWriteFailed,
                 });
+              }
+            } else {
+              const shouldSettleFallbackTerminalInDeferralQueue =
+                isTerminal &&
+                !normalizedTurnId &&
+                Boolean(fallbackTurnId) &&
+                trackedSession !== null &&
+                !controlRuntimeResourcesDisposed &&
+                turnCustody?.status === 'ignored_missing_exact_turn';
+              if (shouldSettleFallbackTerminalInDeferralQueue) {
+                // Settle correlated runner-local fallback terminal so publication failure cannot wedge deferral.
+                deferralAccepted =
+                  connectedServiceTurnDeferralQueue.recordTurnLifecycleEvent({
+                    sessionId: input.sessionId,
+                    event: input.event,
+                    fallbackTurnId: fallbackTurnId!,
+                    trackedActiveTurnId,
+                    markerWriteFailed: true,
+                  });
+                if (deferralAccepted) {
+                  acceptedLifecycleSequence =
+                    connectedServiceTurnDeferralQueue.getTurnLifecycleSequence(
+                      input.sessionId,
+                    );
+                }
+              }
             }
           }
           const settledTurnCustody =
@@ -15029,41 +15170,50 @@ daemonWorkSignal: AbortSignal;
           ) {
             return connectedServiceTurnLifecycleContinue(settledTurnCustody);
           }
-          const runtimeTargetAtAcceptance =
-            connectedServiceRuntimeRegistry.getBySessionId(input.sessionId) ??
-            null;
+          const isCurrentLifecycle = (): boolean =>
+            !controlRuntimeResourcesDisposed &&
+            trackedSession?.stopRequestedAtMs === undefined &&
+            connectedServiceTurnDeferralQueue.getTurnLifecycleSequence(
+              input.sessionId,
+            ) === acceptedLifecycleSequence &&
+            connectedServiceRuntimeRegistry.getBySessionId(input.sessionId) ===
+              runtimeTargetAtAdmission &&
+            (runtimeTargetAtAdmission === null ||
+              isCurrentRuntimeGenerationTarget(runtimeTargetAtAdmission));
           // Exact marker custody is the control response boundary. Provider proof and report-outbox
           // supersession are downstream settlement: keep their established order, but do not let
           // either strand the runner's accepted begin/terminal lifecycle acknowledgement.
           void Promise.resolve()
             .then(async () => {
-              if (
-                controlRuntimeResourcesDisposed ||
-                (runtimeTargetAtAcceptance !== null &&
-                  !isCurrentRuntimeGenerationTarget(runtimeTargetAtAcceptance))
-              ) {
+              if (!isCurrentLifecycle()) {
                 return;
               }
-              if (
-                isProviderActivityTurnLifecycleEvent(
-                  input.event,
-                  input.terminalStatus,
-                )
-              ) {
+              if (isProviderActivity) {
                 if (settledTurnCustody.status === 'recorded') {
                   connectedServiceRuntimeAuthSwitchAttempts.recordTurnLifecycle({
-                    sessionId: input.sessionId, event: input.event, terminalStatus: input.terminalStatus,
-                  });
-                  await temporaryThrottleScheduler.recordTurnLifecycle({
                     sessionId: input.sessionId,
                     event: input.event,
                     terminalStatus: input.terminalStatus,
                     observedAtMs: lifecycleObservedAtMs,
                   });
+                  if (capturedTemporaryThrottle !== null) {
+                    await temporaryThrottleScheduler.recordTurnLifecycle({
+                      sessionId: input.sessionId,
+                      event: input.event,
+                      terminalStatus: input.terminalStatus,
+                      observedAtMs: lifecycleObservedAtMs,
+                      expectedIssueFingerprint:
+                        capturedTemporaryThrottle.issueFingerprint,
+                      expectedArmedAtMs: capturedTemporaryThrottle.armedAtMs,
+                    });
+                  }
                 }
-                const providerOutcome = runtimeTargetAtAcceptance
+                if (!isCurrentLifecycle()) {
+                  return;
+                }
+                const providerOutcome = runtimeTargetAtAdmission
                   ? await verifyProviderActivityOutcome({
-                      target: runtimeTargetAtAcceptance,
+                      target: runtimeTargetAtAdmission,
                       reportedSelectionsEnvRaw:
                         input.connectedServiceSelectionsEnvRaw,
                       event:
@@ -15075,16 +15225,13 @@ daemonWorkSignal: AbortSignal;
                       reason: 'provider_outcome_verification_failed',
                     }))
                   : { status: 'unsupported' as const };
-                if (
-                  controlRuntimeResourcesDisposed ||
-                  (runtimeTargetAtAcceptance !== null &&
-                    !isCurrentRuntimeGenerationTarget(runtimeTargetAtAcceptance))
-                ) {
+                if (!isCurrentLifecycle()) {
                   return;
                 }
                 await recordConnectedServiceContinuationProviderActivity({
                   sessionId: input.sessionId,
                   observedAtMs: lifecycleObservedAtMs,
+                  expectedAttempts: capturedRuntimeAuthRecoveryAttempts,
                   ...(providerOutcome.status === 'unsupported'
                     ? {}
                     : {
@@ -15095,11 +15242,7 @@ daemonWorkSignal: AbortSignal;
                       }),
                 });
               }
-              if (
-                controlRuntimeResourcesDisposed ||
-                (runtimeTargetAtAcceptance !== null &&
-                  !isCurrentRuntimeGenerationTarget(runtimeTargetAtAcceptance))
-              ) {
+              if (!isCurrentLifecycle()) {
                 return;
               }
               // Runtime-auth report-outbox supersession remains owned by its canonical cleaner.
@@ -15113,6 +15256,7 @@ daemonWorkSignal: AbortSignal;
                     : {}),
                 },
                 updatedBeforeMs: lifecycleObservedAtMs,
+                shouldRemove: isCurrentLifecycle,
               });
             })
             .catch((error) => {

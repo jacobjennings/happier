@@ -21,7 +21,7 @@ import { tmpdir } from 'node:os';
 import { createServer } from 'node:net';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import fsPromises from 'node:fs/promises';
-import { delimiter, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { promisify } from 'node:util';
@@ -4642,4 +4642,126 @@ test('Stack workspace build boundary propagates timeoutMs to the package-manager
       },
     ),
   );
+});
+
+test('defaultWorkspaceBuildBoundary.prepareEnv preserves inherited PATH with the host casing rules', async (t) => {
+  const repoRoot = mkdtempSync(join(tmpdir(), 'happier-workspace-env-path-'));
+  t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
+
+  const packageDir = join(repoRoot, 'packages', 'sample');
+  mkdirSync(packageDir, { recursive: true });
+  writeFileSync(join(packageDir, 'package.json'), JSON.stringify({ name: '@fixture/sample' }), 'utf8');
+
+  const npmGlobalDir = join(repoRoot, 'npm-global');
+  const systemBinDir = join(repoRoot, 'system-bin');
+  const inheritedPath = `${npmGlobalDir}${delimiter}${systemBinDir}`;
+  const isWindows = process.platform === 'win32';
+  const inputEnv = {
+    ...(isWindows ? { Path: inheritedPath } : { PATH: inheritedPath, Path: 'separate-value' }),
+    OTHER_FLAG: 'keep',
+  };
+
+  const prepared = await defaultWorkspaceBuildBoundary.prepareEnv(packageDir, inputEnv);
+  assert.deepEqual(
+    Object.keys(prepared).filter((key) => key.toLowerCase() === 'path'),
+    isWindows ? ['PATH'] : ['PATH', 'Path'],
+  );
+  const entries = prepared.PATH.split(delimiter);
+  assert.ok(entries.includes(dirname(process.execPath)));
+  assert.ok(entries.includes(npmGlobalDir));
+  assert.ok(entries.includes(systemBinDir));
+  assert.ok(entries.indexOf(dirname(process.execPath)) < entries.indexOf(npmGlobalDir));
+  assert.ok(entries.indexOf(npmGlobalDir) < entries.indexOf(systemBinDir));
+  assert.equal(prepared.OTHER_FLAG, 'keep');
+  assert.equal(inputEnv.PATH, isWindows ? undefined : inheritedPath);
+  assert.equal(inputEnv.Path, isWindows ? inheritedPath : 'separate-value');
+
+  const overrideDir = join(repoRoot, 'override-bin');
+  const mixedCaseEnv = {
+    Path: systemBinDir,
+    PATH: `${overrideDir}${delimiter}${systemBinDir}`,
+  };
+  const preparedOverride = await defaultWorkspaceBuildBoundary.prepareEnv(packageDir, mixedCaseEnv);
+  assert.deepEqual(
+    Object.keys(preparedOverride).filter((key) => key.toLowerCase() === 'path'),
+    isWindows ? ['PATH'] : ['Path', 'PATH'],
+  );
+  if (!isWindows) assert.equal(preparedOverride.Path, systemBinDir);
+  const overrideEntries = preparedOverride.PATH.split(delimiter);
+  assert.ok(overrideEntries.includes(overrideDir));
+  assert.ok(overrideEntries.includes(systemBinDir));
+  assert.ok(overrideEntries.indexOf(overrideDir) < overrideEntries.indexOf(systemBinDir));
+});
+
+test('ensureWorkspacePackagesBuiltByName resolves pnpm from the inherited search path when npm_execpath is absent', async (t) => {
+  const repoRoot = mkdtempSync(join(tmpdir(), 'happier-workspace-windows-path-pnpm-'));
+  t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
+
+  for (const appName of ['ui', 'cli', 'server']) {
+    const appDir = join(repoRoot, 'apps', appName);
+    mkdirSync(appDir, { recursive: true });
+    writeFileSync(
+      join(appDir, 'package.json'),
+      JSON.stringify({ name: `@fixture/${appName}`, private: true }),
+      'utf8',
+    );
+  }
+  writePnpmWorkspaceFixture(repoRoot, { private: true, workspaces: ['apps/*', 'packages/*'] });
+  writeFileSync(join(repoRoot, 'pnpm-lock.yaml'), '# fixture\n', 'utf8');
+
+  const packageDir = join(repoRoot, 'packages', 'win-path');
+  mkdirSync(join(packageDir, 'src'), { recursive: true });
+  writeFileSync(join(packageDir, 'src', 'index.ts'), 'export const value = "built-via-Path";\n', 'utf8');
+  writeFileSync(
+    join(packageDir, 'package.json'),
+    JSON.stringify({
+      name: '@fixture/win-path',
+      type: 'module',
+      main: './dist/index.js',
+      scripts: { build: 'fixture-build' },
+    }),
+    'utf8',
+  );
+
+  const pnpmEntrypointPath = join(repoRoot, 'fixture-win-path-pnpm.cjs');
+  writeFileSync(
+    pnpmEntrypointPath,
+    [
+      "const { mkdirSync, readFileSync, writeFileSync } = require('node:fs');",
+      "const { join } = require('node:path');",
+      'const args = process.argv.slice(2);',
+      "if (args[0] !== 'run' || args[1] !== '--silent' || args[2] !== 'build') process.exit(91);",
+      'const outDir = process.env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR;',
+      'mkdirSync(outDir, { recursive: true });',
+      "writeFileSync(join(outDir, 'index.js'), readFileSync(join(process.cwd(), 'src', 'index.ts')));",
+    ].join('\n') + '\n',
+    'utf8',
+  );
+
+  const isWindows = process.platform === 'win32';
+  const { binDir } = writeFakeBin({
+    root: repoRoot,
+    binDirName: 'npm-global',
+    name: isWindows ? 'pnpm.cmd' : 'pnpm',
+    content: isWindows
+      ? `@"${process.execPath}" "${pnpmEntrypointPath}" %*\r\n`
+      : `#!${process.execPath}\nrequire(${JSON.stringify(pnpmEntrypointPath)});\n`,
+  });
+
+  const native = await installWorkspaceAdmissionProcessFixture(t, repoRoot);
+  const inheritedPath = typeof native.env.PATH === 'string'
+    ? native.env.PATH
+    : (Object.entries(native.env).find(([key, value]) => key.toLowerCase() === 'path' && typeof value === 'string')?.[1] ?? '');
+  const env = { ...native.env, npm_execpath: '', HAPPIER_WORKSPACE_BUILD_MODE: 'strict' };
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === 'path') delete env[key];
+  }
+  env[isWindows ? 'Path' : 'PATH'] = `${binDir}${delimiter}${inheritedPath}`;
+
+  const result = await ensureWorkspacePackagesBuiltByName(repoRoot, ['@fixture/win-path'], {
+    quiet: true,
+    env,
+  });
+  assert.deepEqual(result.built, ['@fixture/win-path']);
+  assert.match(readFileSync(join(packageDir, 'dist', 'index.js'), 'utf8'), /built-via-Path/);
 });

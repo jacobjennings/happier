@@ -1,5 +1,6 @@
 import { definePlugin } from '@happier-dev/plugin-sdk';
 
+import { parseZaiCodingPlanQuota } from './provider/usage.js';
 import { ZAI_PROVIDER_CONTRIBUTION } from './provider/contribution.js';
 
 export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
@@ -11,8 +12,14 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   resources: {
     'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },
   },
+  entrypoints: { daemon: './.happier-plugin/daemon.js' },
   hostAccess: { required: [], optional: [] },
   providers: {
-    zai: { declaration: ZAI_PROVIDER_CONTRIBUTION },
+    zai: {
+      declaration: ZAI_PROVIDER_CONTRIBUTION,
+      usageParsers: {
+        'zai-coding-plan-quota': parseZaiCodingPlanQuota,
+      },
+    },
   },
 });

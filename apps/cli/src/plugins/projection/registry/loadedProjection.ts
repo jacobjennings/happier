@@ -27,6 +27,11 @@ import type {
     ResolvedLanguageServerContribution,
     ResolvedSkillContribution,
     ResolvedMachineProvisionerContribution,
+    ResolvedAccessProviderContribution,
+    ResolvedDeploymentTargetContribution,
+    ResolvedHealthCheckKindContribution,
+    ResolvedMachineRecipeContribution,
+    ResolvedMachineSetupPresetContribution,
     ResolvedDragSourceContribution,
     ResolvedWorkItemsContribution,
     ResolvedDropTargetContribution,
@@ -311,6 +316,11 @@ export function projectLoadedPluginRegistry(
     const languageServerCandidates: ResolvedLanguageServerContribution[] = [];
     const skillCandidates: ResolvedSkillContribution[] = [];
     const machineProvisionerCandidates: ResolvedMachineProvisionerContribution[] = [];
+    const accessProviderCandidates: ResolvedAccessProviderContribution[] = [];
+    const deploymentTargetCandidates: ResolvedDeploymentTargetContribution[] = [];
+    const healthCheckKindCandidates: ResolvedHealthCheckKindContribution[] = [];
+    const machineRecipeCandidates: ResolvedMachineRecipeContribution[] = [];
+    const machineSetupPresetCandidates: ResolvedMachineSetupPresetContribution[] = [];
     const dragSourceCandidates: ResolvedDragSourceContribution[] = [];
     const workItemCandidates: ResolvedWorkItemsContribution[] = [];
     const dropTargetCandidates: ResolvedDropTargetContribution[] = [];
@@ -922,6 +932,46 @@ export function projectLoadedPluginRegistry(
             definition: contribution.definition,
         });
     }
+    for (const contribution of pluginRegistry.accessProviders) {
+        accessProviderCandidates.push({
+            provenance: params.provenance, source: { kind: contribution.sourceSpec.kind },
+            pluginId: contribution.pluginId, pluginVersion: contribution.pluginVersion,
+            identity: contribution.identity!, manifestPath: contribution.manifestPath,
+            definition: contribution.definition,
+        });
+    }
+    for (const contribution of pluginRegistry.deploymentTargets) {
+        deploymentTargetCandidates.push({
+            provenance: params.provenance, source: { kind: contribution.sourceSpec.kind },
+            pluginId: contribution.pluginId, pluginVersion: contribution.pluginVersion,
+            identity: contribution.identity!, manifestPath: contribution.manifestPath,
+            definition: contribution.definition,
+        });
+    }
+    for (const contribution of pluginRegistry.healthCheckKinds) {
+        healthCheckKindCandidates.push({
+            provenance: params.provenance, source: { kind: contribution.sourceSpec.kind },
+            pluginId: contribution.pluginId, pluginVersion: contribution.pluginVersion,
+            identity: contribution.identity!, manifestPath: contribution.manifestPath,
+            definition: contribution.definition,
+        });
+    }
+    for (const contribution of pluginRegistry.machineRecipes) {
+        machineRecipeCandidates.push({
+            provenance: params.provenance, source: { kind: contribution.sourceSpec.kind },
+            pluginId: contribution.pluginId, pluginVersion: contribution.pluginVersion,
+            identity: contribution.identity!, manifestPath: contribution.manifestPath,
+            definition: contribution.definition,
+        });
+    }
+    for (const contribution of pluginRegistry.machineSetupPresets) {
+        machineSetupPresetCandidates.push({
+            provenance: params.provenance, source: { kind: contribution.sourceSpec.kind },
+            pluginId: contribution.pluginId, pluginVersion: contribution.pluginVersion,
+            identity: contribution.identity!, manifestPath: contribution.manifestPath,
+            definition: contribution.definition,
+        });
+    }
 
     for (const contribution of pluginRegistry.workItems) {
         workItemCandidates.push({ provenance: params.provenance, source: { kind: contribution.sourceSpec.kind },
@@ -1048,6 +1098,11 @@ export function projectLoadedPluginRegistry(
         languageServers: Object.freeze(languageServerCandidates),
         skills: Object.freeze(skillCandidates),
         machineProvisioners: Object.freeze(machineProvisionerCandidates),
+        accessProviders: Object.freeze(accessProviderCandidates),
+        deploymentTargets: Object.freeze(deploymentTargetCandidates),
+        healthCheckKinds: Object.freeze(healthCheckKindCandidates),
+        machineRecipes: Object.freeze(machineRecipeCandidates),
+        machineSetupPresets: Object.freeze(machineSetupPresetCandidates),
         dragSources: Object.freeze(dragSourceCandidates),
         workItems: Object.freeze(workItemCandidates),
         dropTargets: Object.freeze(dropTargetCandidates),

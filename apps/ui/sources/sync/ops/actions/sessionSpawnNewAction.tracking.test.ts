@@ -12,6 +12,7 @@ import {
 } from '@/sync/domains/session/spawn/spawnAttemptNonceStore';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
+import { projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 const frontDoorExecute = vi.fn<(...args: Parameters<import('./frontDoorRuntimeActionExecutor').FrontDoorActionExecute>) => Promise<ActionExecuteResult>>();
@@ -38,7 +39,7 @@ const input: StrictSessionSpawnNewInput = {
     creationKey: SessionCreationKeyV1Schema.parse('new-session-attempt-1'),
     executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
     directory: { kind: 'path', path: '/work/project' },
-    organizationPlacement: { folderId: null, tagIds: [] },
+    organizationPlacement: { folderId: 'section-1', tagIds: ['tag-1'] },
     agentTarget: {
         kind: 'agent',
         identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
@@ -50,7 +51,7 @@ const result: SessionSpawnNewResultV1 = {
     disposition: 'created',
     sessionId: 'session-created',
     executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
-    organizationPlacement: { folderId: null, tagIds: [] },
+    organizationPlacement: { folderId: 'section-1', tagIds: ['tag-1'] },
     initialInput: { status: 'notRequested' },
 };
 
@@ -84,7 +85,7 @@ describe('executeSessionSpawnNewAction tracking', () => {
                 version: 1, operationId: 'pending-operation', revision: 3, actionId: 'session.spawn_new', state: 'succeeded',
                 scope: { accountId: scope.accountId, machineId: input.executionTarget.machineId },
                 requestId: userAttemptId, title: 'Create session', createdAt: 1, startedAt: 2, settledAt: 3,
-                cancellation: 'supported', result: daemonResult,
+                cancellation: 'supported', result: projectSessionSpawnNewActionResultV1(daemonResult),
             };
             const manualInput = { ...input, creationKey: buildManualSessionCreationKey(userAttemptId) };
             const context = { surface: 'ui' as const, actionRequestId: userAttemptId };
@@ -104,7 +105,7 @@ describe('executeSessionSpawnNewAction tracking', () => {
                         status: 'waiting', reason: 'source_key_unavailable', edgeCommitted: true, source: daemonResult,
                     } });
             } else {
-                frontDoorExecute.mockResolvedValueOnce({ ok: true, result: daemonResult });
+                frontDoorExecute.mockResolvedValueOnce({ ok: true, result: projectSessionSpawnNewActionResultV1(daemonResult) });
             }
             try {
                 const settled = await executeManualSessionSpawnNewAction(manualInput, context, params);
@@ -129,8 +130,8 @@ describe('executeSessionSpawnNewAction tracking', () => {
                 scope: { accountId: mismatch === 'accountId' ? 'other-account' : 'account-1',
                     machineId: mismatch === 'machineId' ? 'other-machine' : input.executionTarget.machineId },
                 requestId: 'spawn-request', title: 'Create session', createdAt: 1, startedAt: 2, settledAt: 3,
-                cancellation: 'supported', result: { ...result, executionTarget: { ...result.executionTarget,
-                    ...(mismatch === 'resultMachineId' ? { machineId: 'other-machine' } : {}) } },
+                cancellation: 'supported', result: projectSessionSpawnNewActionResultV1({ ...result, executionTarget: { ...result.executionTarget,
+                    ...(mismatch === 'resultMachineId' ? { machineId: 'other-machine' } : {}) } }),
             };
             frontDoorExecute.mockResolvedValueOnce({ ok: true, result: {
                 type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true,
@@ -168,7 +169,7 @@ describe('executeSessionSpawnNewAction tracking', () => {
     });
 
     it('uses the historical Action front door exactly once and preserves its terminal result', async () => {
-        frontDoorExecute.mockResolvedValue({ ok: true, result });
+        frontDoorExecute.mockResolvedValue({ ok: true, result: projectSessionSpawnNewActionResultV1(result) });
 
         await expect(executeSessionSpawnNewAction(input, {
             surface: 'ui',
@@ -176,7 +177,7 @@ describe('executeSessionSpawnNewAction tracking', () => {
         })).resolves.toEqual({ ok: true, result });
 
         expect(frontDoorExecute).toHaveBeenCalledTimes(1);
-        expect(frontDoorExecute).toHaveBeenCalledWith('session.spawn_new', input, {
+        expect(frontDoorExecute).toHaveBeenCalledWith('session.spawn_new', projectSessionSpawnNewActionInputV2(input), {
             surface: 'ui',
             actionRequestId: input.creationKey,
         });
@@ -202,7 +203,7 @@ describe('executeSessionSpawnNewAction tracking', () => {
 
     it('uses the existing persisted custody owner around the manual Action path', async () => {
         getPersistenceStorage().clearAll();
-        frontDoorExecute.mockResolvedValue({ ok: true, result });
+        frontDoorExecute.mockResolvedValue({ ok: true, result: projectSessionSpawnNewActionResultV1(result) });
         const userAttemptId = 'attempt-1';
         const creationKey = buildManualSessionCreationKey(userAttemptId);
         const manualInput: StrictSessionSpawnNewInput = {
@@ -230,7 +231,7 @@ describe('executeSessionSpawnNewAction tracking', () => {
                 createdSessionId: 'session-created',
             },
         });
-        expect(frontDoorExecute).toHaveBeenCalledWith('session.spawn_new', manualInput, {
+        expect(frontDoorExecute).toHaveBeenCalledWith('session.spawn_new', projectSessionSpawnNewActionInputV2(manualInput), {
             surface: 'ui',
             actionRequestId: userAttemptId,
             expectedAccountId: 'account-1',

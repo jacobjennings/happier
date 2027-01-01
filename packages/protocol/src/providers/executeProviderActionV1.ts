@@ -123,9 +123,10 @@ export function createProviderActionExecuteV1(host: Readonly<{
     try {
       if (!request.input.machineId) return { ok: false, errorCode: 'provider_machine_required', error: 'provider_machine_required' };
       result = await host.rpc({ machineId: request.input.machineId, method, request, context,
-        // The projection owns its end-to-end Provider budget and source-scoped
+        // These reads own their end-to-end Provider budget and source-scoped
         // refusals. A shorter acknowledgement timer would discard those results.
-        ...(method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION ? { operationTimeoutMs: null } : {}),
+        ...(method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION || method === RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH
+          ? { operationTimeoutMs: null } : {}),
       });
       // A successful Home ACK can carry the daemon manager's transport refusal.
       // Decode it before validating this Action's Provider-domain response.

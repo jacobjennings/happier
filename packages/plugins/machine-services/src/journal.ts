@@ -74,10 +74,12 @@ export async function readJournalContent(selected: JournalSelection, request: Ma
     sourceRevision: string, context: PluginInvocationContext): Promise<ManagedServiceNativeLogResultV1> {
     const resume = request.cursor ? position(request.cursor.token) : undefined;
     if (resume === null) return unavailable;
-    const page = createJournalExportPage(request.maxBytes, resume);
+    // Cursorless consumers display a recent snapshot. An explicit cursor is
+    // still a forward continuation, including offsets issued by older hosts.
+    const page = createJournalExportPage(request.maxBytes, resume, resume ? 'forward' : 'newest-first');
     const child = await context.services.exec.spawn({ executable: journal,
         args: [`--${selected.scope}`, `--unit=${selected.unit}`, '--no-pager', '--output=export', '--all',
-            ...(resume ? [`--${resume.after ? 'after-cursor' : 'cursor'}=${resume.cursor}`] : [])],
+            resume ? `--${resume.after ? 'after-cursor' : 'cursor'}=${resume.cursor}` : '--reverse'],
         env: { LC_ALL: 'C' }, maxStdoutBytes: 0,
     }, { signal: request.signal });
     let stopped: Promise<void> | undefined;

@@ -74,7 +74,10 @@ export type PluginUiDropTargetProjection = PluginProjectedDropTargetEntryV1 & Un
 export type PluginUiWorkItemsProjection = PluginProjectedWorkItemsEntryV1 & UnknownRecord;
 export type PluginUiInputTypeProjection = NonNullable<DaemonContributionRegistryProjection['familiesById']['inputTypes']>['entriesById'][string];
 export type PluginUiAtmospherePictureProjection = NonNullable<DaemonContributionRegistryProjection['familiesById']['atmospherePictures']>['entriesById'][string];
-export type PluginUiRegistrySourceProjection = NonNullable<DaemonContributionRegistryProjection['familiesById']['registrySources']>['entriesById'][string];
+export type PluginUiRegistrySourceProjection = NonNullable<DaemonContributionRegistryProjection['familiesById']['registrySources']>['entriesById'][string] & Readonly<{
+    /** Account fleet agreement permits a remote read independently of plugin execution. */
+    remoteReadAgreed?: true;
+}>;
 export type PluginUiSkillProjection = NonNullable<DaemonContributionRegistryProjection['familiesById']['skills']>['entriesById'][string];
 export type PluginUiComposerReferenceProjection = Readonly<{
     id: string;
