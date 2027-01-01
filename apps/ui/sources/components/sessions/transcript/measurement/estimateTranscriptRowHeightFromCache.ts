@@ -162,8 +162,10 @@ export function resolveCommittedUtteranceIdentityForEstimate(
     getMessageById: (messageId: string) => Message | null,
 ): string | null {
     if (item.kind !== 'message') return null;
+    if (item.automatedMessageIds) return null;
     const message = getMessageById(item.messageId);
     if (message?.kind !== 'user-text') return null;
+    if (readAutomatedMessageSource(message.meta)) return null;
     if (committedRowPaintsChromeBeyondTheBubble(message)) return null;
     return resolveTranscriptUtteranceIdentity(message.localId);
 }

@@ -1,5 +1,9 @@
 import { groupAutomatedTranscriptMessages } from './automated/groupAutomatedTranscriptMessages';
 import { AutomatedMessageDisclosure } from './automated/AutomatedMessageDisclosure';
+import {
+    AutomatedMessageExpansionProvider,
+    useAutomatedMessageExpansionState,
+} from './automated/AutomatedMessageExpansionContext';
 import * as React from 'react';
 import { Platform, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -301,18 +305,33 @@ export const ChainTranscriptList = React.memo(function ChainTranscriptList(props
         () => new Set<string>(),
     );
 
+    const previousGroupedItemsRef = React.useRef<Readonly<{
+        datasetKey: string;
+        items: readonly ChainTranscriptListItem[];
+    }> | null>(null);
     const items = React.useMemo<ChainTranscriptListItem[]>(() => {
+        const previousItems = previousGroupedItemsRef.current?.datasetKey === datasetKey
+            ? previousGroupedItemsRef.current.items
+            : undefined;
         if (groupingMode === 'turns') {
             // N2c stable virtualization units: turns decompose into per-unit rows so
             // intra-row tool-group growth becomes between-row insertion.
             const turns = turnsCache?.turns ?? [];
+            const previousTurnUnitItems = previousItems?.filter(
+                (item): item is Exclude<ChainTranscriptListItem, { kind: 'tool-calls-group' | 'turn' }> =>
+                    item.kind !== 'tool-calls-group' && item.kind !== 'turn',
+            );
             return buildTranscriptTurnUnits({
                 items: turns.map((turn) => ({ kind: 'turn', id: turn.id, turn })),
                 getMessageById: (messageId) => messagesById[messageId] ?? null,
                 isGroupExpanded: (toolMessageIds) => toolMessageIds.some((id) => expandedToolCallsAnchorMessageIds.has(id)),
                 collapsedPreviewCount: resolveTranscriptToolCallsCollapsedPreviewCount(transcriptToolCallsCollapsedPreviewCountSetting),
+                previousItems: previousTurnUnitItems,
             });
         }
+        const previousChatListItems = previousItems?.filter(
+            (item): item is Extract<ChainTranscriptListItem, { kind: 'message' }> => item.kind === 'message',
+        );
         return groupAutomatedTranscriptMessages(linearCache?.items ?? buildChatListItems({
             messageIdsOldestFirst,
             messagesById,
@@ -320,8 +339,11 @@ export const ChainTranscriptList = React.memo(function ChainTranscriptList(props
             discardedMessages: [],
             actionDrafts: [],
             groupConsecutiveToolCalls: groupToolCalls,
-        }), (id) => messagesById[id] ?? null);
-    }, [expandedToolCallsAnchorMessageIds, groupToolCalls, groupingMode, linearCache, messageIdsOldestFirst, messagesById, transcriptToolCallsCollapsedPreviewCountSetting, turnsCache]);
+        }), (id) => messagesById[id] ?? null, previousChatListItems);
+    }, [datasetKey, expandedToolCallsAnchorMessageIds, groupToolCalls, groupingMode, linearCache, messageIdsOldestFirst, messagesById, transcriptToolCallsCollapsedPreviewCountSetting, turnsCache]);
+    React.useLayoutEffect(() => {
+        previousGroupedItemsRef.current = { datasetKey, items };
+    }, [datasetKey, items]);
     const renderedItems = React.useMemo<ChainTranscriptListItem[]>(() => {
         if (shellFrame.dataOrder === 'newest-first') {
             return [...items].reverse();
@@ -637,6 +659,16 @@ export const ChainTranscriptList = React.memo(function ChainTranscriptList(props
         sidechainRendererOwnerPolicy.localHeightChangeRestore,
     ]);
 
+    const prepareAutomatedExpansionStateChange = React.useCallback((mutation: TranscriptRowLayoutMutation): void => {
+        prepareRowLayoutMutation(mutation);
+        deferAutoPinAfterLocalTranscriptInteraction();
+    }, [deferAutoPinAfterLocalTranscriptInteraction, prepareRowLayoutMutation]);
+
+    const automatedMessageExpansion = useAutomatedMessageExpansionState({
+        prepareExpansionStateChange: prepareAutomatedExpansionStateChange,
+        resetKey: datasetKey,
+    });
+
     const setThinkingExpanded = React.useCallback((messageId: string, expanded: boolean) => {
         if (resolveThinkingExpanded(messageId) !== expanded) {
             prepareRowLayoutMutation({
@@ -702,6 +734,8 @@ export const ChainTranscriptList = React.memo(function ChainTranscriptList(props
         applyWebLocalHeightChangeAnchor(anchor);
     }, [
         applyWebLocalHeightChangeAnchor,
+        automatedMessageExpansion.expandedAutomatedGroupMemberIds,
+        automatedMessageExpansion.expandedAutomatedMessageIds,
         expandedToolCallsAnchorMessageIds,
         items.length,
         sidechainRendererOwnerPolicy.localHeightChangeRestore,
@@ -1068,15 +1102,23 @@ export const ChainTranscriptList = React.memo(function ChainTranscriptList(props
         const isThinking = message.kind === 'agent-text' && message.isThinking === true;
         if (item.automatedMessageIds) {
             return (
-                <AutomatedMessageDisclosure messageId={`group:${message.id}`} meta={message.meta}
-                    text={message.kind === 'user-text' ? (message.displayText ?? message.text) : ''} count={item.automatedMessageIds.length}>
+                <AutomatedMessageDisclosure
+                    messageId={`group:${message.id}`}
+                    meta={message.meta}
+                    text={message.kind === 'user-text' ? (message.displayText ?? message.text) : ''}
+                    count={item.automatedMessageIds.length}
+                    groupMemberIds={item.automatedMessageIds}
+                    collapsedAnchorTestId={`${testIdPrefix}-${message.id}`}
+                >
                     {item.automatedMessageIds.map((id) => {
                         const member = messagesById[id];
                         return member ? (
-                            <MessageViewWithSessionCommon key={id} message={member} metadata={props.metadata} sessionId={props.sessionId}
-                                interaction={props.interaction} forcePermissionPromptsInTranscript={props.forcePermissionPromptsInTranscript}
-                                forkCommon={transcriptSessionCommon.fork} messageDisplayCommon={transcriptSessionCommon.messageDisplay}
-                                toolChromeCommon={transcriptSessionCommon.toolChrome} toolRouteCommon={transcriptSessionCommon.toolRoute} />
+                            <View key={id} testID={`${testIdPrefix}-${id}`}>
+                                <MessageViewWithSessionCommon message={member} metadata={props.metadata} sessionId={props.sessionId}
+                                    interaction={props.interaction} forcePermissionPromptsInTranscript={props.forcePermissionPromptsInTranscript}
+                                    forkCommon={transcriptSessionCommon.fork} messageDisplayCommon={transcriptSessionCommon.messageDisplay}
+                                    toolChromeCommon={transcriptSessionCommon.toolChrome} toolRouteCommon={transcriptSessionCommon.toolRoute} />
+                            </View>
                         ) : null;
                     })}
                 </AutomatedMessageDisclosure>
@@ -1120,9 +1162,16 @@ export const ChainTranscriptList = React.memo(function ChainTranscriptList(props
     ]);
 
     const transcriptListExtraData = React.useMemo(() => ({
+        expandedAutomatedGroupMemberIds: automatedMessageExpansion.expandedAutomatedGroupMemberIds,
+        expandedAutomatedMessageIds: automatedMessageExpansion.expandedAutomatedMessageIds,
         selectionVersion: transcriptMessageSelection.selectionVersion,
         thinkingExpandedByMessageId,
-    }), [thinkingExpandedByMessageId, transcriptMessageSelection.selectionVersion]);
+    }), [
+        automatedMessageExpansion.expandedAutomatedGroupMemberIds,
+        automatedMessageExpansion.expandedAutomatedMessageIds,
+        thinkingExpandedByMessageId,
+        transcriptMessageSelection.selectionVersion,
+    ]);
 
     const edgeSlots = resolveTranscriptListShellEdgeSlots<React.ReactNode>({
         frame: shellFrame,
@@ -1142,6 +1191,7 @@ export const ChainTranscriptList = React.memo(function ChainTranscriptList(props
     return (
         <TranscriptMotionProvider sessionKey={datasetKey} config={motionConfig}>
             <TranscriptRowLayoutMutationProvider value={prepareRowLayoutMutation}>
+                <AutomatedMessageExpansionProvider value={automatedMessageExpansion}>
                 <TranscriptListShell<ChainTranscriptListItem>
                     key={datasetKey}
                     ref={(node: TranscriptListShellRef<ChainTranscriptListItem> | null) => {
@@ -1198,6 +1248,7 @@ export const ChainTranscriptList = React.memo(function ChainTranscriptList(props
                         />
                     )}
                 />
+                </AutomatedMessageExpansionProvider>
             </TranscriptRowLayoutMutationProvider>
         </TranscriptMotionProvider>
     );

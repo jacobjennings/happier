@@ -203,6 +203,7 @@ export function buildTranscriptTurnUnits(params: Readonly<{
     metadataByMessageId?: Readonly<Record<string, { originSessionId: string; isReadOnlyContext: boolean }>>;
     isGroupExpanded: (toolMessageIds: readonly string[]) => boolean;
     collapsedPreviewCount: number; // already-resolved K; <= 0 means no preview tail
+    previousItems?: readonly TranscriptTurnUnitListItem[];
 }>): TranscriptTurnUnitListItem[] {
     const collapsedPreviewCount = normalizeCollapsedPreviewCount(params.collapsedPreviewCount);
     const output: TranscriptTurnUnitListItem[] = [];
@@ -260,5 +261,5 @@ export function buildTranscriptTurnUnits(params: Readonly<{
         output.push(item);
     }
 
-    return groupAutomatedTranscriptMessages(output, params.getMessageById);
+    return groupAutomatedTranscriptMessages(output, params.getMessageById, params.previousItems);
 }

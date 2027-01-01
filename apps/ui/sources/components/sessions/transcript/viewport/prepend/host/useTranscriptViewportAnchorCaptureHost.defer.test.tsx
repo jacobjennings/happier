@@ -1318,6 +1318,17 @@ describe('useTranscriptViewportAnchorCaptureHost deferral', () => {
             hook.getCurrent().captureAtExit({ deferEmit: false });
             expect(members.emitViewportChange).not.toHaveBeenCalled();
 
+            // Hidden web scroll container (display: none during desktop sidebar session switch)
+            // reports 0x0 geometry; must preserve prior durable state instead of publishing live-tail.
+            members.resolveWebScrollMetrics = vi.fn(() => createFakeExitMetrics({
+                scrollTop: 0,
+                scrollHeight: 0,
+                clientHeight: 0,
+            }));
+            await hook.rerender(buildDeps(members));
+            expect(hook.getCurrent().captureAtExit({ deferEmit: false })).toBeNull();
+            expect(members.emitViewportChange).not.toHaveBeenCalled();
+
             // Fire-time geometry owns the exit. Within 72px, publish live-tail state even
             // when the semantic intent was stale.
             members.resolveWebScrollMetrics = vi.fn(() => createFakeExitMetrics({
@@ -1490,6 +1501,10 @@ describe('resolveDetachedInputAnchorCaptureState', () => {
         const { resolveDetachedInputAnchorCaptureState } = await import('./useTranscriptViewportAnchorCaptureHost');
         expect(resolveDetachedInputAnchorCaptureState(
             createFakeExitMetrics({ scrollTop: 3_350, scrollHeight: 4_000, clientHeight: 600 }),
+            120,
+        )).toBeNull();
+        expect(resolveDetachedInputAnchorCaptureState(
+            createFakeExitMetrics({ scrollTop: 0, scrollHeight: 0, clientHeight: 0 }),
             120,
         )).toBeNull();
         expect(resolveDetachedInputAnchorCaptureState(null, 120)).toBeNull();

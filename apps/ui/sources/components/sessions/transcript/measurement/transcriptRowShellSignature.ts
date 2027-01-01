@@ -1,4 +1,4 @@
-import { isAutomatedPendingMessage } from '@/sync/domains/messages/automatedMessage';
+import { isAutomatedPendingMessage, readAutomatedMessageSource } from '@/sync/domains/messages/automatedMessage';
 import type { ChatListItem } from '@/components/sessions/chatListItems';
 import type { TranscriptTurn } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurns';
 import type { TranscriptToolGroupUnitItem } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurnUnits';
@@ -69,7 +69,7 @@ export function resolveTranscriptRowItemType(params: Readonly<{
 }>): string {
     const { item } = params;
     if (item.kind === 'message') {
-        if (item.automatedMessageIds) return 'message:automated-group';
+        if (item.automatedMessageIds) return 'message:automated';
         return resolveMessageRowType(params.getMessageById(item.messageId), params.activeThinkingMessageId);
     }
     if (item.kind === 'tool-calls-group') return 'tool-group';
@@ -117,6 +117,8 @@ export function buildTranscriptRowShellSignature(params: Readonly<{
      * that answers this question. Rows other than `action-draft` never call it.
      */
     resolveActionDraftFieldOptions: ResolveSessionActionFieldOptions;
+    resolveAutomatedGroupExpanded?: (automatedMessageIds: readonly string[]) => boolean;
+    resolveAutomatedMessageExpanded?: (messageId: string) => boolean;
     resolveThinkingExpanded: (messageId: string) => boolean;
     sessionActive: boolean;
     widthBucket: string;
@@ -138,6 +140,46 @@ export function buildTranscriptRowShellSignature(params: Readonly<{
 
     if (item.kind === 'message') {
         const message = params.getMessageById(item.messageId);
+        const isAutomatedGroup = Boolean(item.automatedMessageIds && item.automatedMessageIds.length > 0);
+        const isAutomatedMessage = isAutomatedGroup
+            || (message?.kind === 'user-text' && Boolean(readAutomatedMessageSource(message.meta)));
+        if (isAutomatedMessage) {
+            if (isAutomatedGroup) {
+                const memberIds = item.automatedMessageIds!;
+                const groupExpanded = params.resolveAutomatedGroupExpanded?.(memberIds) === true;
+                const expandedMemberIds = groupExpanded
+                    ? memberIds.filter((id) => params.resolveAutomatedMessageExpanded?.(id) === true)
+                    : [];
+                return {
+                    ...base,
+                    structuralKey: groupExpanded
+                        ? memberIds.map((id) =>
+                            buildMessageShellStructuralKey(id, params.getMessageById(id), params.getMessageRevisionById(id))).join('|')
+                        : 'automated:collapsed',
+                    expansionKey: [
+                        'tools:none',
+                        'thinking:none',
+                        groupExpanded
+                            ? `automated:group:${memberIds.length}:${expandedMemberIds.join(',')}`
+                            : 'automated:collapsed',
+                    ].join('|'),
+                    rowState: 'stable',
+                };
+            }
+            const messageExpanded = params.resolveAutomatedMessageExpanded?.(item.messageId) === true;
+            return {
+                ...base,
+                structuralKey: messageExpanded
+                    ? buildMessageShellStructuralKey(item.messageId, message, params.getMessageRevisionById(item.messageId))
+                    : 'automated:collapsed',
+                expansionKey: [
+                    'tools:none',
+                    'thinking:none',
+                    messageExpanded ? 'automated:expanded' : 'automated:collapsed',
+                ].join('|'),
+                rowState: 'stable',
+            };
+        }
         const rowState = resolveMessageRowState({
             activeThinkingMessageId: params.activeThinkingMessageId,
             isLatestCommittedActivity: item.messageId === params.latestCommittedActivityKey,
@@ -151,8 +193,7 @@ export function buildTranscriptRowShellSignature(params: Readonly<{
             // rows that can actually grow; `resolveMessageRowState` owns the decision.
             structuralKey: TRANSCRIPT_GROWING_ROW_STATES.has(rowState)
                 ? buildGrowingMessageShellStructuralKey(item.messageId)
-                : (item.automatedMessageIds ?? [item.messageId]).map((id) =>
-                    buildMessageShellStructuralKey(id, params.getMessageById(id), params.getMessageRevisionById(id))).join('|'),
+                : buildMessageShellStructuralKey(item.messageId, message, params.getMessageRevisionById(item.messageId)),
             expansionKey: [
                 'tools:none',
                 buildThinkingExpansionKey({
@@ -639,7 +680,7 @@ function resolveMessageRowType(message: Message | null, activeThinkingMessageId:
         return 'message:agent';
     }
     if (message.kind === 'user-text') {
-        return 'message:user';
+        return readAutomatedMessageSource(message.meta) ? 'message:automated' : 'message:user';
     }
     return 'message:agent';
 }

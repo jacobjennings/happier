@@ -106,6 +106,8 @@ export type TranscriptItemsPipelineDeps = Readonly<{
      * every row's size version through it.
      */
     resolveActionDraftFieldOptions: ResolveSessionActionFieldOptions;
+    resolveAutomatedGroupExpanded?: (automatedMessageIds: readonly string[]) => boolean;
+    resolveAutomatedMessageExpanded?: (messageId: string) => boolean;
     resolveThinkingExpanded: (messageId: string) => boolean;
     rowFontScaleKey: string;
     rowWidthBucket: string;
@@ -149,6 +151,8 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         rendererKind,
         renderWindowIndexMapRef,
         resolveActionDraftFieldOptions,
+        resolveAutomatedGroupExpanded,
+        resolveAutomatedMessageExpanded,
         resolveThinkingExpanded,
         rowFontScaleKey,
         rowWidthBucket,
@@ -191,7 +195,17 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         return toolMessages;
     }, [getTurnMessageById]);
 
+    const previousDecomposedItemsRef = React.useRef<Readonly<{
+        sessionId: string;
+        items: readonly ChatTranscriptListItem[];
+    }> | null>(null);
     const decomposedItems = React.useMemo<ChatTranscriptListItem[]>(() => {
+        const previousItems = previousDecomposedItemsRef.current?.sessionId === sessionId
+            ? previousDecomposedItemsRef.current.items.filter(
+                (item): item is Exclude<ChatTranscriptListItem, { kind: 'transcript-window-gap' | 'tool-calls-group' | 'turn' }> =>
+                    item.kind !== 'transcript-window-gap' && item.kind !== 'tool-calls-group' && item.kind !== 'turn',
+            )
+            : undefined;
         return buildTranscriptTurnUnits({
             // Window gaps are projection output, never turn-decomposition input.
             items: items.filter((item) => item.kind !== 'transcript-window-gap'),
@@ -199,14 +213,17 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
             metadataByMessageId: forkMessageMetadataById ?? undefined,
             isGroupExpanded: (toolMessageIds) => toolMessageIds.some((id) => expandedToolCallsAnchorMessageIds.has(id)),
             collapsedPreviewCount: resolveTranscriptToolCallsCollapsedPreviewCount(transcriptToolCallsCollapsedPreviewCountSetting),
+            previousItems,
         });
     }, [
         expandedToolCallsAnchorMessageIds,
         forkMessageMetadataById,
         getTurnMessageById,
         items,
+        sessionId,
         transcriptToolCallsCollapsedPreviewCountSetting,
     ]);
+    useCommittedTranscriptRef(previousDecomposedItemsRef, { sessionId, items: decomposedItems });
 
     const jumpWindowFacts = useTranscriptJumpWindowFacts({
         forkMessageMetadataById,
@@ -425,6 +442,8 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
             item,
             latestCommittedActivityKey,
             resolveActionDraftFieldOptions,
+            resolveAutomatedGroupExpanded,
+            resolveAutomatedMessageExpanded,
             resolveThinkingExpanded,
             sessionActive,
             widthBucket: rowWidthBucket,
@@ -439,6 +458,8 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         groupingMode,
         latestCommittedActivityKey,
         resolveActionDraftFieldOptions,
+        resolveAutomatedGroupExpanded,
+        resolveAutomatedMessageExpanded,
         resolveThinkingExpanded,
         rowFontScaleKey,
         rowWidthBucket,
