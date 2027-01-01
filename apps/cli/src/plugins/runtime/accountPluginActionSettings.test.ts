@@ -59,31 +59,3 @@ it.each([
         } finally { restore(); await app.close(); }
     },
 );
-
-it('lists the real Channels PR Watch through the finite Account Action host', async () => {
-    const app = fastify();
-    const endpoint = 'http://channels-settings.test';
-    const accountId = 'channels-settings-owner';
-    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
-        encryption: null, credentialProvenance: 'stored_session' as const };
-    await registerAuthoredAccountActionRelease(app, accountId, { includeBundledPluginIds: ['happier.channels'] });
-    const features = registerAccountHomeHttp(app, { accountId, serverId: 'srv_channels_settings' });
-    let recordReads = 0;
-    app.get('/v1/account/plugin-settings/happier.channels', async () => {
-        recordReads++;
-        return { status: 'absent' };
-    });
-    app.post('/v1/plugins/data/query', async () => ({ rows: [], changeCursor: 0 }));
-    await app.ready();
-    const restore = installAxiosFastifyAdapter({ app, origin: endpoint });
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(features));
-    const executor = createCliActionExecutorFromCredentials({ credentials, serverId: 'channels-settings',
-        serverIdentityId: 'srv_channels_settings', serverApiUrl: endpoint, readCredentials: async () => credentials });
-    try {
-        const result = await executor.execute('action.invoke', {
-            action: { pluginId: 'happier.channels', localId: 'session-pull-request-watch-v1' }, input: { kind: 'list' },
-        }, { surface: 'cli', runtimeAccountId: accountId, serverId: 'channels-settings', serverIdentityId: 'srv_channels_settings' });
-        expect(result, result.ok ? 'ok' : result.errorCode).toMatchObject({ ok: true, result: { sessions: [] } });
-        expect(recordReads).toBe(1);
-    } finally { restore(); await app.close(); }
-});

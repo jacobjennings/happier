@@ -170,6 +170,8 @@ for (const powerShell of process.platform === 'win32' ? ['powershell.exe', 'pwsh
     ));
     for (const scenario of architectureCases) {
       await t.test(scenario.name, async () => {
+        // Production gives each installer invocation fresh staging.
+        const stagingDir = await mkdtemp(join(scratch, 'staging-'));
         const quote = (value) => value === null ? '$null' : `'${value}'`;
         await writeFile(script, [
           ...prelude,
@@ -178,7 +180,7 @@ for (const powerShell of process.platform === 'win32' ? ['powershell.exe', 'pwsh
           `$env:PROCESSOR_ARCHITEW6432 = ${quote(scenario.wow64)}`,
           `$env:PROCESSOR_ARCHITECTURE = ${quote(scenario.processor)}`,
           ...boundaryFunctions,
-          '$selected = Ensure-Minisign -TempRoot $fixtureRoot',
+          `$selected = Ensure-Minisign -TempRoot ${quote(stagingDir)}`,
           'Write-Output $selected',
         ].join('\n'));
         // Recreate the archive for each case; extraction and native probing stay real.
@@ -191,7 +193,7 @@ for (const powerShell of process.platform === 'win32' ? ['powershell.exe', 'pwsh
           assert.match(result.stderr, /Unsupported Windows architecture for bundled minisign/);
         } else {
           assert.equal(result.status, 0, result.stderr);
-          const expected = join(scratch, 'minisign-extract', 'minisign-win64', scenario.expected, 'minisign.exe');
+          const expected = join(stagingDir, 'minisign-extract', 'minisign-win64', scenario.expected, 'minisign.exe');
           assert.equal(result.stdout.trim(), expected);
         }
       });

@@ -590,7 +590,7 @@ describe('restartSessionRunnerOnCurrentRuntime', () => {
   it.each([
     { activeTurnId: 'turn-active' },
     { reattachedInterruptedTurnId: 'turn-reattached' },
-  ])('uses tracked turn custody as the activity owner before signalling (%o)', async (activity) => {
+  ])('uses tracked turn custody when no activity resolver is supplied (%o)', async (activity) => {
     const requestRestart = vi.fn(async () => ({ signaled: true }));
 
     const result = await restartSessionRunnerOnCurrentRuntime({
@@ -602,7 +602,6 @@ describe('restartSessionRunnerOnCurrentRuntime', () => {
       tracked: trackedSession(activity),
       currentIdentity: currentIdentity('0.2.11'),
       requestRestart,
-      resolveActivityDisabledReason: () => null,
     });
 
     expect(result).toEqual(expect.objectContaining({

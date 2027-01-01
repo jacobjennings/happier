@@ -164,7 +164,8 @@ describe('External Discussion composer through the public Action and native repl
         const origin = await app.listen({ host: '127.0.0.1', port: 0 });
         const serverId = await getOrCreateServerIdentityId();
         const features = { status: 'ready' as const, features: FeaturesResponseSchema.parse({
-            features: { sessions: { enabled: true, conversations: { enabled: true } }, sharing: { enabled: true, session: { enabled: true } } }, capabilities: {},
+            features: { sessions: { enabled: true, conversations: { enabled: true } }, sharing: { enabled: true, session: { enabled: true } } },
+            capabilities: { serverIdentity: { serverIdentityId: serverId } },
         }) };
         const executor = createActionExecutor(createDiscussionActionDeps({ credentials: { token: 'fixture', encryption: null },
             serverId, serverHttpBaseUrl: origin, resolveServerFeaturesSnapshot: () => features }));
