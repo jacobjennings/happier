@@ -68,7 +68,6 @@ type ConnectedServiceSwitchRequest = Readonly<{
 
 type ConnectedServiceSwitchDeferralQueueParams = Readonly<{
   timeoutMs: number;
-  pendingAdmissionTimeoutMs?: number;
   disableDeferral: boolean;
   emitSessionEvent?: (sessionId: string, event: unknown) => void;
   nowMs?: () => number;
@@ -164,7 +163,6 @@ type TurnIdentityInput = Readonly<{
   turnId?: string;
   fallbackTurnId?: string;
   trackedActiveTurnId?: string;
-  sampledActiveTurnId?: string;
   isPendingAdmissionSample?: boolean;
   pendingAdmissionStart?: boolean;
   pendingAdmissionCancel?: boolean;
@@ -269,9 +267,6 @@ export function createConnectedServiceSwitchDeferralQueue(
   params: ConnectedServiceSwitchDeferralQueueParams,
 ): ConnectedServiceSwitchDeferralQueue {
   const timeoutMs = Number.isFinite(params.timeoutMs) ? Math.max(1_000, Math.trunc(params.timeoutMs)) : 60_000;
-  const pendingAdmissionTimeoutMs = Number.isFinite(params.pendingAdmissionTimeoutMs)
-    ? Math.max(1_000, Math.trunc(params.pendingAdmissionTimeoutMs!))
-    : Math.min(timeoutMs, 30_000);
   const nowMs = params.nowMs ?? Date.now;
   const turnStateBySessionId = new Map<string, SessionTurnState>();
   const pendingBySessionId = new Map<string, PendingSwitch>();
@@ -336,7 +331,7 @@ export function createConnectedServiceSwitchDeferralQueue(
       const pending = pendingBySessionId.get(sessionId);
       if (!pending) return;
       void executePendingSwitch(pending, 'completed_at_boundary');
-    }, pendingAdmissionTimeoutMs);
+    }, timeoutMs);
   };
 
   const closeTurnForForcedSwitch = (sessionId: string): ProvisionalForcedBoundary | null => {
@@ -753,7 +748,6 @@ export function createConnectedServiceSwitchDeferralQueue(
       const previousActiveTurnId = state.lastEvent === null
         ? normalizeTurnId(input.trackedActiveTurnId)
         : (state.inFlight || hasActiveProvisional) ? state.activeTurnId : null;
-      const sampledActiveTurnId = normalizeTurnId(input.sampledActiveTurnId);
       if (input.pendingAdmissionStart === true) {
         state.version += 1;
         advanceTurnLifecycleSequence(sessionId);
@@ -770,29 +764,16 @@ export function createConnectedServiceSwitchDeferralQueue(
         schedulePendingAdmissionTimeout(sessionId, state);
         return true;
       }
-      if (
-        input.isPendingAdmissionSample === true
-        && state.pendingAdmissionActive
-        && (sampledActiveTurnId === null || sampledActiveTurnId === state.lastClosedTurnId)
-      ) {
-        // A Pending sample without a newer turn identity does not report a new turn start; keep awaiting the real turn start.
-        state.version += 1;
-        state.inFlight = true;
-        state.lastEvent = input.event;
-        state.forcedSwitchInterruptedLiveTurn = false;
-        schedulePendingAdmissionTimeout(sessionId, state);
+      if (input.isPendingAdmissionSample === true && state.pendingAdmissionActive) {
+        // A steer sample does not report a turn start or extend the admission deadline.
         return true;
       }
       clearPendingAdmissionTimer(state);
-      const sampledSupersedesPriorTurn = input.isPendingAdmissionSample === true
-        && sampledActiveTurnId !== null
-        && sampledActiveTurnId !== previousActiveTurnId;
-      const effectiveIncomingTurnId = incomingTurnId ?? sampledActiveTurnId;
-      const activeTurnId = effectiveIncomingTurnId ?? previousActiveTurnId;
+      const activeTurnId = incomingTurnId ?? previousActiveTurnId;
       const continuesProvisionalTurn = hasActiveProvisional && (
         provisional.turnId !== null
-          ? (effectiveIncomingTurnId === null || effectiveIncomingTurnId === provisional.turnId)
-          : (input.event === 'task_started' || effectiveIncomingTurnId === null || provisional.previousLastEvent === 'prompt_or_steer')
+          ? (incomingTurnId === null || incomingTurnId === provisional.turnId)
+          : (input.event === 'task_started' || incomingTurnId === null || provisional.previousLastEvent === 'prompt_or_steer')
       );
       const continuesCorrelatedTurn = state.activeTurnRequiresCorrelation && activeTurnId === state.activeTurnId;
       if (continuesProvisionalTurn) {
@@ -814,17 +795,14 @@ export function createConnectedServiceSwitchDeferralQueue(
       const continuesInFlightTurnStart = input.event === 'task_started'
         && state.inFlight
         && state.lastEvent === 'prompt_or_steer'
-        && (effectiveIncomingTurnId === null || previousActiveTurnId === null || effectiveIncomingTurnId === previousActiveTurnId);
+        && (incomingTurnId === null || previousActiveTurnId === null || incomingTurnId === previousActiveTurnId);
       state.version += 1;
       if (!continuesInFlightTurnStart) {
         advanceTurnLifecycleSequence(sessionId);
       }
-      if (sampledSupersedesPriorTurn && previousActiveTurnId !== null) {
-        state.lastClosedTurnId = previousActiveTurnId;
-      }
       state.pendingAdmissionActive = false;
       state.activeTurnId = activeTurnId;
-      state.activeTurnRequiresCorrelation = fallbackTurnId !== null || sampledSupersedesPriorTurn || continuesCorrelatedTurn;
+      state.activeTurnRequiresCorrelation = fallbackTurnId !== null || continuesCorrelatedTurn;
       state.inFlight = true;
       state.lastEvent = input.event;
       // A new turn supersedes any recorded forced-boundary interruption of a previous turn.

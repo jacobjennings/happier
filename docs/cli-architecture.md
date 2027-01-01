@@ -2076,8 +2076,9 @@ active runner turn (`activeTurnId: null`), the daemon keeps deferred restarts
 protected against delayed terminals from earlier turns until the new turn
 reports its start, the runner cancels the unstarted Pending admission through
 the existing Pending cancellation boundaries (`turn_cancelled` with
-`requestedAction` and `activeTurnId: null`), or the bounded Pending admission
-start window expires.
+`requestedAction` and `activeTurnId: null`), or the Pending admission reaches
+the configured `HAPPIER_CONNECTED_SERVICES_TURN_DEFERRAL_TIMEOUT_MS` window.
+A sample of an active turn does not establish a new turn boundary.
 
 Setting `HAPPIER_CONNECTED_SERVICES_REFRESH_TURN_DEFERRAL_TIMEOUT_MS` in the
 daemon environment enables a bounded wait for background restarts. If that

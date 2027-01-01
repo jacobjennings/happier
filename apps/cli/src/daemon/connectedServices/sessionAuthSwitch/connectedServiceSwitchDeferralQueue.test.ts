@@ -1046,8 +1046,7 @@ describe('connectedServiceSwitchDeferralQueue', () => {
     const runCancelled = vi.fn(async () => {});
     const runExpired = vi.fn(async () => {});
     const queue = createConnectedServiceSwitchDeferralQueue({
-      timeoutMs: 60_000,
-      pendingAdmissionTimeoutMs: 5_000,
+      timeoutMs: 5_000,
       disableDeferral: false,
       emitSessionEvent,
     });
@@ -1089,7 +1088,7 @@ describe('connectedServiceSwitchDeferralQueue', () => {
     })).toBe(false);
     expect(queue.isTurnInFlight('sess_cancel')).toBe(true);
 
-    // Case 2: Pending admission that never starts (e.g. older runner) expires at pendingAdmissionTimeoutMs.
+    // Case 2: Pending admission that never starts uses the configured deferral window.
     queue.recordTurnLifecycleEvent({ sessionId: 'sess_expire', turnId: 'turn-A', event: 'prompt_or_steer' });
     const pendingExpire = queue.requestSwitch({
       sessionId: 'sess_expire',
@@ -1113,29 +1112,6 @@ describe('connectedServiceSwitchDeferralQueue', () => {
     expect(queue.isTurnInFlight('sess_expire')).toBe(false);
     expect(queue.getTurnLifecycleState('sess_expire').forcedSwitchInterruptedLiveTurn).toBe(false);
 
-    // Case 3: Pending steer reporting a newer active turn adopts it so Turn A is rejected and Turn B releases once.
-    const runSteer = vi.fn(async () => {});
-    queue.recordTurnLifecycleEvent({ sessionId: 'sess_steer', turnId: 'turn-A', event: 'prompt_or_steer' });
-    const pendingSteer = queue.requestSwitch({
-      sessionId: 'sess_steer',
-      policy: 'defer_until_turn_boundary',
-      source: 'automatic',
-      target: target(),
-      deferralTimeoutMs: null,
-      runSwitch: runSteer,
-    });
-    queue.recordTurnLifecycleEvent({
-      sessionId: 'sess_steer',
-      event: 'prompt_or_steer',
-      isPendingAdmissionSample: true,
-      sampledActiveTurnId: 'turn-B',
-    });
-    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_steer', turnId: 'turn-A', event: 'assistant_message_end' })).toBe(false);
-    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_steer', event: 'assistant_message_end' })).toBe(false);
-    expect(runSteer).not.toHaveBeenCalled();
-    expect(queue.recordTurnLifecycleEvent({ sessionId: 'sess_steer', turnId: 'turn-B', event: 'assistant_message_end' })).toBe(true);
-    await pendingSteer;
-    expect(runSteer).toHaveBeenCalledTimes(1);
   });
 
   it('supersedes a provisional forced boundary on Pending admission and restores Pending admission if a forced switch skips', async () => {
@@ -1145,8 +1121,7 @@ describe('connectedServiceSwitchDeferralQueue', () => {
       releaseSuperseded = resolve;
     });
     const queue = createConnectedServiceSwitchDeferralQueue({
-      timeoutMs: 1_000,
-      pendingAdmissionTimeoutMs: 5_000,
+      timeoutMs: 5_000,
       disableDeferral: false,
       emitSessionEvent,
     });
@@ -1158,6 +1133,7 @@ describe('connectedServiceSwitchDeferralQueue', () => {
       policy: 'defer_until_turn_boundary',
       source: 'automatic',
       target: target({ generation: 1 }),
+      deferralTimeoutMs: 1_000,
       runSwitch: async () => await supersededPromise,
       resolveCompletionOutcome: (result) => (
         (result as { signaled?: boolean } | null | undefined)?.signaled === false ? 'skipped' : 'proceeded'

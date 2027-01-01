@@ -596,7 +596,6 @@ describe('applyDaemonConnectedServiceTurnLifecycle ordering with planned runner 
     });
     const queue = createConnectedServiceSwitchDeferralQueue({
       timeoutMs: 10_000,
-      pendingAdmissionTimeoutMs: 5_000,
       disableDeferral: false,
       emitSessionEvent,
     });

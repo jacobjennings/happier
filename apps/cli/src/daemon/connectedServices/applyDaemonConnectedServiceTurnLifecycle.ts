@@ -53,16 +53,12 @@ export async function applyDaemonConnectedServiceTurnLifecycle(input: Readonly<{
   // Pending admission carries a sample of the current turn, while a fallback
   // event carries the identity of the turn that emitted that event.
   const fallbackTurnId = !input.turnId && !input.hasRequestedAction ? input.activeTurnId : undefined;
-  const sampledActiveTurnId = isPendingAdmissionSample && typeof input.activeTurnId === 'string'
-    ? input.activeTurnId
-    : undefined;
   const lifecycleEvent = {
     sessionId: input.sessionId,
     event: input.event,
     ...(input.turnId ? { turnId: input.turnId } : {}),
     ...(fallbackTurnId ? { fallbackTurnId } : {}),
     ...(trackedActiveTurnId ? { trackedActiveTurnId } : {}),
-    ...(sampledActiveTurnId ? { sampledActiveTurnId } : {}),
     ...(isPendingAdmissionSample ? { isPendingAdmissionSample: true } : {}),
     ...(pendingAdmissionStart ? { pendingAdmissionStart: true } : {}),
     ...(pendingAdmissionCancel ? { pendingAdmissionCancel: true } : {}),

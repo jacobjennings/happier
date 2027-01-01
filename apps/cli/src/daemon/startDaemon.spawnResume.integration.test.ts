@@ -4672,6 +4672,23 @@ describe('startDaemon spawn resume wiring (integration)', () => {
           requestedAction: { v: 1, kind: 'enqueue' },
           activeTurnId: null,
         });
+        // A steer sample is not a new turn boundary. Even a different sampled ID must not
+        // let its terminal release the restart before the admitted prompt starts.
+        await turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'prompt_or_steer',
+          requestedAction: { v: 1, kind: 'steer_if_active' },
+          activeTurnId: 'turn-1',
+        });
+        await expect(turnLifecycleHandler({
+          sessionId: 'sess-current-on-update',
+          event: 'assistant_message_end',
+          terminalStatus: 'completed',
+          turnId: 'turn-1',
+        })).resolves.toEqual({
+          status: 'continue',
+          turnCustody: { status: 'ignored_turn_mismatch', activeTurnId: null },
+        });
         // Late Turn 3 exact terminal clears stale disk custody without releasing Pending admission.
         await expect(turnLifecycleHandler({
           sessionId: 'sess-current-on-update',

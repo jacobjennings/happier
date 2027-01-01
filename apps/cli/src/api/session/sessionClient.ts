@@ -4784,12 +4784,16 @@ export class ApiSessionClient extends EventEmitter {
         pendingAdmissionLocalId?: string,
     ): Promise<ConnectedServiceTurnLifecycleResult | null> {
         if (!this.startedByDaemonProcess) return null;
+        const isRealTurnStart = (event === 'prompt_or_steer' || event === 'task_started') && !requestedAction;
+        if (isRealTurnStart) {
+            // Clear admissions in runner event order. An earlier start may wait behind IPC while
+            // a later Pending prompt is admitted and still needs its cancellation boundary.
+            this.unstartedPendingAdmissionsByLocalId.clear();
+        }
         let lifecycleResult: ConnectedServiceTurnLifecycleResult | null = null;
         const notify = async (): Promise<void> => {
             try {
-                const isRealTurnStart = (event === 'prompt_or_steer' || event === 'task_started') && !requestedAction;
                 if (isRealTurnStart) {
-                    this.unstartedPendingAdmissionsByLocalId.clear();
                     this.notifiedUnstartedPendingAdmissionAction = null;
                 }
                 const isPendingAdmissionCancel = event === 'turn_cancelled' && requestedAction !== undefined;
