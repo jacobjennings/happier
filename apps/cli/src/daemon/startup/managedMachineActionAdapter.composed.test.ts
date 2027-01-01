@@ -1450,7 +1450,9 @@ describe('daemon managed Machine Action factory', () => {
                 creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
                 enrolledMachineId: 'actual-guest', retention: selection.retention, wakeOnAcceptedMessage: false };
             const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'acme.agent', localId: 'coding' } };
-            const input = { selection, agentStart: { directory: { kind: 'path' as const, path: join(temporary, 'new-guest-project') }, agentTarget } };
+            const organizationPlacement = { folderId: 'sec_ops', tagIds: ['tag_alpha'] };
+            const input = { selection, agentStart: { directory: { kind: 'path' as const, path: join(temporary, 'new-guest-project') },
+                agentTarget, organizationPlacement } };
             type ArtifactWire = { id: string; header: string; body: string; dataEncryptionKey: string;
                 headerVersion: number; bodyVersion: number; seq: number; createdAt: number; updatedAt: number; provenance?: unknown };
             let artifact: ArtifactWire | undefined;
@@ -1491,15 +1493,15 @@ describe('daemon managed Machine Action factory', () => {
                 // Native Agent process creation is the only Session-start substitution.
                 sessionSpawnNew: async request => {
                     const observed = { executionTarget: request.executionTarget, actionCaller: request.actionCaller, workDepth: request.workDepth,
-                        sessionCreationDirectoryApproval: request.sessionCreationDirectoryApproval };
-                    expect(observed, JSON.stringify(observed)).toMatchObject({ executionTarget: { serverId: 'srv_home', machineId: 'actual-guest' }, actionCaller: { kind: 'session', sessionId: caller.sessionId }, workDepth: 3,
+                        organizationPlacement: request.organizationPlacement, sessionCreationDirectoryApproval: request.sessionCreationDirectoryApproval };
+                    expect(observed, JSON.stringify(observed)).toMatchObject({ executionTarget: { serverId: 'srv_home', machineId: 'actual-guest' }, actionCaller: { kind: 'session', sessionId: caller.sessionId }, workDepth: 3, organizationPlacement,
                         sessionCreationDirectoryApproval: { v: 1, executionTarget: { serverId: 'srv_home', machineId: 'actual-guest' },
                             directory: input.agentStart.directory.path } });
                     nativeEntered();
                     await nativeCompletion;
                     if (settlement !== 'success') return { type: 'error', code: settlement === 'cancel' ? 'cancelled' : 'spawn_failed', retryable: false };
                     return { type: 'success', disposition: 'created', sessionId: 'actual-session', executionTarget: request.executionTarget,
-                        organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } };
+                        organizationPlacement, initialInput: { status: 'notRequested' } };
                 },
             });
             vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
@@ -1552,6 +1554,7 @@ describe('daemon managed Machine Action factory', () => {
                             managedContinuation: { ...request.managedContinuation, controller: selection.controller, acquireRequestEnvelopeDigest: root.requestEnvelopeDigest },
                         } });
                         const childInput = SessionSpawnNewInputV2Schema.parse(request.envelope.input);
+                        expect(childInput.organizationPlacement).toEqual(organizationPlacement);
                         const childContext: ActionExecutorContext = { surface: 'agent', authority: 'account_automation',
                             actionCaller: caller, defaultSessionId: caller.sessionId, runtimeAccountId: 'account', actionRequestId: request.envelope.requestId,
                             externalActionTarget: request.envelope.target, externalActionExecutionAuthorization: authorization,
@@ -1560,7 +1563,9 @@ describe('daemon managed Machine Action factory', () => {
                             signExternalActionApprovalInput: args => signExternalActionApprovalInputV1({ authorizationToken: authorization.token,
                                 ...args, privateKey: guestKeys.secretKey }), signal: lifetime.signal };
                         expect(await guest.deps.resolveAgentStartContext?.(childContext), 'The credentialed guest must observe the real source context before approval').not.toBeNull();
-                        const execution = childExecution = await guest.executor.execute('session.spawn_new', childInput, childContext);
+                        const execution = childExecution = await guest.executor.execute(
+                            'session.spawn_new', projectSessionSpawnNewActionInputV2(childInput), childContext,
+                        );
                         expect(execution).toMatchObject({ ok: true, result: { kind: 'approval_request_created', actionId: 'session.spawn_new' } });
                         return { status: 200, data: { v: 1, actionId: 'session.spawn_new', requestId: request.envelope.requestId, execution } };
                     } catch (error) {
@@ -1649,7 +1654,8 @@ describe('daemon managed Machine Action factory', () => {
             const terminal = await parent.handlers.getV2({ operationId: 'original-parent' });
             if (terminal.kind === 'found') expect(terminal.operation).not.toHaveProperty('observation');
             expect(storedApproval()).toMatchObject(settlement === 'success'
-                ? { status: 'executed', execution: { ok: true, result: { type: 'success', sessionId: 'actual-session' } } }
+                ? { status: 'executed', execution: { ok: true, result: { type: 'success', sessionId: 'actual-session',
+                    organizationPlacement: { sectionId: 'sec_ops', tagIds: ['tag_alpha'] } } } }
                 : { status: 'executed', execution: { ok: true, result: { type: 'error',
                     code: settlement === 'cancel' ? 'cancelled' : 'spawn_failed', retryable: false } } });
             expect(paths.some(path => path.endsWith('/submit'))).toBe(false);

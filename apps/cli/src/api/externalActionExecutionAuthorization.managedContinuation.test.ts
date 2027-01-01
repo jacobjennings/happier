@@ -130,7 +130,8 @@ describe('managed continuation through the ordinary public Action transport', ()
         let emittedRequestId: string | undefined;
         let openedInput: unknown;
         let admissionFacts: unknown;
-        const canonicalInput = { ...input, executionTarget: { ...input.executionTarget, serverId: root.binding.serverIdentityId } };
+        const placedInput = { ...input, organizationPlacement: { folderId: 'sec_ops', tagIds: ['tag_alpha'] } };
+        const canonicalInput = { ...placedInput, executionTarget: { ...placedInput.executionTarget, serverId: root.binding.serverIdentityId } };
         vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
             expect(url).toBe('https://home.example/v1/actions/session.spawn_new');
             const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
@@ -148,12 +149,13 @@ describe('managed continuation through the ordinary public Action transport', ()
             return { status: 200, data: prepareExternalActionResponseV2({ binding, request: request.envelope,
                 material, randomBytes: length => new Uint8Array(length).fill(4), executedMachineId: 'guest',
                 execution: { ok: true, result: { type: 'success', disposition: 'created', sessionId: 'real-session',
-                    executionTarget: canonicalInput.executionTarget, organizationPlacement: { sectionId: null, tagIds: [] },
+                    executionTarget: canonicalInput.executionTarget, organizationPlacement: { sectionId: 'sec_ops', tagIds: ['tag_alpha'] },
                     initialInput: { status: 'accepted', localId: 'first-message' } } } }).response };
         });
-        await expect(dispatchManagedSessionStart({ input, continuation, authorization: root,
+        await expect(dispatchManagedSessionStart({ input: placedInput, continuation, authorization: root,
             serverHttpBaseUrl: 'https://home.example', installationId: 'installation', privateKey: keyPair.secretKey,
-            material })).resolves.toMatchObject({ ok: true, result: { sessionId: 'real-session' } });
+            material })).resolves.toMatchObject({ ok: true, result: { sessionId: 'real-session',
+                organizationPlacement: { sectionId: 'sec_ops', tagIds: ['tag_alpha'] } } });
         // Keep this outside the HTTP boundary: an assertion thrown inside an
         // HTTP adapter is correctly treated as a transport failure by callers.
         expect(emittedRequestId).toBe(root.binding.requestId);
