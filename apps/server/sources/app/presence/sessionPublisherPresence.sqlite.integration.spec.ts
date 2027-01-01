@@ -34,6 +34,7 @@ const authentication = createPresentUserSessionAccessAuthentication();
 describe("session publisher presence on SQLite", () => {
     let harness: LightSqliteHarness;
 
+    // This fixture deploys the full schema to a fresh SQLite database.
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-dev-session-publisher-presence-",
@@ -41,9 +42,9 @@ describe("session publisher presence on SQLite", () => {
             initEncrypt: false,
             initFiles: false,
         });
-    });
+    }, 120_000);
     beforeEach(() => harness.resetEnv());
-    afterAll(async () => await harness.close());
+    afterAll(async () => await harness?.close());
 
     async function seed() {
         const owner = await db.account.create({

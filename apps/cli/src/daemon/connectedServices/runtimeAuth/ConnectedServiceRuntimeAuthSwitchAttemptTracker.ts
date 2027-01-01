@@ -94,10 +94,15 @@ export class ConnectedServiceRuntimeAuthSwitchAttemptTracker {
         return 0;
     }
 
-    private clearTurnAttempts(sessionId: string): void {
+    private clearTurnAttempts(sessionId: string, observedAtMs?: number): void {
         const prefix = `${sessionId}\0`;
-        for (const key of this.attemptsByKey.keys()) {
-            if (key.startsWith(prefix)) this.attemptsByKey.delete(key);
+        const cutoffMs = typeof observedAtMs === 'number' && Number.isFinite(observedAtMs)
+            ? observedAtMs
+            : null;
+        for (const [key, entry] of this.attemptsByKey.entries()) {
+            if (!key.startsWith(prefix)) continue;
+            if (cutoffMs !== null && entry.updatedAtMs > cutoffMs) continue;
+            this.attemptsByKey.delete(key);
         }
     }
 
@@ -115,12 +120,13 @@ export class ConnectedServiceRuntimeAuthSwitchAttemptTracker {
         sessionId: string;
         event: 'prompt_or_steer' | 'task_started' | 'assistant_message_end' | 'turn_cancelled';
         terminalStatus?: 'completed' | 'failed';
+        observedAtMs?: number;
     }>): void {
         // A successful turn closes its failure edges, not the runtime's hourly budget.
         // Failed/forced-cancelled recovery attempts still belong to their charged turn.
         if (input.event !== 'assistant_message_end' || input.terminalStatus !== 'completed') return;
         const sessionId = normalizeString(input.sessionId);
         if (!sessionId) return;
-        this.clearTurnAttempts(sessionId);
+        this.clearTurnAttempts(sessionId, input.observedAtMs);
     }
 }

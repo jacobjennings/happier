@@ -8,6 +8,7 @@ import type { PermissionMode, ModelMode } from '@/sync/domains/permissions/permi
 import type { Settings } from '@/sync/domains/settings/settings';
 import type { UseMachineEnvPresenceResult } from '@/hooks/machine/useMachineEnvPresence';
 import { SessionSpawnNewInputV2Schema, createAccountScopedCryptoMaterialSnapshotV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1, type AccountEncryptionCurrentnessResponse, type SessionSpawnNewInputV2, type SessionSpawnNewResultV1 } from '@happier-dev/protocol';
+import { projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { createDeferred, createPlainAccountEncryptionCurrentnessFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -606,7 +607,8 @@ async function setupApprovalAttachmentLaunch() {
     if (!requestId || original.executionOriginV1.requestId !== requestId) throw new Error('Approval must retain the actual submitted request');
     const request = ApprovalRequestV2Schema.parse({ ...original, status, updatedAtMs: Date.now(),
       ...(status === 'executed' ? { decision: { kind: 'approve', decidedAtMs: 2 }, execution: { executedAtMs: 2, ok: true,
-        result: { ...spawnSuccess('approved-note-session'), executionTarget: { serverId: context.scope.serverId, machineId: 'm1' }, initialInput: { status: 'notRequested' } } } } : {}),
+        result: projectSessionSpawnNewActionResultV1({ ...spawnSuccess('approved-note-session'),
+          executionTarget: { serverId: context.scope.serverId, machineId: 'm1' }, initialInput: { status: 'notRequested' } }) } } : {}),
       ...(status === 'rejected' ? { decision: { kind: 'reject', decidedAtMs: 2 } } : {}),
     });
     const stored = artifacts.read(artifactId)!;
@@ -1623,7 +1625,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       expect(settlement).not.toHaveBeenCalled();
       if (terminalState === 'retired') {
         await hook.unmount();
-        terminal.resolve({ kind: 'found', operation: { ...operation, state: 'succeeded', revision: 2, settledAt: 3, result } });
+        terminal.resolve({ kind: 'found', operation: { ...operation, state: 'succeeded', revision: 2, settledAt: 3, result: projectSessionSpawnNewActionResultV1(result) } });
         await createPromise;
         expect(settlement).not.toHaveBeenCalled();
         expect(router.replace).not.toHaveBeenCalled();
@@ -1637,7 +1639,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       }
       await act(async () => {
         context.storageState.applySessions([createSessionFixture({ id: result.sessionId, serverId: context.scope.serverId, encryptionMode: 'plain' })]);
-        terminal.resolve({ kind: 'found', operation: { ...operation, state: 'succeeded', revision: 2, settledAt: 3, result } });
+        terminal.resolve({ kind: 'found', operation: { ...operation, state: 'succeeded', revision: 2, settledAt: 3, result: projectSessionSpawnNewActionResultV1(result) } });
       });
       await vi.waitFor(() => expect(settlement).toHaveBeenCalledWith({ status: 'accepted', sessionId: result.sessionId }));
       await createPromise;
@@ -1729,7 +1731,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         ...(terminalState === 'failed' ? { error: { errorCode: 'spawn_failed', error: 'Runner failed' } } : {}),
       }] });
       terminal.resolve({ kind: 'found', operation: { ...operation, state: terminalState, revision: 2, settledAt: 3,
-        ...(terminalState === 'succeeded' ? { result } : {}),
+        ...(terminalState === 'succeeded' ? { result: projectSessionSpawnNewActionResultV1(result) } : {}),
         ...(terminalState === 'failed' ? { error: { errorCode: 'spawn_failed', error: 'Runner failed' } } : {}),
       } });
       await flushHookEffects({ cycles: 8, turns: 4 });

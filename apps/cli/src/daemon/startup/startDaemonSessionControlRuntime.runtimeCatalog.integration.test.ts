@@ -1810,7 +1810,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 return { status: 200, data: prepareExternalActionResponseV2({ request: request.envelope, binding, material,
                     executedMachineId: 'private-guest',
                     execution: { ok: true, result: { type: 'success', disposition: 'rejoined', sessionId: 'bob-child',
-                        executionTarget: { serverId: homeId, machineId: 'private-guest' }, organizationPlacement: { folderId: null, tagIds: [] },
+                        executionTarget: { serverId: homeId, machineId: 'private-guest' }, organizationPlacement: { sectionId: null, tagIds: [] },
                         initialInput: { status: 'notRequested' } } }, randomBytes: tweetnacl.randomBytes }).response };
             }
             throw new Error(`Unexpected private child POST ${path}`);
@@ -19399,6 +19399,7 @@ describe('startDaemonSessionControlRuntime', () => {
         expect(removeRuntimeAuthFailureReportOutboxItemsForSessionMock).toHaveBeenCalledWith({
             sessionId: 'sess-cancelled',
             updatedBeforeMs: expect.any(Number),
+            shouldRemove: expect.any(Function),
         });
     });
 
@@ -19620,6 +19621,146 @@ describe('startDaemonSessionControlRuntime', () => {
         await runtime.stopControlServer();
     });
 
+    it('settles the restart boundary on matching terminal admission while marker persistence is held and keeps newer custody intact against stale terminals', async () => {
+        const tracked: TrackedSession = {
+            startedBy: 'daemon',
+            happySessionId: 'sess-held-terminal',
+            pid: 74,
+            processCommand: 'node /tmp/versions/0.2.10/package-dist/index.mjs claude --happy-starting-mode remote --started-by daemon',
+            processCommandHash: 'b'.repeat(64),
+            processStartTimeMs: 100,
+            vendorResumeId: 'thread-held',
+            spawnOptions: {
+                directory: '/tmp/project',
+                resume: 'thread-held',
+                backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
+            },
+        };
+        const runtime = await startDaemonSessionControlRuntime({
+            machineId: 'machine-1',
+            credentials: {
+                token: 'token-daemon',
+                encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
+            },
+            api: {} as never,
+            connectedServicesMaterializationBaseDir: '/tmp/connected-services',
+            getConnectedServiceRefreshCoordinator: () => null,
+            getConnectedServiceQuotasCoordinator: () => null,
+            pidToTrackedSession: new Map([[tracked.pid, tracked]]),
+            pidToAwaiter: new Map(),
+            pidToSpawnResultResolver: new Map(),
+            pidToSpawnWebhookTimeout: new Map(),
+            getApiMachineForSessions: () => null,
+            spawnResourceCleanupByPid: new Map(),
+            sessionAttachCleanupByPid: new Map(),
+            connectedServicesRestartRequestedPids: new Set(),
+            beforeShutdown: vi.fn(),
+            onHappySessionWebhook: vi.fn(),
+            requestShutdown: vi.fn(),
+            processEnv: {},
+        });
+        const controlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
+
+        await expect(controlServerInput?.handleConnectedServiceTurnLifecycle?.({
+            sessionId: 'sess-held-terminal',
+            turnId: 'session-turn:held-1',
+            event: 'prompt_or_steer',
+        })).resolves.toEqual({
+            status: 'continue',
+            turnCustody: { status: 'recorded', activeTurnId: 'session-turn:held-1' },
+        });
+        await expect(controlServerInput?.handleSessionRunnerRestart?.({
+            sessionId: 'sess-held-terminal', mode: 'force_current_cli', dryRun: true,
+            reason: 'daemon_restart_session_runners_command',
+        })).resolves.toMatchObject({ status: 'busy', reasonCode: 'turn_in_progress' });
+
+        // Hold terminal marker persistence and verify the restart boundary settles immediately.
+        let releaseTerminalMarker!: (value: boolean) => void;
+        updateSessionMarkerActiveTurnMock.mockImplementationOnce(() => new Promise<boolean>((resolve) => {
+            releaseTerminalMarker = resolve;
+        }));
+        const heldTerminal = controlServerInput?.handleConnectedServiceTurnLifecycle?.({
+            sessionId: 'sess-held-terminal',
+            turnId: 'session-turn:held-1',
+            event: 'assistant_message_end',
+            terminalStatus: 'completed',
+        });
+
+        try {
+            expect(tracked.activeTurnId).toBe('session-turn:held-1');
+            await expect(controlServerInput?.handleSessionRunnerRestart?.({
+                sessionId: 'sess-held-terminal', mode: 'force_current_cli', dryRun: true,
+                reason: 'daemon_restart_session_runners_command',
+            })).resolves.toMatchObject({ status: 'dry_run_restartable' });
+
+            // Duplicate and stale terminals while marker persistence is held must not be accepted.
+            await expect(controlServerInput?.handleConnectedServiceTurnLifecycle?.({
+                sessionId: 'sess-held-terminal',
+                turnId: 'session-turn:held-1',
+                event: 'assistant_message_end',
+                terminalStatus: 'completed',
+            })).resolves.toEqual({
+                status: 'continue',
+                turnCustody: { status: 'ignored_turn_mismatch', activeTurnId: null },
+            });
+            await expect(controlServerInput?.handleConnectedServiceTurnLifecycle?.({
+                sessionId: 'sess-held-terminal',
+                turnId: 'session-turn:older',
+                event: 'assistant_message_end',
+                terminalStatus: 'completed',
+            })).resolves.toEqual({
+                status: 'continue',
+                turnCustody: { status: 'ignored_turn_mismatch', activeTurnId: null },
+            });
+        } finally {
+            releaseTerminalMarker(false);
+        }
+
+        await expect(heldTerminal).resolves.toEqual({
+            status: 'continue',
+            turnCustody: { status: 'ignored_marker_not_updated', activeTurnId: 'session-turn:held-1' },
+        });
+        // Failed marker write preserves settled boundary and allows matching marker retry.
+        await expect(controlServerInput?.handleSessionRunnerRestart?.({
+            sessionId: 'sess-held-terminal', mode: 'force_current_cli', dryRun: true,
+            reason: 'daemon_restart_session_runners_command',
+        })).resolves.toMatchObject({ status: 'dry_run_restartable' });
+        await expect(controlServerInput?.handleConnectedServiceTurnLifecycle?.({
+            sessionId: 'sess-held-terminal',
+            turnId: 'session-turn:held-1',
+            event: 'assistant_message_end',
+            terminalStatus: 'completed',
+        })).resolves.toEqual({
+            status: 'continue',
+            turnCustody: { status: 'recorded', activeTurnId: null },
+        });
+
+        // A newer turn supersedes prior custody; stale terminal for held-1 leaves held-2 intact.
+        await expect(controlServerInput?.handleConnectedServiceTurnLifecycle?.({
+            sessionId: 'sess-held-terminal',
+            turnId: 'session-turn:held-2',
+            event: 'task_started',
+        })).resolves.toEqual({
+            status: 'continue',
+            turnCustody: { status: 'recorded', activeTurnId: 'session-turn:held-2' },
+        });
+        await expect(controlServerInput?.handleConnectedServiceTurnLifecycle?.({
+            sessionId: 'sess-held-terminal',
+            turnId: 'session-turn:held-1',
+            event: 'assistant_message_end',
+            terminalStatus: 'completed',
+        })).resolves.toEqual({
+            status: 'continue',
+            turnCustody: { status: 'ignored_turn_mismatch', activeTurnId: 'session-turn:held-2' },
+        });
+        await expect(controlServerInput?.handleSessionRunnerRestart?.({
+            sessionId: 'sess-held-terminal', mode: 'force_current_cli', dryRun: true,
+            reason: 'daemon_restart_session_runners_command',
+        })).resolves.toMatchObject({ status: 'busy', reasonCode: 'turn_in_progress' });
+
+        await runtime.stopControlServer();
+    });
+
     it('acknowledges exact custody before provider proof and a later supersession settle on disposal', async () => {
         const credentialRevision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
         const runtimeSelectionRaw = JSON.stringify([{
@@ -19674,6 +19815,7 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(input).toEqual({
                 sessionId: 'sess-begin-custody',
                 updatedBeforeMs: expect.any(Number),
+                shouldRemove: expect.any(Function),
             });
             downstreamSettlementStarted();
             observeDownstreamSettlementStarted();

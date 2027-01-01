@@ -30,7 +30,6 @@ import { RequesterWorkAttributionV1Schema, type RequesterWorkAttributionV1 } fro
 import { RpcError, RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
 import type { LiveWorkProducerV1 } from '@/daemon/lifecycle/managedActivity';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
-import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 export type RequesterMachineOperationCleanupInput = Readonly<{
   serverId: string;

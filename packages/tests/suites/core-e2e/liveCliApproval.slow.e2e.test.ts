@@ -18,6 +18,7 @@ const run = createRunDirs({ runLabel: 'live-cli-approval' });
 
 it('recovers a disconnected origin, retires a failed pre-claim continuation, and cancels an abrupt exit', async () => {
     const testDir = run.testDir('account-action');
+    console.info('[live-cli-approval] Starting SQLite Home');
     const server = await startServerLight({ testDir, dbProvider: 'sqlite' });
     let liveArtifactPath: string | undefined;
     let failOriginReads = false;
@@ -70,6 +71,7 @@ it('recovers a disconnected origin, retires a failed pre-claim continuation, and
         const env = { ...process.env, CI: '1', HAPPIER_HOME_DIR: cliHome,
             HAPPIER_SERVER_URL: server.baseUrl, HAPPIER_CLI_PRESENT_USER: 'allowed',
             HAPPIER_SOCKET_TRANSPORTS: 'websocket' };
+        console.info('[live-cli-approval] Resolving source CLI launch');
         const launch = await resolveCliTestLaunchSpec({ testDir, env }, {
             snapshotDir: join(testDir, 'cli-source'), preferSourceEntrypoint: true,
         });
@@ -103,6 +105,7 @@ it('recovers a disconnected origin, retires a failed pre-claim continuation, and
         }
         const privateValue = 'private-value-for-the-live-origin';
         const retiredValue = 'private-value-for-the-retired-origin';
+        console.info('[live-cli-approval] Starting both original invocations');
         const live = invoke(['secrets', 'create', 'Live secret', '--kind', 'token'], cliHome, privateValue);
         const retired = invoke(['secrets', 'create', 'Retired secret', '--kind', 'token'], cliHome, retiredValue);
         const rows: string[] = [];
@@ -137,6 +140,7 @@ it('recovers a disconnected origin, retires a failed pre-claim continuation, and
         await waitFor(() => originProxy.count(request => request.method === 'GET'
             && request.path === liveArtifactPath && request.statusCode === 200) >= 2,
         { timeoutMs: 60_000, context: 'origin has connected and reopened the approval Artifact' });
+        console.info('[live-cli-approval] Checking authority and interrupted delivery');
         const liveDecision = { artifactId: liveArtifactId, decision: 'approve' };
         const disconnectOrigin = async () => {
             const rejectedUpgrades = () => originProxy.count(request => request.upgraded && request.statusCode === 503);
@@ -199,6 +203,7 @@ it('recovers a disconnected origin, retires a failed pre-claim continuation, and
         await waitFor(() => completedOriginReads() > readsBeforeReconnect,
             { timeoutMs: 60_000, context: 'origin reconnected and reopened the approval Artifact' });
 
+        console.info('[live-cli-approval] Checking overlapping approval before execution claim');
         const firstDecision = read('approval.request.decide', liveDecision);
         try {
             await expect(firstDecision).resolves.toMatchObject({ ok: true, data: { status: 'approved' } });
@@ -246,6 +251,7 @@ it('recovers a disconnected origin, retires a failed pre-claim continuation, and
             failOriginReads = false;
             return { origin, artifactId, decision };
         }
+        console.info('[live-cli-approval] Checking pre-claim receipt read failure');
         const { origin: receiptOutage, artifactId: receiptArtifactId, decision: receiptDecision } =
             await startApprovedOrigin('Unreadable receipt');
         const approvedReceipt = await fetchArtifactViaApi({ baseUrl: server.baseUrl, token: auth.token, artifactId: receiptArtifactId });
@@ -267,6 +273,7 @@ it('recovers a disconnected origin, retires a failed pre-claim continuation, and
         const settledReceipt = await fetchArtifactViaApi({ baseUrl: server.baseUrl, token: auth.token, artifactId: receiptArtifactId });
         expect(settledReceipt.bodyVersion).toBe(approvedReceipt.bodyVersion + 1);
 
+        console.info('[live-cli-approval] Checking abrupt retirement and cancellation');
         const { origin: abrupt, artifactId: abruptArtifactId, decision: abruptDecision } = await startApprovedOrigin('Abandoned secret');
         claimReached = false;
         originReadReached = false;
@@ -296,6 +303,7 @@ it('recovers a disconnected origin, retires a failed pre-claim continuation, and
         const { secrets } = z.object({ secrets: z.array(z.object({ name: z.string() })) }).parse(inventory.data);
         expect(secrets.map(secret => secret.name)).toEqual(['Live secret']);
     } finally {
+        console.info('[live-cli-approval] Stopping fixture processes');
         releaseOriginRead();
         releaseClaim();
         await Promise.all([...children].map(child => new Promise<void>(resolve => {

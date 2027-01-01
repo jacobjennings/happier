@@ -1,4 +1,5 @@
 import type { ConnectedServiceProviderOutcomeTarget } from '../runtimeAuth/types';
+import type { RuntimeAuthRecoveryProofAttemptOwner } from '../runtimeAuth/RuntimeAuthRecoveryScheduler';
 
 
 export type ConnectedServiceProviderActivityTurnLifecycleEvent =
@@ -16,6 +17,7 @@ type RuntimeAuthRecoveryForProviderActivityProof = Readonly<{
         groupGeneration?: number | null;
         credentialRevision?: ConnectedServiceProviderOutcomeTarget['credentialRevision'] | null;
         observedAtMs?: number;
+        expectedAttempts?: ReadonlyArray<RuntimeAuthRecoveryProofAttemptOwner>;
     }>): Promise<unknown>;
 }>;
 
@@ -23,6 +25,7 @@ export type ConnectedServiceProviderActivityProofRecorder = (input: Readonly<{
     sessionId: string;
     observedAtMs?: number;
     providerOutcomeTargets?: readonly ConnectedServiceProviderOutcomeTarget[];
+    expectedAttempts?: ReadonlyArray<RuntimeAuthRecoveryProofAttemptOwner>;
 }>) => Promise<void>;
 
 export function isProviderActivityTurnLifecycleEvent(
@@ -55,6 +58,9 @@ export function createConnectedServiceProviderActivityProofRecorder(params: Read
                     groupGeneration: target.groupGeneration,
                     credentialRevision: target.credentialRevision,
                     observedAtMs: input.observedAtMs ?? params.nowMs?.() ?? Date.now(),
+                    ...(input.expectedAttempts !== undefined
+                        ? { expectedAttempts: input.expectedAttempts }
+                        : {}),
                 }).catch((error) => {
                     params.logDebug?.('[DAEMON RUN] Failed to clear runtime-auth recovery after exact connected-service provider activity (non-fatal)', error);
                 });

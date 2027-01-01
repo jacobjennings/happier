@@ -4,7 +4,7 @@ import { AccountEncryptionMigrateExternalAuthBindingDigestV1Schema } from '@happ
 import { AUTH_TOKEN_AUTHENTICATION_EVIDENCE_MAX_ITEMS, AuthTokenProvenanceSchema, AuthTokenProvenanceV2Schema, readAuthTokenProvenance, AuthTokenAuthenticationEvidenceSnapshotV1Schema, type AuthTokenAuthority, type AuthTokenKind, type AuthTokenProvenanceAny, type AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
 import { PasswordCredentialMutationDigestV1Schema } from '@happier-dev/protocol/auth/passwordMutationChallenge';
 import { parseAccountApiTokenBearerV1, AccountApiTokenCreateEncryptionV1Schema, AccountApiTokenEncryptionAccessV1Schema, type AccountApiTokenCreateEncryptionV1, type AccountApiTokenEncryptionAccessV1, type AccountApiTokenEncryptionAccessResponseV1, type ParsedAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/accountApiTokens';
-import { ApiTokenGrantV1Schema, StoredApiTokenGrantV1Schema, API_TOKEN_FULL_GRANT_V1, evaluateApiTokenGrantV1, isApiTokenGrantWithinV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { ApiTokenGrantV1Schema, StoredApiTokenGrantV1Schema, API_TOKEN_FULL_GRANT_V1, evaluateApiTokenGrantV1, isApiTokenGrantWithinV1, type ApiTokenGrantV1, type ApiTokenSessionSpawnInputKindV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { EmbedConfigV1Schema, StoredEmbedConfigV1Schema, type EmbedConfigV1 } from '@happier-dev/protocol/embed';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { type AccountStatusV1 } from '@happier-dev/protocol/home/governance';
@@ -303,7 +303,9 @@ type CreateApiTokenParams = Readonly<{
 
 export type ApiTokenRevocation = Readonly<{ revoked: boolean; revokedTokenIds: readonly string[] }>;
 export type ApiTokenRevokeAllResult = Readonly<{ revokedCount: number; revokedTokenIds: readonly string[] }>;
-export type ExternalActionGrantEvaluationContext = Readonly<{ input?: unknown;
+export type ExternalActionGrantEvaluationContext = Readonly<{
+    input?: unknown;
+    sessionSpawnInputKind?: ApiTokenSessionSpawnInputKindV1;
     resolveCurrentSessionMachine?: (input: Readonly<{ accountId: string; sessionId: string }>) => Promise<string | null>;
 }>;
 
@@ -644,7 +646,14 @@ class AuthModule {
             automationAdmission: 'pre_open',
             target: supplied.target, targetMachineId: supplied.machineId,
             automationId,
-            ...(supplied.actionId === "session.spawn_new" && !supplied.handoffContinuation && context.input !== undefined ? { spawnInput: context.input } : {}),
+            ...(supplied.actionId === "session.spawn_new" && !supplied.handoffContinuation && context.input !== undefined
+                ? {
+                    spawnInput: context.input,
+                    ...(!supplied.managedContinuation && context.sessionSpawnInputKind
+                        ? { sessionSpawnInputKind: context.sessionSpawnInputKind }
+                        : {}),
+                }
+                : {}),
         });
         if (!admission.ok) throw new ApiTokenOperationError("credential_scope_denied");
         const binding = supplied;

@@ -20,6 +20,7 @@ import type { ActionStartDiagnosticV1 } from '@happier-dev/protocol/actions/exec
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ManagedAcquireInputV1Schema, ManagedAdmissionComputeInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 
 import { reconcileExternalActionTarget } from './reconcileExternalActionTarget';
 import { projectExternalActionRequesterHttpAuthorization, resolveExternalActionAccountInvocationSurface } from '@/api/externalActionExecutionAuthorization';
@@ -489,9 +490,20 @@ export async function executeExternalAction(input: Readonly<{
       ...(envelope.data.requestId === undefined ? {} : { requestId: envelope.data.requestId }) };
   }
 
+  // Hosted managed Session starts retain their canonical folderId admission
+  // contract across Home and sealed envelopes; translate once before Action
+  // target reconciliation and canonical executor admission.
+  const managedSpawnInput = actionId.data === 'session.spawn_new'
+    && executionAuthorization?.success && executionAuthorization.data.binding.managedContinuation
+    ? SessionSpawnNewInputV2Schema.safeParse(decodedInput)
+    : null;
+  const actionInput = managedSpawnInput?.success
+    ? projectSessionSpawnNewActionInputV2(managedSpawnInput.data)
+    : decodedInput;
+
   const reconciliation = reconcileExternalActionTarget({
     actionId: actionId.data,
-    rawInput: decodedInput,
+    rawInput: actionInput,
     target: envelope.data.target,
     currentMachineId: input.currentMachineId,
   });
@@ -512,7 +524,7 @@ export async function executeExternalAction(input: Readonly<{
   try {
     target = await (requesterContext?.resolveTarget ?? input.resolveTarget)({
       actionId: actionId.data,
-      actionInput: decodedInput,
+      actionInput,
       target: reconciliation.target,
       currentMachineId: input.currentMachineId,
       ...(input.signal ? { signal: input.signal } : {}),
@@ -787,7 +799,7 @@ export async function executeExternalAction(input: Readonly<{
     trace('action_execution.begin');
     internalExecution = await withWebLatencyTrace(envelope.data.requestId, () => timeWebLatencyPhase('daemon.action.execute', async (): Promise<ActionExecuteResult> => {
       const continuation = logsOperands.resourceContinuation;
-      if (!continuation) return (requesterContext?.executor ?? input.executor).execute(actionId.data, decodedInput, context);
+      if (!continuation) return (requesterContext?.executor ?? input.executor).execute(actionId.data, actionInput, context);
       if (context.surface !== 'ui' || context.actionCaller?.kind !== 'host' || !context.signal
         || !originalRootCurrentness || !admittedAuthorization) return { ok: false, errorCode: 'service_admission_unavailable', error: 'service_admission_unavailable' };
       const result = await input.invokeResource!(continuation.method, continuation.params, {

@@ -52,7 +52,7 @@ import { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } fr
 import { StoredApprovalRequestSchema, requiresExactDaemonApprovalReplay } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1, deriveManagedDeleteApprovalSubjectKeyV1,
     managedDeleteApprovalIndexedKindV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { loadPromptLibraryCatalogV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
@@ -1234,6 +1234,67 @@ describe('daemon managed Machine Action factory', () => {
         expect(JSON.stringify(bodies)).not.toContain('Private task');
     });
 
+    it('accepts successful managed Session creation with non-empty public placement across the protocol projection and real executor', async () => {
+        const selection = { kind: 'one-off' as const, homeId: 'srv_home', controller: { machineId: 'controller', installationId: 'installation' },
+            launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'guest', choices: {} },
+            retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false };
+        const enrolled = { id: 'managed', homeId: 'srv_home', custodianAccountId: 'account', launch: selection.launch,
+            controller: selection.controller, allocation: 'bound', resource: { contributionRef: selection.launch.provider, schemaVersion: 1, value: { id: 'native' } },
+            creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
+            enrolledMachineId: 'actual-guest', retention: selection.retention, wakeOnAcceptedMessage: false };
+        vi.spyOn(axios, 'post').mockImplementation(async url => ({
+            status: 200, data: String(url).endsWith('/admit') ? { machine: enrolled, replayed: false } : { machine: enrolled },
+        }));
+        const started: Array<Parameters<ActionExecutorDeps['sessionSpawnNew']>[0]> = [];
+        const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+            sessionSpawnNew: async (input: Parameters<ActionExecutorDeps['sessionSpawnNew']>[0]) => {
+                started.push(input);
+                return { type: 'success', disposition: 'created', sessionId: 'guest-placed-session', executionTarget: input.executionTarget,
+                    organizationPlacement: input.organizationPlacement ?? { folderId: null, tagIds: [] },
+                    initialInput: { status: 'accepted', localId: 'message' } };
+            } });
+        const start = { creationKey: SessionCreationKeyV1Schema.parse('start-placed'), directory: { kind: 'managed' as const },
+            agentTarget: { kind: 'agent' as const, identity: { pluginId: 'acme.agent', localId: 'coding' } },
+            organizationPlacement: { folderId: 'sec_ops', tagIds: ['tag_alpha'] }, initialInput: { text: 'Placed task' } };
+        let projectedResult: ActionExecuteResult | undefined;
+        const managedMachineAction = adapter(true, async (input, context) => {
+            projectedResult = await executor.execute('session.spawn_new', projectSessionSpawnNewActionInputV2(input), context);
+            return projectedResult;
+        });
+        const operations = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => 'account', generateOperationId: () => 'placed-op' });
+        await expect(operations.observeExecution({ actionId: 'machines.managed.acquire', input: { selection, agentStart: start }, actionRequestId: 'placed-request',
+            execute: async context => ({ ok: true, result: await managedMachineAction({ actionId: 'machines.managed.acquire', input: { selection, agentStart: start },
+                context: { ...context, surface: 'cli', authority: 'present_user', serverId: configuration.activeServerId,
+                    runtimeAccountId: 'account', presentUserConfirmation: { actionId: 'session.spawn_new' } }, signal: context.signal }) }),
+        })).resolves.toMatchObject({ ok: true, result: { managedId: 'managed', operation: { operationId: 'placed-op' } } });
+        const terminal = await operations.handlers.getV2({ operationId: 'placed-op', waitForTerminal: true });
+        expect(projectedResult).toMatchObject({ ok: true, result: { type: 'success', sessionId: 'guest-placed-session',
+            organizationPlacement: { sectionId: 'sec_ops', tagIds: ['tag_alpha'] } } });
+        expect(terminal).toMatchObject({ kind: 'found', operation: { state: 'succeeded' } });
+        if (terminal.kind === 'found') {
+            expect(terminal.operation.error).toBeUndefined();
+            expect(terminal.operation).not.toHaveProperty('observation');
+        }
+        expect(started).toMatchObject([{ executionTarget: { serverId: configuration.activeServerId, machineId: 'actual-guest' },
+            organizationPlacement: { folderId: 'sec_ops', tagIds: ['tag_alpha'] },
+            managedCreation: { homeId: enrolled.homeId, managedId: enrolled.id, controller: enrolled.controller } }]);
+
+        // Reject stale folderId success payloads on the Action result boundary.
+        const staleAdapter = adapter(true, async input => ({ ok: true, result: {
+            type: 'success', disposition: 'created', sessionId: 'legacy-session', executionTarget: input.executionTarget,
+            organizationPlacement: { folderId: 'sec_ops', tagIds: ['tag_alpha'] }, initialInput: { status: 'notRequested' },
+        } }));
+        const staleOps = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => 'account', generateOperationId: () => 'stale-op' });
+        await staleOps.observeExecution({ actionId: 'machines.managed.acquire', input: { selection, agentStart: start }, actionRequestId: 'stale-request',
+            execute: async context => ({ ok: true, result: await staleAdapter({ actionId: 'machines.managed.acquire', input: { selection, agentStart: start },
+                context: { ...context, surface: 'cli', authority: 'present_user', serverId: configuration.activeServerId,
+                    runtimeAccountId: 'account', presentUserConfirmation: { actionId: 'session.spawn_new' } }, signal: context.signal }) }),
+        });
+        expect(await staleOps.handlers.getV2({ operationId: 'stale-op', waitForTerminal: true })).toMatchObject({
+            kind: 'found', operation: { state: 'failed', error: { errorCode: 'invalid_action_output' } },
+        });
+    });
+
     it.each(['success', 'error', 'cancel'] as const)('retains a pending guest start and observes %s on the same parent request without buying again', async settlement => {
         const selection = { kind: 'one-off' as const, homeId: 'srv_home', controller: { machineId: 'controller', installationId: 'installation' },
             launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'guest', choices: {} },
@@ -1389,7 +1450,9 @@ describe('daemon managed Machine Action factory', () => {
                 creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
                 enrolledMachineId: 'actual-guest', retention: selection.retention, wakeOnAcceptedMessage: false };
             const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'acme.agent', localId: 'coding' } };
-            const input = { selection, agentStart: { directory: { kind: 'path' as const, path: join(temporary, 'new-guest-project') }, agentTarget } };
+            const organizationPlacement = { folderId: 'sec_ops', tagIds: ['tag_alpha'] };
+            const input = { selection, agentStart: { directory: { kind: 'path' as const, path: join(temporary, 'new-guest-project') },
+                agentTarget, organizationPlacement } };
             type ArtifactWire = { id: string; header: string; body: string; dataEncryptionKey: string;
                 headerVersion: number; bodyVersion: number; seq: number; createdAt: number; updatedAt: number; provenance?: unknown };
             let artifact: ArtifactWire | undefined;
@@ -1430,15 +1493,15 @@ describe('daemon managed Machine Action factory', () => {
                 // Native Agent process creation is the only Session-start substitution.
                 sessionSpawnNew: async request => {
                     const observed = { executionTarget: request.executionTarget, actionCaller: request.actionCaller, workDepth: request.workDepth,
-                        sessionCreationDirectoryApproval: request.sessionCreationDirectoryApproval };
-                    expect(observed, JSON.stringify(observed)).toMatchObject({ executionTarget: { serverId: 'srv_home', machineId: 'actual-guest' }, actionCaller: { kind: 'session', sessionId: caller.sessionId }, workDepth: 3,
+                        organizationPlacement: request.organizationPlacement, sessionCreationDirectoryApproval: request.sessionCreationDirectoryApproval };
+                    expect(observed, JSON.stringify(observed)).toMatchObject({ executionTarget: { serverId: 'srv_home', machineId: 'actual-guest' }, actionCaller: { kind: 'session', sessionId: caller.sessionId }, workDepth: 3, organizationPlacement,
                         sessionCreationDirectoryApproval: { v: 1, executionTarget: { serverId: 'srv_home', machineId: 'actual-guest' },
                             directory: input.agentStart.directory.path } });
                     nativeEntered();
                     await nativeCompletion;
                     if (settlement !== 'success') return { type: 'error', code: settlement === 'cancel' ? 'cancelled' : 'spawn_failed', retryable: false };
                     return { type: 'success', disposition: 'created', sessionId: 'actual-session', executionTarget: request.executionTarget,
-                        organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } };
+                        organizationPlacement, initialInput: { status: 'notRequested' } };
                 },
             });
             vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
@@ -1491,6 +1554,7 @@ describe('daemon managed Machine Action factory', () => {
                             managedContinuation: { ...request.managedContinuation, controller: selection.controller, acquireRequestEnvelopeDigest: root.requestEnvelopeDigest },
                         } });
                         const childInput = SessionSpawnNewInputV2Schema.parse(request.envelope.input);
+                        expect(childInput.organizationPlacement).toEqual(organizationPlacement);
                         const childContext: ActionExecutorContext = { surface: 'agent', authority: 'account_automation',
                             actionCaller: caller, defaultSessionId: caller.sessionId, runtimeAccountId: 'account', actionRequestId: request.envelope.requestId,
                             externalActionTarget: request.envelope.target, externalActionExecutionAuthorization: authorization,
@@ -1499,7 +1563,9 @@ describe('daemon managed Machine Action factory', () => {
                             signExternalActionApprovalInput: args => signExternalActionApprovalInputV1({ authorizationToken: authorization.token,
                                 ...args, privateKey: guestKeys.secretKey }), signal: lifetime.signal };
                         expect(await guest.deps.resolveAgentStartContext?.(childContext), 'The credentialed guest must observe the real source context before approval').not.toBeNull();
-                        const execution = childExecution = await guest.executor.execute('session.spawn_new', childInput, childContext);
+                        const execution = childExecution = await guest.executor.execute(
+                            'session.spawn_new', projectSessionSpawnNewActionInputV2(childInput), childContext,
+                        );
                         expect(execution).toMatchObject({ ok: true, result: { kind: 'approval_request_created', actionId: 'session.spawn_new' } });
                         return { status: 200, data: { v: 1, actionId: 'session.spawn_new', requestId: request.envelope.requestId, execution } };
                     } catch (error) {
@@ -1588,7 +1654,8 @@ describe('daemon managed Machine Action factory', () => {
             const terminal = await parent.handlers.getV2({ operationId: 'original-parent' });
             if (terminal.kind === 'found') expect(terminal.operation).not.toHaveProperty('observation');
             expect(storedApproval()).toMatchObject(settlement === 'success'
-                ? { status: 'executed', execution: { ok: true, result: { type: 'success', sessionId: 'actual-session' } } }
+                ? { status: 'executed', execution: { ok: true, result: { type: 'success', sessionId: 'actual-session',
+                    organizationPlacement: { sectionId: 'sec_ops', tagIds: ['tag_alpha'] } } } }
                 : { status: 'executed', execution: { ok: true, result: { type: 'error',
                     code: settlement === 'cancel' ? 'cancelled' : 'spawn_failed', retryable: false } } });
             expect(paths.some(path => path.endsWith('/submit'))).toBe(false);

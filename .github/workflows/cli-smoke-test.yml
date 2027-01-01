@@ -10,6 +10,9 @@ on:
       - 'packages/sdk/**'
       - '.github/workflows/cli-smoke-test.yml'
       - 'scripts/pipeline/smoke/cli-smoke.mjs'
+      - 'scripts/workspaces/**'
+      - 'apps/stack/scripts/utils/proc/env_path.mjs'
+      - 'apps/stack/scripts/utils/proc/workspace_tool_bins.mjs'
   pull_request:
     branches: [ main, v0.3 ]
     paths:
@@ -19,6 +22,9 @@ on:
       - 'packages/sdk/**'
       - '.github/workflows/cli-smoke-test.yml'
       - 'scripts/pipeline/smoke/cli-smoke.mjs'
+      - 'scripts/workspaces/**'
+      - 'apps/stack/scripts/utils/proc/env_path.mjs'
+      - 'apps/stack/scripts/utils/proc/workspace_tool_bins.mjs'
   workflow_dispatch:
 
 permissions:
@@ -47,6 +53,8 @@ jobs:
         args: --frozen-lockfile
 
     - name: CLI smoke (pipeline)
+      env:
+        HAPPIER_SOURCE_DEV_SHARED_DEPS_PROGRESS: json-v1
       run: node scripts/pipeline/run.mjs smoke-cli
 
   smoke-test-windows:
@@ -75,6 +83,8 @@ jobs:
         pnpm --filter @happier-dev/cli exec vitest run --config vitest.config.ts src/machines/transfer/transferPayloadFileSink.test.ts src/machines/transfer/directTransferImportSession.test.ts src/transfers/core/transferSessionStore.test.ts
 
     - name: CLI smoke (pipeline)
+      env:
+        HAPPIER_SOURCE_DEV_SHARED_DEPS_PROGRESS: json-v1
       run: node scripts/pipeline/run.mjs smoke-cli
 
 # We don't need a smoke test for macOS because most contributors are developing on macOS.

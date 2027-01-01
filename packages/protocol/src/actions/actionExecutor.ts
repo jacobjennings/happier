@@ -938,7 +938,7 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
       ...(contributedQualifiedId ? { contributedQualifiedId } : {}),
       ...(actionId === 'session.spawn_new' && input !== undefined ? { spawnInput: input } : {}),
       ...(actionId === 'session.spawn_new' && ctx.surface === 'api'
-        ? { contributedActionAdmission: 'pre_open' as const, sessionSpawnInputKind: 'public_api' as const }
+        ? { sessionSpawnInputKind: 'public_api' as const }
         : {}),
       ...(actionId === 'workflow.trigger.run_now' ? { automationId: readRecord(input).automationId } : {}),
       ...(actionId === 'deployments.deploy' ? { environmentId: readRecord(input).environmentId } : {}),

@@ -1071,7 +1071,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       await act(async () => {
         operationReply.resolve(ActionOperationGetV1ResponseSchema.parse({ kind: 'found', operation: { ...operation, revision: 2, state: 'succeeded', startedAt: 1, settledAt: 2,
           result: { type: 'success', disposition: 'created', sessionId: 'pending-created-session',
-            executionTarget: { serverId: 'server-a', machineId: 'm1' }, organizationPlacement: { folderId: null, tagIds: [] },
+            executionTarget: { serverId: 'server-a', machineId: 'm1' }, organizationPlacement: { sectionId: null, tagIds: [] },
             initialInput: { status: 'notRequested' } },
         } }));
         await createPromise;

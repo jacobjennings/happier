@@ -18,7 +18,7 @@ export interface RunPluginWorkspaceTestsOptions {
   rootDir?: string;
   scriptName?: PluginWorkspaceScriptName;
   maxConcurrent?: number;
-  discoverReport?: (rootDir: string) => Promise<PluginWorkspaceTestPackageReport>;
+  discoverReport?: (rootDir: string, scriptName: PluginWorkspaceScriptName) => Promise<PluginWorkspaceTestPackageReport>;
   runInvocation?: (invocation: PluginWorkspaceTestInvocation) => Promise<void>;
 }
 
@@ -36,7 +36,7 @@ export async function runPluginWorkspaceTests(
 ): Promise<readonly PluginWorkspaceTestInvocation[]> {
   const rootDir = options.rootDir ?? process.cwd();
   const scriptName = options.scriptName ?? 'test';
-  const report = await (options.discoverReport ?? discoverPluginWorkspaceTestPackageReport)(rootDir);
+  const report = await (options.discoverReport ?? discoverPluginWorkspaceTestPackageReport)(rootDir, scriptName);
   if (report.issues.length > 0) {
     throw formatDiscoveryFailure(report, scriptName);
   }

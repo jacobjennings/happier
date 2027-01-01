@@ -64,12 +64,17 @@ import type {
   PluginComposerAttachmentContributionV1,
   PluginComposerControlContributionV1,
   PluginComposerRegionContributionV1,
+  DeploymentTargetContributionV1,
+  HealthCheckKindContributionV1,
+  MachineRecipeV1,
+  MachineSetupPresetContributionV1,
 } from '@happier-dev/protocol';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
 import { isDynamicPluginResourceContributionV2 } from '@happier-dev/protocol/plugins/contributions/v2';
 import { PLUGIN_CONTRIBUTION_CATALOG_V2 } from '@happier-dev/protocol/plugins/contributions/catalog';
 import type { MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import type { AccessProviderContributionV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
 import { pluginActionRequiresConfirmationPresentation, normalizePluginActionSlashV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { normalizePluginAccountCollectionContractsV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { qualifyPluginEventIdV1 } from '@happier-dev/protocol/plugins/events/v1';
@@ -193,6 +198,11 @@ export type PluginContributionRegistry = Readonly<{
   languageServers: readonly PluginOwnedContribution<PluginLanguageServerContributionV1>[];
   skills: readonly PluginOwnedContribution<PluginSkillContributionV1>[];
   machineProvisioners: readonly PluginOwnedContribution<MachineProvisionerContributionV1>[];
+  accessProviders: readonly PluginOwnedContribution<AccessProviderContributionV1>[];
+  deploymentTargets: readonly PluginOwnedContribution<DeploymentTargetContributionV1>[];
+  healthCheckKinds: readonly PluginOwnedContribution<HealthCheckKindContributionV1>[];
+  machineRecipes: readonly PluginOwnedContribution<MachineRecipeV1>[];
+  machineSetupPresets: readonly PluginOwnedContribution<MachineSetupPresetContributionV1>[];
   dragSources: readonly PluginOwnedClientExecutableContribution<PluginDragSourceContributionV1>[];
   workItems: readonly PluginOwnedClientExecutableContribution<PluginWorkItemsContributionV1>[];
   dropTargets: readonly PluginOwnedClientExecutableContribution<PluginDropTargetContributionV1>[];
@@ -429,6 +439,11 @@ export function projectPluginContributionRegistry(params: Readonly<{
   const languageServers: PluginOwnedContribution<PluginLanguageServerContributionV1>[] = [];
   const skills: PluginOwnedContribution<PluginSkillContributionV1>[] = [];
   const machineProvisioners: PluginOwnedContribution<MachineProvisionerContributionV1>[] = [];
+  const accessProviders: PluginOwnedContribution<AccessProviderContributionV1>[] = [];
+  const deploymentTargets: PluginOwnedContribution<DeploymentTargetContributionV1>[] = [];
+  const healthCheckKinds: PluginOwnedContribution<HealthCheckKindContributionV1>[] = [];
+  const machineRecipes: PluginOwnedContribution<MachineRecipeV1>[] = [];
+  const machineSetupPresets: PluginOwnedContribution<MachineSetupPresetContributionV1>[] = [];
   const dragSources: PluginOwnedClientExecutableContribution<PluginDragSourceContributionV1>[] = [];
   const workItems: PluginOwnedClientExecutableContribution<PluginWorkItemsContributionV1>[] = [];
   const dropTargets: PluginOwnedClientExecutableContribution<PluginDropTargetContributionV1>[] = [];
@@ -465,7 +480,14 @@ export function projectPluginContributionRegistry(params: Readonly<{
     );
 
     const deploymentRolesByAction = new Map<string, import('../types').ResolvedDeploymentTargetActionRole[]>();
-    for (const target of readSemanticDefinitions<import('@happier-dev/protocol').DeploymentTargetContributionV1>('deploymentTargets')) {
+    for (const target of readSemanticDefinitions<DeploymentTargetContributionV1>('deploymentTargets')) {
+      deploymentTargets.push({
+        pluginId: plugin.pluginId, pluginVersion: plugin.manifest.version,
+        identity: createPluginContributionIdentity({ pluginId: plugin.pluginId, localId: target.id }),
+        pluginRootPath: plugin.pluginRootPath, manifestPath: plugin.manifestPath,
+        daemonEntryPath: plugin.daemonEntryPath, devDaemonEntryPath: plugin.devDaemonEntryPath,
+        sourceSpec: plugin.sourceSpec, definition: target,
+      });
       for (const binding of readDeploymentTargetReferenceRolesV1(target)) {
         if (binding.targetFamily !== 'actions') continue;
         const roles = deploymentRolesByAction.get(binding.reference) ?? [];
@@ -1143,6 +1165,42 @@ export function projectPluginContributionRegistry(params: Readonly<{
         sourceSpec: plugin.sourceSpec, definition,
       });
     }
+    for (const definition of readSemanticDefinitions<AccessProviderContributionV1>('accessProviders')) {
+      accessProviders.push({
+        pluginId: plugin.pluginId, pluginVersion: plugin.manifest.version,
+        identity: createPluginContributionIdentity({ pluginId: plugin.pluginId, localId: definition.id }),
+        pluginRootPath: plugin.pluginRootPath, manifestPath: plugin.manifestPath,
+        daemonEntryPath: plugin.daemonEntryPath, devDaemonEntryPath: plugin.devDaemonEntryPath,
+        sourceSpec: plugin.sourceSpec, definition,
+      });
+    }
+    for (const definition of readSemanticDefinitions<HealthCheckKindContributionV1>('healthCheckKinds')) {
+      healthCheckKinds.push({
+        pluginId: plugin.pluginId, pluginVersion: plugin.manifest.version,
+        identity: createPluginContributionIdentity({ pluginId: plugin.pluginId, localId: definition.id }),
+        pluginRootPath: plugin.pluginRootPath, manifestPath: plugin.manifestPath,
+        daemonEntryPath: plugin.daemonEntryPath, devDaemonEntryPath: plugin.devDaemonEntryPath,
+        sourceSpec: plugin.sourceSpec, definition,
+      });
+    }
+    for (const definition of readSemanticDefinitions<MachineRecipeV1>('machineRecipes')) {
+      machineRecipes.push({
+        pluginId: plugin.pluginId, pluginVersion: plugin.manifest.version,
+        identity: createPluginContributionIdentity({ pluginId: plugin.pluginId, localId: definition.id }),
+        pluginRootPath: plugin.pluginRootPath, manifestPath: plugin.manifestPath,
+        daemonEntryPath: plugin.daemonEntryPath, devDaemonEntryPath: plugin.devDaemonEntryPath,
+        sourceSpec: plugin.sourceSpec, definition,
+      });
+    }
+    for (const definition of readSemanticDefinitions<MachineSetupPresetContributionV1>('machineSetupPresets')) {
+      machineSetupPresets.push({
+        pluginId: plugin.pluginId, pluginVersion: plugin.manifest.version,
+        identity: createPluginContributionIdentity({ pluginId: plugin.pluginId, localId: definition.id }),
+        pluginRootPath: plugin.pluginRootPath, manifestPath: plugin.manifestPath,
+        daemonEntryPath: plugin.daemonEntryPath, devDaemonEntryPath: plugin.devDaemonEntryPath,
+        sourceSpec: plugin.sourceSpec, definition,
+      });
+    }
 
     for (const definition of readSemanticDefinitions<PluginWorkItemsContributionV1>('workItems')) {
       workItems.push({
@@ -1249,6 +1307,11 @@ export function projectPluginContributionRegistry(params: Readonly<{
     languageServers: Object.freeze(languageServers),
     skills: Object.freeze(skills),
     machineProvisioners: Object.freeze(machineProvisioners),
+    accessProviders: Object.freeze(accessProviders),
+    deploymentTargets: Object.freeze(deploymentTargets),
+    healthCheckKinds: Object.freeze(healthCheckKinds),
+    machineRecipes: Object.freeze(machineRecipes),
+    machineSetupPresets: Object.freeze(machineSetupPresets),
     dragSources: Object.freeze(dragSources),
     workItems: Object.freeze(workItems),
     dropTargets: Object.freeze(dropTargets),

@@ -24,7 +24,7 @@ import { SessionInputRequestV1Schema, SessionInputAdmissionReceiptV1Schema, sett
 import { sessionUpdateHandler } from '@/app/api/socket/sessionUpdateHandler';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { createAuthenticatedFakeSocket, getSocketHandler } from '@/app/api/testkit/socketHarness';
-import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { initializeServerIdentityCache } from '@/app/serverIdentity/serverIdentity';
 import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerDiscussionRoutes';
 import { enqueuePendingMessageByAuthenticatedMachine, materializeNextPendingMessage, settlePendingInputAdmission, resolveAcceptedPendingDelivery } from '@/app/session/pending/pendingMessageService';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
@@ -50,6 +50,7 @@ import { runWithServerHttpBaseUrl } from '../../../../cli/src/api/client/serverH
 import { applyRunnerMcpSessionContext } from '../../../../cli/src/mcp/runtime/applyRunnerMcpSessionContext';
 import * as sessionSockets from '../../../../cli/src/api/session/sockets';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
 import { registerSessionTurnMutationRoute } from '@/app/api/routes/session/registerSessionTurnMutationRoute';
@@ -87,9 +88,15 @@ const plainMachine = (accountId: string) => db.machine.create({ data: { id: cryp
 
 describe('External Discussion composer through the public Action and native reply owners (SQLite composition)', () => {
     let harness: LightSqliteHarness;
-    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-external-discussion-', initAuth: false,
-        env: { HAPPIER_FEATURE_SESSIONS__ENABLED: '1', HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED: '1',
-            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } }); }, 120_000);
+    let serverId: string;
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-external-discussion-', initAuth: false,
+            env: { HAPPIER_FEATURE_SESSIONS__ENABLED: '1', HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED: '1',
+                HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
+        const identity = await initializeServerIdentityCache();
+        if (!identity) throw new Error('The test Home did not initialize its server identity');
+        serverId = identity;
+    }, 120_000);
     afterAll(async () => { await harness?.close(); });
     async function fixture() {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -162,7 +169,6 @@ describe('External Discussion composer through the public Action and native repl
         registerMachineSessionMessageReplyRoutes(app);
         featuresRoutes(app);
         const origin = await app.listen({ host: '127.0.0.1', port: 0 });
-        const serverId = await getOrCreateServerIdentityId();
         const features = { status: 'ready' as const, features: FeaturesResponseSchema.parse({
             features: { sessions: { enabled: true, conversations: { enabled: true } }, sharing: { enabled: true, session: { enabled: true } } },
             capabilities: { serverIdentity: { serverIdentityId: serverId } },
@@ -381,9 +387,13 @@ describe('External Discussion composer through the public Action and native repl
                 observedAt: observedAt + 1, transcriptAnchors: { startSeqInclusive: original.seq, endSeqInclusive: final.message.seq,
                     userMessageSeqs: [original.seq], finalAssistantMessageSeq: final.message.seq } } satisfies SessionTurnMutationV1;
             expect(await applySessionTurnMutation({ actorUserId: owner.id, authentication, mutation: terminal })).toMatchObject({ ok: true });
-            loseNextPublicationAck = answer === 'final';
-            await recover();
-            expect(loseNextPublicationAck).toBe(false);
+            if (answer === 'final') {
+                loseNextPublicationAck = true;
+                await expect(recover(), JSON.stringify(requests)).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN });
+                expect(loseNextPublicationAck).toBe(false);
+            } else {
+                await recover();
+            }
             const posted = await db.discussionMessage.findUniqueOrThrow({ where: { discussionId_localId: { discussionId, localId: answerLocalId } } });
             expect(posted).toMatchObject({ authorAccountId: owner.id,
                 producerV1: { kind: 'agent', sessionId: receiver.id, actionRequestAttributionV1: request.actionRequestAttributionV1 },

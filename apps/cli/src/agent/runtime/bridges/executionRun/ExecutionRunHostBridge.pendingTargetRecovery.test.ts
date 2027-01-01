@@ -35,6 +35,7 @@ import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/di
 import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createDeferred } from '@/testkit/async/deferred';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -184,6 +185,7 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
   let consume: ExecutionRunPendingInputBinding['consume'] | undefined;
   const acceptedInputs = new Set<string>();
   const inputOutcomes: SessionProviderInputOutcome[] = [];
+  const firstInputOutcome = createDeferred<SessionProviderInputOutcome>();
   const pendingInputs: ExecutionRunAdmittedPendingInputV1[] = [];
   const enqueueSessionUserMessageWithDisposition = vi.fn<(input: { text: string; localId: string }) => Promise<SessionInputAdmissionResultV1>>(
     async (input) => ({ status: 'accepted', localId: input.localId }));
@@ -240,6 +242,7 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
             observeProviderInputSettlement: async (outcome: SessionProviderInputOutcome) => {
               inputOutcomes.push(outcome);
               if (outcome.kind === 'accepted') acceptedInputs.add(outcome.localId);
+              firstInputOutcome.resolve(outcome);
               return true;
             },
             readDurableProviderInputAcceptanceV1: async (localId: string) => acceptedInputs.has(localId) ? 'accepted'
@@ -268,6 +271,7 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
     enqueueSessionUserMessageWithDisposition,
     firstEnqueuedInput,
     inputOutcomes,
+    firstInputOutcome: firstInputOutcome.promise,
     pendingInputs,
     consume: (input: ExecutionRunAdmittedPendingInputV1) => consume?.(input),
   };
@@ -1269,9 +1273,9 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       pendingProviderAction: 'send', pendingRequestedAction: requestedAction });
 
     await harness.manager.reconcilePendingExecutionRunTarget('run-1');
-    await vi.waitFor(() => expect(harness.inputOutcomes).toContainEqual(expect.objectContaining({
+    expect(await harness.firstInputOutcome).toMatchObject({
       kind: 'rejected_before_effect', localId: 'refused', diagnostic: expect.objectContaining({ code: 'fixture_native_refusal' }),
-    })));
+    });
     await harness.manager.waitForTerminal('run-1');
     expect(harness.controllers.has('run-1')).toBe(false);
     expect(harness.inputOutcomes).not.toContainEqual(expect.objectContaining({ kind: 'accepted' }));

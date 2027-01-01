@@ -10,8 +10,8 @@ import { ActionOperationDomainRefV1Schema, ActionOperationFailureV1Schema, Actio
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { ProjectPrepareNoLaunchResultV1Schema } from '@happier-dev/protocol/actions/projectActionFamily';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { normalizeSessionCreationSelectionIdentityV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { normalizeWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
@@ -161,7 +161,7 @@ export function createActionOperationRunner(deps: Readonly<{
         return { ok: false, errorCode: 'action_operation_unavailable', error: 'action_operation_unavailable' };
       }
     }
-    const spawnInput = request.actionId === 'session.spawn_new' ? SessionSpawnNewInputV2Schema.safeParse(request.input) : null;
+    const spawnInput = request.actionId === 'session.spawn_new' ? SessionSpawnNewActionInputV2Schema.safeParse(request.input) : null;
     const inputIdentity = createCanonicalJsonSigningInput(spawnInput?.success
       ? { ...spawnInput.data, ...normalizeSessionCreationSelectionIdentityV1(spawnInput.data) }
       : request.input === undefined ? null : request.input);
@@ -172,7 +172,7 @@ export function createActionOperationRunner(deps: Readonly<{
         ...(request.requestId ? { executionRequestId: request.requestId } : {}), inputIdentityEqual: false }));
     }
     const previousCreation = action.actionId === 'session.spawn_new' && existing?.state === 'succeeded'
-      ? SessionSpawnNewResultV1Schema.safeParse(existing.result) : null;
+      ? SessionSpawnNewActionResultV1Schema.safeParse(existing.result) : null;
     const previousSessionCreationFailure = previousCreation?.success && previousCreation.data.type === 'error'
       && previousCreation.data.retryable ? previousCreation.data : undefined;
     const invoke = async (
@@ -251,7 +251,7 @@ export function createActionOperationRunner(deps: Readonly<{
             return executionResult;
           }
           if (action.actionId === 'session.spawn_new' && executionResult.ok) {
-            const settlement = SessionSpawnNewResultV1Schema.safeParse(executionResult.result);
+            const settlement = SessionSpawnNewActionResultV1Schema.safeParse(executionResult.result);
             if (settlement.success && settlement.data.type === 'pending') {
               deps.store.updateObservation(operationId, { kind: 'outcome_uncertain', code: 'outcome_uncertain' });
               return executionResult;

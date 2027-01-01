@@ -14,6 +14,7 @@ import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionResponseEnvelopeV1S
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -105,8 +106,10 @@ describe('Environment log watch access through Home and the daemon', () => {
         const registered = await app.inject({ method: 'POST', url: '/v1/machines', headers: ownerHeaders,
             payload: { id: machineId, installationId, installationPublicKey: encodeBase64(installation.publicKey, 'base64url'),
                 installationProof, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
-                metadata: encodePlainMachineStoredContent({ host: 'log-supplier', platform: process.platform,
-                    arch: process.arch, homeDir: tmpdir(), happyCliVersion: '0.3.0' }) } });
+                metadata: encodePlainMachineStoredContent(MachinePublishedMetadataV1Schema.parse({
+                    host: 'log-supplier', platform: process.platform, arch: process.arch,
+                    homeDir: tmpdir(), happyHomeDir: harness.baseDir, happyCliVersion: '0.3.0',
+                })) } });
         expect(registered.statusCode, registered.body).toBe(200);
         await db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: new Date(),
             operationProtocolCapabilitiesRevision: 1,
@@ -181,9 +184,10 @@ describe('Environment log watch access through Home and the daemon', () => {
             const input = { serverId, machineId, serviceId };
             const resource = { hostRead: 'machines.services.logs', input, sourceRevision: 'stdout',
                 expectedGeneration: service.instanceId } as const;
-            const settings = ActionsSettingsV1Schema.parse({ v: 1, scopedApprovalPreferences: [{
-                actionId, scope: { kind: 'environment', environmentId }, approvalRequiredSurfaces: [], approvalWaivedSurfaces: ['ui', 'cli'],
-            }] });
+            const settings = ActionsSettingsV1Schema.parse({ v: 1, scopedApprovalPreferences: [
+                { actionId, scope: { kind: 'environment', environmentId }, approvalRequiredSurfaces: [], approvalWaivedSurfaces: ['ui', 'cli'] },
+                { actionId, scope: { kind: 'machine', machineId }, approvalRequiredSurfaces: [], approvalWaivedSurfaces: ['ui', 'cli'] },
+            ] });
             const createExecutor = (credentials: typeof ownerCredentials) => {
                 const executor = createActionExecutor(createCliActionDeps({
                     token: credentials.token, credentials, serverId, serverIdentityId: serverId, serverHttpBaseUrl: origin,
@@ -234,13 +238,18 @@ describe('Environment log watch access through Home and the daemon', () => {
             })).toEqual({ status: 'ready' });
 
             const call = async (peer: typeof retained, method: typeof RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN
-                | typeof RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT | typeof RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ) => {
-                const envelope = { v: 1 as const, requestId: randomUUID(), target, input,
-                    resourceContinuation: { method, params: { machineId, resource,
+                | typeof RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT | typeof RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ,
+            selectedResource: typeof resource = resource) => {
+                const envelope = { v: 1 as const, requestId: randomUUID(), target, input: selectedResource.input,
+                    resourceContinuation: { method, params: { machineId, resource: selectedResource,
                         ...(method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ ? {} : { subscriptionId: 'same-log-view' }) } } };
                 const issued = await mintExternalActionExecutionAuthorization({ actionId, machineId, pat: peer.token,
                     serverHttpBaseUrl: origin, envelope: ExternalActionRequestEnvelopeV1Schema.parse(envelope) });
                 if (!issued.ok) throw new Error(issued.code);
+                expect(issued.authorization.binding).toMatchObject({
+                    accountId: peer.id, custodianAccountId: accountId, installationId,
+                    admittedMachineRole: peer.id === accountId ? 'manage' : 'use',
+                });
                 const executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: issued.authorization,
                     credentials: { token: peer.token }, purpose: { kind: 'external_action' }, installationPublicKey: installation.publicKey,
                     randomBytes });
@@ -285,6 +294,17 @@ describe('Environment log watch access through Home and the daemon', () => {
             await expect(call(withdrawn, read)).resolves.toMatchObject({ ok: false, errorCode: 'deployment_unavailable' });
             await expect(call(retained, read)).resolves.toMatchObject({ ok: true });
             expect(await db.machineAccountGrant.count({ where: { machineId, accountId: { in: [withdrawn.id, retained.id] } } })).toBe(2);
+
+            const adopted = await registryLease.registry.projectManagedServices.superviseMachine({
+                serverId, machineId, isCurrent: () => true, releaseObservation: async () => {},
+                watch: { v: 1, watchId: 'adopted-log-fixture', name: 'Adopted log fixture', lifecyclePurpose: 'infrastructure',
+                    adapter: { pluginId: 'happier.fixture', localId: 'logs' }, nativeResourceId: 'adopted-fixture' },
+                lifecycle: { inspect: async () => running, stop: async () => ({ status: 'stopped' }) },
+            });
+            const adoptedResource = { ...resource, input: { ...input, serviceId: adopted.serviceId },
+                expectedGeneration: adopted.instanceId };
+            await expect(call({ id: accountId, token }, read, adoptedResource)).resolves.toMatchObject({ ok: true });
+            await expect(call(retained, read, adoptedResource)).resolves.toMatchObject({ ok: false, errorCode: 'service_unavailable' });
         } finally {
             observeEnvironmentRead = undefined;
             daemon.close();

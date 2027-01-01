@@ -44,6 +44,7 @@ export const StoragePileDock = React.memo(function StoragePileDock(
     count: number;
     freesBytes: number;
   }> | null>(null);
+  const [previewFreesBytes, setPreviewFreesBytes] = React.useState<number | null>(null);
   const emptiesAt = props.summary.trash.emptiesNextAt ?? null;
   const receipt =
     cleanup.receipt?.kind === 'applied'
@@ -52,7 +53,10 @@ export const StoragePileDock = React.memo(function StoragePileDock(
         : { ...cleanup.receipt, emptiesAt }
       : cleanup.receipt;
   const bar = describeStoragePileBar({
-    pile: props.summary.pile,
+    pile:
+      previewFreesBytes === null
+        ? props.summary.pile
+        : { ...props.summary.pile, freesBytes: previewFreesBytes },
     receipt,
     checking,
   });
@@ -70,6 +74,7 @@ export const StoragePileDock = React.memo(function StoragePileDock(
       check: (refs) => cleanup.check(refs),
       apply: (mode, chosen) => cleanup.apply(mode, chosen),
       onChecking: setChecking,
+      onPreviewFreesBytes: setPreviewFreesBytes,
     });
   }, [cleanup, homeDir, items, policy, nearlyFullThreshold, props.machineName, props.serverId, props.summary]);
   const date = emptiesAt ? formatStorageDay(emptiesAt) : null;

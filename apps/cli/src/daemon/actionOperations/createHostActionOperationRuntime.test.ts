@@ -186,7 +186,7 @@ describe('finite host operation custody', () => {
         await completion;
         return { ok: true as const, result: { type: 'success' as const, disposition: 'created' as const,
           sessionId: 'created-session', executionTarget: { serverId: 'home', machineId: 'guest' },
-          organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' as const } } };
+          organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' as const } } };
       } }).then(result => { returned = true; return result; });
 
     await acceptance;
@@ -242,7 +242,7 @@ describe('finite host operation custody', () => {
       await completion;
       return { ok: true as const, result: { type: 'success' as const, disposition: 'created' as const,
         sessionId: 'created-session', executionTarget: { serverId: 'home', machineId: 'guest' },
-        organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' as const } } };
+        organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' as const } } };
     };
     const input = { creationKey: 'detached-creation' };
     const request = runtime.observeExecution({ actionId: 'session.spawn_new', input,
@@ -446,6 +446,64 @@ describe('finite host operation custody', () => {
     expect(nativeModes).toEqual([undefined, true]);
     expect(original.modelSelection?.updatedAt).toBe(100);
     expect(original.configuration?.options.reasoning_effort).toEqual({ value: 'low', updatedAtMs: 100 });
+  });
+  it('rejoins the same session.spawn_new operation with public sectionId placement after selection timestamps refresh while refusing changed placement or launch values', async () => {
+    const runtime = createHostActionOperationRuntime({ serverId: 'home', machineId: 'guest', resolveAccountId: async () => 'requester',
+      generateOperationId: () => 'placed-spawn-operation' });
+    const nativeCalls: Array<Readonly<{ resumeActionRequest: boolean | undefined; organizationPlacement: unknown }>> = [];
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      runActionOperation: runtime.runActionOperation,
+      sessionSpawnNew: async input => {
+        nativeCalls.push({ resumeActionRequest: input.resumeActionRequest, organizationPlacement: input.organizationPlacement });
+        return input.resumeActionRequest
+          ? { type: 'success', disposition: 'rejoined', sessionId: 'placed-session', executionTarget: input.executionTarget,
+              organizationPlacement: input.organizationPlacement ?? { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } }
+          : { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
+      } });
+    const buildPlaced = async (
+      now: number,
+      organizationPlacement: Readonly<{ sectionId: string | null; tagIds: string[] }> = { sectionId: 'sec_ops', tagIds: ['tag_alpha'] },
+      modelId = 'gpt-6-luna',
+      effort = 'low',
+    ) => {
+      const { organizationPlacement: _omitted, ...selection } = (await normalizeSessionCreateSpawnRequest({
+        directory: '/workspace', backendTargetKey: null, modelId,
+        configOptions: { reasoning_effort: effort }, initialInput: { text: 'Reply once' } }, {
+        activeServerId: 'home', defaultAgentId: 'codex', readSettings: async () => ({ machineId: 'guest' }),
+        readAgentDefinitions: () => readAgentCatalogSnapshot().agentDefinitionsById.values(),
+        now: () => now,
+      })).input;
+      return { ...selection, creationKey: 'placed-attempt', organizationPlacement };
+    };
+    const invoke = (input: unknown) => executor.execute('session.spawn_new', input,
+      { surface: 'cli', authority: 'present_user', actionRequestId: 'placed-attempt',
+        presentUserConfirmation: { actionId: 'session.spawn_new' } });
+    const original = await buildPlaced(100);
+    expect(await invoke(original)).toMatchObject({ ok: true, result: { type: 'pending',
+      operation: { serverId: 'home', machineId: 'guest', operationId: 'placed-spawn-operation' } } });
+    const refreshed = await buildPlaced(200);
+    const settled = await invoke(refreshed);
+    expect(settled).toMatchObject({ ok: true, result: { type: 'success', disposition: 'rejoined', sessionId: 'placed-session',
+      organizationPlacement: { sectionId: 'sec_ops', tagIds: ['tag_alpha'] } } });
+    expect(await invoke(await buildPlaced(300))).toEqual(settled);
+    for (const changed of [
+      await buildPlaced(400, { sectionId: 'sec_other', tagIds: ['tag_alpha'] }),
+      await buildPlaced(400, { sectionId: 'sec_ops', tagIds: ['tag_beta'] }),
+      await buildPlaced(400, { sectionId: 'sec_ops', tagIds: ['tag_alpha'] }, 'other-model'),
+      await buildPlaced(400, { sectionId: 'sec_ops', tagIds: ['tag_alpha'] }, 'gpt-6-luna', 'high'),
+    ]) {
+      expect(await invoke(changed)).toMatchObject({ ok: false, errorCode: 'action_request_input_conflict' });
+    }
+    expect(await invoke({ ...original, organizationPlacement: { folderId: 'sec_ops', tagIds: ['tag_alpha'] } }))
+      .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    expect(nativeCalls).toEqual([
+      { resumeActionRequest: undefined, organizationPlacement: { folderId: 'sec_ops', tagIds: ['tag_alpha'] } },
+      { resumeActionRequest: true, organizationPlacement: { folderId: 'sec_ops', tagIds: ['tag_alpha'] } },
+    ]);
+    expect(original.modelSelection?.updatedAt).toBe(100);
+    expect(refreshed.modelSelection?.updatedAt).toBe(200);
+    expect(original.configuration?.options.reasoning_effort).toEqual({ value: 'low', updatedAtMs: 100 });
+    expect(refreshed.configuration?.options.reasoning_effort).toEqual({ value: 'low', updatedAtMs: 200 });
   });
   it.each(['machines.managed.acquire', 'machines.managed.bootstrap.retry'] as const)('keeps %s linked to its managed row and cancels the containing admitted lifetime', async actionId => {
     const runtime = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => 'owner',

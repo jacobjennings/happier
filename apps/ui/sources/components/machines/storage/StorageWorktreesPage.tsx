@@ -30,7 +30,6 @@ import {
 } from './StorageCollectToggle';
 import { StorageItemRow } from './StorageItemRow';
 import { StoragePileDock } from './StoragePileDock';
-import { StoragePolicyNotice } from './StoragePolicyNotice';
 import { describeStorageVerdict, storageEvidenceLabel } from './storageReasonPresentation';
 import { toStorageItemRef } from '@/sync/domains/machines/storage/pileRef';
 import { storageVerdictStartsTicked } from '@/sync/domains/machines/storage/storageVerdictSelection';
@@ -206,8 +205,6 @@ export const StorageWorktreesPage = React.memo(function StorageWorktreesPage(
               reason={t('machineStorage.states.offlineReason')}
           />
         </ItemGroup>
-      ) : !list.page && list.status === 'policy_unavailable' ? (
-        <StoragePolicyNotice onRetry={list.retry} />
       ) : !list.page ? (
         <ItemGroup>
           <SurfaceStateCard
@@ -264,7 +261,7 @@ export const StorageWorktreesPage = React.memo(function StorageWorktreesPage(
           />
         ))
       )}
-      {summary.summary && summary.status !== 'policy_unavailable' ? (
+      {summary.summary ? (
         <StoragePileDock
           serverId={props.serverId}
           machineId={props.machineId}

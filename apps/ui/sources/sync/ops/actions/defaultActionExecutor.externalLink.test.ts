@@ -3,10 +3,12 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
+const linkingOpenUrl = vi.hoisted(() => vi.fn(async (_url: string) => {}));
+
 vi.mock('react-native', async () => {
   const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
   return createReactNativeWebMock({ Platform: { OS: 'web' },
-    Linking: { openURL: async () => { throw new Error('No native opener in this web client'); } } });
+    Linking: { openURL: linkingOpenUrl } });
 });
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -18,7 +20,9 @@ describe('external links through the answering client', () => {
   beforeEach(async () => {
     await homes.reset();
     opened.mockReset();
+    linkingOpenUrl.mockReset();
     vi.stubGlobal('open', opened);
+    vi.stubGlobal('navigator', { userActivation: { isActive: true } });
   });
   afterEach(() => { vi.unstubAllGlobals(); standardCleanup(); });
 
@@ -30,6 +34,7 @@ describe('external links through the answering client', () => {
       { url: 'https://example.test/docs' }, { surface: 'ui', serverId, signal: lifetime.signal }))
       .toEqual({ ok: true, result: { status: 'opened' } });
     expect(opened).toHaveBeenCalledExactlyOnceWith('https://example.test/docs', '_blank', 'noopener,noreferrer');
+    expect(linkingOpenUrl).not.toHaveBeenCalled();
   });
 
   it('returns the typed unavailable result when the platform opener cannot open', async () => {
@@ -38,6 +43,26 @@ describe('external links through the answering client', () => {
     expect(await createDefaultActionExecutor().execute('links.openExternal',
       { url: 'https://example.test/docs' }, { surface: 'ui', serverId }))
       .toMatchObject({ ok: false, errorCode: 'external_link_unavailable' });
+    expect(linkingOpenUrl).not.toHaveBeenCalled();
+  });
+
+  it('returns external_link_unavailable without opening or falling back when browser user activation is false', async () => {
+    const serverId = await homes.addHome({ name: 'Links', serverUrl: 'https://links.test', accountId: 'alice' });
+    vi.stubGlobal('navigator', { userActivation: { isActive: false } });
+    expect(await createDefaultActionExecutor().execute('links.openExternal',
+      { url: 'https://example.test/docs' }, { surface: 'ui', serverId }))
+      .toMatchObject({ ok: false, errorCode: 'external_link_unavailable' });
+    expect(opened).not.toHaveBeenCalled();
+    expect(linkingOpenUrl).not.toHaveBeenCalled();
+  });
+
+  it('refuses disallowed schemes without calling a browser opener', async () => {
+    const serverId = await homes.addHome({ name: 'Links', serverUrl: 'https://links.test', accountId: 'alice' });
+    expect(await createDefaultActionExecutor().execute('links.openExternal',
+      { url: 'javascript:alert(1)' }, { surface: 'ui', serverId }))
+      .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    expect(opened).not.toHaveBeenCalled();
+    expect(linkingOpenUrl).not.toHaveBeenCalled();
   });
 
 });
