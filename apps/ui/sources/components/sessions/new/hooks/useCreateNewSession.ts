@@ -50,8 +50,8 @@ import {
     type WindowsRemoteSessionLaunchMode,
 } from '@happier-dev/protocol';
 import type { AcpConfigOptionOverridesV1, ComposerSnapshotV1, RawIngressStructuredInputV1 } from '@happier-dev/protocol';
-import type { SessionSpawnNewInitialInputV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import type { SessionSpawnNewInitialInputDispositionV1, SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { projectSessionSpawnNewActionInputV2, type SessionSpawnNewInitialInputV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { readSessionSpawnNewActionResultV1, type SessionSpawnNewActionResultV1, type SessionSpawnNewInitialInputDispositionV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { awaitManualSessionSpawnOperation, readManualSessionSpawnOperation } from '@/sync/domains/session/spawn/manualSessionSpawnOperation';
 import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
 import type { SessionManagedCreationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -1643,7 +1643,7 @@ export function useCreateNewSession(params: Readonly<{
                                     // The approved receipt resumes this same custody and completion
                                     // closure, including attachments and first-turn admission.
                                     releaseUserRequestLease();
-                                    const result = await awaitActionApprovalResult<SessionSpawnNewResultV1, SessionSpawnNewActionResult>({
+                                    const result = await awaitActionApprovalResult<SessionSpawnNewActionResultV1, SessionSpawnNewActionResult>({
                                         signal: sourceDraftCancellation.signal,
                                         execute: async callbacks => {
                                             onApprovalPending(createActionApprovalContinuation({
@@ -1651,7 +1651,7 @@ export function useCreateNewSession(params: Readonly<{
                                                 actionId: 'session.spawn_new',
                                                 scope: executionAccountScope,
                                                 expectedRequestId: launchAttempt.attemptId,
-                                                expectedInput: input,
+                                                expectedInput: projectSessionSpawnNewActionInputV2(input),
                                                 refreshAfterExecution: false,
                                                 signal: sourceDraftCancellation.signal,
                                                 onSucceeded: callbacks.onApprovalSucceeded,
@@ -1659,7 +1659,7 @@ export function useCreateNewSession(params: Readonly<{
                                             }));
                                             return { approvalPending: true };
                                         },
-                                        succeeded: value => ({ ok: true, result: value }),
+                                        succeeded: value => ({ ok: true, result: readSessionSpawnNewActionResultV1(value) }),
                                         failed: (code, failure) => failure ?? { ok: false, errorCode: code, error: code },
                                         aborted: () => ({ ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' }),
                                     });

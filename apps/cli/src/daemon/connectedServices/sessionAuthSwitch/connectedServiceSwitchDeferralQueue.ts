@@ -141,6 +141,7 @@ export type IdleWitnessSnapshot = Readonly<{
 
 type SessionTurnState = {
     version: number;
+    lifecycleSequence: number;
     inFlight: boolean;
     activeTurnId: string | null;
     lastClosedTurnId: string | null;
@@ -308,6 +309,7 @@ export type ConnectedServiceSwitchDeferralQueue = Readonly<{
     getActiveTurnId: (sessionId: string) => string | null;
     getForcedInterruptedTurnOriginId: (sessionId: string) => string | null;
     getTurnLifecycleState: (sessionId: string) => ConnectedServiceSwitchTurnLifecycleState;
+    getTurnLifecycleSequence: (sessionId: string) => number;
     cancelSession: (sessionId: string, reason: 'session_terminated' | 'session_restarting') => Promise<void>;
     cancelAll: (reason: 'daemon_shutdown') => Promise<void>;
 }>;
@@ -319,7 +321,7 @@ export function createConnectedServiceSwitchDeferralQueue(
     const nowMs = params.nowMs ?? Date.now;
     const turnStateBySessionId = new Map<string, SessionTurnState>();
     const pendingBySessionId = new Map<string, PendingSwitch>();
-
+    let nextTurnLifecycleSequence = 0;
     const emit = (sessionId: string, event: unknown): void | Promise<void> => (
         params.emitSessionEvent?.(sessionId, event)
     );
@@ -329,6 +331,7 @@ export function createConnectedServiceSwitchDeferralQueue(
         if (existing) return existing;
         const created: SessionTurnState = {
             version: 0,
+            lifecycleSequence: 0,
             inFlight: false,
             activeTurnId: null,
             lastClosedTurnId: null,
@@ -962,6 +965,7 @@ export function createConnectedServiceSwitchDeferralQueue(
                 state.provisionalForcedBoundary = null;
                 state.forcedInterruptionOwner = null;
                 state.hasProviderActivityThisTurn = false;
+                state.lifecycleSequence = ++nextTurnLifecycleSequence;
                 return true;
             }
             const witnessedTurnId = normalizeTurnId(input.activeTurnIdWitness);
@@ -999,6 +1003,10 @@ export function createConnectedServiceSwitchDeferralQueue(
                 return true;
             }
             const sameLiveTurn = state.inFlight && nextActiveTurnId !== null && state.activeTurnId === nextActiveTurnId;
+            const continuesInFlightTurnStart = input.event === 'task_started'
+                && state.inFlight
+                && state.lastEvent === 'prompt_or_steer'
+                && (incomingTurnId === null || previousActiveTurnId === null || incomingTurnId === previousActiveTurnId);
             state.version += 1;
             state.activeTurnId = nextActiveTurnId;
             delete state.retainedTurnIdAfterMarkerFailure;
@@ -1021,6 +1029,9 @@ export function createConnectedServiceSwitchDeferralQueue(
             if (input.event === 'task_started') {
                 state.awaitingTaskStartedTurnId = null;
                 state.hasProviderActivityThisTurn = true;
+            }
+            if (!continuesInFlightTurnStart) {
+                state.lifecycleSequence = ++nextTurnLifecycleSequence;
             }
             return true;
         }
@@ -1069,6 +1080,7 @@ export function createConnectedServiceSwitchDeferralQueue(
             }
         }
         if (state.stagedAdmission) return false;
+        state.lifecycleSequence = ++nextTurnLifecycleSequence;
         const pending = pendingBySessionId.get(sessionId);
         if (!pending) return true;
         void executePendingSwitch(pending, 'completed_at_boundary');
@@ -1156,6 +1168,12 @@ export function createConnectedServiceSwitchDeferralQueue(
         };
     };
 
+    const getTurnLifecycleSequence = (sessionId: string): number => {
+        const normalizedSessionId = String(sessionId ?? '').trim();
+        if (!normalizedSessionId) return 0;
+        return turnStateBySessionId.get(normalizedSessionId)?.lifecycleSequence ?? 0;
+    };
+
     const cancelSession = async (
         sessionId: string,
         reason: 'session_terminated' | 'session_restarting',
@@ -1215,6 +1233,7 @@ export function createConnectedServiceSwitchDeferralQueue(
         getActiveTurnId,
         getForcedInterruptedTurnOriginId,
         getTurnLifecycleState,
+        getTurnLifecycleSequence,
         cancelSession,
         cancelAll,
     };

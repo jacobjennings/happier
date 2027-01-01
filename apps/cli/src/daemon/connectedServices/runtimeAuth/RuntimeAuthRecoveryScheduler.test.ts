@@ -116,6 +116,13 @@ type RuntimeAuthRecoveryModule = Readonly<{
       groupGeneration?: number | null;
       credentialRevision?: string | null;
       observedAtMs?: number;
+      expectedAttempts?: ReadonlyArray<{
+        serviceId: string;
+        profileId: string | null;
+        groupId: string | null;
+        attemptId?: string;
+        armedAtMs: number;
+      }>;
     }) => Promise<ReadonlyArray<unknown>>;
   };
 }>;
@@ -3263,5 +3270,96 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     expect(scheduler.readForSession('session-1')).toEqual(expect.arrayContaining([
       expect.objectContaining({ status: 'waiting', attemptCount: 0 }),
     ]));
+  });
+
+  it('keeps newer same-millisecond recovery attempts when provider proof carries captured attempt ownership', async () => {
+    const { RuntimeAuthRecoveryScheduler } = await loadModule();
+    const scheduler = new RuntimeAuthRecoveryScheduler({
+      nowMs: () => 1_000,
+      baseBackoffMs: 1_000,
+      maxBackoffMs: 10_000,
+      providerOutcomePendingWaitMs: 5_000,
+      recover: async () => ({ status: 'credential_refreshed' }),
+    });
+    const credentialRevision = 'csr_abcdefghijklmnopqrstuv' as const;
+    const intake = await scheduler.beginClassifiedFailure({
+      reportId: 'runtime-auth-report:turn-b',
+      sessionId: 'sess_attempt_owner',
+      switchesThisTurn: 0,
+      classification: usageLimitClassification({
+        serviceId: 'happier.agent.codex/openai-codex',
+        profileId: 'primary',
+        groupId: 'codex-main',
+        groupGeneration: 2,
+        expectedCredentialRevision: credentialRevision,
+      }),
+    });
+    expect(intake.status).toBe('scheduled');
+    const armed = scheduler.readForSession('sess_attempt_owner')[0] as {
+      serviceId: string;
+      profileId: string | null;
+      groupId: string | null;
+      attemptId?: string;
+      armedAtMs: number;
+    };
+
+    // Proof captured before turn B armed recovery (`expectedAttempts: []`) must not clear B, even in the same ms.
+    await expect(scheduler.markProviderOutcomeProofByIdentity({
+      sessionId: 'sess_attempt_owner',
+      proofKind: 'provider_activity',
+      serviceId: 'happier.agent.codex/openai-codex',
+      profileId: 'primary',
+      groupId: 'codex-main',
+      groupGeneration: 2,
+      credentialRevision,
+      observedAtMs: 1_000,
+      expectedAttempts: [],
+    })).resolves.toEqual([]);
+    expect(scheduler.readForSession('sess_attempt_owner')).toMatchObject([
+      { attemptId: armed.attemptId, status: 'waiting' },
+    ]);
+
+    // Proof carrying a different attemptId or armedAtMs must also keep B intact.
+    await expect(scheduler.markProviderOutcomeProofByIdentity({
+      sessionId: 'sess_attempt_owner',
+      proofKind: 'provider_activity',
+      serviceId: 'happier.agent.codex/openai-codex',
+      profileId: 'primary',
+      groupId: 'codex-main',
+      groupGeneration: 2,
+      credentialRevision,
+      observedAtMs: 1_000,
+      expectedAttempts: [{
+        serviceId: armed.serviceId,
+        profileId: armed.profileId,
+        groupId: armed.groupId,
+        attemptId: 'runtime-auth-attempt:older-turn-a',
+        armedAtMs: armed.armedAtMs,
+      }],
+    })).resolves.toEqual([]);
+    expect(scheduler.readForSession('sess_attempt_owner')).toMatchObject([
+      { attemptId: armed.attemptId, status: 'waiting' },
+    ]);
+
+    // Proof carrying B's exact attempt ownership proves and settles B.
+    await expect(scheduler.markProviderOutcomeProofByIdentity({
+      sessionId: 'sess_attempt_owner',
+      proofKind: 'provider_activity',
+      serviceId: 'happier.agent.codex/openai-codex',
+      profileId: 'primary',
+      groupId: 'codex-main',
+      groupGeneration: 2,
+      credentialRevision,
+      observedAtMs: 1_000,
+      expectedAttempts: [{
+        serviceId: armed.serviceId,
+        profileId: armed.profileId,
+        groupId: armed.groupId,
+        attemptId: armed.attemptId,
+        armedAtMs: armed.armedAtMs,
+      }],
+    })).resolves.toEqual([
+      expect.objectContaining({ attemptId: armed.attemptId, status: 'recovered' }),
+    ]);
   });
 });
