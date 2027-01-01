@@ -4,7 +4,6 @@ export { MachineServiceLogsResourceContinuationV1Schema, PluginUiMachineServiceL
 import { DeploymentTargetContributionV1Schema } from '../plugins/contributions/deploymentTargets.js';
 import { HealthCheckKindContributionV1Schema } from '../plugins/contributions/healthCheckKinds.js';
 import { AccessProviderContributionV1Schema } from '../plugins/contributions/accessProviders.js';
-import { BackupDestinationContributionV1Schema } from '../plugins/contributions/backupDestinations.js';
 import { PluginProjectedMachineRecipeEntryV1Schema, PluginProjectedMachineSetupPresetEntryV1Schema } from './machineSetupProjection.js';
 import { MachinePublishedMetadataV1Schema } from '../machines/machinePublishedContentV1.js';
 import * as zMini from 'zod/mini';
@@ -2737,7 +2736,6 @@ export const PluginProjectedFamilyEntryV2Schema: z.ZodMiniUnion<readonly [
   typeof PluginProjectedMachineSetupPresetEntryV1Schema,
   typeof PluginProjectedMachineRecipeEntryV1Schema,
   typeof PluginProjectedAccessProviderEntryV1Schema,
-  typeof PluginProjectedBackupDestinationEntryV1Schema,
   typeof PluginProjectedHealthCheckKindEntryV1Schema,
   typeof PluginProjectedDeploymentTargetEntryV1Schema,
   typeof PluginProjectedWorkItemsEntryV1Schema,
@@ -2768,7 +2766,6 @@ export const PluginProjectedFamilyEntryV2Schema: z.ZodMiniUnion<readonly [
   PluginProjectedMachineSetupPresetEntryV1Schema,
   PluginProjectedMachineRecipeEntryV1Schema,
   PluginProjectedAccessProviderEntryV1Schema,
-  PluginProjectedBackupDestinationEntryV1Schema,
   PluginProjectedHealthCheckKindEntryV1Schema,
   PluginProjectedDeploymentTargetEntryV1Schema,
   PluginProjectedWorkItemsEntryV1Schema,
@@ -2848,8 +2845,6 @@ healthCheckKinds: z.ZodMiniOptional<typeof PluginProjectedHealthCheckKindsFamily
 
 deploymentTargets: z.ZodMiniOptional<typeof PluginProjectedDeploymentTargetsFamilyV1Schema>;
 
-backupDestinations: z.ZodMiniOptional<typeof PluginProjectedBackupDestinationsFamilyV1Schema>;
-
   providers: z.ZodMiniOptional<typeof PluginProjectedProvidersFamilyV2Schema>;
   connectedAccounts: z.ZodMiniOptional<typeof PluginProjectedConnectedAccountsFamilyV2Schema>;
   scmHostingProviders: z.ZodMiniOptional<typeof PluginProjectedScmHostingProvidersFamilyV2Schema>;
@@ -2891,8 +2886,6 @@ healthCheckKinds: z.optional(PluginProjectedHealthCheckKindsFamilyV1Schema),
 
 deploymentTargets: z.optional(PluginProjectedDeploymentTargetsFamilyV1Schema),
 
-backupDestinations: z.optional(PluginProjectedBackupDestinationsFamilyV1Schema),
-
   providers: z.optional(PluginProjectedProvidersFamilyV2Schema),
   connectedAccounts: z.optional(PluginProjectedConnectedAccountsFamilyV2Schema),
   scmHostingProviders: z.optional(PluginProjectedScmHostingProvidersFamilyV2Schema),
@@ -2929,7 +2922,6 @@ export const PluginProjectedFamilyV2Schema: z.ZodMiniUnion<readonly [
   typeof PluginProjectedMachineRecipesFamilyV1Schema,
   typeof PluginProjectedHealthCheckKindsFamilyV1Schema,
   typeof PluginProjectedDeploymentTargetsFamilyV1Schema,
-  typeof PluginProjectedBackupDestinationsFamilyV1Schema,
   typeof PluginProjectedWorkItemsFamilyV1Schema,
   typeof PluginProjectedProvidersFamilyV2Schema,
   typeof PluginProjectedConnectedAccountsFamilyV2Schema,
@@ -2961,7 +2953,6 @@ export const PluginProjectedFamilyV2Schema: z.ZodMiniUnion<readonly [
   PluginProjectedMachineRecipesFamilyV1Schema,
   PluginProjectedHealthCheckKindsFamilyV1Schema,
   PluginProjectedDeploymentTargetsFamilyV1Schema,
-  PluginProjectedBackupDestinationsFamilyV1Schema,
   PluginProjectedWorkItemsFamilyV1Schema,
   PluginProjectedProvidersFamilyV2Schema,
   PluginProjectedConnectedAccountsFamilyV2Schema,
@@ -3100,16 +3091,6 @@ export const PluginProjectedHealthCheckKindEntryV1Schema = lazyZodSchema(() => z
   if (entry.executionOrigin && !entry.occurrenceId) context.addIssue({ code: 'custom', path: ['occurrenceId'], message: 'Health check kind origin requires its serving occurrence.' });
   validateProjectedExecutionOrigin(entry.executionOrigin, entry, context);
 })));
-const PluginProjectedBackupDestinationEntryV1Schema = lazyZodSchema(() => z.strictObject({
-  id: z.string().check(z.minLength(1)), pluginId: PluginIdSchema, pluginVersion: z.string().check(z.minLength(1)),
-  occurrenceId: z.optional(PluginUiRuntimeOccurrenceIdV1Schema),
-  executionOrigin: z.optional(PluginMachineExecutionOriginV1Schema),
-  definition: BackupDestinationContributionV1Schema,
-}).check(z.superRefine((entry, context) => {
-  if (entry.id !== `${entry.pluginId}/${entry.definition.id}`) context.addIssue({ code: 'custom', path: ['id'], message: 'Destination identity must match its descriptor' });
-  if (entry.executionOrigin && !entry.occurrenceId) context.addIssue({ code: 'custom', path: ['occurrenceId'], message: 'Destination origin requires its serving occurrence' });
-  validateProjectedExecutionOrigin(entry.executionOrigin, entry, context);
-})));
 export const PluginProjectedAccessProviderEntryV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.minLength(1)), pluginId: PluginIdSchema, pluginVersion: z.string().check(z.minLength(1)),
   occurrenceId: zMini.optional(PluginUiRuntimeOccurrenceIdV1Schema),
@@ -3119,7 +3100,6 @@ export const PluginProjectedAccessProviderEntryV1Schema = lazyZodSchema(() => z.
   if (entry.executionOrigin && !entry.occurrenceId) context.addIssue({ code: 'custom', path: ['occurrenceId'], message: 'Access provider origin requires its serving occurrence.' });
   validateProjectedExecutionOrigin(entry.executionOrigin, entry, context);
 })));
-const PluginProjectedBackupDestinationsFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('backupDestinations', PluginProjectedBackupDestinationEntryV1Schema));
 const PluginProjectedDeploymentTargetsFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('deploymentTargets', PluginProjectedDeploymentTargetEntryV1Schema));
 const PluginProjectedHealthCheckKindsFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('healthCheckKinds', PluginProjectedHealthCheckKindEntryV1Schema));
 const PluginProjectedMachineRecipesFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('machineRecipes', PluginProjectedMachineRecipeEntryV1Schema));

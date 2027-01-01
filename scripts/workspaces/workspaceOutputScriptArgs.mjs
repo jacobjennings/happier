@@ -9,6 +9,20 @@ import {
   resolvePackageBuildOutputTargetPath,
 } from './packageBuildOutputTargets.mjs';
 
+function collectStagedPluginUiManifestTargets(packageJson) {
+  const manifestExport = packageJson?.exports?.['./manifest'];
+  if (packageJson?.scripts?.['build:ui']?.trim() !== 'happier-plugin-build-ui' || !manifestExport) {
+    return null;
+  }
+  return collectPackageBuildOutputTargets({ exports: { './manifest': manifestExport } })
+    .filter(target => isPackageBuildDistOutputTarget(target) && /\.(?:mjs|cjs|js)$/.test(target));
+}
+
+export function usesStagedPluginUiManifest(packageJson) {
+  const targets = collectStagedPluginUiManifestTargets(packageJson);
+  return Array.isArray(targets) && targets.length === 1;
+}
+
 /** Both complete builds and output-only refreshes consume the freshly staged
  * definePlugin projection, never an unrelated packaged-manifest generation. */
 export async function withWorkspaceOutputScriptArgs({ packageDir, scriptName, env = process.env }, operation) {
@@ -16,12 +30,8 @@ export async function withWorkspaceOutputScriptArgs({ packageDir, scriptName, en
   const outputDir = env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR?.trim();
   if (scriptName !== 'build:ui' || !outputDir) return await operation(args);
   const packageJson = JSON.parse(await readFile(join(packageDir, 'package.json'), 'utf8'));
-  const manifestExport = packageJson.exports?.['./manifest'];
-  if (packageJson.scripts?.[scriptName]?.trim() !== 'happier-plugin-build-ui' || !manifestExport) {
-    return await operation(args);
-  }
-  const targets = collectPackageBuildOutputTargets({ exports: { './manifest': manifestExport } })
-    .filter(target => isPackageBuildDistOutputTarget(target) && /\.(?:mjs|cjs|js)$/.test(target));
+  const targets = collectStagedPluginUiManifestTargets(packageJson);
+  if (!targets) return await operation(args);
   if (targets.length !== 1) throw new Error('Staged plugin UI build requires one emitted manifest module export');
   const modulePath = resolvePackageBuildOutputTargetPath({ packageDir, outputDir, target: targets[0] });
   const temporaryDir = await mkdtemp(join(tmpdir(), 'happier-staged-ui-manifest-'));
@@ -39,7 +49,10 @@ export async function withWorkspaceOutputScriptArgs({ packageDir, scriptName, en
       await writeFile(process.argv[2], JSON.stringify(PLUGIN_MANIFEST));
     `, modulePath, manifestPath], { cwd: packageDir, env, stdio: 'inherit', ownedProcessGroup: true });
     if (result.error) throw result.error;
-    if (result.signal || result.status !== 0) throw new Error(`Staged plugin manifest import failed with code ${result.status ?? 'unknown'}`);
+    if (result.signal || result.status !== 0) {
+      const detail = result.signal ? `signal ${result.signal}` : `code ${result.status ?? 'unknown'}`;
+      throw new Error(`Staged plugin manifest import failed with ${detail}`);
+    }
     return await operation([...args, '--manifest-path', manifestPath]);
   } finally {
     await rm(temporaryDir, { recursive: true, force: true });

@@ -45,6 +45,7 @@ type RequestRestart = (input: Readonly<{
 }>>;
 
 type RestartSessionRunnerEndpointSummary = NonNullable<RestartSessionRunnerResult['previous']>;
+/** The daemon resolver owns the complete activity decision, including retained turn markers. */
 type ResolveActivityDisabledReason = (sessionId: string) => SessionRunnerRestartDisabledReason | SessionRunnerActivityRefusal | null;
 type ResolveAgentRuntimeCurrentness = (
   tracked: TrackedSession,
@@ -256,9 +257,7 @@ function resolveActivityRefusal(
   sessionId: string,
   resolve?: ResolveActivityDisabledReason,
 ): SessionRunnerActivityRefusal | null {
-  const trackedActivity = resolveTrackedSessionRunnerActivity(tracked);
-  if (trackedActivity) return trackedActivity;
-  const activity = resolve?.(sessionId) ?? null;
+  const activity = resolve ? resolve(sessionId) : resolveTrackedSessionRunnerActivity(tracked);
   return typeof activity === 'string' ? { reasonCode: activity } : activity;
 }
 

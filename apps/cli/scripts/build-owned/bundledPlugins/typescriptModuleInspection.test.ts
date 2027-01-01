@@ -95,6 +95,56 @@ describe('per-Plugin TypeScript inspection worker', () => {
     }
   }, 120_000);
 
+  it('passes the source runtime preload as a file URL when the workspace root needs URL encoding', async () => {
+    // A folder name with `#` only survives `--import` as a file URL, exercising the same
+    // ESM loader requirement that rejects raw Windows drive-letter paths.
+    const workspaceRoot = join(await createFixture(), 'work#space');
+    await mkdir(join(workspaceRoot, 'packages', 'cli-common'), { recursive: true });
+    await mkdir(join(workspaceRoot, 'plug#in'), { recursive: true });
+    await writeFile(
+      join(workspaceRoot, 'packages', 'cli-common', 'registerSourceRuntime.mjs'),
+      'globalThis.__happierInspectionPreloadLoaded = true;\n',
+      'utf8',
+    );
+    const authored = join(workspaceRoot, 'plug#in', 'preload-check.mts');
+    await writeFile(
+      authored,
+      'export const PRELOAD_LOADED = Boolean((globalThis as { __happierInspectionPreloadLoaded?: boolean }).__happierInspectionPreloadLoaded);\n',
+      'utf8',
+    );
+    const session = createTypescriptModuleInspectionSession({ workspaceRoot });
+    try {
+      await expect(session.inspect(authored)).resolves.toMatchObject({ PRELOAD_LOADED: true });
+    } finally {
+      await session.close();
+    }
+  }, 120_000);
+
+  it('reports worker exit diagnostics instead of bare write EPIPE when preload startup fails', async () => {
+    const workspaceRoot = join(await createFixture(), 'failing-preload');
+    await mkdir(join(workspaceRoot, 'packages', 'cli-common'), { recursive: true });
+    await mkdir(join(workspaceRoot, 'plug#in'), { recursive: true });
+    await writeFile(
+      join(workspaceRoot, 'packages', 'cli-common', 'registerSourceRuntime.mjs'),
+      'throw new Error("PRELOAD_DIAGNOSTIC_MARKER");\n',
+      'utf8',
+    );
+    const authored = join(workspaceRoot, 'plug#in', 'never-reached.mts');
+    await writeFile(authored, 'export const OK = true;\n', 'utf8');
+    const session = createTypescriptModuleInspectionSession({ workspaceRoot });
+    try {
+      const error = await session.inspect(authored).then(
+        () => null,
+        (caught: unknown) => caught,
+      );
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toMatch(/worker exited with status 1/u);
+      expect((error as Error).message).toContain('PRELOAD_DIAGNOSTIC_MARKER');
+    } finally {
+      await session.close();
+    }
+  }, 120_000);
+
   it('inspects the Codex authored manifest within the worker heap budget', async () => {
     const manifestPath = fileURLToPath(new URL(
       '../../../../../packages/plugins/codex/src/manifest.ts',
@@ -141,10 +191,10 @@ describe('per-Plugin TypeScript inspection worker', () => {
       'export const SOURCE_PROFILE = { allowRawAuthorizationCode: ANTIGRAVITY_OAUTH_PROFILE.allowRawAuthorizationCode };',
     ].join('\n'), 'utf8');
     const ownerUrl = new URL('./typescriptModuleInspection.ts', import.meta.url).href;
-    const sourceRuntimePath = fileURLToPath(new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url));
+    const sourceRuntimeUrl = new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url).href;
     // The inspector must not inherit compiler-only aliases from the invoking cwd.
     const { stdout } = await promisify(execFile)(process.execPath, [
-      '--conditions=happier-source', '--import', sourceRuntimePath, '--input-type=module', '-e',
+      '--conditions=happier-source', '--import', sourceRuntimeUrl, '--input-type=module', '-e',
       [
         `const { createTypescriptModuleInspectionSession } = await import(${JSON.stringify(ownerUrl)});`,
         'const session = createTypescriptModuleInspectionSession();',
