@@ -9,6 +9,7 @@ import { inTx } from '@/storage/inTx';
 import { resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createFakeSocket, getSocketHandler } from '@/app/api/testkit/socketHarness';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { createDiscussion, postDiscussionMessage } from '@/app/discussions/mutations';
@@ -47,9 +48,13 @@ const content = (text: string) => ({ t: 'plain' as const, v: { v: 1, parts: [{ t
 
 describe('installed Machine reviewed Discussion publication (SQLite)', () => {
     let harness: LightSqliteHarness;
-    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-discussion-machine-replay-',
-        initAuth: true, initEncrypt: false, initFiles: false, env: { HAPPIER_FEATURE_SESSIONS__ENABLED: '1',
-            HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED: '1', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } }); }, 120_000);
+    let serverId: string;
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-discussion-machine-replay-',
+            initAuth: true, initEncrypt: false, initFiles: false, env: { HAPPIER_FEATURE_SESSIONS__ENABLED: '1',
+                HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED: '1', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
+        serverId = await getOrCreateServerIdentityId();
+    }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
     it.each(['approve answer', 'approve failure', 'decline', 'definite failure'] as const)('settles an installed Machine Discussion return (%s)', async decision => {
@@ -78,10 +83,11 @@ describe('installed Machine reviewed Discussion publication (SQLite)', () => {
         const reply = { mode: 'return' as const, discussion };
         const request = { ...buildTrustedHostSessionInputAdmissionV1('agent').request, discussionAddressing: discussion,
             replyIntent: { mode: 'return' as const } };
-        expect(await enqueuePendingMessageByAuthenticatedMachine({ accountId: owner.id, sourceMachineId: machine.id,
+        const admission = await enqueuePendingMessageByAuthenticatedMachine({ accountId: owner.id, sourceMachineId: machine.id,
             targetMachineId: machine.id, sessionId: session.id, localId: requestLocalId, reply, requestedAction: { v: 1, kind: 'enqueue' },
             content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Question' },
-                meta: withSessionInputRequestV1({}, request) } } })).toMatchObject({ status: 'accepted' });
+                meta: withSessionInputRequestV1({}, request) } } });
+        expect(admission, JSON.stringify(admission)).toMatchObject({ status: 'accepted' });
         const key = { sessionId_localId: { sessionId: session.id, localId: requestLocalId } };
         const row = await db.sessionPendingMessage.findUniqueOrThrow({ where: key });
         const nativeAnswer = decision === 'approve answer' ? await db.sessionMessage.create({ data: {
@@ -134,7 +140,7 @@ describe('installed Machine reviewed Discussion publication (SQLite)', () => {
             let ack: unknown;
             await getSocketHandler(socket, DISCUSSION_AGENT_POST_EVENT_V1)({ v: 1, operation: 'approved_replay', machineId: machine.id,
                 publication: { v: 1, sessionId: session.id, discussionId, terminalReturn: true,
-                    replyReturn: { serverId: 'home', requestLocalId, ...(acceptedTurnId ? { acceptedTurnId } : {}) },
+                    replyReturn: { serverId, requestLocalId, ...(acceptedTurnId ? { acceptedTurnId } : {}) },
                     draftReview: { artifactId: id, decidingAccountId: owner.id },
                     request: { localId: deriveSessionMessageReplyReturnLocalIdV1({ sessionId: session.id, localId: requestLocalId, acceptedTurnId }),
                         content: content(acceptedTurnId ? 'Native answer' : 'Native failure'), mentionedAccountIds: [],
@@ -148,8 +154,10 @@ describe('installed Machine reviewed Discussion publication (SQLite)', () => {
             expect(first).toMatchObject({ ok: true });
             expect(await publish(artifactId)).toEqual(first);
         } else expect(await publish(artifactId)).toMatchObject({ ok: false, error: 'discussion_post_denied' });
-        expect((await db.sessionPendingMessage.findUniqueOrThrow({ where: key })).replyProgress).toMatchObject({
-            disposition: approved ? 'returned' : 'released', outcome });
+        const settled = SessionMessageReplyProgressV1Schema.parse((await db.sessionPendingMessage.findUniqueOrThrow({ where: key })).replyProgress);
+        expect(settled).toMatchObject({ disposition: approved ? 'returned' : 'released', outcome });
+        if (approved) expect(settled.returnPublication).toBeUndefined();
+        if (decision === 'decline') expect(settled.returnPublication).toMatchObject({ kind: 'failed', approvalArtifactId: artifactId });
         expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(approved ? 3 : 2);
     });
 

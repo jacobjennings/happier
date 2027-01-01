@@ -195,7 +195,7 @@ async function runStagedOutputScripts({
       if (result?.error) throw result.error;
       if (result?.signal || (result?.status ?? 0) !== 0) {
         const error = new Error(
-          `Staged package output script "${scriptName}" failed with code ${result?.status ?? 'unknown'}`,
+          `Staged package output script "${scriptName}" failed with ${formatProcessFailureDetail(result)}`,
         );
         error.exitCode = result?.status;
         error.signal = result?.signal;
@@ -205,11 +205,15 @@ async function runStagedOutputScripts({
   }
 }
 
+function formatProcessFailureDetail(result) {
+  return result?.signal ? `signal ${result.signal}` : `code ${result?.status ?? 'unknown'}`;
+}
+
 async function runChecked(command, args, options, runCommandImpl) {
   const result = await runCommandImpl(command, args, { ...options, ownedProcessGroup: true });
   if (result?.error) throw result.error;
   if (result?.signal || (result?.status ?? 0) !== 0) {
-    const error = new Error(`TypeScript package build failed with code ${result?.status ?? 'unknown'}`);
+    const error = new Error(`TypeScript package build failed with ${formatProcessFailureDetail(result)}`);
     error.exitCode = result?.status;
     error.signal = result?.signal;
     throw error;
@@ -398,7 +402,7 @@ async function runAdmittedPackageDistBuild({ packageDir, args, env, stdio, lockP
   if (stdio === 'inherit' && pending) process.stdout.write(pending);
   if (result.error) throw result.error;
   if (result.signal || result.status !== 0) {
-    const error = new Error(`TypeScript package build failed with code ${result.status ?? 'unknown'}${result.stderr ? `\n${result.stderr}` : ''}`);
+    const error = new Error(`TypeScript package build failed with ${formatProcessFailureDetail(result)}${result.stderr ? `\n${result.stderr}` : ''}`);
     error.exitCode = result.status;
     error.signal = result.signal;
     throw error;
