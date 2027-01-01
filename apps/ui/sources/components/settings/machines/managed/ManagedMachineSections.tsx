@@ -3,7 +3,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import type { DevcontainerEffectReviewV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
-import { ManagedMachineActionOutputSchemasV1, type ManagedMachineActionIdV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import type { ManagedMachineActionIdV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { MachineRetentionPolicyV1 } from '@happier-dev/protocol/account/settings/machineRetentionDefaultsV1';
 import { isMachineRetainedWakeEligibleV1, supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -44,7 +44,6 @@ import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs
 import { getMachineDisplayName, isMachineDisplayHydrating, readMachineName } from '@/utils/sessions/machineDisplayNames';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { machineCapabilitiesInvoke } from '@/sync/ops/capabilities';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
 import { getPreferredLanguage, t } from '@/text';
 import type { ManagedReceiptModel } from './MachineConfigurationReceipt';
@@ -78,6 +77,7 @@ import { projectManagedMachineApproval, shouldReleaseManagedMachinePendingOnAppr
 
 const execute = createFrontDoorActionExecute();
 type Execute = ReturnType<typeof createDefaultActionExecutor>['execute'];
+type DetailActionId = ManagedMachineActionIdV1 | 'machines.managed.bootstrap.respond';
 type SectionProps = Readonly<{
     machine: ManagedMachineV1;
     serverId: string;
@@ -137,7 +137,7 @@ export function ManagedMachineSections(props: SectionProps) {
         provider: machine.launch.provider, schemaVersion: machine.launch.schemaVersion });
     // The controller is a machine of yours: it keeps the device glyph, never the provider's mark.
     const machineMark = <Icon name="desktop" />;
-    const [pending, setPending] = React.useState<ManagedMachineActionIdV1 | null>(null);
+    const [pending, setPending] = React.useState<DetailActionId | null>(null);
     const pendingRef = React.useRef(false);
     const submittedDeleteApprovalIdRef = React.useRef<string | null>(null);
     const [error, setError] = React.useState<string | null>(null);
@@ -296,7 +296,7 @@ export function ManagedMachineSections(props: SectionProps) {
     }, [props.binding, props.current, props.serverId, currentControllerAvailable, machine.id,
         machine.controller.machineId, machine.controller.installationId, machine.enrolledMachineId, operationReadRevision]);
 
-    const run = async (actionId: ManagedMachineActionIdV1, input: unknown, onSucceeded?: (result: unknown) => void,
+    const run = async (actionId: DetailActionId, input: unknown, onSucceeded?: (result: unknown) => void,
         onFailed?: () => void, reviewedMachineReferences?: ManagedMachineDeleteReview['census']): Promise<boolean> => {
         const binding = props.binding;
         const interest = interestRef.current;
@@ -373,7 +373,7 @@ export function ManagedMachineSections(props: SectionProps) {
                     });
                     return saved.saved;
                 }
-                approval.requestApproval(createActionApprovalContinuation<unknown, ManagedMachineActionIdV1>({
+                approval.requestApproval(createActionApprovalContinuation<unknown, DetailActionId>({
                     artifactId: outcome.artifactId, actionId, scope: binding.scope, expectedInput: input,
                     signal: interest.signal, onSucceeded: value => { complete(value); }, onFailed: fail,
                 }));
@@ -595,20 +595,14 @@ export function ManagedMachineSections(props: SectionProps) {
         ...(setup.recoveryActions.includes('continueWithoutSetup') ? { skip: () => fireAndForget(run('machines.managed.setup.skip',
             { ...target, expectedIntentRevision: machine.intentRevision }), { tag: 'ManagedMachineSections.skipSetup' }) } : {}),
     } : undefined;
-    // The installer's open consent is answered on its own task, where the agent answers it too (`tool.systemTasks` respond).
-    const promptTaskId = readManagedInstallationPrompt(currentManagedCreationOperation(machine, operation))?.taskId ?? null;
-    const answeringRef = React.useRef<string | null>(null);
-    const answerPrompt = canMutate && currentControllerAvailable && promptTaskId ? (approved: boolean) => {
-        const binding = props.binding;
-        if (!binding?.isCurrent() || answeringRef.current === promptTaskId) return;
-        answeringRef.current = promptTaskId;
-        setError(null);
-        fireAndForget(machineCapabilitiesInvoke(machine.controller.machineId, { id: 'tool.systemTasks', method: 'respond',
-            params: { taskId: promptTaskId, answer: { approved } } }, { serverId: props.serverId, accountId: binding.accountId })
-            .then(result => {
-                if (!binding.isCurrent()) return;
-                if (!result.supported || !result.response.ok) { answeringRef.current = null; setError('managed_request_failed'); }
-            }), { tag: 'ManagedMachineSections.answerPrompt' });
+    const installation = currentManagedCreationOperation(machine, operation);
+    const question = readManagedInstallationPrompt(installation);
+    const answerPrompt = canMutate && currentControllerAvailable && installation && question ? (approved: boolean) => {
+        const { taskId, ...prompt } = question;
+        fireAndForget(run('machines.managed.bootstrap.respond', {
+            ...target, serverId: props.serverId, operationId: installation.snapshot.operationId, taskId,
+            purpose: 'approve', prompt, approved,
+        }), { tag: 'ManagedMachineSections.answerPrompt' });
     } : undefined;
     const resourceEnded = resourceConfirmedAbsent;
     const canCancelCreation = !machine.enrolledMachineId && machine.creationState === 'active' && machine.allocation !== 'confirmed-absent';

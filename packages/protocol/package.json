@@ -2940,6 +2940,11 @@
       "types": "./dist/plugins/contributions/ui/sessionHeaderActions.d.ts",
       "default": "./dist/plugins/contributions/ui/sessionHeaderActions.js"
     },
+    "./plugins/contributions/ui/sessionInbox": {
+      "happier-source": "./src/plugins/contributions/ui/sessionInbox.ts",
+      "types": "./dist/plugins/contributions/ui/sessionInbox.d.ts",
+      "default": "./dist/plugins/contributions/ui/sessionInbox.js"
+    },
     "./plugins/ui/semanticCommands": {
       "happier-source": "./src/plugins/ui/semanticCommands.ts",
       "types": "./dist/plugins/ui/semanticCommands.d.ts",
@@ -5969,6 +5974,11 @@
       "happier-source": "./src/push/pushNotificationActions.ts",
       "types": "./dist/push/pushNotificationActions.d.ts",
       "default": "./dist/push/pushNotificationActions.js"
+    },
+    "./push/pushNotificationTest": {
+      "happier-source": "./src/push/pushNotificationTest.ts",
+      "types": "./dist/push/pushNotificationTest.d.ts",
+      "default": "./dist/push/pushNotificationTest.js"
     },
     "./prompts/roles/roleActionIdsV1": {
       "happier-source": "./src/prompts/roles/roleActionIdsV1.ts",

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { createSettingsColumnFilterActions } from '@/dev/testkit/harness/settingsColumnFilterActions';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -98,6 +99,20 @@ afterEach(async () => {
 });
 
 describe('PluginAgentSettingsIndexScreen', () => {
+    it('filters the mounted Settings column over the current Agent machine catalog', async () => {
+        const screen = await renderSettingsView(<Screen />);
+        const actions = await createSettingsColumnFilterActions({ serverId: account.serverId, accountId: 'account-a' }, 'agents');
+        await vi.waitFor(() => expect(screen.findRowByTitle('Acme Review Provider')).not.toBeNull());
+        expect(await actions.get()).toMatchObject({ filters: {} });
+        const filters = { machine: { include: ['another-machine'], exclude: [] } };
+        await actions.set(filters, 'Acme Review Provider');
+        expect(await actions.get()).toMatchObject({ filters, searchQuery: 'Acme Review Provider', matchedCount: 0 });
+        expect(screen.findRowByTitle('Acme Review Provider')).toBeNull();
+        await actions.clear();
+        expect(await actions.get()).toMatchObject({ filters: {}, searchQuery: 'Acme Review Provider', matchedCount: 1 });
+        expect(screen.findRowByTitle('Acme Review Provider')).not.toBeNull();
+    });
+
     it('renders merged provider rows from the descriptor projection without relying on built-in registry lists', async () => {
         const screen = await renderSettingsView(<Screen />);
         await vi.waitFor(() => expect(screen.findRowByTitle('Acme Review Provider')).toBeTruthy());

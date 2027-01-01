@@ -54,6 +54,7 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
   },
   {
     ...common, id: 'projects.sources.moveToTeam', executionPlacement: 'client', approval: { result: 'required' },
+    originalExecution: { clientOwnsReview: true },
     title: 'Move Source to Team',
     description: 'Move a personal Source through one signed-in client review covering Machine access, used secrets, bindings, Source ownership, CI tokens, trigger approvals and previews. Unknown or partial steps must settle before personal access is withdrawn.',
     safety: 'danger', sideEffectClass: 'write', permissionChanging: true,

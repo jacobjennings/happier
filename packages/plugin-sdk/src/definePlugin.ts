@@ -67,6 +67,7 @@ import type { InputPredicate } from './actions/inputHints.js';
 import type {
     ManagedProviderRuntime,
     ProviderCatalogParser,
+    ProviderUsageParser,
 } from './managed-services/contract.js';
 import type { ProviderContribution } from './providers/projections.js';
 import type {
@@ -467,13 +468,14 @@ type PluginDescriptorOnlyProviderDefinition = Readonly<{
     }>;
     runtime?: never;
     catalogParsers?: PluginProviderCatalogParsers;
+    usageParsers?: Readonly<Record<string, ProviderUsageParser>>;
 }>;
 export type PluginProviderDefinition = RuntimeContributionDefinition<
     'providers',
     ManagedProviderRuntime,
     'runtime',
     PluginManagedProviderDeclaration
-> & Readonly<{ catalogParsers?: PluginProviderCatalogParsers }>;
+> & Readonly<{ catalogParsers?: PluginProviderCatalogParsers; usageParsers?: Readonly<Record<string, ProviderUsageParser>> }>;
 type PluginProviderAuthorDefinition =
     | PluginProviderDefinition
     | PluginDescriptorOnlyProviderDefinition;
@@ -898,7 +900,7 @@ export type DefinePluginInput<
         >>;
         registrySources?: Readonly<Record<
             PluginContributionLocalId,
-            Omit<NonNullable<NonNullable<PluginManifest['contributes']>['registrySources']>[number], 'id'>
+            DistributiveOmit<NonNullable<PluginManifestContributes['registrySources']>[number], 'id'>
         >>;
         skills?: Readonly<Record<PluginContributionLocalId, Omit<PluginSkillContributionV1, 'id'>>>;
         dragSources?: Readonly<Record<PluginContributionLocalId, Omit<NonNullable<NonNullable<PluginManifest['contributes']>['dragSources']>[number], 'id'>>>;
@@ -1074,6 +1076,7 @@ export type DefinePluginInput<
                 }>;
                 runtime: ManagedProviderRuntime;
                 catalogParsers?: Readonly<Record<string, ProviderCatalogParser>>;
+                usageParsers?: Readonly<Record<string, ProviderUsageParser>>;
             }>
             | Readonly<{
                 declaration: Omit<ProviderContribution, 'id' | 'managedRuntime'> & Readonly<{
@@ -1081,6 +1084,7 @@ export type DefinePluginInput<
                 }>;
                 runtime?: never;
                 catalogParsers?: Readonly<Record<string, ProviderCatalogParser>>;
+                usageParsers?: Readonly<Record<string, ProviderUsageParser>>;
             }>
         >>;
         voiceProviders?: Readonly<Record<PluginContributionLocalId, PluginVoiceProviderDefinition>>;
@@ -2256,6 +2260,9 @@ const PROVIDERS_ADAPTER: DefinePluginFamilyAdapter = Object.freeze({
             }
             for (const [format, parse] of Object.entries(definition.catalogParsers ?? {})) {
                 api.providers.registerCatalogParser(localId, format, parse);
+            }
+            for (const [id, parse] of Object.entries(definition.usageParsers ?? {})) {
+                api.providers.registerUsageParser(localId, id, parse);
             }
         }
     },

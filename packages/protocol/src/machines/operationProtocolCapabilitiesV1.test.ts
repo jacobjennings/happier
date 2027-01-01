@@ -83,7 +83,7 @@ describe('MachineOperationProtocolCapabilitiesV1', () => {
       sessionInputAdmission: { protocolVersions: [1] },
     }, 2)).toBe(false);
     expect(protocol.MachineOperationProtocolCapabilitiesV1Schema.safeParse({ sessionInputAdmission: { protocolVersions: [2] } }).success).toBe(false);
-    expect(protocol.MachineOperationProtocolCapabilitiesV1Schema.safeParse({ sessionInputAdmission: { protocolVersions: [1, 2, 3] } }).success).toBe(false);
+    expect(protocol.MachineOperationProtocolCapabilitiesV1Schema.safeParse({ sessionInputAdmission: { protocolVersions: [1, 2, 3, 4] } }).success).toBe(false);
   });
 
   it('admits Follow context only through its strict host-runtime capability leaf', () => {
@@ -193,15 +193,20 @@ describe('MachineOperationProtocolCapabilitiesV1', () => {
     expect(protocol.MachineUpdateOperationProtocolCapabilitiesRequestV1Schema.safeParse({ capabilities }).success).toBe(false);
   });
 
-  it('exposes one stored projection that drops extras and rejects malformed known leaves', () => {
+  it('preserves valid stored siblings while omitting extras and malformed known leaves', () => {
     const schema = protocol.MachineOperationProtocolCapabilitiesV1StoredReadSchema;
     expect(schema.safeParse({
       sessionSpawn: { protocolVersions: [1], future: true },
       futureCapability: { protocolVersions: [1] },
     })).toEqual({ success: true, data: { sessionSpawn: { protocolVersions: [1] } } });
-    expect(schema.safeParse({
+    const mixedCapabilities = {
       sessionSpawn: { protocolVersions: [1] },
-      sessionFollow: { contextV1: false, future: true },
+      sessionFollow: { contextV1: false },
+    };
+    expect(schema.safeParse(mixedCapabilities))
+      .toEqual({ success: true, data: { sessionSpawn: { protocolVersions: [1] } } });
+    expect(protocol.MachineUpdateOperationProtocolCapabilitiesRequestV1Schema.safeParse({
+      capabilities: mixedCapabilities,
     }).success).toBe(false);
   });
 

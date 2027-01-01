@@ -1,3 +1,4 @@
+import type { createMachineServiceLogsTransport } from '@/sync/ops/machineServiceLogsResource';
 import {
     PluginUiArtifactDigestV1Schema,
     PluginUiDisposeHostResourceRequestV1Schema,
@@ -155,43 +156,51 @@ type ContextualResourceWatchOwner = Readonly<{
  * a Surface envelope or a host-stamped contextual Resource binding.
  */
 function createContextualResourceWatchOwner(input: Readonly<{
-    pluginId: string;
-    resource: PluginContextualResourceBinding;
     isCurrent?: () => boolean;
-    transport?: Partial<PluginSurfaceResourceWatchTransport>;
     /** Injected only so the pump's backoff is deterministic in tests. */
     delayMs?: (ms: number, signal: AbortSignal) => Promise<void>;
-}>): ContextualResourceWatchOwner {
-    const open = input.transport?.open ?? machinePluginUiResourceWatchOpen;
-    const next = input.transport?.next ?? machinePluginUiResourceWatchNext;
-    const close = input.transport?.close ?? machinePluginUiResourceWatchClose;
+} & (
+    | { pluginId: string; resource: PluginContextualResourceBinding; transport?: Partial<PluginSurfaceResourceWatchTransport> }
+    | { host: ReturnType<typeof createMachineServiceLogsTransport> }
+)>): ContextualResourceWatchOwner {
+    const binding = 'pluginId' in input ? input.resource : null;
+    const daemon = 'host' in input ? { ...input.host, open: (id: string, _resourceId: string, signal?: AbortSignal) => input.host.open(id, signal) } : {
+        open: (subscriptionId: string, resourceId: string, signal?: AbortSignal) =>
+            (input.transport?.open ?? machinePluginUiResourceWatchOpen)(input.resource.machineId, {
+                serverId: input.resource.serverId ?? null,
+                expectedCallerOccurrenceId: input.resource.expectedCallerOccurrenceId,
+                callerPluginId: input.pluginId,
+                subscriptionId,
+                resource: { pluginId: input.pluginId, localId: resourceId },
+                ...(input.resource.context === undefined ? {} : { context: input.resource.context }),
+                ...(input.resource.timeoutMs === undefined ? {} : { timeoutMs: input.resource.timeoutMs }),
+                ...(signal === undefined ? {} : { signal }),
+            }),
+        next: (subscriptionId: string, signal: AbortSignal) =>
+            (input.transport?.next ?? machinePluginUiResourceWatchNext)(input.resource.machineId, {
+                serverId: input.resource.serverId ?? null,
+                expectedCallerOccurrenceId: input.resource.expectedCallerOccurrenceId,
+                callerPluginId: input.pluginId, subscriptionId, signal,
+            }),
+        close: (subscriptionId: string) =>
+            (input.transport?.close ?? machinePluginUiResourceWatchClose)(input.resource.machineId, {
+                serverId: input.resource.serverId ?? null,
+                callerPluginId: input.pluginId, subscriptionId,
+                ...(input.resource.timeoutMs === undefined ? {} : { timeoutMs: input.resource.timeoutMs }),
+            }),
+    };
     const delay = input.delayMs ?? waitForReconnectBackoff;
     const watches = new Map<string, ActiveWatch>();
     let disposed = false;
 
     const isCurrent = (): boolean => !disposed && input.isCurrent?.() !== false;
 
-    const daemon = Object.freeze({
-        machineId: input.resource.machineId,
-        serverId: input.resource.serverId ?? null,
-        expectedCallerOccurrenceId: input.resource.expectedCallerOccurrenceId,
-    });
-
     async function openAtDaemon(
         subscriptionId: string,
         resourceId: string,
         signal?: AbortSignal,
     ): Promise<WatchOpenResult> {
-        const outcome = await open(daemon.machineId, {
-            serverId: daemon.serverId,
-            expectedCallerOccurrenceId: daemon.expectedCallerOccurrenceId,
-            callerPluginId: input.pluginId,
-            subscriptionId,
-            resource: { pluginId: input.pluginId, localId: resourceId },
-            ...(input.resource.context === undefined ? {} : { context: input.resource.context }),
-            ...(input.resource.timeoutMs === undefined ? {} : { timeoutMs: input.resource.timeoutMs }),
-            ...(signal === undefined ? {} : { signal }),
-        });
+        const outcome = await daemon.open(subscriptionId, resourceId, signal);
         if (!outcome.supported) {
             const transportFailure = mapMachinePluginUiResourceTransportFailure(outcome.reason);
             return {
@@ -220,15 +229,9 @@ function createContextualResourceWatchOwner(input: Readonly<{
         void (async () => {
             let consecutiveFailures = 0;
             while (!watch.closed && isCurrent()) {
-                const outcome = await next(daemon.machineId, {
-                    serverId: daemon.serverId,
-                    expectedCallerOccurrenceId: daemon.expectedCallerOccurrenceId,
-                    callerPluginId: input.pluginId,
-                    subscriptionId: watch.subscriptionId,
-                    signal: watch.controller.signal,
-                });
+                const outcome = await daemon.next(watch.subscriptionId, watch.controller.signal);
                 if (watch.closed || !isCurrent()) return;
-                if (input.resource.store) { retireOrdinaryWatches(); return; }
+                if (binding?.store) { retireOrdinaryWatches(); return; }
 
                 if (outcome.supported && outcome.result.ok) {
                     consecutiveFailures = 0;
@@ -272,14 +275,14 @@ function createContextualResourceWatchOwner(input: Readonly<{
                 );
                 consecutiveFailures += 1;
                 if (watch.closed || !isCurrent()) return;
-                if (input.resource.store) { retireOrdinaryWatches(); return; }
+                if (binding?.store) { retireOrdinaryWatches(); return; }
                 const reopened = await openAtDaemon(
                     watch.subscriptionId,
                     watch.resourceId,
                     watch.controller.signal,
                 );
                 if (watch.closed || !isCurrent()) return;
-                if (input.resource.store) { retireOrdinaryWatches(); return; }
+                if (binding?.store) { retireOrdinaryWatches(); return; }
                 if (!reopened.ok) {
                     if (!reopened.terminal) continue;
                     watch.closed = true;
@@ -293,7 +296,11 @@ function createContextualResourceWatchOwner(input: Readonly<{
                     watch.deliver(invalidatedEvent(watch.subscriptionId, reopened.digest));
                 }
             }
-        })();
+        })().catch(() => {
+            if (watch.closed || !isCurrent()) return;
+            retire(watch.subscriptionId);
+            watch.deliver(terminalEvent(watch.subscriptionId, 'unavailable', 'plugin_resource_unavailable'));
+        });
     }
 
     function retire(subscriptionId: string): void {
@@ -306,12 +313,7 @@ function createContextualResourceWatchOwner(input: Readonly<{
         watch.controller.abort();
         watches.delete(subscriptionId);
         if (watch.releaseStore) { watch.releaseStore(); return; }
-        void close(daemon.machineId, {
-            serverId: daemon.serverId,
-            callerPluginId: input.pluginId,
-            subscriptionId,
-            ...(input.resource.timeoutMs === undefined ? {} : { timeoutMs: input.resource.timeoutMs }),
-        });
+        void daemon.close(subscriptionId).catch(() => {});
     }
 
     function retireOrdinaryWatches(): void {
@@ -321,7 +323,7 @@ function createContextualResourceWatchOwner(input: Readonly<{
             watch.deliver(terminalEvent(watch.subscriptionId, 'unavailable', 'plugin_resource_not_found'));
         }
     }
-    const releaseNamespaceAdmission = input.resource.onDeclaredNamespaceAdmission?.(retireOrdinaryWatches);
+    const releaseNamespaceAdmission = binding?.onDeclaredNamespaceAdmission?.(retireOrdinaryWatches);
 
     return Object.freeze({
         async open(params): Promise<WatchOpenResult> {
@@ -331,9 +333,9 @@ function createContextualResourceWatchOwner(input: Readonly<{
             // Re-establishing an id retires the predecessor first, so one
             // client never runs two pumps for one Resource subscription.
             retire(params.subscriptionId);
-            if (input.resource.store) {
+            if ('pluginId' in input && binding?.store) {
                 let entry;
-                try { entry = input.resource.store.getEntry({ pluginId: input.pluginId, localId: params.resourceId }); }
+                try { entry = binding.store.getEntry({ pluginId: input.pluginId, localId: params.resourceId }); }
                 catch (error) {
                     return { ok: false, terminal: true, reason: error && typeof error === 'object'
                         && 'code' in error && typeof error.code === 'string' ? error.code : 'plugin_resource_unavailable' };
@@ -391,23 +393,15 @@ function createContextualResourceWatchOwner(input: Readonly<{
                 }
                 throw error;
             }
-            if (params.signal?.aborted || input.resource.store) {
+            if (params.signal?.aborted || binding?.store) {
                 if (opened.ok) {
-                    void close(daemon.machineId, {
-                        serverId: daemon.serverId,
-                        callerPluginId: input.pluginId,
-                        subscriptionId: params.subscriptionId,
-                    });
+                    void daemon.close(params.subscriptionId).catch(() => {});
                 }
                 return { ok: false, terminal: true, reason: 'plugin_resource_aborted' };
             }
             if (!opened.ok) return opened;
             if (!isCurrent()) {
-                void close(daemon.machineId, {
-                    serverId: daemon.serverId,
-                    callerPluginId: input.pluginId,
-                    subscriptionId: params.subscriptionId,
-                });
+                void daemon.close(params.subscriptionId).catch(() => {});
                 return { ok: false, terminal: true, reason: 'plugin_surface_retired' };
             }
             const watch: ActiveWatch = {
@@ -430,6 +424,35 @@ function createContextualResourceWatchOwner(input: Readonly<{
             for (const subscriptionId of [...watches.keys()]) retire(subscriptionId);
         },
     });
+}
+
+/** Native Machine logs share the mounted Resource watch pump and its retirement. */
+export async function openMachineServiceLogsWatch(input: Readonly<{
+    transport: ReturnType<typeof createMachineServiceLogsTransport>;
+    subscriptionId: string;
+    isCurrent: () => boolean;
+    signal: AbortSignal;
+    onEvent: (event: PluginUiResourceSubscriptionEventV1) => void;
+}>) {
+    const owner = createContextualResourceWatchOwner({ host: input.transport, isCurrent: input.isCurrent });
+    const retire = () => owner.dispose();
+    input.signal.addEventListener('abort', retire, { once: true });
+    let watching = false;
+    try {
+        const result = await owner.open({
+            subscriptionId: input.subscriptionId,
+            resourceId: 'machines.services.logs',
+            signal: input.signal,
+            deliver: input.onEvent,
+        });
+        watching = result.ok && !input.signal.aborted;
+        return result;
+    } finally {
+        if (!watching) {
+            input.signal.removeEventListener('abort', retire);
+            retire();
+        }
+    }
 }
 
 function resourceClientFailure(

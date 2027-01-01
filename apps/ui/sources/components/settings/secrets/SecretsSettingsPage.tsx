@@ -522,7 +522,7 @@ const OwnedSharedSecretRow = React.memo(function OwnedSharedSecretRow(props: Rea
     const canRename = entry.capabilities.rename && Boolean(props.onRename);
     const canDelete = entry.capabilities.delete && Boolean(props.onDelete);
     const disclosureScope = props.expanded && !props.disabled && !props.accessEditor && !editing
-        && status === 'ready' && entry.source === 'shared_resource' && entry.capabilities.use && entry.capabilities.manageAccess
+        && entry.source === 'shared_resource' && entry.capabilities.manageAccess
         ? props.disclosureScope : undefined;
     const valueRowProps = {
         replaceTestID: `saved-secret:${entry.ref}:rotate`,
@@ -547,7 +547,8 @@ const OwnedSharedSecretRow = React.memo(function OwnedSharedSecretRow(props: Rea
             )}
         >
             {disclosureScope
-                ? <SharedSavedSecretValueRow {...valueRowProps} scope={disclosureScope} entry={entry} />
+                ? <SharedSavedSecretValueRow {...valueRowProps} scope={disclosureScope} entry={entry}
+                    canReveal={status === 'ready' && entry.capabilities.use} />
                 : <SavedSecretValueRow {...valueRowProps} />}
             {editing ? <SecretFieldEditor key={editing} testID={`saved-secret:${entry.ref}`} mode={editing} name={name}
                 disabled={props.disabled}

@@ -24,6 +24,8 @@ import { WorkflowRunGetResultV1Schema, WorkflowRunRecipientCensusResponseV1Schem
 import { ModalProvider } from '@/modal';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { workflowRunRowFromSummary, workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
+import { listWorkflowRuns } from '@/sync/domains/workflows/workflowRunListActions';
+import { presentInboxWorkflowRun } from '@/components/inbox/inboxWorkflowRunPresentation';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
@@ -133,6 +135,7 @@ const routeState = vi.hoisted((): { runId: string; invocationId?: string; server
 const platformViewport = vi.hoisted(() => ({ width: 800, height: 600, scale: 1, fontScale: 1 }));
 // Per-Action transport replies. The real detail client still parses every reply.
 const detailActions = vi.hoisted(() => ({
+    markFailureSeen: vi.fn(),
     getRun: vi.fn(),
     listRuns: vi.fn(),
     listInvocations: vi.fn(),
@@ -529,11 +532,16 @@ async function workflowStorageResponse(operation: Record<string, unknown>, signa
     const { operation: kind, progressEnvelopes, pageByteLimit: _budget, ...fields } = operation;
     const input = { ...fields, ...(progressEnvelopes ? { includeContent: true } : {}) };
     switch (kind) {
+        case 'read_state.set': return detailActions.markFailureSeen(fields, signal);
         case 'get': return acceptedStorage(await detailActions.getRun(fields.runId, signal));
         case 'list': {
             const page = fixtureRecord(await detailActions.listRuns(fixtureRecord(operation.request), signal));
             const rows = await Promise.all((page.runs as unknown[]).map(async run => {
-                const detail = await detailActions.getRun.getMockImplementation()?.(fixtureRecord(run).id, signal);
+                const detail = await Promise.resolve().then(() => detailActions.getRun.getMockImplementation()?.(fixtureRecord(run).id, signal))
+                    .catch((error: unknown) => {
+                        if (error instanceof WorkflowActionError && error.code === 'content_unavailable') return null;
+                        throw error;
+                    });
                 return detail ? acceptedStorage({ ...fixtureRecord(detail), run }) : null;
             }));
             return { runs: page.runs, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
@@ -757,6 +765,85 @@ afterEach(async () => {
 });
 
 describe('WorkflowRunScreen', () => {
+    it.each(['owner', 'before acceptance', 'Team reader', 'Work peek', 'collection row'] as const)(
+        'acknowledges only the failure presented by an active owner detail (%s)', async surface => {
+            const failedAt = '2026-10-21T00:00:00.000Z';
+            const noSnapshot = surface === 'before acceptance';
+            const ownerAccountId = surface === 'Team reader' ? 'another-account' : 'account-a';
+            const invocationAttentionRequired = surface === 'owner';
+            const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333',
+                sequence: '0', lifecycle: 'waiting_for_review' });
+            const hold = createWorkflowInvocationIndexFixture({ id: '44444444-4444-4444-8444-444444444444',
+                sequence: '1', parentRecordId: root.id, lifecycle: 'waiting_for_review' });
+            const run = createWorkflowRunSummaryFixture({ ownerAccountId, revision: 7, state: 'failed',
+                finishedAt: failedAt, workflowCustodyState: 'settled', failureUnseen: surface !== 'Team reader',
+                attentionSeenFailureAt: null, invocationAttentionRequired, attentionRequired: surface !== 'Team reader' });
+            detailActions.markFailureSeen.mockImplementation(async () => {
+                detailActions.listRuns.mockResolvedValue({ runs: [{ ...run, failureUnseen: false,
+                    attentionSeenFailureAt: failedAt, attentionRequired: invocationAttentionRequired }], metadataByRunId: {} });
+                return { runId: run.id, attentionSeenFailureAt: failedAt };
+            });
+            if (surface === 'Work peek') Object.assign(platformViewport, { width: 1440, height: 900 });
+            const failureLookup = createDeferred<void>();
+            const screen = await renderRunScreen({
+                run,
+                canEdit: surface !== 'Team reader',
+                ...(invocationAttentionRequired ? { invocations: [root, hold] } : {}),
+                ...(noSnapshot ? { getRunFailure: new WorkflowActionError({ message: 'content_unavailable', rawCode: 'content_unavailable' }) } : {}),
+                ...(surface === 'Work peek' ? { wrap: () => <AppPaneProvider><ModalProvider><LeadRunPeekHost
+                    home={servedHomeId} runId={run.id} visible /></ModalProvider></AppPaneProvider> } : {}),
+                ...(surface === 'collection row' ? { wrap: () => <></> } : {}),
+                ...(surface === 'owner' ? { wrap: (element: React.ReactElement) => {
+                    const list = requireDefined(detailActions.listInvocations.getMockImplementation(), 'Expected invocation page replies');
+                    detailActions.listInvocations.mockImplementation(async (input: { lifecycles?: readonly string[] }, signal?: AbortSignal) => {
+                        if (input.lifecycles?.length === 1 && input.lifecycles[0] === 'failed') await failureLookup.promise;
+                        return list(input, signal);
+                    });
+                    return element;
+                } } : {}),
+            });
+            try {
+                if (surface === 'collection row') {
+                    const page = await listWorkflowRuns();
+                    expect(page.runs).toEqual([expect.objectContaining({ id: run.id, failureUnseen: true })]);
+                } else {
+                    if (surface === 'Work peek') await screen.pressByTestIdAsync('lead-open-workflow');
+                    await vi.waitFor(() => expect(readContentProps()?.run.state).toBe('failed'));
+                }
+                if (surface === 'owner' || noSnapshot) {
+                    await vi.waitFor(() => expect(readContentProps()?.run).toMatchObject({ revision: run.revision,
+                        finishedAt: failedAt, attentionSeenFailureAt: failedAt, failureUnseen: false,
+                        invocationAttentionRequired, attentionRequired: invocationAttentionRequired }));
+                    expect(detailActions.markFailureSeen).toHaveBeenCalledTimes(1);
+                    expect(detailActions.markFailureSeen).toHaveBeenCalledWith(
+                        { runId: run.id, revision: run.revision, failedAt }, expect.anything());
+                    if (noSnapshot) {
+                        expect(readContentProps()?.definition).toBeNull();
+                        expect(detailActions.listRuns).toHaveBeenCalledWith(expect.objectContaining({ runIds: [run.id] }), expect.anything());
+                    }
+                    if (invocationAttentionRequired) {
+                        expect(readContentProps()?.firstFailedInvocationResolution).toBe('loading');
+                        // An older list response may arrive after the exact acknowledgement read.
+                        await act(async () => {
+                            storeState.state.upsertWorkflowRuns([workflowRunRowFromSummary(run, null)],
+                                { serverId: servedHomeId, accountId: 'account-a' });
+                        });
+                        const refreshed = readContentProps()?.run;
+                        expect(refreshed).toMatchObject({ failureUnseen: false, attentionRequired: true });
+                        expect(presentInboxWorkflowRun(refreshed)).toMatchObject({ view: 'needs_you' });
+                        expect(readContentProps()?.invocations).toEqual(expect.arrayContaining([
+                            expect.objectContaining({ id: hold.id, lifecycle: 'waiting_for_review' }),
+                        ]));
+                    }
+                } else {
+                    expect(detailActions.markFailureSeen).not.toHaveBeenCalled();
+                }
+            } finally {
+                try { await screen.unmount(); }
+                finally { failureLookup.resolve(); }
+            }
+        },
+    );
     it('settles an addressed Run read silently when navigation retires its Home binding', async () => {
         routeState.serverId = servedHomeId;
         let readSignal: AbortSignal | undefined;

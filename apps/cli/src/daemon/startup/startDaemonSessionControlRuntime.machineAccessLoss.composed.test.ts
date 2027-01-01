@@ -29,11 +29,14 @@ it('advertises sessionless access-loss custody when the Machine client arrives a
     happyHomeDir: join(directory, 'home'),
     resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({
       happyHomeDir: join(directory, 'home'), contributes: createResolvedContributionRegistry({}), pluginIds: [],
+      generationAuthority: { commit: null, generations: new Map(), rejectedGenerations: new Map() },
     }),
   });
   // Production activates the controller before admitting Machine requests.
   const startupLease = await pluginRuntimeController.acquireRuntimeRegistry();
+  const watches = startupLease.registry.hostResourceWatches;
   await startupLease.release();
+  if (!watches) throw new Error('Missing native Resource watch owner');
   const fixture = await createRequesterSessionControlRuntimeFixture({
     happyHomeDir: join(directory, 'home'), activeServerDir: join(directory, 'home', 'servers', 'custody-home'),
     serverId: 'custody-home', serverHttpBaseUrl: 'https://custody-home.invalid',
@@ -44,6 +47,7 @@ it('advertises sessionless access-loss custody when the Machine client arrives a
     startup: {
       pluginRuntimeController,
       onMachineAccessLossReceiverReady: attachments.attachMachineAccessLossReceiver,
+      readLiveWorkInventory: async () => ({ items: [], coverage: 'complete' }),
     },
   });
   const method = `machine-custody:${RPC_METHODS.DAEMON_MACHINE_ACCESS_LOSS}`;
@@ -82,7 +86,34 @@ it('advertises sessionless access-loss custody when the Machine client arrives a
         machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner',
           machineId: 'machine-custody', installationId: fixture.installation!.installationId,
           role: 'manage' as const, encryptionMode: 'plain' as const } };
+      const resource = { hostRead: 'machines.services.logs' as const, expectedGeneration: 'live', sourceRevision: 'stdout',
+        input: { serverId: 'custody-home', machineId: 'machine-custody', serviceId: 'service' } };
+      const subscriptionId = 'log-view';
+      const requesterDispose = vi.fn();
+      const peerDispose = vi.fn();
+      let publishPeer!: (digest: string) => void;
+      await watches.openHost({ accountId: 'requester', subscriptionId, resource,
+        async bind(_signal, emit) {
+          emit(`sha256:${'b'.repeat(64)}`);
+          return { digest: `sha256:${'a'.repeat(64)}`, dispose: requesterDispose };
+        } });
+      await watches.openHost({ accountId: 'peer', subscriptionId, resource,
+        async bind(_signal, emit) {
+          publishPeer = emit;
+          return { digest: `sha256:${'a'.repeat(64)}`, dispose: peerDispose };
+        } });
+      expect(await manager.handleRequest({ ...request, params: { v: 1, kind: 'requesters' } }))
+        .toMatchObject({ kind: 'requesters', coverage: 'complete', accountIds: expect.arrayContaining(['requester', 'peer']) });
       expect(await manager.handleRequest(request)).toEqual({ kind: 'settled' });
+      expect(requesterDispose).toHaveBeenCalledTimes(1);
+      expect(peerDispose).not.toHaveBeenCalled();
+      await expect(watches.next({ hostAccountId: 'requester', subscriptionId, resource }))
+        .resolves.toMatchObject({ status: 'event', event: { kind: 'error', code: 'denied' } });
+      const digest = `sha256:${'c'.repeat(64)}`;
+      publishPeer(digest);
+      await expect(watches.next({ hostAccountId: 'peer', subscriptionId, resource }))
+        .resolves.toMatchObject({ status: 'event', event: { kind: 'invalidated', digest } });
+      await watches.close({ hostAccountId: 'peer', subscriptionId, resource });
       expect(await manager.handleRequest({ ...request, machineAdmission: {
         ...request.machineAdmission, installationId: 'replaced-installation',
       } })).toMatchObject({ errorCode: 'RPC_FORBIDDEN' });

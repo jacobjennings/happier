@@ -13,6 +13,7 @@ import { RequesterWorkAttributionV1Schema, type RequesterWorkAttributionV1 } fro
 import type { LiveWorkCategoryV1, LiveWorkItemV1, LiveWorkInventoryV1 } from '@/daemon/lifecycle/managedActivity';
 import { isDeepStrictEqual } from 'node:util';
 import { ActionOperationCredentialUseV1Schema, type ActionOperationCredentialUseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { RebootDispatchCustody } from './rebootDispatchCustody';
 
 const SETTLED_RETENTION_LIMIT = 50;
 const SETTLED_RETENTION_MS = 24 * 60 * 60 * 1_000;
@@ -52,7 +53,7 @@ function materialCategory(snapshot: ActionOperationSnapshotV1): LiveWorkCategory
   if (snapshot.actionId === 'projects.script.run' || snapshot.actionId === 'projects.compute.exec') return 'finite';
   if (snapshot.actionId === 'machines.managed.power.set' || snapshot.actionId === 'machines.managed.delete') return 'finite';
   if (snapshot.actionId === 'projects.prepare' || snapshot.actionId === 'session.spawn_new' || snapshot.actionId === 'session.fork'
-    || snapshot.actionId === 'machines.managed.acquire' || snapshot.domainRef?.kind === 'systemTask') return 'setup';
+    || snapshot.actionId === 'machines.managed.acquire' || snapshot.actionId === 'machines.reboot' || snapshot.domainRef?.kind === 'systemTask') return 'setup';
   if (snapshot.actionId === 'projects.service.relocate' || snapshot.actionId === 'localServices.launcher.start') return 'service';
   return null;
 }
@@ -80,6 +81,7 @@ export function createActionOperationStore(options?: Readonly<{
   settledRetentionLimit?: number;
   settledRetentionMs?: number;
   onSnapshot?: (snapshot: ActionOperationSnapshotV1) => void;
+  rebootDispatchCustody?: RebootDispatchCustody;
 }>) {
   const now = options?.now ?? Date.now;
   // Wall-clock corrections cannot reverse the schema-ordered lifecycle facts.
@@ -145,10 +147,68 @@ export function createActionOperationStore(options?: Readonly<{
     return next;
   };
 
+  const succeededSnapshot = (current: ActionOperationSnapshotV1, result: unknown): ActionOperationSnapshotV1 => {
+    const settledAt = lifecycleTime(current);
+    const { observation: _observation, setupReview: _review, ...settled } = current;
+    return {
+      ...settled,
+      revision: current.revision + 1,
+      state: 'succeeded',
+      startedAt: current.startedAt ?? settledAt,
+      settledAt,
+      result,
+    };
+  };
+
+  function readRebootDispatch(scope: ActionOperationScope, operationId: string) {
+    const snapshot = snapshots.get(operationId);
+    const metadata = invocationMetadata.get(operationId);
+    if (!snapshot || !inScope(snapshot, scope) || !metadata || snapshot.state !== 'running'
+      || snapshot.actionId !== 'machines.reboot' || snapshot.domainRef?.kind !== 'machineReboot'
+      || !snapshot.domainRef.basis?.dispatchStarted || !options?.rebootDispatchCustody) {
+      throw new Error('Reboot dispatch custody unavailable');
+    }
+    return { snapshot, inputIdentity: metadata.inputIdentity, custody: options.rebootDispatchCustody };
+  }
+
   return Object.freeze({
+    async restoreRebootDispatch(scope: ActionOperationScope, requestId: string): Promise<ActionOperationSnapshotV1 | null> {
+      const record = await options?.rebootDispatchCustody?.read(scope, requestId);
+      if (!record) return null;
+      if (!inScope(record.snapshot, scope)) throw new Error('Reboot dispatch scope mismatch');
+      const { operationId } = record.snapshot;
+      const current = snapshots.get(operationId);
+      if (current) return current;
+      const snapshot = freezeSnapshot(record.snapshot);
+      snapshots.set(operationId, snapshot);
+      invocationMetadata.set(operationId, { inputIdentity: record.inputIdentity });
+      notify(snapshot);
+      return snapshot;
+    },
+    async retainRebootDispatch(scope: ActionOperationScope, operationId: string): Promise<void> {
+      const { snapshot, inputIdentity, custody } = readRebootDispatch(scope, operationId);
+      await custody.retainDispatch({
+        ...snapshot, revision: snapshot.revision + 1,
+        observation: { kind: 'outcome_uncertain', code: 'action_outcome_unknown' },
+      }, inputIdentity);
+    },
+    async acknowledgeRebootDispatch(scope: ActionOperationScope, operationId: string, result: unknown): Promise<void> {
+      const { snapshot, inputIdentity, custody } = readRebootDispatch(scope, operationId);
+      // An acknowledgement supersedes the uncertain revision that a daemon
+      // replacement can restore after the privileged helper starts.
+      const settled = succeededSnapshot({ ...snapshot, revision: snapshot.revision + 1 }, result);
+      await custody.acknowledge(settled, inputIdentity);
+      mutate(operationId, () => settled);
+    },
+    async clearRefusedRebootDispatch(scope: ActionOperationScope, operationId: string): Promise<void> {
+      const { snapshot, custody } = readRebootDispatch(scope, operationId);
+      await custody.clearRefusedDispatch(snapshot);
+    },
     /** Private daemon read of this owner's real custody, independent of the public Account projection. */
     readLiveWork(): Omit<LiveWorkInventoryV1, 'idleSince'> {
       const items: LiveWorkItemV1[] = [...snapshots.values()].filter(snapshot => {
+        // A retained reboot observation has no executing owner on this daemon.
+        if (snapshot.actionId === 'machines.reboot' && snapshot.observation?.kind === 'outcome_uncertain') return false;
         // The native intent owner reports these passive phases before an
         // idle/deadline Stop/Delete is submitted. Waiting itself must not hold
         // the guest busy; the owner changes phase before native custody starts.
@@ -162,6 +222,7 @@ export function createActionOperationStore(options?: Readonly<{
         return {
           category: category ?? 'setup',
           ownerRef: snapshot.operationId,
+          actionOperationId: snapshot.operationId,
           attribution: invocationMetadata.get(snapshot.operationId)?.requesterWorkAttributionV1 ?? { kind: 'unknown' },
           state: isTerminal(snapshot) ? 'settled' : snapshot.observation || category === null ? 'unknown' : 'active',
           ...(snapshot.domainRef?.kind === 'projectCommand' && snapshot.domainRef.terminalId
@@ -298,18 +359,7 @@ export function createActionOperationStore(options?: Readonly<{
     },
 
     succeed(operationId: string, result: unknown): ActionOperationSnapshotV1 | null {
-      return mutate(operationId, (current) => {
-        const settledAt = lifecycleTime(current);
-        const { observation: _observation, setupReview: _review, ...settled } = current;
-        return {
-          ...settled,
-          revision: current.revision + 1,
-          state: 'succeeded',
-          startedAt: current.startedAt ?? settledAt,
-          settledAt,
-          result,
-        };
-      });
+      return mutate(operationId, current => succeededSnapshot(current, result));
     },
 
     fail(operationId: string, error: ActionOperationFailureV1): ActionOperationSnapshotV1 | null {

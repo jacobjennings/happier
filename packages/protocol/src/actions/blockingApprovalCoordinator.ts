@@ -1,4 +1,5 @@
 import type { ApprovalRequest } from '../approvals/approvalRequestV1.js';
+import { matchesLiveCliApprovalDecision, requiresLiveCliApprovalOrigin } from '../approvals/liveCliOrigin.js';
 import type { ExecutionRunHostActionApprovalRequestV1 } from '../approvals/executionRunHostActionApprovalRequestV1.js';
 import type { TargetActionApprovalRequestV1 } from '../approvals/targetActionApprovalRequestV1.js';
 import type { ActionRequiredAuthority } from './metadata.js';
@@ -64,6 +65,7 @@ export type BlockingApprovalCoordinator = Readonly<{
 }>;
 
 type Waiter = {
+  request: BlockingApprovalRequest;
   resolve: (value: BlockingApprovalWaitDecision) => void;
   reject: (error: Error) => void;
   cleanup: () => void | Promise<void>;
@@ -148,7 +150,7 @@ export function createBlockingApprovalCoordinator(): BlockingApprovalCoordinator
   };
 
   return {
-    waitForDecision: ({ artifactId: rawArtifactId, signal, readRequest, subscribeChanges }) => {
+    waitForDecision: ({ artifactId: rawArtifactId, request, signal, readRequest, subscribeChanges }) => {
       const artifactId = normalizeId(rawArtifactId);
       if (!artifactId) return Promise.reject(new Error('approval_artifact_id_required'));
       if (signal?.aborted) {
@@ -160,6 +162,7 @@ export function createBlockingApprovalCoordinator(): BlockingApprovalCoordinator
         let settled = false;
         let subscription: ReturnType<BlockingApprovalChangeSubscription> | undefined;
         const waiter: Waiter = {
+          request,
           resolve: (value) => {
             if (settled) { if (value.decision === 'approve') void value.tokenExecution?.dispose(); return; }
             if (value.decision === 'approve' && value.tokenExecution) {
@@ -276,6 +279,13 @@ export function createBlockingApprovalCoordinator(): BlockingApprovalCoordinator
       if (!artifactId) return { resolved: false };
       const waiters = waitersByArtifactId.get(artifactId);
       if (!waiters || waiters.size === 0) return { resolved: false };
+      if (!('kind' in request) && decision === 'approve' && requiresLiveCliApprovalOrigin(request)) {
+        const [waiter] = waiters;
+        if (waiters.size !== 1 || !waiter || 'kind' in waiter.request
+          || decisionAuthority !== 'present_user' || !matchesLiveCliApprovalDecision(waiter.request, request)) {
+          return { resolved: false };
+        }
+      }
 
       const resolvedDecision = readDecision(request) ?? { decision, request };
       if (resolvedDecision.decision === 'approve' && 'requesterConfirmation' in request

@@ -6,7 +6,7 @@ import { deriveSessionMessageReplyReturnLocalIdV1, SessionMessageReplyReadResult
   SessionMessageReplyMutationResultV1Schema, SessionMessageReplyCapabilityV1Schema,
   SessionMessageReplyMachinePendingPageV1Schema,
   type SessionMessageReplyAccountMutationV1,
-  type SessionMessageReplyMutationResultV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+  type SessionMessageReplyMutationResultV1, type SessionMessageReplyPublicationV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import type { SessionMessageRefV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageRefV1';
 import { V2SessionByIdNotFoundSchema } from '@happier-dev/protocol/sessions/control/contract';
 import type { SessionMessageReplyOutcomeV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
@@ -48,7 +48,9 @@ export type DiscussionWorkflowReplyReturnPublication = Readonly<{
 }>;
 export type DiscussionReplyReturnPublication = DiscussionSessionReplyReturnPublication | DiscussionWorkflowReplyReturnPublication;
 export type DiscussionReplyReturnPublisher = (input: DiscussionReplyReturnPublication,
-  options?: Readonly<{ signal?: AbortSignal }>) => Promise<DiscussionAgentPostResponseV1>;
+  options?: Readonly<{ signal?: AbortSignal }>) => Promise<DiscussionAgentPostResponseV1
+    | Readonly<{ kind: 'workflow_publication_confirmed'; receipt: import('@happier-dev/protocol/discussions/actions').DiscussionPostResultV1 }>
+    | Extract<SessionMessageReplyPublicationV1, { kind: 'approval_pending' }>>;
 type ReplyAddress = Readonly<{ credentials: Pick<StoredCredentials, 'token'>; sessionId: string; localId: string; signal?: AbortSignal;
   resolveAuthorizationHeaders?: (request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
 }>;
@@ -252,7 +254,7 @@ export async function recoverSessionMessageRepliesForMachine(input: Readonly<{
       // The hosted requester branch consumes C3's resource publisher only;
       // ordinary Session-return ACKs remain on their incumbent Machine authority.
       if (input.requesterSessionId !== undefined && !progress.discussion) continue;
-      if (progress.mode !== 'return' || progress.disposition !== 'return_pending'
+      if (progress.mode !== 'return' || progress.disposition !== 'return_pending' || progress.returnPublication?.kind === 'approval_pending'
         || !progress.sourceSession && !progress.discussion && !progress.humanOrigin || !progress.outcome) continue;
       if (!await current()) return;
       const outcome = progress.outcome;

@@ -10,6 +10,7 @@ import { QualifiedConnectedAccountRefSchema, type QualifiedConnectedAccountRef }
 import { PluginContributionLocalIdSchema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { type QualifiedConnectedAccountConfigurationSnapshotV4, type QualifiedConnectedAccountConfigurationTargetV4, type QualifiedConnectedAccountCredentialMetadataV4, type QualifiedConnectedAccountCredentialSnapshotV4, type QualifiedConnectedAccountServiceRef, type QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { acceptsManagedResourceDispositions, readManagedResourceDependenciesInTx } from '@/app/machines/managed/managedRead';
+import { readCredentialRotationAudienceInTx, settleCredentialSavedSecretCustodyInTx, validateCredentialSavedSecretCustody, CredentialSavedSecretRefusal, type CredentialSavedSecretCustody } from "./credentialSavedSecretCustody";
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
@@ -85,7 +86,9 @@ export type QualifiedConnectedServiceCredentialMutationResult =
     | Readonly<{ status: "provider_identity_mismatch" }>
     | Readonly<{ status: "authentication_mode_mismatch" }>
     | Readonly<{ status: "revision_required" }>
-    | Readonly<{ status: "storage_mode_mismatch" }>;
+    | Readonly<{ status: "storage_mode_mismatch" }>
+    | Readonly<{ status: "saved_secret_changed" }>
+    | Readonly<{ status: "saved_secret_unavailable" }>;
 
 export type QualifiedConnectedAccountConfigurationMutationResult =
     | Readonly<{
@@ -442,6 +445,8 @@ type QualifiedCredentialMutationCommonParams = Readonly<{
     refreshLeaseOwnerId?: string;
     legacyIdentity?: Readonly<{ serviceId: string; profileId: string }>;
     legacyExpiresAt?: Date | null;
+    savedSecretResourceIds?: readonly string[];
+    savedSecretCustody?: CredentialSavedSecretCustody;
     now?: Date;
 }>;
 
@@ -557,6 +562,7 @@ export type QualifiedConnectedAccountSourceIdentity = Readonly<{
         | typeof CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1
         | null;
     contributionContractVersion: string | null;
+    savedSecretResourceIds?: readonly string[];
 }>;
 
 function projectQualifiedConnectedAccountSourceIdentity(
@@ -575,6 +581,7 @@ function projectQualifiedConnectedAccountSourceIdentity(
         authenticationModeId: current.authenticationModeId,
         directExportContract: projection.directExportContract,
         contributionContractVersion: projection.contributionContractVersion,
+        ...(projection.savedSecretResourceIds?.length ? { savedSecretResourceIds: projection.savedSecretResourceIds } : {}),
     };
 }
 
@@ -748,6 +755,7 @@ function prepareQualifiedConnectedAccountCredentialCreate(params: Readonly<{
     authenticationModeId: string;
     accountMode: "plain" | "e2ee";
     content: StoredJsonContentEnvelope;
+    savedSecretResourceIds?: readonly string[];
     metadata: QualifiedConnectedAccountCredentialMetadataV4;
     directExportContract?: typeof CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 | null;
     contributionContractVersion?: string;
@@ -779,6 +787,7 @@ function prepareQualifiedConnectedAccountCredentialCreate(params: Readonly<{
             ...(params.contributionContractVersion
                 ? { contributionContractVersion: params.contributionContractVersion }
                 : {}),
+            ...(params.savedSecretResourceIds?.length ? { savedSecretResourceIds: [...params.savedSecretResourceIds] } : {}),
             values: params.metadata,
         },
         configurationRevision,
@@ -801,7 +810,12 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
     preparedCreate: QualifiedConnectedAccountPreparedCreate | null,
     accountEncryptionTransitionMode?: "plain" | "e2ee",
 ): Promise<QualifiedConnectedServiceCredentialMutationResult> {
-    const recheckAdmission = await acquireAccountCredentialSourceTeamAdmissionInTx(tx, { accountId: params.accountId, intent: 'exclusive' });
+    const readAdditionalAccountIds = params.savedSecretCustody?.rotations?.length
+        ? () => readCredentialRotationAudienceInTx(tx, params) : undefined;
+    // The Account fence orders resource mutations before the current revision reads.
+    const recheckAdmission = await acquireAccountCredentialSourceTeamAdmissionInTx(tx, {
+        accountId: params.accountId, intent: 'exclusive', readAdditionalAccountIds,
+    });
     if (params.expectedCredentialRevision === null) {
         if (params.expectedConfigurationRevision !== undefined) {
             throw new Error(
@@ -910,6 +924,10 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
             metadata: current.metadata,
         })
         : null;
+    const heldSecretIds = currentProjection?.savedSecretResourceIds ?? [];
+    if (!accountEncryptionTransitionMode && !validateCredentialSavedSecretCustody(params, heldSecretIds)) {
+        return { status: "saved_secret_unavailable" };
+    }
     const metadataSettlement =
         settleQualifiedConnectedAccountCredentialMetadata({
             current: currentProjection?.presentation,
@@ -930,6 +948,7 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
             accountMode,
             content: params.content,
             metadata: metadataSettlement.metadata,
+            savedSecretResourceIds: params.savedSecretResourceIds,
             ...(params.directExportContract
                 ? { directExportContract: params.directExportContract }
                 : {}),
@@ -954,11 +973,13 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
         ?? (authenticationModeUnchanged
             ? currentProjection?.contributionContractVersion ?? null
             : null);
+    const savedSecretResourceIds = params.savedSecretResourceIds ?? heldSecretIds;
     const metadata: QualifiedConnectedServiceCredentialStoredMetadataV4 =
         effectivePreparedCreate?.metadata ?? {
             v: 4,
             storage: "stored_envelope_v1",
             values: metadataSettlement.metadata,
+            ...(savedSecretResourceIds.length ? { savedSecretResourceIds: [...savedSecretResourceIds] } : {}),
             credentialRevision,
             ...(retainedDirectExportContract === CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1
                 ? { directExportContract: retainedDirectExportContract }
@@ -1006,6 +1027,7 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
                     : {}),
             },
         });
+        if (params.savedSecretCustody) await settleCredentialSavedSecretCustodyInTx(tx, params);
         await recheckAdmission();
         return {
             status: "written",
@@ -1049,6 +1071,7 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
             where: { accountId: params.accountId, credentialId: current.id },
         });
     }
+    if (params.savedSecretCustody) await settleCredentialSavedSecretCustodyInTx(tx, params);
     await recheckAdmission();
     return {
         status: "written",
@@ -1111,7 +1134,9 @@ function canonicalizeQualifiedCredentialMutation(
             ),
         content: StoredJsonContentEnvelopeSchema.parse(params.content),
         ...(params.reconnect ? { reconnect: params.reconnect } : {}),
-        ...(params.directExportContract
+        ...(params.savedSecretResourceIds ? { savedSecretResourceIds: params.savedSecretResourceIds } : {}),
+        ...(params.savedSecretCustody ? { savedSecretCustody: params.savedSecretCustody } : {}),
+        ...(params.directExportContract !== undefined
             ? { directExportContract: params.directExportContract }
             : {}),
         ...(params.contributionContractVersion
@@ -1222,6 +1247,7 @@ export async function prepareQualifiedConnectedServiceCredentialCreate(
                 accountMode,
                 content: canonicalParams.content,
                 metadata: canonicalParams.metadata,
+                savedSecretResourceIds: canonicalParams.savedSecretResourceIds,
                 ...(canonicalParams.directExportContract
                     ? { directExportContract: canonicalParams.directExportContract }
                     : {}),
@@ -1278,6 +1304,7 @@ export async function settlePreparedQualifiedConnectedServiceCredentialCreate(
             return result;
         });
     } catch (error) {
+        if (error instanceof CredentialSavedSecretRefusal) return { status: error.status };
         if (!isUniqueConstraintError(error)) throw error;
         const current = await readCurrentByQualifiedRef(
             db,
@@ -1334,23 +1361,23 @@ export async function mutateQualifiedConnectedServiceCredential(
     }
     const canonicalParams =
         canonicalizeQualifiedCredentialMutation(params);
-    return await inTx(async (tx) => {
-        const result =
-            await mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
-                tx,
-                canonicalParams,
-                null,
-            );
-        if (result.status === "written") {
-            await recordConnectedServiceAccountProfileChange({
-                tx,
-                accountId: canonicalParams.accountId,
-                service: canonicalParams.ref.service,
-                reason: 'credential-replace',
-            });
-        }
-        return result;
-    });
+    try {
+        return await inTx(async (tx) => {
+            const result = await mutateQualifiedConnectedServiceCredentialWithPreparedInTx(tx, canonicalParams, null);
+            if (result.status === "written") {
+                await recordConnectedServiceAccountProfileChange({
+                    tx,
+                    accountId: canonicalParams.accountId,
+                    service: canonicalParams.ref.service,
+                    reason: 'credential-replace',
+                });
+            }
+            return result;
+        });
+    } catch (error) {
+        if (error instanceof CredentialSavedSecretRefusal) return { status: error.status };
+        throw error;
+    }
 }
 
 export async function readQualifiedConnectedAccountConfiguration(params: Readonly<{
@@ -2308,6 +2335,7 @@ async function readQualifiedConnectedServiceCredentialInTx(
     params: Readonly<{
         accountId: string;
         ref: QualifiedConnectedAccountRef;
+        legacyProjection?: true;
     }>,
 ): Promise<QualifiedConnectedServiceCredentialLegacyReadResult> {
     const accountModeResult =
@@ -2337,6 +2365,9 @@ async function readQualifiedConnectedServiceCredentialInTx(
             rowId: row.id,
             metadata: row.metadata,
         });
+    if (params.legacyProjection && projection.savedSecretResourceIds?.length) {
+        return { status: "unsupported_format" };
+    }
     const isV4 = projection.format === "v4";
     const content = decodeQualifiedConnectedServiceCredentialRowContent({
         accountId: params.accountId,
@@ -2472,6 +2503,7 @@ export async function readQualifiedConnectedServiceCredentialForLegacyProjection
         await readQualifiedConnectedServiceCredentialInTx(tx, {
             accountId: params.accountId,
             ref,
+            legacyProjection: true,
         }));
 }
 

@@ -37,7 +37,6 @@ type ActiveInvocation = Readonly<{
   actionId: string;
   scope: ActionOperationScope;
   controller: AbortController;
-  cancellation: 'unsupported' | 'supported';
   result: Promise<ActionExecuteResult>;
   response: Promise<ActionExecuteResult>;
   notifyCancellationRequested: () => void;
@@ -98,7 +97,7 @@ function isFiniteProjectCommand(actionId: string): boolean {
 }
 
 function isUnconfirmedOwnedOutcome(actionId: string, result: ActionExecuteResult): boolean {
-  if (actionId === 'machines.managed.power.set' || actionId === 'machines.managed.delete' || actionId === 'machines.managed.rebuild'
+  if (actionId === 'machines.reboot' || actionId === 'machines.managed.power.set' || actionId === 'machines.managed.delete' || actionId === 'machines.managed.rebuild'
     || actionId === 'machines.managed.acquire' || actionId === 'machines.managed.bootstrap.retry') {
     return !result.ok && result.errorCode === 'action_outcome_unknown';
   }
@@ -151,9 +150,17 @@ export function createActionOperationRunner(deps: Readonly<{
         operationReview: { waitForResume: async () => { throw new Error('action_operation_unavailable'); } },
       });
     }
-    const existing = request.requestId
+    let existing = request.requestId
       ? deps.store.findByRequestIdentity(request.scope, request.actionId, request.requestId)
       : null;
+    if (!existing && action.actionId === 'machines.reboot' && request.requestId) {
+      try {
+        existing = await deps.store.restoreRebootDispatch(request.scope, request.requestId)
+          ?? deps.store.findByRequestIdentity(request.scope, request.actionId, request.requestId);
+      } catch {
+        return { ok: false, errorCode: 'action_operation_unavailable', error: 'action_operation_unavailable' };
+      }
+    }
     const spawnInput = request.actionId === 'session.spawn_new' ? SessionSpawnNewInputV2Schema.safeParse(request.input) : null;
     const inputIdentity = createCanonicalJsonSigningInput(spawnInput?.success
       ? { ...spawnInput.data, ...normalizeSessionCreationSelectionIdentityV1(spawnInput.data) }
@@ -170,7 +177,6 @@ export function createActionOperationRunner(deps: Readonly<{
       && previousCreation.data.retryable ? previousCreation.data : undefined;
     const invoke = async (
       operationId: string,
-      cancellation: 'unsupported' | 'supported',
       resumeActionRequest = false,
     ): Promise<ActionExecuteResult> => {
       const controller = new AbortController();
@@ -212,6 +218,7 @@ export function createActionOperationRunner(deps: Readonly<{
           }
         }
         if (update.state === 'running') deps.store.markRunning(operationId);
+        if (update.cancellation) deps.store.updateCancellation(operationId, update.cancellation);
         if (update.observation === null) deps.store.updateObservation(operationId, null);
         else if (update.observation) {
           const observation = ActionOperationObservationV1Schema.safeParse(update.observation);
@@ -287,9 +294,10 @@ export function createActionOperationRunner(deps: Readonly<{
             }
           } else {
             const failure = { errorCode: executionResult.errorCode, error: executionResult.error };
-            // Only named Project and managed-controller producers carry these
+            // Only named Project and Machine producers carry these
             // validated public facts. Arbitrary executor details remain private.
-            const reviewedFailure = isFiniteProjectCommand(action.actionId) || action.actionId.startsWith('machines.managed.')
+            const reviewedFailure = isFiniteProjectCommand(action.actionId) || action.actionId === 'machines.reboot'
+              || action.actionId.startsWith('machines.managed.')
               ? ActionOperationFailureV1Schema.safeParse({ ...failure, details: executionResult.details }) : null;
             deps.store.fail(operationId, reviewedFailure?.success ? reviewedFailure.data : failure);
           }
@@ -329,7 +337,7 @@ export function createActionOperationRunner(deps: Readonly<{
       const response = action.actionId === 'session.spawn_new'
         ? result
         : Promise.race([result, acceptance]);
-      active.set(operationId, { actionId: action.actionId, scope: request.scope, controller, cancellation, result, response,
+      active.set(operationId, { actionId: action.actionId, scope: request.scope, controller, result, response,
         ...(action.actionId === 'projects.service.relocate' ? { serviceMoveStart: { claimed: false } } : {}),
         resumeSetupReview: retainedReview.resume,
         refreshSetupReview: retainedReview.refresh,
@@ -343,6 +351,9 @@ export function createActionOperationRunner(deps: Readonly<{
       if (invocation) {
         if (existing.setupReview) invocation.resumeSetupReview();
         return await invocation.response;
+      }
+      if (action.actionId === 'machines.reboot' && existing.observation?.code === 'action_outcome_unknown') {
+        return { ok: false, errorCode: 'action_outcome_unknown', error: 'action_outcome_unknown' };
       }
       // Deferred approval is an intermediate result from the generic Action
       // executor, not the tracked Action's terminal effect. Retain its receipt as
@@ -358,8 +369,8 @@ export function createActionOperationRunner(deps: Readonly<{
         ? 'fresh'
         : action.operationReentry?.(existing) ?? (settled ? 'replay' : 'refuse');
       if (reentry === 'replay' && settled) return settled;
-      if (reentry === 'reinvoke') return await invoke(existing.operationId, existing.cancellation);
-      if (reentry === 'resume') return await invoke(existing.operationId, existing.cancellation, true);
+      if (reentry === 'reinvoke') return await invoke(existing.operationId);
+      if (reentry === 'resume') return await invoke(existing.operationId, true);
       if (reentry !== 'fresh') {
         return { ok: false, errorCode: 'action_operation_unavailable', error: 'action_operation_unavailable' };
       }
@@ -386,7 +397,7 @@ export function createActionOperationRunner(deps: Readonly<{
     });
     request.onOperation?.(created);
     if (!isFiniteProjectCommand(action.actionId)) deps.store.markRunning(operationId);
-    return await invoke(operationId, cancellation);
+    return await invoke(operationId);
   };
 
   const cancel = (scope: ActionOperationQueryScope, operationId: string): ActionOperationCancelV1Response => {
@@ -396,7 +407,7 @@ export function createActionOperationRunner(deps: Readonly<{
       return { kind: 'already_settled' };
     }
     const invocation = active.get(operationId);
-    if (!invocation || invocation.cancellation === 'unsupported') return { kind: 'unsupported' };
+    if (!invocation || snapshot.cancellation === 'unsupported') return { kind: 'unsupported' };
     invocation.controller.abort(createCancellationRequestError());
     invocation.notifyCancellationRequested();
     return { kind: 'requested' };
