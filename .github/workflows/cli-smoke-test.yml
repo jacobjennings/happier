@@ -7,6 +7,7 @@ on:
       - 'apps/cli/**'
       - 'packages/cli-common/**'
       - 'packages/plugin-sdk/**'
+      - 'packages/sdk/**'
       - '.github/workflows/cli-smoke-test.yml'
       - 'scripts/pipeline/smoke/cli-smoke.mjs'
   pull_request:
@@ -15,6 +16,7 @@ on:
       - 'apps/cli/**'
       - 'packages/cli-common/**'
       - 'packages/plugin-sdk/**'
+      - 'packages/sdk/**'
       - '.github/workflows/cli-smoke-test.yml'
       - 'scripts/pipeline/smoke/cli-smoke.mjs'
   workflow_dispatch:
