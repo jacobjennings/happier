@@ -24,6 +24,7 @@ export type TypescriptModuleInspectionOptions = Readonly<{ exports?: readonly st
 
 export type TypescriptModuleInspectionSession = Readonly<{
   inspect(path: string, options?: TypescriptModuleInspectionOptions): Promise<unknown>;
+  isClosed(): boolean;
   close(): Promise<void>;
 }>;
 
@@ -203,6 +204,9 @@ export function createTypescriptModuleInspectionSession({
         child.stdin.write(`${JSON.stringify({ id, path, ...(options?.exports ? { exports: options.exports } : {}) })}\n`);
       });
     },
+    isClosed(): boolean {
+      return closed || child.stdin.destroyed;
+    },
     async close(): Promise<void> {
       if (!closed && !child.stdin.destroyed) child.stdin.end();
       await closedPromise;
@@ -230,4 +234,55 @@ export async function withTypescriptModuleInspectionSession<T>(operation: () => 
   } finally {
     await session.close();
   }
+}
+
+/**
+ * Runs inspections across a bounded pool of reusable worker processes. Each
+ * worker keeps its loaded TypeScript/SDK module graph across healthy plugins
+ * and recycles immediately whenever an inspection fails or its worker exits,
+ * preserving per-plugin failure isolation without cold-booting tsx per plugin.
+ */
+export async function mapWithTypescriptModuleInspectionWorkers<T, R>(
+  values: readonly T[],
+  maxConcurrent: number,
+  map: (value: T, index: number) => Promise<R>,
+  options: Readonly<{ shouldRecycleWorker?: (result: R) => boolean }> = {},
+): Promise<readonly R[]> {
+  if (!Number.isInteger(maxConcurrent) || maxConcurrent < 1) {
+    throw new Error('TypeScript inspection concurrency must be a positive integer');
+  }
+  const results = new Array<R>(values.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(maxConcurrent, values.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    let session: TypescriptModuleInspectionSession | null = null;
+    const closeSession = async () => {
+      const active = session;
+      session = null;
+      if (active) await active.close().catch(() => undefined);
+    };
+    try {
+      while (nextIndex < values.length) {
+        const index = nextIndex;
+        nextIndex += 1;
+        if (!session || session.isClosed()) {
+          await closeSession();
+          session = createTypescriptModuleInspectionSession();
+        }
+        try {
+          const result = await activeInspectionSession.run(session, () => map(values[index] as T, index));
+          results[index] = result;
+          if (session.isClosed() || options.shouldRecycleWorker?.(result)) {
+            await closeSession();
+          }
+        } catch (error) {
+          await closeSession();
+          throw error;
+        }
+      }
+    } finally {
+      await closeSession();
+    }
+  }));
+  return Object.freeze(results);
 }

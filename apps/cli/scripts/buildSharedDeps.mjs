@@ -478,13 +478,40 @@ export async function publishBundledPluginArtifactsAfterWorkspaceBuild(opts = {}
   const publish = opts.publishBundledPluginArtifactsImpl ?? runCanonicalBundledPluginArtifactPublisher;
   const mode = opts.bundledPluginArtifactPublication?.mode
     ?? (String(opts.env?.HAPPIER_DEV_TARGET_EXECUTION ?? '').trim() === '1' ? 'check' : 'write');
+  const publicationMode = opts.publicationMode ?? 'live';
   const aggregateOnly = pluginWorkspaceNames.length === 0
     || opts.bundledPluginArtifactPublication?.aggregateOnly === true;
+  // In artifact publication mode, packages declaring `build:ui` compile their
+  // `dist/happier-plugin-ui` graph during Stage 2 (`ensureWorkspacePackagesBuilt`).
+  // Snapshot their pre-publish manifest bytes so we skip redundant sequential
+  // source-UI recompilation when Stage 3 left the manifest unchanged.
+  const reuseBuiltArtifactUiManifestBytes = new Map();
+  if (
+    mode === 'write'
+    && isArtifactPublicationMode(publicationMode)
+    && opts.bundledPluginArtifactPublication?.aggregateOnly !== true
+  ) {
+    for (const workspaceName of sourcePluginUiWorkspaceNames) {
+      const packageDir = resolveBundledWorkspacePackageDir({ repoRoot, workspaceName });
+      if (!packageDir) continue;
+      const packageJsonPath = resolve(packageDir, 'package.json');
+      const manifestPath = resolve(packageDir, '.happier-plugin', 'plugin.json');
+      if (!existsSync(packageJsonPath) || !existsSync(manifestPath)) continue;
+      try {
+        const packageJson = JSON.parse(readFileSync(packageJsonPath, 'utf8'));
+        if (typeof packageJson?.scripts?.['build:ui'] === 'string' && packageJson.scripts['build:ui'].trim()) {
+          reuseBuiltArtifactUiManifestBytes.set(workspaceName, readFileSync(manifestPath));
+        }
+      } catch {
+        // Leave invalid manifests in scope so downstream validation reports them.
+      }
+    }
+  }
   const published = pluginWorkspaceNames.length === 0 && pluginFailures.length === 0 ? true : await publish({
     repoRoot,
     workspaceNames: pluginWorkspaceNames,
     pluginFailures,
-    publicationMode: opts.publicationMode ?? 'live',
+    publicationMode,
     env: opts.env ?? process.env,
     quiet: opts.quiet === true,
     progress: opts.progress === true,
@@ -496,8 +523,29 @@ export async function publishBundledPluginArtifactsAfterWorkspaceBuild(opts = {}
     throw new Error('Canonical bundled plugin artifact publisher did not complete');
   }
   if (mode === 'write' && opts.bundledPluginArtifactPublication?.aggregateOnly !== true) {
-    const { prepareSourceCliPluginUiArtifacts } = await import('./prepareSourcePluginUiArtifacts.mjs');
-    await prepareSourceCliPluginUiArtifacts({ repoRoot, workspaceNames: sourcePluginUiWorkspaceNames, pluginFailures });
+    const remainingSourcePluginUiWorkspaceNames = reuseBuiltArtifactUiManifestBytes.size === 0
+      ? sourcePluginUiWorkspaceNames
+      : sourcePluginUiWorkspaceNames.filter((workspaceName) => {
+          const prePublishManifest = reuseBuiltArtifactUiManifestBytes.get(workspaceName);
+          if (!prePublishManifest) return true;
+          const packageDir = resolveBundledWorkspacePackageDir({ repoRoot, workspaceName });
+          const manifestPath = resolve(packageDir, '.happier-plugin', 'plugin.json');
+          const uiArtifactsManifestPath = resolve(packageDir, 'dist', 'happier-plugin-ui', 'ui-artifacts.json');
+          if (!existsSync(manifestPath) || !existsSync(uiArtifactsManifestPath)) return true;
+          try {
+            return !readFileSync(manifestPath).equals(prePublishManifest);
+          } catch {
+            return true;
+          }
+        });
+    if (remainingSourcePluginUiWorkspaceNames.length > 0) {
+      const { prepareSourceCliPluginUiArtifacts } = await import('./prepareSourcePluginUiArtifacts.mjs');
+      await prepareSourceCliPluginUiArtifacts({
+        repoRoot,
+        workspaceNames: remainingSourcePluginUiWorkspaceNames,
+        pluginFailures,
+      });
+    }
   }
   return true;
 }

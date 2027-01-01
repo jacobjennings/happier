@@ -1,4 +1,5 @@
 import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { availableParallelism } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
 import { build } from 'esbuild';
@@ -192,26 +193,37 @@ export async function buildUniversalPluginUiArtifacts(
         discoverExecutablePluginUiArtifacts(projectRoot, manifestPath, options.exportConditions),
         discoverHostedStaticPluginUiArtifacts(projectRoot, manifestPath),
     ]);
-    const compiled = [];
-    for (const declaration of declarations) {
-        compiled.push(await compileUniversalPluginUiCommonJs({
-            projectRoot,
-            entryPath: declaration.entryPath,
-            artifactId: declaration.artifactId,
-            requestedExports: declaration.requestedExports,
-            exportConditions: options.exportConditions,
-            resolveSourceImport: options.resolveSourceImport,
-            collectionMigrationManifest: declaration.collectionMigrationManifest,
+    const maxConcurrent = Math.min(4, Math.max(2, availableParallelism()));
+    const compileConcurrently = async <T, R>(
+        items: readonly T[],
+        map: (item: T) => Promise<R>,
+    ): Promise<R[]> => {
+        const results = new Array<R>(items.length);
+        let nextIndex = 0;
+        const workerCount = Math.min(maxConcurrent, items.length);
+        await Promise.all(Array.from({ length: workerCount }, async () => {
+            while (nextIndex < items.length) {
+                const index = nextIndex;
+                nextIndex += 1;
+                results[index] = await map(items[index]!);
+            }
         }));
-    }
+        return results;
+    };
+    const compiled = await compileConcurrently(declarations, (declaration) => compileUniversalPluginUiCommonJs({
+        projectRoot,
+        entryPath: declaration.entryPath,
+        artifactId: declaration.artifactId,
+        requestedExports: declaration.requestedExports,
+        exportConditions: options.exportConditions,
+        resolveSourceImport: options.resolveSourceImport,
+        collectionMigrationManifest: declaration.collectionMigrationManifest,
+    }));
 
-    const stagedHostedStatic = [];
-    for (const declaration of hostedStaticDeclarations) {
-        stagedHostedStatic.push(Object.freeze({
-            artifactId: declaration.artifactId,
-            files: await collectHostedStaticFiles(declaration, options.exportConditions, options.resolveSourceImport),
-        }));
-    }
+    const stagedHostedStatic = await compileConcurrently(hostedStaticDeclarations, async (declaration) => Object.freeze({
+        artifactId: declaration.artifactId,
+        files: await collectHostedStaticFiles(declaration, options.exportConditions, options.resolveSourceImport),
+    }));
     const entries: unknown[] = compiled.map((artifact) => {
         const file = Object.freeze({
             relativePath: artifact.relativePath,

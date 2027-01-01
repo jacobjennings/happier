@@ -43,8 +43,21 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
     }
   }
   await mkdir(outputDir, { recursive: true });
+  const runConcurrently = async (items, maxConcurrent, worker) => {
+    const results = new Array(items.length);
+    let nextIndex = 0;
+    const workerCount = Math.min(maxConcurrent, items.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length) {
+        const index = nextIndex;
+        nextIndex += 1;
+        results[index] = await worker(items[index], index);
+      }
+    }));
+    return results;
+  };
   const packageInputs = new Map();
-  for (const { directory, manifest: suppliedManifest, loadManifest, uiArtifacts = true } of plugins) {
+  const pluginOutcomes = await runConcurrently(plugins, 3, async ({ directory, manifest: suppliedManifest, loadManifest, uiArtifacts = true }) => {
     let manifest;
     let candidates = [];
     const packageName = `@happier-dev/plugins-${directory}`;
@@ -52,8 +65,7 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
     const artifactOutputDir = artifactOutputDirs[directory] ?? join(outputDir, directory, 'happier-plugin-ui');
     try {
       manifest = loadManifest ? await loadManifest() : suppliedManifest;
-      pluginManifests[directory] = manifest;
-      if (!uiArtifacts) continue;
+      if (!uiArtifacts) return { directory, manifest };
       candidates = [...new Set([artifactOutputDir, retainedRoots.get(manifest.id),
         producerRoots.get(manifest.id), join(projectRoot, 'dist/happier-plugin-ui')].filter(Boolean))];
       const files = await readSourcePluginUiBuildInputs({ repoDir: repoRoot, pluginDirectory: directory, packages, packageInputs,
@@ -65,60 +77,63 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
         if (record?.version !== 2 || record.fingerprint !== inputFingerprint) continue;
         const retained = await collectBundledPluginUiArtifactSources(repoRoot, [], { [directory]: root }, { [directory]: manifest });
         if (retained.pluginFailures.length > 0) continue;
-        artifactRoots[directory] = root;
-        break;
-      }
-      if (artifactRoots[directory]) {
-        successfulInputs.set(directory, { options, inputFingerprint, reusedRoot: artifactRoots[directory] });
-        continue;
+        return { directory, manifest, artifactRoot: root, successfulInput: { options, inputFingerprint, reusedRoot: root } };
       }
       const manifestPath = join(outputDir, `${directory}.json`);
       await writeFile(manifestPath, JSON.stringify(manifest));
       const { artifactsRoot } = await buildUniversalPluginUiArtifacts(projectRoot, manifestPath,
         { ...buildOptions, outputDir: artifactOutputDir });
-      artifactRoots[directory] = artifactsRoot;
-      successfulInputs.set(directory, { options, inputFingerprint });
+      return { directory, manifest, artifactRoot: artifactsRoot, successfulInput: { options, inputFingerprint } };
     } catch (error) {
       const retained = retainedInputs.get(packageName);
       if (retained) {
         // Retained bytes keep the declaration they were compiled against,
         // including when a valid new manifest has an uncompilable UI.
         manifest = retained.manifest;
-        pluginManifests[directory] = manifest;
         candidates = [retained.root];
       }
-      compilationFailures.push(createBundledPluginPublicationFailure({ repoRoot,
-        packageName, pluginId: manifest?.id,
-        code: 'plugin_ui_artifact_invalid', error }));
-      // The compiler leaves prior publications intact. The inventory owner
-      // selects only a candidate whose manifest and complete graph validate.
-      artifactRoots[directory] = candidates;
       // Finite runtime construction collects these roots even when UI is
       // unavailable. Absence of a manifest keeps artifact admission closed.
       await mkdir(artifactOutputDir, { recursive: true });
+      return {
+        directory,
+        ...(manifest !== undefined ? { manifest } : {}),
+        // The compiler leaves prior publications intact. The inventory owner
+        // selects only a candidate whose manifest and complete graph validate.
+        artifactRoot: candidates,
+        compilationFailure: createBundledPluginPublicationFailure({ repoRoot,
+          packageName, pluginId: manifest?.id,
+          code: 'plugin_ui_artifact_invalid', error }),
+      };
     }
+  });
+  for (const outcome of pluginOutcomes) {
+    if (Object.hasOwn(outcome, 'manifest')) pluginManifests[outcome.directory] = outcome.manifest;
+    if (Object.hasOwn(outcome, 'artifactRoot')) artifactRoots[outcome.directory] = outcome.artifactRoot;
+    if (outcome.successfulInput) successfulInputs.set(outcome.directory, outcome.successfulInput);
+    if (outcome.compilationFailure) compilationFailures.push(outcome.compilationFailure);
   }
   const result = await generateBundledPluginUiArtifacts({
     repoRoot, outputPath, artifactRoots, artifactOutputDirs, artifactStoreDir,
     pluginManifests, compilationFailures, publicationMode: 'source',
   });
   const publicationPackageInputs = new Map();
-  for (const [directory, input] of successfulInputs) {
-    if (result.pluginFailures.some((failure) => failure.packageName === `@happier-dev/plugins-${directory}`)) continue;
+  await runConcurrently([...successfulInputs.entries()], 4, async ([directory, input]) => {
+    if (result.pluginFailures.some((failure) => failure.packageName === `@happier-dev/plugins-${directory}`)) return;
     // An interactive source edit during compilation does not make the served
     // graph unusable, but it cannot certify unchanged-input reuse next time.
     const files = await readSourcePluginUiBuildInputs({ repoDir: repoRoot, pluginDirectory: directory, packages,
       packageInputs: publicationPackageInputs, resolveSourceImport: buildOptions.resolveSourceImport });
-    if (await readBuildInputIdentity({ sourceDir: repoRoot, files, options: input.options }) !== input.inputFingerprint) continue;
+    if (await readBuildInputIdentity({ sourceDir: repoRoot, files, options: input.options }) !== input.inputFingerprint) return;
     const root = result.artifactRoots[directory] ?? artifactOutputDirs[directory] ?? artifactRoots[directory];
     // Borrowed producer roots stay read-only. Consumer-owned graphs can retain
     // their admitted manifest even when identical bytes were reused.
-    if (input.reusedRoot && resolve(root) === input.reusedRoot && !artifactStoreDir && !artifactOutputDirs[directory]) continue;
+    if (input.reusedRoot && resolve(root) === input.reusedRoot && !artifactStoreDir && !artifactOutputDirs[directory]) return;
     const record = await readJsonIfExists(join(root, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD));
-    if (record?.version === 2 && record.fingerprint === input.inputFingerprint && record.manifest && record.packageName) continue;
+    if (record?.version === 2 && record.fingerprint === input.inputFingerprint && record.manifest && record.packageName) return;
     await writeJsonAtomic(join(root, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD), { version: 2, fingerprint: input.inputFingerprint,
       packageName: `@happier-dev/plugins-${directory}`, manifest: pluginManifests[directory] });
-  }
+  });
   for (const diagnostic of result.diagnostics) {
     const unavailable = result.pluginFailures.some((failure) => failure.pluginId === diagnostic.pluginId);
     console.error(`[plugin:${diagnostic.pluginId}] ${diagnostic.code}: ${diagnostic.message} (${unavailable ? 'UI unavailable' : 'serving last-green UI'})`);
