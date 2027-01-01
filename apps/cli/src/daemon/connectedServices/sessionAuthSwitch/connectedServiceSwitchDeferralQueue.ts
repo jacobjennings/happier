@@ -114,6 +114,11 @@ type SessionTurnState = {
   // Identifies which forced boundary currently owns `forcedSwitchInterruptedLiveTurn = true`, so a
   // skipped/failed switch never leaves its own interruption marker behind even if `version` moved.
   forcedInterruptionOwner: ProvisionalForcedBoundary | null;
+  // True between Pending prompt admission (`prompt_or_steer` with `requestedAction` and
+  // `activeTurnId: null`) and the upcoming turn's real start, explicit Pending cancellation,
+  // or bounded Pending admission expiry.
+  pendingAdmissionActive: boolean;
+  pendingAdmissionTimer: ReturnType<typeof setTimeout> | null;
 };
 
 type ProvisionalForcedBoundary = {
@@ -124,6 +129,7 @@ type ProvisionalForcedBoundary = {
   previousLastEvent: ConnectedServiceTurnLifecycleEvent | null;
   readonly previousForcedSwitchInterruptedLiveTurn: boolean;
   readonly previousForcedInterruptionOwner: ProvisionalForcedBoundary | null;
+  readonly previousPendingAdmissionActive: boolean;
   completedAtBoundary: boolean;
   committed: boolean;
 };
@@ -157,6 +163,9 @@ type TurnIdentityInput = Readonly<{
   turnId?: string;
   fallbackTurnId?: string;
   trackedActiveTurnId?: string;
+  isPendingAdmissionSample?: boolean;
+  pendingAdmissionStart?: boolean;
+  pendingAdmissionCancel?: boolean;
 }>;
 
 export class ConnectedServiceSwitchDeferralConflictError extends Error {
@@ -235,7 +244,11 @@ function createDeferredPromise(): Readonly<{
 
 export type ConnectedServiceSwitchDeferralQueue = Readonly<{
   requestSwitch: (input: ConnectedServiceSwitchRequest) => Promise<unknown>;
-  inspectTerminalTurn: (input: TurnIdentityInput) => { accepted: boolean; activeTurnId: string | null };
+  inspectTerminalTurn: (input: TurnIdentityInput) => {
+    accepted: boolean;
+    activeTurnId: string | null;
+    pendingAdmissionActive?: boolean;
+  };
   recordTurnLifecycleEvent: (input: TurnIdentityInput & { event: ConnectedServiceTurnLifecycleEvent }) => boolean;
   isTurnInFlight: (sessionId: string) => boolean;
   getActiveTurnId: (sessionId: string) => string | null;
@@ -283,9 +296,42 @@ export function createConnectedServiceSwitchDeferralQueue(
       forcedSwitchInterruptedLiveTurn: false,
       provisionalForcedBoundary: null,
       forcedInterruptionOwner: null,
+      pendingAdmissionActive: false,
+      pendingAdmissionTimer: null,
     };
     turnStateBySessionId.set(sessionId, created);
     return created;
+  };
+
+  const clearPendingAdmissionTimer = (state: SessionTurnState): void => {
+    if (!state.pendingAdmissionTimer) return;
+    clearTimeout(state.pendingAdmissionTimer);
+    state.pendingAdmissionTimer = null;
+  };
+
+  const schedulePendingAdmissionTimeout = (sessionId: string, state: SessionTurnState): void => {
+    clearPendingAdmissionTimer(state);
+    const expectedVersion = state.version;
+    state.pendingAdmissionTimer = setTimeout(() => {
+      state.pendingAdmissionTimer = null;
+      if (turnStateBySessionId.get(sessionId) !== state) return;
+      if (state.version !== expectedVersion || !state.pendingAdmissionActive) return;
+      state.version += 1;
+      advanceTurnLifecycleSequence(sessionId);
+      state.pendingAdmissionActive = false;
+      state.inFlight = false;
+      state.activeTurnId = null;
+      state.activeTurnRequiresCorrelation = false;
+      state.lastEvent = 'turn_cancelled';
+      // No live turn ever started for this Pending admission, so do not claim a forced
+      // mid-turn interruption (which would enqueue a spurious continuation prompt).
+      state.forcedSwitchInterruptedLiveTurn = false;
+      state.provisionalForcedBoundary = null;
+      state.forcedInterruptionOwner = null;
+      const pending = pendingBySessionId.get(sessionId);
+      if (!pending) return;
+      void executePendingSwitch(pending, 'completed_at_boundary');
+    }, timeoutMs);
   };
 
   const closeTurnForForcedSwitch = (sessionId: string): ProvisionalForcedBoundary | null => {
@@ -299,20 +345,31 @@ export function createConnectedServiceSwitchDeferralQueue(
       previousLastEvent: state.lastEvent,
       previousForcedSwitchInterruptedLiveTurn: state.forcedSwitchInterruptedLiveTurn,
       previousForcedInterruptionOwner: state.forcedInterruptionOwner,
+      previousPendingAdmissionActive: state.pendingAdmissionActive,
       completedAtBoundary: false,
       committed: false,
     };
+    const wasPendingAdmissionOnly = state.pendingAdmissionActive;
+    clearPendingAdmissionTimer(state);
+    state.pendingAdmissionActive = false;
     // The real terminal can arrive while the switch is deciding whether to
     // proceed. Keep its identity so that it can settle the turn in that window.
     state.lastClosedTurnId = state.activeTurnId ?? state.lastClosedTurnId;
     state.inFlight = false;
     state.lastEvent = 'turn_cancelled';
+    if (wasPendingAdmissionOnly) {
+      // Unstarted Pending admissions must NOT send continuation prompts.
+      state.forcedSwitchInterruptedLiveTurn = false;
+      state.provisionalForcedBoundary = null;
+      state.forcedInterruptionOwner = null;
+      return boundary;
+    }
     // The forced boundary provisionally interrupted a LIVE turn: record the fact for the
     // continuation replay plan, which runs after this close and can no longer observe inFlight
-    // (idle-session manual switches must NOT send continuation prompts; genuinely interrupted ones
-    // must). If a real terminal event closes the turn before signal admission/commit, or if the
-    // switch skips, fails, or recovers an already-exited runner without delivering a signal, this
-    // provisional marker is cleared.
+    // (idle-session manual switches and unstarted Pending admissions must NOT send continuation
+    // prompts; genuinely interrupted live turns must). If a real terminal event closes the turn
+    // before signal admission/commit, or if the switch skips, fails, or recovers an already-exited
+    // runner without delivering a signal, this provisional marker is cleared.
     state.forcedSwitchInterruptedLiveTurn = true;
     state.provisionalForcedBoundary = boundary;
     state.forcedInterruptionOwner = boundary;
@@ -381,6 +438,10 @@ export function createConnectedServiceSwitchDeferralQueue(
       boundary.state.lastEvent = boundary.previousLastEvent;
       boundary.state.forcedSwitchInterruptedLiveTurn = boundary.previousForcedSwitchInterruptedLiveTurn;
       boundary.state.forcedInterruptionOwner = boundary.previousForcedInterruptionOwner;
+      boundary.state.pendingAdmissionActive = boundary.previousPendingAdmissionActive;
+      if (boundary.previousPendingAdmissionActive) {
+        schedulePendingAdmissionTimeout(sessionId, boundary.state);
+      }
       return;
     }
     // A real lifecycle event advanced version while this forced switch was executing, so keep the
@@ -642,19 +703,36 @@ export function createConnectedServiceSwitchDeferralQueue(
     return await deferred.promise;
   };
 
-  const inspectTerminalTurn = (input: TurnIdentityInput): { accepted: boolean; activeTurnId: string | null } => {
+  const inspectTerminalTurn = (input: TurnIdentityInput): {
+    accepted: boolean;
+    activeTurnId: string | null;
+    pendingAdmissionActive: boolean;
+  } => {
     const incomingTurnId = normalizeTurnId(input.turnId) ?? normalizeTurnId(input.fallbackTurnId);
     const state = turnStateBySessionId.get(input.sessionId.trim());
+    const pendingAdmissionActive = state?.pendingAdmissionActive === true;
     // A restored marker seeds custody before the queue sees a lifecycle event. Once it has,
     // an old or failed marker write must never fill in a deliberately unknown live identity.
     const activeTurnId = state?.lastEvent == null ? normalizeTurnId(input.trackedActiveTurnId) : state.activeTurnId;
+    if (input.pendingAdmissionCancel === true) {
+      return { accepted: pendingAdmissionActive, activeTurnId, pendingAdmissionActive };
+    }
+    if (input.isPendingAdmissionSample === true) {
+      return { accepted: false, activeTurnId, pendingAdmissionActive };
+    }
+    if (pendingAdmissionActive) {
+      // Pending admitted a prompt from an idle runner and the upcoming turn has not started yet.
+      // Delayed terminals from earlier turns (typed, fallback, or ID-less) must not release a
+      // waiting restart until the new turn starts, Pending cancels, or the start window expires.
+      return { accepted: false, activeTurnId: null, pendingAdmissionActive: true };
+    }
     if (incomingTurnId === null) {
-      return { accepted: state?.activeTurnRequiresCorrelation !== true, activeTurnId };
+      return { accepted: state?.activeTurnRequiresCorrelation !== true, activeTurnId, pendingAdmissionActive: false };
     }
     const accepted = activeTurnId !== null
       ? activeTurnId === incomingTurnId
       : state?.lastClosedTurnId !== incomingTurnId;
-    return { accepted, activeTurnId };
+    return { accepted, activeTurnId, pendingAdmissionActive: false };
   };
 
   const recordTurnLifecycleEvent = (input: TurnIdentityInput & { event: ConnectedServiceTurnLifecycleEvent }): boolean => {
@@ -670,6 +748,27 @@ export function createConnectedServiceSwitchDeferralQueue(
       const previousActiveTurnId = state.lastEvent === null
         ? normalizeTurnId(input.trackedActiveTurnId)
         : (state.inFlight || hasActiveProvisional) ? state.activeTurnId : null;
+      if (input.pendingAdmissionStart === true) {
+        state.version += 1;
+        advanceTurnLifecycleSequence(sessionId);
+        state.lastClosedTurnId = previousActiveTurnId ?? state.lastClosedTurnId;
+        state.activeTurnId = null;
+        state.activeTurnRequiresCorrelation = false;
+        state.pendingAdmissionActive = true;
+        state.inFlight = true;
+        state.lastEvent = input.event;
+        state.forcedSwitchInterruptedLiveTurn = false;
+        state.provisionalForcedBoundary = null;
+        state.forcedInterruptionOwner = null;
+        state.hasProviderActivityThisTurn = false;
+        schedulePendingAdmissionTimeout(sessionId, state);
+        return true;
+      }
+      if (input.isPendingAdmissionSample === true && state.pendingAdmissionActive) {
+        // A steer sample does not report a turn start or extend the admission deadline.
+        return true;
+      }
+      clearPendingAdmissionTimer(state);
       const activeTurnId = incomingTurnId ?? previousActiveTurnId;
       const continuesProvisionalTurn = hasActiveProvisional && (
         provisional.turnId !== null
@@ -679,7 +778,7 @@ export function createConnectedServiceSwitchDeferralQueue(
       const continuesCorrelatedTurn = state.activeTurnRequiresCorrelation && activeTurnId === state.activeTurnId;
       if (continuesProvisionalTurn) {
         // Same-turn follow-up starts (e.g. provider task_started reusing the prompt_or_steer turn
-        // ID via beginTurnSync, or pending admission without a new turn ID) belong to the
+        // ID via beginTurnSync, or pending steer sampling the same turn) belong to the
         // provisionally timed-out turn. Retain the provisional forced boundary so a matching
         // terminal before signal admission still downgrades to completed_at_boundary without
         // blocking forced admission or losing live-turn restoration if the switch skips.
@@ -701,6 +800,7 @@ export function createConnectedServiceSwitchDeferralQueue(
       if (!continuesInFlightTurnStart) {
         advanceTurnLifecycleSequence(sessionId);
       }
+      state.pendingAdmissionActive = false;
       state.activeTurnId = activeTurnId;
       state.activeTurnRequiresCorrelation = fallbackTurnId !== null || continuesCorrelatedTurn;
       state.inFlight = true;
@@ -720,8 +820,10 @@ export function createConnectedServiceSwitchDeferralQueue(
 
     const terminal = inspectTerminalTurn(input);
     if (!terminal.accepted) return false;
+    clearPendingAdmissionTimer(state);
     state.version += 1;
     advanceTurnLifecycleSequence(sessionId);
+    state.pendingAdmissionActive = false;
     state.lastClosedTurnId = incomingTurnId ?? terminal.activeTurnId ?? state.lastClosedTurnId;
     state.lastEvent = input.event;
     state.inFlight = false;
@@ -792,6 +894,10 @@ export function createConnectedServiceSwitchDeferralQueue(
   const cancelSession = (sessionId: string, reason: 'session_terminated' | 'session_restarting'): void => {
     const normalizedSessionId = String(sessionId ?? '').trim();
     if (!normalizedSessionId) return;
+    const existingState = turnStateBySessionId.get(normalizedSessionId);
+    if (existingState) {
+      clearPendingAdmissionTimer(existingState);
+    }
     turnStateBySessionId.delete(normalizedSessionId);
     if (reason === 'session_terminated') {
       lastTurnLifecycleSequenceBySessionId.delete(normalizedSessionId);
@@ -815,6 +921,9 @@ export function createConnectedServiceSwitchDeferralQueue(
 
   const cancelAll = (reason: 'daemon_shutdown'): void => {
     const pendingEntries = [...pendingBySessionId.values()];
+    for (const state of turnStateBySessionId.values()) {
+      clearPendingAdmissionTimer(state);
+    }
     turnStateBySessionId.clear();
     lastTurnLifecycleSequenceBySessionId.clear();
     for (const pending of pendingEntries) {
