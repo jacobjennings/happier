@@ -5,7 +5,7 @@ import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionO
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionSpawnNewResultV1Schema, projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
 import { clearBugReportUserActionTrail, getBugReportUserActionTrail } from '@/utils/system/bugReportActionTrail';
@@ -39,14 +39,15 @@ describe('Session creation pending settlement', () => {
         const daemonServerId = 'stack_agent-qa-voice-dev__id_default';
         const input = { creationKey: SessionCreationKeyV1Schema.parse('pending-creation'),
             executionTarget: { serverId: home.id, machineId: 'machine-1' }, directory: { kind: 'managed' as const },
+            organizationPlacement: { folderId: 'section-1', tagIds: ['tag-1'] },
             agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
         const running: ActionOperationSnapshotV1 = { version: 1, operationId: 'pending-operation', revision: 2,
             actionId: 'session.spawn_new', state: 'running', scope: { accountId: 'spawn-account', machineId: 'machine-1' },
             requestId: 'transport-request', title: 'Create session', createdAt: 1, startedAt: 2, cancellation: 'supported' };
         const success: SessionSpawnNewResultV1 = { type: 'success', disposition: 'created', sessionId: 'settled-session',
-            executionTarget: { ...input.executionTarget, serverId: daemonServerId }, organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } };
+            executionTarget: { ...input.executionTarget, serverId: daemonServerId }, organizationPlacement: input.organizationPlacement, initialInput: { status: 'notRequested' } };
         const settled: ActionOperationSnapshotV1 = { ...running, revision: 3, state, settledAt: 3,
-            ...(state === 'succeeded' ? { result: success }
+            ...(state === 'succeeded' ? { result: projectSessionSpawnNewActionResultV1(success) }
                 : state === 'failed' ? { error: { errorCode: 'target_unavailable', error: 'operation_refused' } } : {}) };
         const reading = createDeferred<void>();
         const terminal = createDeferred<void>();
@@ -64,7 +65,10 @@ describe('Session creation pending settlement', () => {
             throw new Error(`Unexpected RPC: ${request.method}`);
         });
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
-            sessionSpawnNew: async () => await sessionSpawnNewAction.dispatchSessionSpawnNewToMachine({ payload: input }),
+            sessionSpawnNew: async ({ admittedInput }) => {
+                expect(admittedInput?.organizationPlacement).toEqual(input.organizationPlacement);
+                return await sessionSpawnNewAction.dispatchSessionSpawnNewToMachine({ payload: admittedInput ?? input });
+            },
             actionOperationAction: async ({ actionId, input, signal }) => {
                 expect(input.serverId).toBe(home.id);
                 const { executeActionOperationActionV1 } = await import('@happier-dev/protocol/actions/executor/actionOperationActions');
