@@ -13,7 +13,6 @@ import {
     encodeBase64, encodePlainMachineStoredContent, signAccountContentKeyBindingV1,
 } from '@happier-dev/protocol';
 import { createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
@@ -35,6 +34,7 @@ import { startSocket } from '@/app/api/socket';
 import { registerExternalActionRoutes } from '../actions/registerExternalActionRoutes';
 import { registerExternalActionRpcHandler } from '../../../../../../cli/src/rpc/handlers/externalAction';
 import { createDaemonExternalActionTargetResolver } from '../../../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
+import { buildInstallationProofForMachine } from '../../../../../../cli/src/daemon/identity/proof';
 import { createExternalActionAuthorizedRequestHeaders, mintExternalActionExecutionAuthorization,
     verifyExternalActionExecutionAuthorizationCurrent } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
 import { prepareRequesterAccountActionContext } from '../../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -171,19 +171,24 @@ describe(`packaged app Home authority with ${provider}`, () => {
         }) : null;
         const machineId = randomUUID(), installationId = randomUUID();
         const installation = tweetnacl.sign.keyPair();
-        const installationProof = signMachineInstallationProof({ payload: { version: 1, machineId, installationId, accountId },
-            privateKey: installation.secretKey });
+        const identity = { version: 1 as const, installationId, createdAt: Date.now(),
+            publicKey: encodeBase64(installation.publicKey, 'base64url'), privateKey: encodeBase64(installation.secretKey, 'base64url') };
+        const socketProof = buildInstallationProofForMachine({ identity, machineId, token });
+        const registrationProof = content
+            ? buildInstallationProofForMachine({ identity, machineId, token, contentPublicKey: content.publicKey })
+            : socketProof;
         const headers = { authorization: `Bearer ${token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() };
         const metadata = { host: 'catalog-supplier', platform: process.platform, arch: process.arch,
             homeDir: tmpdir(), happyCliVersion: '0.3.0' };
         const registered = await app.inject({ method: 'POST', url: '/v1/machines', headers,
-            payload: { id: machineId, installationId, installationPublicKey: encodeBase64(installation.publicKey, 'base64url'),
-                installationProof,
+            payload: { id: machineId, installationId, installationPublicKey: registrationProof.installationPublicKey,
+                installationProof: registrationProof.installationProof,
                 ...(machineKey && content && signature ? {
                     dataEncryptionKey: encodeBase64(machineKey.dataEncryptionKey, 'base64'),
                     metadata: encodeBase64(encrypt(machineKey.encryptionKey, 'dataKey', metadata), 'base64'),
                     contentPublicKey: encodeBase64(content.publicKey, 'base64'),
                     contentPublicKeySig: encodeBase64(signature, 'base64'),
+                    contentPublicKeyFingerprint: registrationProof.contentPublicKeyFingerprint,
                 } : { dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, metadata: encodePlainMachineStoredContent(metadata) }) } });
         expect(registered.statusCode, registered.body).toBe(200);
         await db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: new Date(),
@@ -244,7 +249,7 @@ describe(`packaged app Home authority with ${provider}`, () => {
         });
         const daemon = ioClient(origin, { path: '/v1/updates/', transports: ['websocket'], autoConnect: false,
             reconnection: false, auth: { token, clientType: 'machine-scoped', machineId, installationId,
-                installationPublicKey: encodeBase64(installation.publicKey, 'base64url'), installationProof,
+                installationPublicKey: socketProof.installationPublicKey, installationProof: socketProof.installationProof,
                 ...buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) } });
         daemon.on(SOCKET_RPC_EVENTS.REQUEST, (request, acknowledge) => {
             void runWithServerHttpBaseUrl(origin, () => manager.handleRequest(request)).then(acknowledge);

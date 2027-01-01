@@ -55,8 +55,13 @@ export function createConnectedServiceContinuationHandler(
       typeof updateSessionMetadataWithRetry
     >[0]['credentials'];
     isCurrent?: () => Promise<boolean>;
-    interruptedOriginId?: string | null;
-    resumePromptMode: SessionContinuationResumePromptModeV1;
+    resolveInterruptedOriginId: (
+      input: Readonly<{
+        sessionId: string;
+        interruption: ConnectedServiceContinuationInterruption;
+      }>,
+    ) => string | null;
+    resumePromptMode: SessionContinuationResumePromptModeV1 | (() => Promise<SessionContinuationResumePromptModeV1>);
     customResumePrompt?: string | null;
     recoveryKind?: ConnectedServiceRuntimeFailureClassification['kind'] | null;
     resolveInterruption: (
@@ -90,18 +95,25 @@ export function createConnectedServiceContinuationHandler(
       switchReason?: ConnectedServiceSessionAuthSwitchReason;
     }>,
   ) => {
-    const interruptedOriginId = params.interruptedOriginId?.trim() ?? '';
+    const interruption = params.resolveInterruption({
+      sessionId: input.sessionId,
+      action: input.action,
+      switchReason: input.switchReason,
+    });
+    const interruptedOriginId = params.resolveInterruptedOriginId({
+      sessionId: input.sessionId,
+      interruption,
+    })?.trim() ?? '';
     if (!interruptedOriginId) return;
+    const resumePromptMode = typeof params.resumePromptMode === 'function'
+      ? await params.resumePromptMode()
+      : params.resumePromptMode;
     await continuationMessageDispatcher.enqueueInterruptedOriginContinuation({
       sessionId: input.sessionId,
       attemptId: input.attemptId,
       interruptedOriginId,
-      interruption: params.resolveInterruption({
-        sessionId: input.sessionId,
-        action: input.action,
-        switchReason: input.switchReason,
-      }),
-      resumePromptMode: params.resumePromptMode,
+      interruption,
+      resumePromptMode,
       customResumePrompt: params.customResumePrompt,
       recoveryKind: params.recoveryKind,
     });
@@ -159,6 +171,13 @@ export function resolveConnectedServiceContinuationInterruptionForSwitch(
     return 'none';
   }
   if (
+    input.action === 'restart_requested' &&
+    input.switchReason !== 'pre_turn_group_policy' &&
+    input.turnDeferralQueue.getTurnLifecycleState(input.sessionId).forcedSwitchInterruptedLiveTurn
+  ) {
+    return 'forced_turn_cancelled';
+  }
+  if (
     input.interruptedSessionId === input.sessionId &&
     (input.failureDriven === true ||
       input.groupSwitchTriggerReason === 'usage_limit' ||
@@ -173,8 +192,43 @@ export function resolveConnectedServiceContinuationInterruptionForSwitch(
   ) {
     return 'none';
   }
-  return input.turnDeferralQueue.getTurnLifecycleState(input.sessionId)
-    .forcedSwitchInterruptedLiveTurn
-    ? 'forced_turn_cancelled'
-    : 'clean_boundary';
+  return 'clean_boundary';
+}
+
+export function resolveConnectedServiceContinuationOriginForSwitch(
+  input: Readonly<{
+    sessionId: string;
+    interruption: ConnectedServiceContinuationInterruption;
+    explicitOriginId?: string | null;
+    fallbackPid?: number | null;
+    turnDeferralQueue: ReturnType<
+      typeof createConnectedServiceSwitchDeferralQueue
+    >;
+  }>,
+): string | null {
+  if (
+    input.interruption === 'none' ||
+    input.interruption === 'clean_boundary'
+  ) {
+    return null;
+  }
+  if (input.interruption === 'forced_turn_cancelled') {
+    const queueOriginId =
+      input.turnDeferralQueue
+        .getForcedInterruptedTurnOriginId(input.sessionId)
+        ?.trim() ?? '';
+    if (queueOriginId) return queueOriginId;
+    // An ID-less live turn interrupted at signal admission must stay unknown rather than
+    // borrowing an older persisted marker; fall back to the interrupted runner PID so one
+    // deterministic continuation is still enqueued.
+    if (
+      typeof input.fallbackPid === 'number' &&
+      Number.isInteger(input.fallbackPid) &&
+      input.fallbackPid > 0
+    ) {
+      return `forced-restart-pid:${input.fallbackPid}`;
+    }
+    return null;
+  }
+  return input.explicitOriginId?.trim() || null;
 }

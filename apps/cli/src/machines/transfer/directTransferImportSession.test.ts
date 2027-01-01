@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-import { access, mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -134,6 +134,7 @@ describe('direct transfer import session manager', () => {
     const incumbent = Buffer.from([0, 255, 128]);
     const replacement = Buffer.from([1, 0, 128, 255]);
     await writeFile(path, incumbent);
+    const observedDestinationPath = await realpath(path);
     let current = true;
     const scope = { rootPath: root, requesterAccountId: 'original-requester', assertCurrentAuthority: async () => {
       if (!current) throw new Error('The admitted requester owner is retired');
@@ -142,7 +143,7 @@ describe('direct transfer import session manager', () => {
     const observation = new Promise<void>(resolve => { observed = resolve; });
     const continueCommit = new Promise<void>(resolve => { release = resolve; });
     beforeImportDestinationCommit = async candidate => {
-      if (candidate === path) { observed(); await continueCommit; }
+      if (candidate === observedDestinationPath) { observed(); await continueCommit; }
     };
     const manager = createDirectTransferImportSessionManager({ accessPolicy: { kind: 'restrictedRoots', roots: [root] } });
     try {

@@ -1092,6 +1092,7 @@ describe('executeExternalAction', () => {
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
     const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
     const placement = { folderId: 'leads', tagIds: ['inbound'] };
+    const publicPlacement = { sectionId: 'leads', tagIds: ['inbound'] };
     const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.spawn_new'] },
       targets: { sessions: ['existing-only'], machines: [] },
       create: { machineId: 'machine-1', agentTargetKey: buildBackendTargetKeyV2(agentTarget), directory: 'managed' as const, placement } };
@@ -1100,10 +1101,10 @@ describe('executeExternalAction', () => {
       requestId: 'bound-create', target: { kind: 'machine' as const, machineId: 'machine-1' } };
     const sessionSpawnNew = vi.fn(async () => SESSION_SPAWN_PENDING_RESULT);
     const executor = createActionExecutor({ ...createUnavailableHostActionDeps(), sessionSpawnNew });
-    const run = async (directory: unknown) => {
+    const run = async (directory: unknown, organizationPlacement: unknown = publicPlacement) => {
       const envelope = sealExternalActionRequestV2({ binding, material, input: {
         creationKey: 'create-bound',
-        agentTarget, directory, organizationPlacement: placement,
+        agentTarget, directory, organizationPlacement,
       }, randomBytes: (length) => new Uint8Array(length).fill(2) });
       const result = await executeExternalAction({ actionId: binding.actionId, envelope,
         principal: { ...principal, credentialId: binding.credentialId, grant },
@@ -1115,6 +1116,15 @@ describe('executeExternalAction', () => {
     };
     expect(await run({ kind: 'path', path: '/ungranted' })).toMatchObject({
       ok: false, errorCode: 'credential_scope_denied',
+    });
+    expect(await run({ kind: 'managed' }, { sectionId: 'other', tagIds: ['inbound'] })).toMatchObject({
+      ok: false, errorCode: 'credential_scope_denied',
+    });
+    expect(await run({ kind: 'managed' }, placement)).toMatchObject({
+      ok: false, errorCode: 'invalid_parameters',
+    });
+    expect(await run({ kind: 'managed' }, { sectionId: 'leads', folderId: 'leads', tagIds: ['inbound'] })).toMatchObject({
+      ok: false, errorCode: 'invalid_parameters',
     });
     expect(sessionSpawnNew).not.toHaveBeenCalled();
     expect(await run({ kind: 'managed' })).toMatchObject({ ok: true });

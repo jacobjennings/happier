@@ -938,7 +938,7 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
       ...(contributedQualifiedId ? { contributedQualifiedId } : {}),
       ...(actionId === 'session.spawn_new' && input !== undefined ? { spawnInput: input } : {}),
       ...(actionId === 'session.spawn_new' && ctx.surface === 'api'
-        ? { contributedActionAdmission: 'pre_open' as const, sessionSpawnInputKind: 'public_api' as const }
+        ? { sessionSpawnInputKind: 'public_api' as const }
         : {}),
       ...(actionId === 'workflow.trigger.run_now' ? { automationId: readRecord(input).automationId } : {}),
       ...(actionId === 'deployments.deploy' ? { environmentId: readRecord(input).environmentId } : {}),
@@ -1679,6 +1679,8 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
       ...(appOwnedReplay && origin?.success ? {
         authority: 'present_user' as const, surface: args.ctx.surface === 'cli' ? 'cli' as const : 'ui' as const,
         serverId: replayServerId,
+        // Retained child admission uses the deciding host's Account policy.
+        ...(args.ctx.actionsSettings ? { actionsSettings: args.ctx.actionsSettings } : {}),
         ...(origin.data.serverIdentityId ? { serverIdentityId: origin.data.serverIdentityId } : {}),
         ...(args.ctx.runtimeAccountId ? { runtimeAccountId: args.ctx.runtimeAccountId } : {}),
         actionRequestId: origin.data.requestId,

@@ -45,13 +45,10 @@ export const PluginListingScreen = React.memo(function PluginListingScreen(props
 }>) {
     const isFocused = useIsFocused();
     const state = usePluginSettingsScreenState({ focused: isFocused });
-    // Discovery belongs to the admitted Account, independently of the install Machine.
-    // Reissue a cold page's demand when its credential-backed registry scope admits.
+    // The query owner keeps this route address while the Account's registry becomes ready.
     const [requestedKey, setRequestedKey] = React.useState<string | null>(null);
-    const requestKey = JSON.stringify([state.marketplaceSourceRegistryScopeKey, props.sourceId, props.pluginId]);
+    const requestKey = JSON.stringify([props.sourceId, props.pluginId]);
     const { openDiscoverListing } = state;
-    // Declared after the state owner's own effects, so this request is made after the owner has
-    // settled the Account scope for this mount; made earlier, the scope reset would drop it.
     React.useEffect(() => {
         if (requestedKey === requestKey) return;
         setRequestedKey(requestKey);

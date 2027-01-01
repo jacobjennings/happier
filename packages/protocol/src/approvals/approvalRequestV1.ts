@@ -425,8 +425,15 @@ export function resolveApprovalRequesterConfirmationV1(params: Readonly<{
   | Readonly<{ ok: false; errorCode: 'approval_requester_unavailable'; error: typeof APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 }> {
   const context = params.context;
   const caller = context?.actionCaller;
-  if (context && caller?.kind === 'workflowRun' && !context.actionRequestAttributionV1?.requester) {
-    const starter = !context.actionRequestAttributionV1 ? caller.authenticatedStarterV1 : undefined;
+  let initiatingCaller = caller;
+  while (initiatingCaller?.kind === 'plugin') initiatingCaller = initiatingCaller.initiatingCaller;
+  // A target Session selector does not provide caller custody for a detached Agent.
+  const detachedWorkflowAgent = caller?.kind === 'plugin' && context?.executionRunWorkflowRunId
+    && !context.sessionInputSource && initiatingCaller?.kind !== 'session' && initiatingCaller?.kind !== 'workflowRun';
+  if (context && (detachedWorkflowAgent || initiatingCaller?.kind === 'workflowRun' && !context.actionRequestAttributionV1?.requester)) {
+    // Only a direct Workflow caller can retain the starter in its approval origin.
+    const starter = caller?.kind === 'workflowRun' && !context.actionRequestAttributionV1
+      ? caller.authenticatedStarterV1 : undefined;
     if (!starter || starter.requester.accountId !== context.runtimeAccountId
       || starter.requester.serverId !== (context.serverIdentityId ?? context.serverId)) {
       return { ok: false, errorCode: 'approval_requester_unavailable', error: APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 };
