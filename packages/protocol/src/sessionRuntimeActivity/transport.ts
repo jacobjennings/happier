@@ -8,8 +8,16 @@ import { lazySchema } from '../lazySchema.js';
 
 export const SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT = 'session-runtime-activity-snapshot';
 export const SESSION_RUNTIME_ACTIVITY_CLOSE_EVENT = 'session-runtime-activity-close';
+export const SESSION_PUBLISHER_BINDING_EVENT = 'session-publisher-binding';
 export const SESSION_PUBLISHER_LEGACY_ALIVE_EVENT = 'session-alive';
 export const SESSION_PUBLISHER_LEGACY_END_EVENT = 'session-end';
+
+export const SessionPublisherBindingEventSchema = lazySchema(() => z.object({
+  sessionId: z.string().trim().min(1),
+  publisherGeneration: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+}).strict());
+
+export type SessionPublisherBindingEvent = z.infer<typeof SessionPublisherBindingEventSchema>;
 
 /** Released stable/preview CLI reachability vector, retained only at the machine-bound socket seam. */
 export const SessionPublisherLegacyAliveSchema = lazySchema(() => z.object({

@@ -18,6 +18,8 @@ export type CatalogDefinedAcpBackendOptions = AgentFactoryOptions & Readonly<{
   providerTurnSource?: AcpBackendOptions['providerTurnSource'];
   unsetEnv?: AcpBackendOptions['unsetEnv'];
   resolveAuthenticationSetupFailure?: AcpBackendOptions['resolveAuthenticationSetupFailure'];
+  missingLiveSessionPromptRejectedBeforeEffect?: AcpBackendOptions['missingLiveSessionPromptRejectedBeforeEffect'];
+  firstProviderEventStallTimeoutMs?: AcpBackendOptions['firstProviderEventStallTimeoutMs'];
   sessionModelAdapter?: AcpBackendOptions['sessionModelAdapter'];
   initialSessionModeId?: AcpBackendOptions['initialSessionModeId'];
   launch?: Readonly<{ command: string; args: readonly string[] }>;
@@ -49,6 +51,8 @@ export function createCatalogDefinedAcpBackend(
       ? [...(options.unsetEnv ?? []), HAPPIER_SESSION_ID_ENV_KEY]
       : options.unsetEnv,
     resolveAuthenticationSetupFailure: options.resolveAuthenticationSetupFailure,
+    missingLiveSessionPromptRejectedBeforeEffect: options.missingLiveSessionPromptRejectedBeforeEffect,
+    firstProviderEventStallTimeoutMs: options.firstProviderEventStallTimeoutMs,
     sessionModelAdapter: options.sessionModelAdapter,
     sessionModesEnabled: config.supportsModes !== 'no',
     initialSessionModeId: options.initialSessionModeId,

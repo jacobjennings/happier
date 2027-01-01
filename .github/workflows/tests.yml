@@ -272,149 +272,25 @@ jobs:
       - name: Classify affected source-CI lanes once
         id: changes
         if: ${{ !inputs.select_jobs_explicitly }}
-        uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
-        with:
-          list-files: json
-          filters: |
-            changed:
-              - '**'
-            documentation:
-              - '**/*.md'
-              - '**/*.mdx'
-            all:
-              - 'package.json'
-              - 'yarn.lock'
-              - '.yarnrc*'
-              - '.node-version'
-              - 'tsconfig*.json'
-              - '.github/actions/enable-corepack-yarn/**'
-              - 'scripts/ci/corepack-prepare-yarn-with-retry.sh'
-              - '.github/actions/install-yarn-dependencies/**'
-              - 'scripts/workspaces/**'
-            ui:
-              - 'apps/ui/**'
-              - 'apps/bootstrap/**'
-              - 'package.json'
-              - 'yarn.lock'
-              - 'tsconfig*.json'
-              - 'vitest.config.ts'
-              - 'scripts/ci/install_sapling_ubuntu22.sh'
-              - 'scripts/testing/featureTestGating*'
-              - 'scripts/generateBuiltInPrompts.mjs'
-              - 'scripts/generateBuiltInPrompts.test.mjs'
-              - 'skills/happier-diagnose/**'
-            server:
-              - 'apps/server/**'
-              - 'package.json'
-              - 'yarn.lock'
-              - 'tsconfig*.json'
-              - 'scripts/testing/featureTestGating*'
-            cli:
-              - 'apps/cli/**'
-              - 'scripts/install/**'
-              - 'package.json'
-              - 'yarn.lock'
-              - 'tsconfig*.json'
-              - 'scripts/ci/install_sapling_ubuntu22.sh'
-              - 'scripts/testing/featureTestGating*'
-              - 'scripts/ensureCliCommonDistModule.mjs'
-              - 'scripts/ensureCliCommonDistModule.test.mjs'
-            stack:
-              - 'apps/stack/**'
-              - 'scripts/install/**'
-              - 'package.json'
-              - 'yarn.lock'
-              - 'tsconfig*.json'
-            ui_e2e:
-              - 'apps/ui/**'
-              - 'apps/bootstrap/**'
-              - 'apps/server/**'
-              - 'apps/cli/**'
-              - 'packages/cli-common/**'
-              - 'packages/tests/**'
-              - 'packages/protocol/**'
-              - 'package.json'
-              - 'yarn.lock'
-            network_transfer:
-              - 'apps/ui/sources/sync/**'
-              - 'apps/ui/sources/agents/**'
-              - 'apps/server/**'
-              - 'apps/cli/src/api/**'
-              - 'apps/cli/src/session/transport/**'
-              - 'apps/cli/src/utils/proxy/socketIoProxy.ts'
-              - 'packages/protocol/**'
-              - 'packages/tests/**'
-              - '.github/workflows/tests.yml'
-            server_db_contract:
-              - 'apps/server/prisma/**'
-              - 'apps/server/sources/migrations/**'
-              - 'apps/server/sources/storage/**'
-              - '**/schema.prisma'
-              - 'scripts/testing/featureTestGating*'
-            release_contracts:
-              - '.github/**'
-              - 'scripts/release/**'
-              - 'scripts/pipeline/**'
-              - 'packages/tests/src/testkit/process/**'
-            installers_smoke:
-              - 'packages/cli-common/src/service/**'
-              - 'packages/cli-common/native/windows/**'
-              - 'scripts/pipeline/release/build-windows-service-launcher.mjs'
-              - 'apps/cli/src/daemon/service/**'
-              - '.github/actions/bootstrap-minisign/**'
-              - 'apps/ui/src-tauri/**'
-              - 'scripts/install/**'
-              - 'scripts/release/installers/**'
-              - 'scripts/release/installers_windows_payload_promotion.contract.test.mjs'
-              - 'scripts/pipeline/release/lib/minisign*'
-              - 'scripts/pipeline/tauri/**'
-            binary_smoke:
-              - 'apps/cli/**'
-              - 'apps/server/**'
-              - 'packages/cli-common/**'
-              - 'packages/protocol/**'
-              - 'scripts/pipeline/release/**'
-            cli_daemon_e2e:
-              - 'apps/cli/src/cli/commands/service/**'
-              - 'apps/cli/src/daemon/**'
-              - 'packages/cli-common/src/process/**'
-              - 'packages/cli-common/src/service/**'
-              - 'scripts/install/**'
-            e2e_core:
-              - 'apps/cli/**'
-              - 'apps/server/**'
-              - 'packages/protocol/**'
-              - 'packages/tests/**'
-              - 'package.json'
-              - 'yarn.lock'
-              - 'scripts/ci/install_sapling_ubuntu22.sh'
-              - 'scripts/testing/featureTestGating*'
-            typecheck:
-              - 'apps/**'
-              - 'packages/**'
-              - 'scripts/**/*.ts'
-              - 'scripts/**/*.tsx'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          CI_BASE_SHA: ${{ github.event.before }}
+          CI_SOURCE_SHA: ${{ github.sha }}
+          CI_SOURCE_BRANCH: ${{ github.ref_name }}
+          CI_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          CI_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CI_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: >-
+          node scripts/ci/classify-source-ci-paths.mjs
+          --resolve-changes
+          --changed-paths-out "${RUNNER_TEMP:-/tmp}/source-ci-changed-paths.json"
+          --github-output "$GITHUB_OUTPUT"
 
       - name: Fail closed for unclassified executable source
         id: unmatched
         if: ${{ !inputs.select_jobs_explicitly }}
         env:
-          CHANGED_PATHS_JSON: ${{ steps.changes.outputs.changed_files }}
-          DOCUMENTATION_PATHS_JSON: ${{ steps.changes.outputs.documentation_files }}
-          CLASSIFIED_PATHS_ALL: ${{ steps.changes.outputs.all_files }}
-          CLASSIFIED_PATHS_UI: ${{ steps.changes.outputs.ui_files }}
-          CLASSIFIED_PATHS_SERVER: ${{ steps.changes.outputs.server_files }}
-          CLASSIFIED_PATHS_CLI: ${{ steps.changes.outputs.cli_files }}
-          CLASSIFIED_PATHS_STACK: ${{ steps.changes.outputs.stack_files }}
-          CLASSIFIED_PATHS_UI_E2E: ${{ steps.changes.outputs.ui_e2e_files }}
-          CLASSIFIED_PATHS_NETWORK_TRANSFER: ${{ steps.changes.outputs.network_transfer_files }}
-          CLASSIFIED_PATHS_SERVER_DB_CONTRACT: ${{ steps.changes.outputs.server_db_contract_files }}
-          CLASSIFIED_PATHS_RELEASE_CONTRACTS: ${{ steps.changes.outputs.release_contracts_files }}
-          CLASSIFIED_PATHS_INSTALLERS_SMOKE: ${{ steps.changes.outputs.installers_smoke_files }}
-          CLASSIFIED_PATHS_BINARY_SMOKE: ${{ steps.changes.outputs.binary_smoke_files }}
-          CLASSIFIED_PATHS_CLI_DAEMON_E2E: ${{ steps.changes.outputs.cli_daemon_e2e_files }}
-          CLASSIFIED_PATHS_E2E_CORE: ${{ steps.changes.outputs.e2e_core_files }}
-          CLASSIFIED_PATHS_TYPECHECK: ${{ steps.changes.outputs.typecheck_files }}
+          CHANGED_PATHS_FILE: ${{ steps.changes.outputs.changed_paths_file }}
         run: node scripts/ci/classify-source-ci-paths.mjs --github-output "$GITHUB_OUTPUT"
 
       - name: Validate notes and version metadata against the exact checked baseline
@@ -436,7 +312,7 @@ jobs:
         if: ${{ !inputs.select_jobs_explicitly }}
         env:
           EVENT_NAME: ${{ github.event_name }}
-          CHANGED_PATHS_JSON: ${{ steps.changes.outputs.changed_files || '[]' }}
+          CHANGED_PATHS_FILE: ${{ steps.changes.outputs.changed_paths_file }}
         run: node scripts/pipeline/release/resolve-source-validation-plan.mjs --pre-release-checks
 
   process-identity-windows:

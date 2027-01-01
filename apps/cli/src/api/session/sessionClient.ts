@@ -6241,6 +6241,7 @@ export class ApiSessionClient extends EventEmitter {
         });
     }
 
+
     async listPendingMessageQueueV2LocalIds(): Promise<string[]> {
         const request = () => listPendingQueueV2LocalIdsFromServer({
             token: this.token,

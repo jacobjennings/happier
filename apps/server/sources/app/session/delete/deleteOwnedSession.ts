@@ -3,6 +3,7 @@ import { log } from '@/utils/logging/log';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
 
 import { invalidateSessionRelayAuthorizationForSession } from '@/app/api/socket/sessionRelayAuthCache';
+import { loadSessionTranscriptSnapshotInTx } from '@/app/session/sessionTranscriptSnapshot';
 
 import { deleteSessionTree, SessionDeleteConditionLostError } from './deleteSessionTree';
 import { emitSessionDeletedUpdate } from './emitSessionDeletedUpdate';
@@ -17,6 +18,7 @@ type DeleteOwnedSessionParams = {
     reason: 'user_request' | 'retention_policy';
     sessionWhereGuard?: Record<string, unknown>;
     sessionMessageDeleteGuard?: Record<string, unknown>;
+    expectedTranscriptSnapshot?: string;
     isObservedActive?: () => boolean;
 };
 
@@ -62,6 +64,17 @@ export async function deleteOwnedSessionWithResult(
                 return 'precondition_failed' as const;
             }
 
+            if (params.expectedTranscriptSnapshot !== undefined) {
+                const transcriptSnapshot = await loadSessionTranscriptSnapshotInTx(tx as any, params.sessionId);
+                if (transcriptSnapshot.transcriptSnapshot !== params.expectedTranscriptSnapshot) {
+                    log(
+                        { module: 'session-delete', userId: session.accountId, sessionId: params.sessionId, reason: params.reason },
+                        'Session delete precondition failed: transcript snapshot mismatch',
+                    );
+                    return 'precondition_failed' as const;
+                }
+            }
+
             const recipientAccountIds = new Set<string>();
             recipientAccountIds.add(session.accountId);
             for (const share of session.shares) {
@@ -92,6 +105,7 @@ export async function deleteOwnedSessionWithResult(
                 reason: params.reason,
                 sessionDeleteWhere: Object.keys(sessionDeleteWhere).length > 0 ? sessionDeleteWhere : undefined,
                 sessionMessageDeleteGuard: params.sessionMessageDeleteGuard,
+                expectedTranscriptSnapshot: params.expectedTranscriptSnapshot,
             });
             if (params.isObservedActive?.()) {
                 throw new SessionDeleteConditionLostError();
@@ -125,7 +139,9 @@ export async function deleteOwnedSessionWithResult(
         });
     } catch (error) {
         if (error instanceof SessionDeleteConditionLostError) {
-            return params.sessionWhereGuard ? 'precondition_failed' : 'not_found';
+            return (params.sessionWhereGuard || params.expectedTranscriptSnapshot !== undefined)
+                ? 'precondition_failed'
+                : 'not_found';
         }
         throw error;
     }

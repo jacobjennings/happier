@@ -417,9 +417,27 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
     return cancelled;
   }
 
-  async clearByKey(recoveryKey: string): Promise<TIntent | null> {
+  async clearByKey(recoveryKey: string, expectedCurrent?: (intent: TIntent) => boolean): Promise<TIntent | null> {
+    if (this.deps.store?.transact && expectedCurrent) {
+      const cleared = await this.deps.store.transact(recoveryKey, (current) => {
+        const intent = current.intent === null ? null : this.deps.normalizeIntent(current.intent);
+        if (!intent || !expectedCurrent(intent)) {
+          return { ...current, result: null };
+        }
+        return {
+          intent: null,
+          effectClaimToken: null,
+          result: intent,
+        };
+      });
+      if (!cleared) return null;
+      this.bumpCancellationVersion(recoveryKey);
+      this.memoryStore.delete(recoveryKey);
+      this.clearTimer(recoveryKey);
+      return cleared;
+    }
     const intent = this.readByKey(recoveryKey);
-    if (!intent) return null;
+    if (!intent || (expectedCurrent && !expectedCurrent(intent))) return null;
     this.bumpCancellationVersion(recoveryKey);
     await this.remove(recoveryKey);
     this.clearTimer(recoveryKey);

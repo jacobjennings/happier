@@ -4595,6 +4595,7 @@ describe("pendingMessageService (shared sessions)", () => {
         expect(stale).toEqual({
             ok: true,
             didMaterialize: false,
+            pendingOwnerCount: 2,
             pendingCount: 2,
             pendingBlockedCount: 0,
             pendingVersion: enqueueB.pendingVersion,

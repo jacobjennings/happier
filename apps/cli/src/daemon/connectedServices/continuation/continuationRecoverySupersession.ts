@@ -1,11 +1,15 @@
 import {
   clearRuntimeAuthFailureReportOutboxForSupersession,
+  type RemoveRuntimeAuthFailureReportOutboxItemsForSessionOptions,
   type RuntimeAuthFailureReportOutboxSupersessionEvent,
 } from '../runtimeAuth/reportOutbox/runtimeAuthFailureReportOutboxSupersession';
 
 /** Clears only the runtime-auth report outbox selected by its supersession owner. */
 export function createConnectedServiceRecoverySupersessionCleaner(params: Readonly<{
-  removeReportOutboxItemsForSession: (sessionId: string) => Promise<void> | void;
+  removeReportOutboxItemsForSession: (
+    sessionId: string,
+    options?: RemoveRuntimeAuthFailureReportOutboxItemsForSessionOptions,
+  ) => Promise<void> | void;
   logDebug?: (message: string, error: unknown) => void;
 }>) {
   return async (input: Readonly<{
@@ -15,7 +19,11 @@ export function createConnectedServiceRecoverySupersessionCleaner(params: Readon
     await clearRuntimeAuthFailureReportOutboxForSupersession({
       sessionId: input.sessionId,
       event: input.event,
-      removeForSession: async (sessionId) => {
+      removeForSession: async (sessionId, options) => {
+        if (options !== undefined) {
+          await params.removeReportOutboxItemsForSession(sessionId, options);
+          return;
+        }
         await params.removeReportOutboxItemsForSession(sessionId);
       },
     }).catch((error) => {

@@ -25,6 +25,7 @@ describe("resolveRpcMethodAvailabilityGraceMs", () => {
         expect(resolveRpcMethodAvailabilityGraceMs("daemon.externalSessions.link.ensure")).toBe(15_000);
         expect(resolveRpcMethodAvailabilityGraceMs("machine-1:daemon.externalSessions.link.ensure")).toBe(15_000);
         expect(resolveRpcMethodAvailabilityGraceMs(`machine-1:${RPC_METHODS.STOP_SESSION}`)).toBe(10_000);
+        expect(resolveRpcMethodAvailabilityGraceMs(`machine-1:${RPC_METHODS.STOP_SESSION_FENCED}`)).toBe(10_000);
         expect(resolveRpcMethodAvailabilityGraceMs("sess_1:execution.run.stream.start")).toBe(750);
     });
 
@@ -35,6 +36,7 @@ describe("resolveRpcMethodAvailabilityGraceMs", () => {
         const { resolveRpcMethodAvailabilityGraceMs } = await importSubject();
 
         expect(resolveRpcMethodAvailabilityGraceMs(`machine-1:${RPC_METHODS.STOP_SESSION}`)).toBe(1_500);
+        expect(resolveRpcMethodAvailabilityGraceMs(`machine-1:${RPC_METHODS.STOP_SESSION_FENCED}`)).toBe(1_500);
         expect(resolveRpcMethodAvailabilityGraceMs("sess_1:execution.run.stream.start")).toBe(750);
     });
 });

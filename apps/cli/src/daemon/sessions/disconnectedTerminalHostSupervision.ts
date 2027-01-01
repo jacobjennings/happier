@@ -22,6 +22,7 @@ import { readTerminalClientProcessState } from '@/terminal/runtime/terminalClien
 export type DisconnectedTerminalHostCandidate = Readonly<{
   sessionId: string;
   pid: number;
+  runnerExitStaged?: true;
   activeTurnId?: string;
   happyHomeDir: string;
   attachmentId: NonNullable<TerminalHostHandle['attachmentId']>;

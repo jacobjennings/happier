@@ -9,6 +9,8 @@ import { spawnSync } from 'node:child_process';
 
 import YAML from 'yaml';
 
+import { SOURCE_CI_PATH_FILTERS } from '../ci/classify-source-ci-paths.mjs';
+
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
 
@@ -80,7 +82,8 @@ test('installer smoke selects the Windows-only payload promotion contract on tes
     'Windows CI must execute the PowerShell service contracts exactly once',
   );
   const classifier = workflow.jobs.ci_plan.steps.find((step) => step.id === 'changes');
-  const filters = YAML.parse(classifier.with.filters);
+  assert.match(classifier?.run ?? '', /classify-source-ci-paths\.mjs\s+--resolve-changes/);
+  const filters = SOURCE_CI_PATH_FILTERS;
   assert.ok(
     filters.installers_smoke.includes('scripts/release/installers_windows_payload_promotion.contract.test.mjs'),
     'the native Windows contract must select its installer-smoke execution owner',
@@ -369,10 +372,14 @@ test('the CI collector rejects a classifier-selected lane that GitHub skipped', 
 test('the source-CI classifier fail-closes shared tooling and reaches direct root-owned tests', async () => {
   const workflow = YAML.parse(await readFile(join(repoRoot, '.github', 'workflows', 'tests.yml'), 'utf8'));
   const changesStep = workflow.jobs.ci_plan.steps.find((step) => step.id === 'changes');
-  const filterSource = changesStep?.with?.filters;
-  assert.equal(typeof filterSource, 'string');
-  assert.equal(changesStep.with['list-files'], 'json');
-  const filters = YAML.parse(filterSource);
+  assert.equal(changesStep?.if, '${{ !inputs.select_jobs_explicitly }}');
+  assert.match(changesStep?.run ?? '', /classify-source-ci-paths\.mjs\s+--resolve-changes/);
+  assert.equal(changesStep?.env?.EVENT_NAME, '${{ github.event_name }}');
+  assert.equal(changesStep?.env?.CI_BASE_SHA, '${{ github.event.before }}');
+  assert.equal(changesStep?.env?.CI_SOURCE_SHA, '${{ github.sha }}');
+  assert.equal(changesStep?.env?.CI_SOURCE_BRANCH, '${{ github.ref_name }}');
+  assert.equal(changesStep?.env?.CI_DEFAULT_BRANCH, '${{ github.event.repository.default_branch }}');
+  const filters = SOURCE_CI_PATH_FILTERS;
 
   assert.deepEqual(filters.changed, ['**']);
   assert.deepEqual(filters.documentation, ['**/*.md', '**/*.mdx']);
@@ -415,8 +422,10 @@ test('the source-CI classifier fail-closes shared tooling and reaches direct roo
   const unmatchedStep = workflow.jobs.ci_plan.steps.find((step) => step.id === 'unmatched');
   assert.equal(unmatchedStep.if, '${{ !inputs.select_jobs_explicitly }}');
   assert.match(unmatchedStep.run, /classify-source-ci-paths\.mjs/);
-  assert.equal(unmatchedStep.env.CHANGED_PATHS_JSON, '${{ steps.changes.outputs.changed_files }}');
-  assert.equal(unmatchedStep.env.DOCUMENTATION_PATHS_JSON, '${{ steps.changes.outputs.documentation_files }}');
+  assert.equal(unmatchedStep.env.CHANGED_PATHS_FILE, '${{ steps.changes.outputs.changed_paths_file }}');
+  assert.equal(unmatchedStep.env.CHANGED_PATHS_JSON, undefined);
+  assert.equal(unmatchedStep.env.DOCUMENTATION_PATHS_JSON, undefined);
+  assert.deepEqual(Object.keys(unmatchedStep.env).filter((key) => key.startsWith('CLASSIFIED_PATHS_')), []);
   for (const [name, output] of Object.entries(workflow.jobs.ci_plan.outputs)) {
     if (!name.startsWith('run_') || output.includes('steps.pre_release.outputs.')) continue;
     assert.match(output, /steps\.unmatched\.outputs\.all == 'true'/);

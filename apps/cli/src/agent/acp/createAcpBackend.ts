@@ -64,6 +64,8 @@ export interface CreateAcpBackendOptions {
   /** Optional authentication selected only after a successful ACP initialize response. */
   authentication?: AcpAuthentication;
   resolveAuthenticationSetupFailure?: AcpBackendOptions['resolveAuthenticationSetupFailure'];
+  missingLiveSessionPromptRejectedBeforeEffect?: AcpBackendOptions['missingLiveSessionPromptRejectedBeforeEffect'];
+  firstProviderEventStallTimeoutMs?: AcpBackendOptions['firstProviderEventStallTimeoutMs'];
 
   /** Optional ACP initialize _meta payload for provider-specific extension negotiation. */
   initializeMeta?: Record<string, unknown>;
@@ -124,6 +126,8 @@ export function createAcpBackend(options: CreateAcpBackendOptions): AcpBackend {
     transportHandler: options.transportHandler ?? new DefaultTransport(options.agentName),
     authentication: options.authentication,
     resolveAuthenticationSetupFailure: options.resolveAuthenticationSetupFailure,
+    missingLiveSessionPromptRejectedBeforeEffect: options.missingLiveSessionPromptRejectedBeforeEffect,
+    firstProviderEventStallTimeoutMs: options.firstProviderEventStallTimeoutMs,
     initializeMeta: options.initializeMeta,
     initializeClientCapabilitiesMeta: options.initializeClientCapabilitiesMeta,
     extensionHandlers: options.extensionHandlers,

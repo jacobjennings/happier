@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance } from 'vitest';
 import { encodeBase64, encrypt } from '@/api/encryption';
 import * as processInstanceBoundary from '@happier-dev/cli-common/processInstance';
 import type { Metadata } from '@/api/types';
@@ -7,6 +7,7 @@ import { createServer } from 'node:net';
 import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import psList from 'ps-list';
 
 import { createHttpStatusError } from '@/api/client/httpStatusError';
@@ -21,6 +22,7 @@ import { fetchSessionByIdCompat, fetchSessionsPage } from '@/session/transport/h
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import {
   HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY,
   parseSessionConnectedServicesBindingsJson,
@@ -317,6 +319,7 @@ const harness = vi.hoisted(() => {
   }) => Promise<unknown>) | null = null;
   let resolveSpawnSessionByNonceRef: ((spawnNonce: string) => Promise<unknown> | unknown) | null = null;
   let sessionRunnerStatusHandlerRef: ((input: { sessionId: string }) => Promise<any>) | null = null;
+  let sessionRunnerRestartHandlerRef: ((input: import('@happier-dev/protocol').RestartSessionRunnerRequestV1) => Promise<import('@happier-dev/protocol').RestartSessionRunnerResultV1>) | null = null;
   let pendingSessionActivationHintListenerRef: ((hint: {
     sessionId: string;
     requestId: string;
@@ -380,6 +383,12 @@ const harness = vi.hoisted(() => {
       sessionRunnerStatusHandlerRef = fn;
     },
     getSessionRunnerStatusHandler: () => sessionRunnerStatusHandlerRef,
+    setSessionRunnerRestartHandler: (
+      fn: (input: import('@happier-dev/protocol').RestartSessionRunnerRequestV1) => Promise<import('@happier-dev/protocol').RestartSessionRunnerResultV1>,
+    ) => {
+      sessionRunnerRestartHandlerRef = fn;
+    },
+    getSessionRunnerRestartHandler: () => sessionRunnerRestartHandlerRef,
     setStopSession: (fn: (sessionId: string) => Promise<import('./sessions/stopSessionContract').StopSessionResult>) => {
       stopSessionRef = fn;
     },
@@ -422,6 +431,7 @@ const harness = vi.hoisted(() => {
       turnLifecycleHandlerRef = null;
       resolveSpawnSessionByNonceRef = null;
       sessionRunnerStatusHandlerRef = null;
+      sessionRunnerRestartHandlerRef = null;
       pendingSessionActivationHintListenerRef = null;
     },
   };
@@ -555,6 +565,8 @@ const sessionRespawnManagerCapture = vi.hoisted(() => {
     instances: [] as Array<{
       markStopRequested: ReturnType<typeof vi.fn>;
       clearStopRequested: ReturnType<typeof vi.fn>;
+      isStopRequested: ReturnType<typeof vi.fn>;
+      hasActiveIntendedRestart: ReturnType<typeof vi.fn>;
       handleUnexpectedExit: ReturnType<typeof vi.fn>;
       __params: {
         enabled: boolean;
@@ -584,6 +596,8 @@ const sessionRespawnManagerCapture = vi.hoisted(() => {
       const manager = {
         markStopRequested: vi.fn(),
         clearStopRequested: vi.fn(),
+        isStopRequested: vi.fn(() => false),
+        hasActiveIntendedRestart: vi.fn(() => false),
         handleUnexpectedExit: vi.fn(),
         __params: params,
       };
@@ -766,6 +780,7 @@ vi.mock('./controlServer', async (importOriginal) => ({
     handleConnectedServiceTurnLifecycle,
     resolveSpawnSessionByNonce,
     handleSessionRunnerStatusGet,
+    handleSessionRunnerRestart,
   }: {
     spawnSession: (options: any) => Promise<any>;
     stopSession: (sessionId: string) => Promise<import('./sessions/stopSessionContract').StopSessionResult>;
@@ -782,6 +797,9 @@ vi.mock('./controlServer', async (importOriginal) => ({
     }) => Promise<unknown>;
     resolveSpawnSessionByNonce?: (spawnNonce: string) => Promise<unknown> | unknown;
     handleSessionRunnerStatusGet?: (input: { sessionId: string }) => Promise<any>;
+    handleSessionRunnerRestart?: (
+      input: import('@happier-dev/protocol').RestartSessionRunnerRequestV1,
+    ) => Promise<import('@happier-dev/protocol').RestartSessionRunnerResultV1>;
   }) => {
     harness.setSpawnSession(spawnSession);
     harness.setStopSession(stopSession);
@@ -802,6 +820,9 @@ vi.mock('./controlServer', async (importOriginal) => ({
     }
     if (handleSessionRunnerStatusGet) {
       harness.setSessionRunnerStatusHandler(handleSessionRunnerStatusGet);
+    }
+    if (handleSessionRunnerRestart) {
+      harness.setSessionRunnerRestartHandler(handleSessionRunnerRestart);
     }
     return {
       port: 43210,
@@ -1084,8 +1105,17 @@ describe('startDaemon spawn resume wiring (integration)', () => {
   let providerCliEnvScope: ReturnType<typeof createEnvKeyScope>;
 
   beforeEach(async () => {
-    providerCliEnvScope = createEnvKeyScope(['HAPPIER_CLAUDE_PATH', 'HAPPIER_CODEX_PATH']);
-    providerCliEnvScope.patch(await createProviderCliFixture(['claude', 'codex']));
+    const { configuration } = await import('@/configuration');
+    const logsDir = await createTempDir('happier-daemon-spawn-logs-');
+    onTestFinished(async () => await removeTempDir(logsDir));
+    // Real Stop records the signal audit before calling the process boundary.
+    Object.defineProperty(configuration, 'logsDir', { configurable: true, value: logsDir });
+    providerCliEnvScope = createEnvKeyScope(['HAPPIER_CLAUDE_PATH', 'HAPPIER_CODEX_PATH', 'HAPPIER_CODEX_ACP_BIN']);
+    const providerCliFixtureEnv = await createProviderCliFixture(['claude', 'codex']);
+    providerCliEnvScope.patch({
+      ...providerCliFixtureEnv,
+      HAPPIER_CODEX_ACP_BIN: providerCliFixtureEnv.HAPPIER_CODEX_PATH,
+    });
     deliverShutdownWatchdog = undefined;
     firedShutdownTimerWork = [];
     const { getDaemonShutdownWatchdogTimeoutMs } = await import('./shutdownPolicy');
@@ -6322,6 +6352,7 @@ describe('startDaemon spawn resume wiring (integration)', () => {
       stopSessionMocks.stopSession
         .mockResolvedValueOnce({ status: 'incomplete', reason: 'tracked_runner_absent' })
         .mockResolvedValueOnce({ status: 'incomplete', reason: 'tracked_runner_absent' })
+        .mockResolvedValueOnce({ status: 'incomplete', reason: 'tracked_runner_absent' })
         .mockResolvedValueOnce({ status: 'stopped' });
       sessionRunnerActivityBoundaryMocks.readSessionRunnerLockStatus
         .mockImplementationOnce(async ({ sessionId }) => ({
@@ -6348,13 +6379,28 @@ describe('startDaemon spawn resume wiring (integration)', () => {
       expect(stopSessionMocks.stopSession).toHaveBeenCalledTimes(1);
       expect(stopSessionMocks.createStopSession).toHaveBeenCalledTimes(1);
 
+      // Even after the lock disappears, Stop must refuse preserved-host disposal until
+      // the historical candidate PID positively proves exit in the OS run-state probe.
+      await expect(stopSession('sess_preserved_stop')).resolves.toEqual({
+        status: 'incomplete',
+        reason: 'tracked_runner_absent',
+      });
+      expect(stopSessionMocks.stopSession).toHaveBeenCalledTimes(2);
+      expect(stopSessionMocks.createStopSession).toHaveBeenCalledTimes(1);
+
+      sessionRunnerActivityBoundaryMocks.readProcessRunState.mockResolvedValue('dead');
+
       await expect(stopSession('sess_preserved_stop')).resolves.toEqual({ status: 'stopped' });
-      expect(stopSessionMocks.stopSession).toHaveBeenCalledTimes(3);
+      expect(stopSessionMocks.stopSession).toHaveBeenCalledTimes(4);
       expect(stopSessionMocks.createStopSession).toHaveBeenCalledTimes(2);
       const reconstructedStopInput = stopSessionMocks.createStopSession.mock.calls[1]?.[0];
       expect(Array.from(reconstructedStopInput?.pidToTrackedSession.keys() ?? [])).toEqual([7712]);
+      expect(reconstructedStopInput?.expectedTerminalAttachmentId).toBe(attachmentId);
       expect(reconstructedStopInput?.provenTerminalHostKindsByPid?.get(7712)).toBe('zellij');
       expect(reconstructedStopInput?.requireTerminalTopologyProof).toBe(true);
+      await expect(
+        reconstructedStopInput?.areTrackedRunnersExited?.({ sessionId: 'sess_preserved_stop', trackedPids: [7712] }),
+      ).resolves.toBe(true);
 
       harness.requestShutdown('happier-cli');
       await run;
@@ -6399,7 +6445,7 @@ describe('startDaemon spawn resume wiring (integration)', () => {
     let run: Promise<void> | null = null;
 
     try {
-      vi.mocked(fetchSessionByIdCompat).mockResolvedValue(createSessionRecordFixture({
+      const fetchSession = vi.mocked(fetchSessionByIdCompat).mockResolvedValue(createSessionRecordFixture({
         id: sessionId,
         active: true,
         encryptionMode: 'plain',
@@ -6420,11 +6466,14 @@ describe('startDaemon spawn resume wiring (integration)', () => {
       }
       if (!stopSession) throw new Error('Expected stopSession to be registered');
 
+      const fetchCountBeforeStop = fetchSession.mock.calls.length;
       await expect(stopSession(sessionId)).resolves.toEqual({ status: 'stopped' });
 
       expect(usageLimitCancelSpy).toHaveBeenCalledWith({ sessionId });
       expect(runtimeAuthCancelSpy).toHaveBeenCalledWith({ sessionId });
       expect(temporaryThrottleCancelSpy).toHaveBeenCalledWith({ sessionId });
+      // Only durable usage-limit cancellation needs a server read for this Stop.
+      expect(fetchSession.mock.calls.slice(fetchCountBeforeStop).filter(([request]) => request.sessionId === sessionId)).toHaveLength(1);
       const persistedMetadataCandidates = updateSessionMetadataWithRetryMock.mock.calls
         .filter(([call]) => (call as { sessionId?: string }).sessionId === sessionId)
         .map(([call]) => call.updater({ sessionUsageLimitRecoveryV1: recovery }));
@@ -8253,5 +8302,1370 @@ describe('startDaemon spawn resume wiring (integration)', () => {
       await restoreDaemonExitBoundary(exitSpy);
     }
   });
+
+  it('keeps fast spawn acceptance while awaiting startup finalization for intended restarts and retrying pre-webhook exits with crash respawn disabled', async () => {
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const refreshEnvOriginal = process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED;
+    const respawnEnabledOriginal = process.env.HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED;
+    const respawnBaseDelayOriginal = process.env.HAPPIER_DAEMON_SESSION_RESPAWN_BASE_DELAY_MS;
+    const respawnMaxDelayOriginal = process.env.HAPPIER_DAEMON_SESSION_RESPAWN_MAX_DELAY_MS;
+    const respawnJitterOriginal = process.env.HAPPIER_DAEMON_SESSION_RESPAWN_JITTER_MS;
+    process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED = 'false';
+    process.env.HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED = 'false';
+    process.env.HAPPIER_DAEMON_SESSION_RESPAWN_BASE_DELAY_MS = '1';
+    process.env.HAPPIER_DAEMON_SESSION_RESPAWN_MAX_DELAY_MS = '1';
+    process.env.HAPPIER_DAEMON_SESSION_RESPAWN_JITTER_MS = '0';
+
+    const restoreDelegates: Array<() => void> = [];
+    const delegateToActual = <T extends (...args: never[]) => unknown>(
+      target: MockInstance<T>,
+      actual: Parameters<MockInstance<T>['mockImplementation']>[0],
+    ) => {
+      const previous = target.getMockImplementation();
+      target.mockImplementation(actual);
+      restoreDelegates.push(() => {
+        target.mockReset();
+        if (previous) target.mockImplementation(previous);
+      });
+    };
+
+    let run: Promise<void> | null = null;
+    const originalKill = process.kill.bind(process);
+    const fakePids = [31_001, 31_002, 31_003];
+    const liveFakePids = new Set<number>();
+    const childEventsByPid = new Map<number, EventEmitter>();
+    let spawnIndex = 0;
+
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: NodeJS.Signals | number) => {
+      const absPid = Math.abs(pid);
+      if (!childEventsByPid.has(absPid)) {
+        if (signal === 0 && pid > 0) return originalKill(pid, 0);
+        throw Object.assign(new Error(`Unexpected signal to PID ${pid}`), { code: 'ESRCH' });
+      }
+      if (signal === 0) {
+        if (liveFakePids.has(absPid)) return true;
+        throw Object.assign(new Error(`kill ESRCH ${absPid}`), { code: 'ESRCH' });
+      }
+      if (!liveFakePids.has(absPid)) {
+        throw Object.assign(new Error(`kill ESRCH ${absPid}`), { code: 'ESRCH' });
+      }
+      liveFakePids.delete(absPid);
+      const sigName = typeof signal === 'string' ? signal : 'SIGTERM';
+      queueMicrotask(() => {
+        childEventsByPid.get(absPid)?.emit('exit', null, sigName);
+      });
+      return true;
+    }) as typeof process.kill);
+
+    try {
+      const [
+        catalog, actualCatalog,
+        waiter, actualWaiter,
+        resolver, actualResolver,
+        webhook, actualWebhook,
+        exits,
+        respawn, actualRespawn,
+        stopModule, actualStopModule,
+        runtime,
+      ] = await Promise.all([
+        import('@/backends/catalog'), vi.importActual<typeof import('@/backends/catalog')>('@/backends/catalog'),
+        import('./spawn/waitForSessionWebhook'), vi.importActual<typeof import('./spawn/waitForSessionWebhook')>('./spawn/waitForSessionWebhook'),
+        import('./sessions/resolveSpawnWebhookResult'), vi.importActual<typeof import('./sessions/resolveSpawnWebhookResult')>('./sessions/resolveSpawnWebhookResult'),
+        import('./sessions/onHappySessionWebhook'), vi.importActual<typeof import('./sessions/onHappySessionWebhook')>('./sessions/onHappySessionWebhook'),
+        import('./sessions/onChildExited'),
+        import('./processSupervision/sessionRunnerRespawn'), vi.importActual<typeof import('./processSupervision/sessionRunnerRespawn')>('./processSupervision/sessionRunnerRespawn'),
+        import('./sessions/stopSession'), vi.importActual<typeof import('./sessions/stopSession')>('./sessions/stopSession'),
+        import('@/utils/spawnHappyCLI'),
+      ]);
+
+      const doctor = await import('./doctor');
+      const processLookup = vi.spyOn(doctor, 'findHappyProcessByPid').mockImplementation(async (pid) => {
+        if (!liveFakePids.has(pid)) return null;
+        return {
+          pid,
+          command: 'node /test/versions/1.0.0/package-dist/index.mjs codex --happy-starting-mode remote --started-by daemon',
+          type: 'daemon-spawned-session',
+        };
+      });
+      restoreDelegates.push(() => processLookup.mockRestore());
+      const readFingerprint = processInstanceBoundary.readProcessInstanceFingerprintSync;
+      const fingerprintSpy = vi.spyOn(processInstanceBoundary, 'readProcessInstanceFingerprintSync')
+        .mockImplementation((pid, options) => (
+          childEventsByPid.has(pid)
+            ? (liveFakePids.has(pid) ? `fixture-pid-${pid}` : null)
+            : readFingerprint(pid, options)
+        ));
+      restoreDelegates.push(() => fingerprintSpy.mockRestore());
+      delegateToActual(sessionRunnerActivityBoundaryMocks.readProcessRunState, async (pid) =>
+        liveFakePids.has(pid) ? 'servable' : 'dead',
+      );
+
+      delegateToActual(vi.mocked(catalog.requireCatalogEntry), actualCatalog.requireCatalogEntry);
+      delegateToActual(vi.mocked(catalog.resolveCatalogAgentId), actualCatalog.resolveCatalogAgentId);
+      delegateToActual(vi.mocked(catalog.resolveAgentCliSubcommand), actualCatalog.resolveAgentCliSubcommand);
+      delegateToActual(vi.mocked(catalog.getVendorResumeSupport), actualCatalog.getVendorResumeSupport);
+      delegateToActual(vi.mocked(waiter.waitForSessionWebhook), actualWaiter.waitForSessionWebhook);
+      delegateToActual(vi.mocked(resolver.resolveSpawnWebhookResult), actualResolver.resolveSpawnWebhookResult);
+      delegateToActual(vi.mocked(exits.createOnChildExited), actualChildExitOwner.createOnChildExited);
+      delegateToActual(vi.mocked(respawn.createSessionRunnerRespawnManager), actualRespawn.createSessionRunnerRespawnManager);
+      delegateToActual(vi.mocked(stopModule.createStopSession), (params) =>
+        actualStopModule.createStopSession({
+          ...params,
+          readAttachmentState: async () => ({ status: 'absent' }),
+        }),
+      );
+      delegateToActual(vi.mocked(runtime.buildHappyCliSubprocessLaunchSpec), (args) => ({
+        runtime: 'node' as const,
+        filePath: 'node',
+        args: ['/test/versions/1.0.0/package-dist/index.mjs', ...args],
+      }));
+
+      let onWebhook: ReturnType<typeof actualWebhook.createOnHappySessionWebhook> | undefined;
+      delegateToActual(vi.mocked(webhook.createOnHappySessionWebhook), (params) => {
+        onWebhook = actualWebhook.createOnHappySessionWebhook(params);
+        return onWebhook;
+      });
+
+      delegateToActual(spawnHappyCLI, () => {
+        const pid = fakePids[spawnIndex] ?? 31_900 + spawnIndex;
+        spawnIndex += 1;
+        const events = new EventEmitter();
+        childEventsByPid.set(pid, events);
+        liveFakePids.add(pid);
+        return {
+          pid,
+          stdout: null,
+          stderr: null,
+          unref: vi.fn(),
+          on: vi.fn((event: string, listener: (...args: unknown[]) => void) => events.on(event, listener)),
+        };
+      });
+
+      const { startDaemon } = await import('./startDaemon');
+      run = startDaemon();
+      const spawnSession = await waitForSpawnSessionRegistration();
+      const restartRunner = harness.getSessionRunnerRestartHandler();
+      if (!restartRunner || !onWebhook) {
+        throw new Error('Expected session runner restart handler and webhook handler to be registered');
+      }
+
+      const initialSpawn = await spawnSession({
+        directory: '/tmp',
+        backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+        existingSessionId: 'sess_plain',
+        token: 't',
+        codexBackendMode: 'acp',
+      });
+      // Acceptance criterion 1: fast acknowledgement resolves before the child posts its webhook.
+      expect(initialSpawn).toEqual(expect.objectContaining({
+        type: 'success',
+        sessionId: 'sess_plain',
+        runnerAcceptance: 'newly_accepted',
+      }));
+      expect(spawnHappyCLI).toHaveBeenCalledTimes(1);
+
+      await onWebhook('sess_plain', {
+        path: '/tmp',
+        host: 'test-host',
+        homeDir: '/tmp',
+        happyHomeDir: '/tmp/happy-home',
+        happyLibDir: '/tmp',
+        happyToolsDir: '/tmp',
+        hostPid: 31_001,
+        startedBy: 'daemon',
+        flavor: 'codex',
+        codexSessionId: 'vendor-plain-1',
+      });
+
+      let restartSettled = false;
+      const restartPromise = restartRunner({
+        sessionId: 'sess_plain',
+        mode: 'force_current_cli',
+        reason: 'ui_stale_runner_banner',
+      }).then((result) => {
+        restartSettled = true;
+        return result;
+      });
+
+      for (let attempt = 0; attempt < 200 && spawnIndex < 2; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      expect(spawnIndex).toBe(2);
+      // Wait a few ticks to verify P2 acceptance does NOT prematurely settle P1's restart.
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(restartSettled).toBe(false);
+
+      // A replacement that exits cleanly before readiness still consumes an intended retry.
+      liveFakePids.delete(31_002);
+      childEventsByPid.get(31_002)?.emit('exit', 0, null);
+
+      for (let attempt = 0; attempt < 200 && spawnIndex < 3; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      expect(spawnIndex).toBe(3);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(restartSettled).toBe(false);
+
+      // Deliver P3 startup webhook; outgoing restart P1 settles once with P3.
+      await onWebhook('sess_plain', {
+        path: '/tmp',
+        host: 'test-host',
+        homeDir: '/tmp',
+        happyHomeDir: '/tmp/happy-home',
+        happyLibDir: '/tmp',
+        happyToolsDir: '/tmp',
+        hostPid: 31_003,
+        startedBy: 'daemon',
+        flavor: 'codex',
+        codexSessionId: 'vendor-plain-1',
+      });
+
+      const restartResult = await restartPromise;
+      expect(restartResult).toEqual(expect.objectContaining({
+        ok: true,
+        status: 'restarted',
+        sessionId: 'sess_plain',
+        previous: expect.objectContaining({ pid: 31_001 }),
+        next: expect.objectContaining({ pid: 31_003 }),
+      }));
+
+      // Post-ready crash of P3 must NOT respawn while generic crash respawn is disabled.
+      liveFakePids.delete(31_003);
+      childEventsByPid.get(31_003)?.emit('exit', 1, null);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(spawnIndex).toBe(3);
+    } finally {
+      killSpy.mockRestore();
+      if (run) {
+        harness.requestShutdown('happier-cli');
+        await run;
+      }
+      for (const restore of restoreDelegates.reverse()) restore();
+      if (refreshEnvOriginal === undefined) delete process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED;
+      else process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED = refreshEnvOriginal;
+      if (respawnEnabledOriginal === undefined) delete process.env.HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED;
+      else process.env.HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED = respawnEnabledOriginal;
+      if (respawnBaseDelayOriginal === undefined) delete process.env.HAPPIER_DAEMON_SESSION_RESPAWN_BASE_DELAY_MS;
+      else process.env.HAPPIER_DAEMON_SESSION_RESPAWN_BASE_DELAY_MS = respawnBaseDelayOriginal;
+      if (respawnMaxDelayOriginal === undefined) delete process.env.HAPPIER_DAEMON_SESSION_RESPAWN_MAX_DELAY_MS;
+      else process.env.HAPPIER_DAEMON_SESSION_RESPAWN_MAX_DELAY_MS = respawnMaxDelayOriginal;
+      if (respawnJitterOriginal === undefined) delete process.env.HAPPIER_DAEMON_SESSION_RESPAWN_JITTER_MS;
+      else process.env.HAPPIER_DAEMON_SESSION_RESPAWN_JITTER_MS = respawnJitterOriginal;
+      await restoreDaemonExitBoundary(exitSpy);
+    }
+  });
+
+  it('lets explicit stopSession win while an intended restart replacement is awaiting startup finalization', async () => {
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const refreshEnvOriginal = process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED;
+    const respawnEnabledOriginal = process.env.HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED;
+    const respawnBaseDelayOriginal = process.env.HAPPIER_DAEMON_SESSION_RESPAWN_BASE_DELAY_MS;
+    const respawnMaxDelayOriginal = process.env.HAPPIER_DAEMON_SESSION_RESPAWN_MAX_DELAY_MS;
+    const respawnJitterOriginal = process.env.HAPPIER_DAEMON_SESSION_RESPAWN_JITTER_MS;
+    process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED = 'false';
+    process.env.HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED = 'false';
+    process.env.HAPPIER_DAEMON_SESSION_RESPAWN_BASE_DELAY_MS = '1';
+    process.env.HAPPIER_DAEMON_SESSION_RESPAWN_MAX_DELAY_MS = '1';
+    process.env.HAPPIER_DAEMON_SESSION_RESPAWN_JITTER_MS = '0';
+
+    const restoreDelegates: Array<() => void> = [];
+    const delegateToActual = <T extends (...args: never[]) => unknown>(
+      target: MockInstance<T>,
+      actual: Parameters<MockInstance<T>['mockImplementation']>[0],
+    ) => {
+      const previous = target.getMockImplementation();
+      target.mockImplementation(actual);
+      restoreDelegates.push(() => {
+        target.mockReset();
+        if (previous) target.mockImplementation(previous);
+      });
+    };
+
+    let run: Promise<void> | null = null;
+    const originalKill = process.kill.bind(process);
+    const fakePids = [32_001, 32_002, 32_003];
+    const liveFakePids = new Set<number>();
+    const childEventsByPid = new Map<number, EventEmitter>();
+    let spawnIndex = 0;
+
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: NodeJS.Signals | number) => {
+      const absPid = Math.abs(pid);
+      if (!childEventsByPid.has(absPid)) {
+        if (signal === 0 && pid > 0) return originalKill(pid, 0);
+        throw Object.assign(new Error(`Unexpected signal to PID ${pid}`), { code: 'ESRCH' });
+      }
+      if (signal === 0) {
+        if (liveFakePids.has(absPid)) return true;
+        throw Object.assign(new Error(`kill ESRCH ${absPid}`), { code: 'ESRCH' });
+      }
+      if (!liveFakePids.has(absPid)) {
+        throw Object.assign(new Error(`kill ESRCH ${absPid}`), { code: 'ESRCH' });
+      }
+      liveFakePids.delete(absPid);
+      const sigName = typeof signal === 'string' ? signal : 'SIGTERM';
+      queueMicrotask(() => {
+        childEventsByPid.get(absPid)?.emit('exit', null, sigName);
+      });
+      return true;
+    }) as typeof process.kill);
+
+    try {
+      const [
+        catalog, actualCatalog,
+        waiter, actualWaiter,
+        resolver, actualResolver,
+        webhook, actualWebhook,
+        exits,
+        respawn, actualRespawn,
+        stopModule, actualStopModule,
+        runtime,
+      ] = await Promise.all([
+        import('@/backends/catalog'), vi.importActual<typeof import('@/backends/catalog')>('@/backends/catalog'),
+        import('./spawn/waitForSessionWebhook'), vi.importActual<typeof import('./spawn/waitForSessionWebhook')>('./spawn/waitForSessionWebhook'),
+        import('./sessions/resolveSpawnWebhookResult'), vi.importActual<typeof import('./sessions/resolveSpawnWebhookResult')>('./sessions/resolveSpawnWebhookResult'),
+        import('./sessions/onHappySessionWebhook'), vi.importActual<typeof import('./sessions/onHappySessionWebhook')>('./sessions/onHappySessionWebhook'),
+        import('./sessions/onChildExited'),
+        import('./processSupervision/sessionRunnerRespawn'), vi.importActual<typeof import('./processSupervision/sessionRunnerRespawn')>('./processSupervision/sessionRunnerRespawn'),
+        import('./sessions/stopSession'), vi.importActual<typeof import('./sessions/stopSession')>('./sessions/stopSession'),
+        import('@/utils/spawnHappyCLI'),
+      ]);
+
+      const doctor = await import('./doctor');
+      const processLookup = vi.spyOn(doctor, 'findHappyProcessByPid').mockImplementation(async (pid) => {
+        if (!liveFakePids.has(pid)) return null;
+        return {
+          pid,
+          command: 'node /test/versions/1.0.0/package-dist/index.mjs codex --happy-starting-mode remote --started-by daemon',
+          type: 'daemon-spawned-session',
+        };
+      });
+      restoreDelegates.push(() => processLookup.mockRestore());
+      const readFingerprint = processInstanceBoundary.readProcessInstanceFingerprintSync;
+      const fingerprintSpy = vi.spyOn(processInstanceBoundary, 'readProcessInstanceFingerprintSync')
+        .mockImplementation((pid, options) => (
+          childEventsByPid.has(pid)
+            ? (liveFakePids.has(pid) ? `fixture-pid-${pid}` : null)
+            : readFingerprint(pid, options)
+        ));
+      restoreDelegates.push(() => fingerprintSpy.mockRestore());
+      delegateToActual(sessionRunnerActivityBoundaryMocks.readProcessRunState, async (pid) =>
+        liveFakePids.has(pid) ? 'servable' : 'dead',
+      );
+
+      delegateToActual(vi.mocked(catalog.requireCatalogEntry), actualCatalog.requireCatalogEntry);
+      delegateToActual(vi.mocked(catalog.resolveCatalogAgentId), actualCatalog.resolveCatalogAgentId);
+      delegateToActual(vi.mocked(catalog.resolveAgentCliSubcommand), actualCatalog.resolveAgentCliSubcommand);
+      delegateToActual(vi.mocked(catalog.getVendorResumeSupport), actualCatalog.getVendorResumeSupport);
+      delegateToActual(vi.mocked(waiter.waitForSessionWebhook), actualWaiter.waitForSessionWebhook);
+      delegateToActual(vi.mocked(resolver.resolveSpawnWebhookResult), actualResolver.resolveSpawnWebhookResult);
+      delegateToActual(vi.mocked(exits.createOnChildExited), actualChildExitOwner.createOnChildExited);
+      delegateToActual(vi.mocked(respawn.createSessionRunnerRespawnManager), actualRespawn.createSessionRunnerRespawnManager);
+      delegateToActual(vi.mocked(stopModule.createStopSession), (params) =>
+        actualStopModule.createStopSession({
+          ...params,
+          readAttachmentState: async () => ({ status: 'absent' }),
+        }),
+      );
+      delegateToActual(vi.mocked(runtime.buildHappyCliSubprocessLaunchSpec), (args) => ({
+        runtime: 'node' as const,
+        filePath: 'node',
+        args: ['/test/versions/1.0.0/package-dist/index.mjs', ...args],
+      }));
+
+      let onWebhook: ReturnType<typeof actualWebhook.createOnHappySessionWebhook> | undefined;
+      delegateToActual(vi.mocked(webhook.createOnHappySessionWebhook), (params) => {
+        onWebhook = actualWebhook.createOnHappySessionWebhook(params);
+        return onWebhook;
+      });
+
+      delegateToActual(spawnHappyCLI, () => {
+        const pid = fakePids[spawnIndex] ?? 32_900 + spawnIndex;
+        spawnIndex += 1;
+        const events = new EventEmitter();
+        childEventsByPid.set(pid, events);
+        liveFakePids.add(pid);
+        return {
+          pid,
+          stdout: null,
+          stderr: null,
+          unref: vi.fn(),
+          on: vi.fn((event: string, listener: (...args: unknown[]) => void) => events.on(event, listener)),
+        };
+      });
+
+      const { startDaemon } = await import('./startDaemon');
+      run = startDaemon();
+      const spawnSession = await waitForSpawnSessionRegistration();
+      const stopSession = harness.getStopSession();
+      const restartRunner = harness.getSessionRunnerRestartHandler();
+      if (!stopSession || !restartRunner || !onWebhook) {
+        throw new Error('Expected stopSession, restartRunner, and webhook handlers to be registered');
+      }
+
+      const initialSpawn = await spawnSession({
+        directory: '/tmp',
+        backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+        existingSessionId: 'sess_plain',
+        token: 't',
+        codexBackendMode: 'acp',
+      });
+      expect(initialSpawn).toEqual(expect.objectContaining({
+        type: 'success',
+        sessionId: 'sess_plain',
+        runnerAcceptance: 'newly_accepted',
+      }));
+      expect(spawnHappyCLI).toHaveBeenCalledTimes(1);
+      await onWebhook('sess_plain', {
+        path: '/tmp',
+        host: 'test-host',
+        homeDir: '/tmp',
+        happyHomeDir: '/tmp/happy-home',
+        happyLibDir: '/tmp',
+        happyToolsDir: '/tmp',
+        hostPid: 32_001,
+        startedBy: 'daemon',
+        flavor: 'codex',
+        codexSessionId: 'vendor-plain-1',
+      });
+
+      const restartPromise = restartRunner({
+        sessionId: 'sess_plain',
+        mode: 'force_current_cli',
+        reason: 'ui_stale_runner_banner',
+      });
+
+      for (let attempt = 0; attempt < 200 && spawnIndex < 2; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      expect(spawnIndex).toBe(2);
+
+      await expect(stopSession('sess_plain')).resolves.toEqual({ status: 'stopped' });
+      const restartResult = await restartPromise;
+      expect(restartResult).toEqual(expect.objectContaining({
+        ok: false,
+        sessionId: 'sess_plain',
+        diagnostics: expect.objectContaining({
+          respawnTerminalReason: 'stop_requested',
+        }),
+      }));
+
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(spawnIndex).toBe(2);
+    } finally {
+      killSpy.mockRestore();
+      if (run) {
+        harness.requestShutdown('happier-cli');
+        await run;
+      }
+      for (const restore of restoreDelegates.reverse()) restore();
+      if (refreshEnvOriginal === undefined) delete process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED;
+      else process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED = refreshEnvOriginal;
+      if (respawnEnabledOriginal === undefined) delete process.env.HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED;
+      else process.env.HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED = respawnEnabledOriginal;
+      if (respawnBaseDelayOriginal === undefined) delete process.env.HAPPIER_DAEMON_SESSION_RESPAWN_BASE_DELAY_MS;
+      else process.env.HAPPIER_DAEMON_SESSION_RESPAWN_BASE_DELAY_MS = respawnBaseDelayOriginal;
+      if (respawnMaxDelayOriginal === undefined) delete process.env.HAPPIER_DAEMON_SESSION_RESPAWN_MAX_DELAY_MS;
+      else process.env.HAPPIER_DAEMON_SESSION_RESPAWN_MAX_DELAY_MS = respawnMaxDelayOriginal;
+      if (respawnJitterOriginal === undefined) delete process.env.HAPPIER_DAEMON_SESSION_RESPAWN_JITTER_MS;
+      else process.env.HAPPIER_DAEMON_SESSION_RESPAWN_JITTER_MS = respawnJitterOriginal;
+      await restoreDaemonExitBoundary(exitSpy);
+    }
+  });
+
+  it.each<readonly ['borrowed_exhausted' | 'owned_exhausted' | 'eligible_retry_preserves' | 'explicit_stop_owned' | 'explicit_stop_borrowed' | 'explicit_stop_between_retries']>([
+    ['borrowed_exhausted'],
+    ['owned_exhausted'],
+    ['eligible_retry_preserves'],
+    ['explicit_stop_owned'],
+    ['explicit_stop_borrowed'],
+    ['explicit_stop_between_retries'],
+  ])(
+    'resolves surviving hosted terminal attachments cleanly on intended restart outcome (%s)',
+    async (scenario) => {
+      const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      const envScope = createEnvKeyScope([
+        'HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED',
+        'HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED',
+        'HAPPIER_DAEMON_SESSION_RESPAWN_BASE_DELAY_MS',
+        'HAPPIER_DAEMON_SESSION_RESPAWN_MAX_DELAY_MS',
+        'HAPPIER_DAEMON_SESSION_RESPAWN_JITTER_MS',
+        'HAPPIER_DAEMON_SESSION_INTENDED_RESTART_MAX_ATTEMPTS',
+      ]);
+      const isEligibleRetry = scenario === 'eligible_retry_preserves';
+      const stopsBetweenRetries = scenario === 'explicit_stop_between_retries';
+      const isBorrowed = scenario === 'borrowed_exhausted' || scenario === 'eligible_retry_preserves' || scenario === 'explicit_stop_borrowed';
+      envScope.patch({
+        HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: 'false',
+        HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED: 'false',
+        HAPPIER_DAEMON_SESSION_RESPAWN_BASE_DELAY_MS: stopsBetweenRetries ? '10000' : '1',
+        HAPPIER_DAEMON_SESSION_RESPAWN_MAX_DELAY_MS: stopsBetweenRetries ? '10000' : '1',
+        HAPPIER_DAEMON_SESSION_RESPAWN_JITTER_MS: '0',
+        HAPPIER_DAEMON_SESSION_INTENDED_RESTART_MAX_ATTEMPTS: isEligibleRetry || stopsBetweenRetries ? '2' : '1',
+      });
+
+      const fixtureHome = await mkdtemp(join(tmpdir(), `happier-ug9q-${scenario}-`));
+      const { configuration } = await import('@/configuration');
+      const originalHome = configuration.happyHomeDir;
+      Object.defineProperty(configuration, 'happyHomeDir', { value: fixtureHome, configurable: true });
+
+      const restoreDelegates: Array<() => void> = [];
+      const delegateToActual = <T extends (...args: never[]) => unknown>(
+        target: MockInstance<T>,
+        actual: Parameters<MockInstance<T>['mockImplementation']>[0],
+      ) => {
+        const previous = target.getMockImplementation();
+        target.mockImplementation(actual);
+        restoreDelegates.push(() => {
+          target.mockReset();
+          if (previous) target.mockImplementation(previous);
+        });
+      };
+
+      let run: Promise<void> | null = null;
+      const originalKill = process.kill.bind(process);
+      const fakePids = [34_001, 34_002, 34_003];
+      const liveFakePids = new Set<number>();
+      const childEventsByPid = new Map<number, EventEmitter>();
+      let spawnIndex = 0;
+      let observedReplacementExit: Promise<void> | undefined;
+      let reusedReplacementPid = false;
+
+      const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: NodeJS.Signals | number) => {
+        const absPid = Math.abs(pid);
+        if (absPid === 34_002 && reusedReplacementPid) {
+          if (signal === 0) return true;
+          throw Object.assign(new Error(`Unexpected signal to reused PID ${pid}`), { code: 'EPERM' });
+        }
+        if (!childEventsByPid.has(absPid)) {
+          if (signal === 0 && pid > 0) return originalKill(pid, 0);
+          throw Object.assign(new Error(`Unexpected signal to PID ${pid}`), { code: 'ESRCH' });
+        }
+        if (signal === 0) {
+          if (liveFakePids.has(absPid)) return true;
+          throw Object.assign(new Error(`kill ESRCH ${absPid}`), { code: 'ESRCH' });
+        }
+        if (!liveFakePids.has(absPid)) {
+          throw Object.assign(new Error(`kill ESRCH ${absPid}`), { code: 'ESRCH' });
+        }
+        liveFakePids.delete(absPid);
+        const sigName = typeof signal === 'string' ? signal : 'SIGTERM';
+        queueMicrotask(() => {
+          childEventsByPid.get(absPid)?.emit('exit', null, sigName);
+        });
+        return true;
+      }) as typeof process.kill);
+
+      try {
+        const [
+          catalog, actualCatalog,
+          waiter, actualWaiter,
+          resolver, actualResolver,
+          webhook, actualWebhook,
+          exits,
+          respawn, actualRespawn,
+          stopModule, actualStopModule,
+          attachments, actualAttachments,
+          supervision, actualSupervision,
+          runtime,
+        ] = await Promise.all([
+          import('@/backends/catalog'), vi.importActual<typeof import('@/backends/catalog')>('@/backends/catalog'),
+          import('./spawn/waitForSessionWebhook'), vi.importActual<typeof import('./spawn/waitForSessionWebhook')>('./spawn/waitForSessionWebhook'),
+          import('./sessions/resolveSpawnWebhookResult'), vi.importActual<typeof import('./sessions/resolveSpawnWebhookResult')>('./sessions/resolveSpawnWebhookResult'),
+          import('./sessions/onHappySessionWebhook'), vi.importActual<typeof import('./sessions/onHappySessionWebhook')>('./sessions/onHappySessionWebhook'),
+          import('./sessions/onChildExited'),
+          import('./processSupervision/sessionRunnerRespawn'), vi.importActual<typeof import('./processSupervision/sessionRunnerRespawn')>('./processSupervision/sessionRunnerRespawn'),
+          import('./sessions/stopSession'), vi.importActual<typeof import('./sessions/stopSession')>('./sessions/stopSession'),
+          import('@/terminal/attachment/terminalAttachmentInfo'), vi.importActual<typeof import('@/terminal/attachment/terminalAttachmentInfo')>('@/terminal/attachment/terminalAttachmentInfo'),
+          import('./sessions/disconnectedTerminalHostSupervision'), vi.importActual<typeof import('./sessions/disconnectedTerminalHostSupervision')>('./sessions/disconnectedTerminalHostSupervision'),
+          import('@/utils/spawnHappyCLI'),
+        ]);
+
+        const doctor = await import('./doctor');
+        const processLookup = vi.spyOn(doctor, 'findHappyProcessByPid').mockImplementation(async (pid) => {
+          if (!liveFakePids.has(pid) && !(reusedReplacementPid && pid === 34_002)) return null;
+          return {
+            pid,
+            command: 'node /test/versions/1.0.0/package-dist/index.mjs codex --happy-starting-mode remote --started-by daemon',
+            type: 'daemon-spawned-session',
+          };
+        });
+        restoreDelegates.push(() => processLookup.mockRestore());
+        const readFingerprint = processInstanceBoundary.readProcessInstanceFingerprintSync;
+        const fingerprintSpy = vi.spyOn(processInstanceBoundary, 'readProcessInstanceFingerprintSync')
+          .mockImplementation((pid, options) => (
+            childEventsByPid.has(pid)
+              ? (liveFakePids.has(pid) ? `fixture-pid-${pid}` : reusedReplacementPid && pid === 34_002 ? 'replacement-pid-reused' : null)
+              : readFingerprint(pid, options)
+          ));
+        restoreDelegates.push(() => fingerprintSpy.mockRestore());
+        delegateToActual(sessionRunnerActivityBoundaryMocks.readProcessRunState, async (pid) =>
+          liveFakePids.has(pid) || (reusedReplacementPid && pid === 34_002) ? 'servable' : 'dead',
+        );
+
+        delegateToActual(vi.mocked(catalog.requireCatalogEntry), actualCatalog.requireCatalogEntry);
+        delegateToActual(vi.mocked(catalog.resolveCatalogAgentId), actualCatalog.resolveCatalogAgentId);
+        delegateToActual(vi.mocked(catalog.resolveAgentCliSubcommand), actualCatalog.resolveAgentCliSubcommand);
+        delegateToActual(vi.mocked(catalog.getVendorResumeSupport), actualCatalog.getVendorResumeSupport);
+        delegateToActual(vi.mocked(waiter.waitForSessionWebhook), actualWaiter.waitForSessionWebhook);
+        delegateToActual(vi.mocked(resolver.resolveSpawnWebhookResult), actualResolver.resolveSpawnWebhookResult);
+        delegateToActual(vi.mocked(exits.createOnChildExited), (params) => {
+          const handleExit = actualChildExitOwner.createOnChildExited(params);
+          return (pid, exit) => {
+            const completion = handleExit(pid, exit);
+            if (pid === 34_002) observedReplacementExit = completion;
+            return completion;
+          };
+        });
+        delegateToActual(vi.mocked(respawn.createSessionRunnerRespawnManager), actualRespawn.createSessionRunnerRespawnManager);
+        delegateToActual(vi.mocked(supervision.superviseDisconnectedTerminalHostCandidate), actualSupervision.superviseDisconnectedTerminalHostCandidate);
+        delegateToActual(vi.mocked(attachments.readTerminalAttachmentInfo), actualAttachments.readTerminalAttachmentInfo);
+        delegateToActual(vi.mocked(attachments.removeTerminalAttachmentInfo), actualAttachments.removeTerminalAttachmentInfo);
+        delegateToActual(vi.mocked(stopModule.createStopSession), (params) =>
+          actualStopModule.createStopSession({
+            ...params,
+            readAttachmentInfo: actualAttachments.readTerminalAttachmentInfo,
+            readAttachmentState: actualAttachments.readTerminalAttachmentState,
+            removeAttachmentInfo: actualAttachments.removeTerminalAttachmentInfo,
+          }),
+        );
+        delegateToActual(vi.mocked(runtime.buildHappyCliSubprocessLaunchSpec), (args) => ({
+          runtime: 'node' as const,
+          filePath: 'node',
+          args: ['/test/versions/1.0.0/package-dist/index.mjs', ...args],
+        }));
+
+        let zellijPaneAlive = true;
+        delegateToActual(zellijSpawnCapture.evaluateLiveness, async () => ({
+          paneAlive: zellijPaneAlive,
+          panePid: 42_001,
+          observedAt: 100,
+        }));
+        delegateToActual(zellijSpawnCapture.dispose, async () => {
+          zellijPaneAlive = false;
+          return undefined;
+        });
+        updateSessionMetadataWithRetryMock.mockClear();
+
+        let onWebhook: ReturnType<typeof actualWebhook.createOnHappySessionWebhook> | undefined;
+        delegateToActual(vi.mocked(webhook.createOnHappySessionWebhook), (params) => {
+          onWebhook = actualWebhook.createOnHappySessionWebhook(params);
+          return onWebhook;
+        });
+
+        const sessionId = `sess_${scenario}`;
+        delegateToActual(vi.mocked(fetchSessionByIdCompat), async () => createSessionRecordFixture({
+          id: sessionId,
+          encryptionMode: 'plain',
+          metadata: JSON.stringify({ flavor: 'codex', codexSessionId: `vendor-${scenario}`, path: '/tmp' }),
+          metadataVersion: 1,
+          dataEncryptionKey: null,
+        }));
+        const attachmentId = actualAttachments.createTerminalAttachmentId();
+        const terminal = {
+          mode: 'zellij' as const,
+          zellij: { sessionName: `zellij-${scenario}`, paneId: 'terminal_42', socketDirV1: '/tmp/zellij-test' },
+        };
+        const writeHostedAttachment = async () => {
+          await actualAttachments.writeTerminalAttachmentInfo({
+            happyHomeDir: fixtureHome,
+            sessionId,
+            attachmentId,
+            lifecycle: isBorrowed ? 'borrowed' : 'owned',
+            handle: {
+              kind: 'zellij',
+              attachmentId,
+              sessionName: terminal.zellij.sessionName,
+              paneId: terminal.zellij.paneId,
+              socketDir: terminal.zellij.socketDirV1,
+              attachMetadata: {
+                attachStrategy: 'terminal_host',
+                topology: 'shared',
+                locality: 'same_machine',
+                liveProbe: 'required',
+              },
+            },
+            terminal,
+          });
+        };
+
+        delegateToActual(spawnHappyCLI, () => {
+          const pid = fakePids[spawnIndex] ?? 34_900 + spawnIndex;
+          spawnIndex += 1;
+          const events = new EventEmitter();
+          childEventsByPid.set(pid, events);
+          liveFakePids.add(pid);
+          return {
+            pid,
+            stdout: null,
+            stderr: null,
+            unref: vi.fn(),
+            on: vi.fn((event: string, listener: (...args: unknown[]) => void) => events.on(event, listener)),
+          };
+        });
+
+        const { startDaemon } = await import('./startDaemon');
+        run = startDaemon();
+        const spawnSession = await waitForSpawnSessionRegistration();
+        const stopSession = harness.getStopSession();
+        const restartRunner = harness.getSessionRunnerRestartHandler();
+        if (!stopSession || !restartRunner || !onWebhook) {
+          throw new Error('Expected stopSession, restartRunner, and webhook handlers to be registered');
+        }
+
+        await spawnSession({
+          directory: '/tmp',
+          backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+          existingSessionId: sessionId,
+          token: 't',
+          codexBackendMode: 'acp',
+        });
+        await onWebhook(sessionId, {
+          path: '/tmp',
+          host: 'test-host',
+          homeDir: '/tmp',
+          happyHomeDir: fixtureHome,
+          happyLibDir: '/tmp',
+          happyToolsDir: '/tmp',
+          hostPid: 34_001,
+          startedBy: 'daemon',
+          flavor: 'codex',
+          codexSessionId: `vendor-${scenario}`,
+        });
+
+        if (!isBorrowed) {
+          await writeHostedAttachment();
+        }
+        updateSessionMetadataWithRetryMock.mockClear();
+
+        const restartPromise = restartRunner({
+          sessionId,
+          mode: 'force_current_cli',
+          reason: 'ui_stale_runner_banner',
+        });
+
+        for (let attempt = 0; attempt < 200 && spawnIndex < 2; attempt += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+        expect(spawnIndex).toBe(2);
+        if (isBorrowed) {
+          // Attach borrowed v3 descriptor after restart admission (as with a connected-service
+          // restart or an optional native client attaching while replacement starts).
+          await writeHostedAttachment();
+        }
+
+        if (scenario === 'borrowed_exhausted') {
+          liveFakePids.delete(34_002);
+          childEventsByPid.get(34_002)?.emit('exit', 1, null);
+          const restartResult = await restartPromise;
+          expect(restartResult).toEqual(expect.objectContaining({
+            ok: false,
+            sessionId,
+            diagnostics: expect.objectContaining({ respawnTerminalReason: 'no_restart', detail: 'max_intended_restarts_exceeded:1' }),
+          }));
+          // Borrowed host was released once before restart settlement without destroying the host.
+          expect(await actualAttachments.readTerminalAttachmentInfo({ happyHomeDir: fixtureHome, sessionId })).toBeNull();
+          expect(updateSessionMetadataWithRetryMock).toHaveBeenCalledTimes(1);
+          expect(zellijSpawnCapture.dispose).not.toHaveBeenCalled();
+          expect(spawnIndex).toBe(2);
+        } else if (scenario === 'owned_exhausted') {
+          liveFakePids.delete(34_002);
+          childEventsByPid.get(34_002)?.emit('exit', 1, null);
+          const restartResult = await restartPromise;
+          expect(restartResult).toEqual(expect.objectContaining({
+            ok: false,
+            sessionId,
+            diagnostics: expect.objectContaining({ respawnTerminalReason: 'no_restart', detail: 'max_intended_restarts_exceeded:1' }),
+          }));
+          // Owned alive host is registered/supervised once, fences Resume, and stays intact for Stop.
+          expect(await actualAttachments.readTerminalAttachmentInfo({ happyHomeDir: fixtureHome, sessionId })).not.toBeNull();
+          expect(updateSessionMetadataWithRetryMock).toHaveBeenCalledTimes(1);
+          expect(zellijSpawnCapture.dispose).not.toHaveBeenCalled();
+          const resumeResult = await spawnSession({
+            directory: '/tmp',
+            backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+            existingSessionId: sessionId,
+            token: 't',
+            codexBackendMode: 'acp',
+          });
+          expect(resumeResult.type).toBe('error');
+          await expect(stopSession(sessionId)).resolves.toEqual({ status: 'stopped' });
+          expect(zellijSpawnCapture.dispose).toHaveBeenCalledTimes(1);
+          expect(await actualAttachments.readTerminalAttachmentInfo({ happyHomeDir: fixtureHome, sessionId })).toBeNull();
+        } else if (scenario === 'eligible_retry_preserves') {
+          liveFakePids.delete(34_002);
+          childEventsByPid.get(34_002)?.emit('exit', 1, null);
+          for (let attempt = 0; attempt < 200 && spawnIndex < 3; attempt += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+          }
+          expect(spawnIndex).toBe(3);
+          // Surviving attachment must remain preserved across the eligible retry.
+          expect(await actualAttachments.readTerminalAttachmentInfo({ happyHomeDir: fixtureHome, sessionId })).toEqual(expect.objectContaining({ attachmentId }));
+          expect(updateSessionMetadataWithRetryMock).not.toHaveBeenCalled();
+          await onWebhook(sessionId, {
+            path: '/tmp',
+            host: 'test-host',
+            homeDir: '/tmp',
+            happyHomeDir: fixtureHome,
+            happyLibDir: '/tmp',
+            happyToolsDir: '/tmp',
+            hostPid: 34_003,
+            startedBy: 'daemon',
+            flavor: 'codex',
+            codexSessionId: `vendor-${scenario}`,
+          });
+          const restartResult = await restartPromise;
+          expect(restartResult).toEqual(expect.objectContaining({ ok: true, status: 'restarted', sessionId }));
+          expect(await actualAttachments.readTerminalAttachmentInfo({ happyHomeDir: fixtureHome, sessionId })).toEqual(expect.objectContaining({ attachmentId }));
+          expect(updateSessionMetadataWithRetryMock).not.toHaveBeenCalled();
+        } else {
+          // Explicit Stop retains sole custody for both owned (v2) and borrowed (v3) hosts.
+          if (stopsBetweenRetries) {
+            liveFakePids.delete(34_002);
+            childEventsByPid.get(34_002)?.emit('exit', 1, null);
+            expect(observedReplacementExit).toBeDefined();
+            await observedReplacementExit;
+            reusedReplacementPid = true;
+          }
+          await expect(stopSession(sessionId)).resolves.toEqual({ status: 'stopped' });
+          const restartResult = await restartPromise;
+          expect(restartResult).toEqual(expect.objectContaining({
+            ok: false,
+            sessionId,
+            diagnostics: expect.objectContaining({ respawnTerminalReason: 'stop_requested' }),
+          }));
+          expect(await actualAttachments.readTerminalAttachmentInfo({ happyHomeDir: fixtureHome, sessionId })).toBeNull();
+          // The usage-limit cancellation updater can leave metadata unchanged. Verify that
+          // exactly one call mutates metadata and retires the exact hosted attachment.
+          const metadataBeforeStop = {
+            flavor: 'codex',
+            codexSessionId: `vendor-${scenario}`,
+            path: '/tmp',
+            terminal: {
+              ...terminal,
+              controlServiceabilityV1: {
+                v: 1,
+                attachmentId,
+                state: 'servable',
+                observedAt: 100,
+              },
+            },
+          };
+          const mutatingMetadataCalls = updateSessionMetadataWithRetryMock.mock.calls
+            .map(([call]) => ({
+              call,
+              sessionId: (call as { sessionId?: string }).sessionId,
+              updated: call.updater(metadataBeforeStop),
+            }))
+            .filter(({ updated }) => !isDeepStrictEqual(updated, metadataBeforeStop));
+          expect(mutatingMetadataCalls).toHaveLength(1);
+          expect(mutatingMetadataCalls[0]?.sessionId).toBe(sessionId);
+          expect(mutatingMetadataCalls[0]?.updated).toEqual({
+            ...metadataBeforeStop,
+            terminal: {
+              ...terminal,
+              controlServiceabilityV1: {
+                v: 1,
+                attachmentId,
+                state: 'unknown',
+                observedAt: expect.any(Number),
+                reason: 'attachment_retired',
+                retired: true,
+              },
+            },
+          });
+          const replacementMetadata = {
+            ...metadataBeforeStop,
+            terminal: {
+              ...terminal,
+              controlServiceabilityV1: {
+                v: 1,
+                attachmentId: `${attachmentId}-replacement`,
+                state: 'servable',
+                observedAt: 200,
+              },
+            },
+          };
+          expect(mutatingMetadataCalls[0]?.call.updater(replacementMetadata)).toEqual(replacementMetadata);
+          expect(zellijSpawnCapture.dispose).toHaveBeenCalledTimes(isBorrowed ? 0 : 1);
+          if (stopsBetweenRetries) {
+            expect(killSpy.mock.calls.filter(([pid, signal]) => Math.abs(pid) === 34_002 && signal !== 0)).toEqual([]);
+          }
+          expect(spawnIndex).toBe(2);
+        }
+      } finally {
+        killSpy.mockRestore();
+        if (run) {
+          harness.requestShutdown('happier-cli');
+          await run;
+        }
+        for (const restore of restoreDelegates.reverse()) restore();
+        Object.defineProperty(configuration, 'happyHomeDir', { value: originalHome, configurable: true });
+        await rm(fixtureHome, { recursive: true, force: true });
+        envScope.restore();
+        await restoreDaemonExitBoundary(exitSpy);
+      }
+    },
+  );
+
+  it.each<readonly [
+    | 'stop_resolves_owned_after_absence'
+    | 'resume_recovery_resolves_owned_then_stop_after_absence'
+    | 'resume_recovery_releases_borrowed_after_absence'
+    | 'replacement_attachment_untouched_by_stop'
+    | 'replacement_attachment_untouched_by_recovery'
+    | 'replacement_attachment_untouched_after_unreadable_exit_attachment',
+  ]>([
+    ['stop_resolves_owned_after_absence'],
+    ['resume_recovery_resolves_owned_then_stop_after_absence'],
+    ['resume_recovery_releases_borrowed_after_absence'],
+    ['replacement_attachment_untouched_by_stop'],
+    ['replacement_attachment_untouched_by_recovery'],
+    ['replacement_attachment_untouched_after_unreadable_exit_attachment'],
+  ])(
+    'retains hosted terminal recovery across inconclusive async restart suppression and resolves safely after absence (%s)',
+    async (scenario) => {
+      const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      const envScope = createEnvKeyScope([
+        'HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED',
+        'HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED',
+        'HAPPIER_DAEMON_SESSION_RESPAWN_BASE_DELAY_MS',
+        'HAPPIER_DAEMON_SESSION_RESPAWN_MAX_DELAY_MS',
+        'HAPPIER_DAEMON_SESSION_RESPAWN_JITTER_MS',
+        'HAPPIER_DAEMON_SESSION_INTENDED_RESTART_MAX_ATTEMPTS',
+      ]);
+      const unreadableExitAttachment = scenario === 'replacement_attachment_untouched_after_unreadable_exit_attachment';
+      const exitsBeforeWebhook = scenario === 'resume_recovery_releases_borrowed_after_absence' || unreadableExitAttachment;
+      const historicalPid = exitsBeforeWebhook ? 34_002 : 34_001;
+      envScope.patch({
+        HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: 'false',
+        HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED: 'false',
+        HAPPIER_DAEMON_SESSION_RESPAWN_BASE_DELAY_MS: '1',
+        HAPPIER_DAEMON_SESSION_RESPAWN_MAX_DELAY_MS: '1',
+        HAPPIER_DAEMON_SESSION_RESPAWN_JITTER_MS: '0',
+        HAPPIER_DAEMON_SESSION_INTENDED_RESTART_MAX_ATTEMPTS: exitsBeforeWebhook ? '2' : '1',
+      });
+
+      const fixtureHome = await mkdtemp(join(tmpdir(), `happier-qugp-${scenario}-`));
+      const { configuration } = await import('@/configuration');
+      const originalHome = configuration.happyHomeDir;
+      Object.defineProperty(configuration, 'happyHomeDir', { value: fixtureHome, configurable: true });
+
+      const restoreDelegates: Array<() => void> = [];
+      const delegateToActual = <T extends (...args: never[]) => unknown>(
+        target: MockInstance<T>,
+        actual: Parameters<MockInstance<T>['mockImplementation']>[0],
+      ) => {
+        const previous = target.getMockImplementation();
+        target.mockImplementation(actual);
+        restoreDelegates.push(() => {
+          target.mockReset();
+          if (previous) target.mockImplementation(previous);
+        });
+      };
+
+      let run: Promise<void> | null = null;
+      const originalKill = process.kill.bind(process);
+      const fakePids = [34_001, 34_002, 34_003];
+      const liveFakePids = new Set<number>();
+      const childEventsByPid = new Map<number, EventEmitter>();
+      let spawnIndex = 0;
+      let reusedHistoricalPid = false;
+
+      const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: NodeJS.Signals | number) => {
+        const absPid = Math.abs(pid);
+        if (absPid === historicalPid && reusedHistoricalPid) {
+          if (signal === 0) return true;
+          throw Object.assign(new Error(`Unexpected signal to reused PID ${pid}`), { code: 'EPERM' });
+        }
+        if (!childEventsByPid.has(absPid)) {
+          if (signal === 0 && pid > 0) return originalKill(pid, 0);
+          throw Object.assign(new Error(`Unexpected signal to PID ${pid}`), { code: 'ESRCH' });
+        }
+        if (signal === 0) {
+          if (liveFakePids.has(absPid)) return true;
+          throw Object.assign(new Error(`kill ESRCH ${absPid}`), { code: 'ESRCH' });
+        }
+        if (!liveFakePids.has(absPid)) {
+          throw Object.assign(new Error(`kill ESRCH ${absPid}`), { code: 'ESRCH' });
+        }
+        liveFakePids.delete(absPid);
+        const sigName = typeof signal === 'string' ? signal : 'SIGTERM';
+        queueMicrotask(() => {
+          childEventsByPid.get(absPid)?.emit('exit', null, sigName);
+        });
+        return true;
+      }) as typeof process.kill);
+
+      try {
+        const [
+          catalog, actualCatalog,
+          waiter, actualWaiter,
+          resolver, actualResolver,
+          webhook, actualWebhook,
+          exits,
+          respawn, actualRespawn,
+          stopModule, actualStopModule,
+          attachments, actualAttachments,
+          supervision, actualSupervision,
+          actualRunnerLock,
+          runtime,
+        ] = await Promise.all([
+          import('@/backends/catalog'), vi.importActual<typeof import('@/backends/catalog')>('@/backends/catalog'),
+          import('./spawn/waitForSessionWebhook'), vi.importActual<typeof import('./spawn/waitForSessionWebhook')>('./spawn/waitForSessionWebhook'),
+          import('./sessions/resolveSpawnWebhookResult'), vi.importActual<typeof import('./sessions/resolveSpawnWebhookResult')>('./sessions/resolveSpawnWebhookResult'),
+          import('./sessions/onHappySessionWebhook'), vi.importActual<typeof import('./sessions/onHappySessionWebhook')>('./sessions/onHappySessionWebhook'),
+          import('./sessions/onChildExited'),
+          import('./processSupervision/sessionRunnerRespawn'), vi.importActual<typeof import('./processSupervision/sessionRunnerRespawn')>('./processSupervision/sessionRunnerRespawn'),
+          import('./sessions/stopSession'), vi.importActual<typeof import('./sessions/stopSession')>('./sessions/stopSession'),
+          import('@/terminal/attachment/terminalAttachmentInfo'), vi.importActual<typeof import('@/terminal/attachment/terminalAttachmentInfo')>('@/terminal/attachment/terminalAttachmentInfo'),
+          import('./sessions/disconnectedTerminalHostSupervision'), vi.importActual<typeof import('./sessions/disconnectedTerminalHostSupervision')>('./sessions/disconnectedTerminalHostSupervision'),
+          vi.importActual<typeof import('./sessionRunnerLock')>('./sessionRunnerLock'),
+          import('@/utils/spawnHappyCLI'),
+        ]);
+
+        const doctor = await import('./doctor');
+        const processLookup = vi.spyOn(doctor, 'findHappyProcessByPid').mockImplementation(async (pid) => {
+          if (!liveFakePids.has(pid) && !(reusedHistoricalPid && pid === historicalPid)) return null;
+          return {
+            pid,
+            command: 'node /test/versions/1.0.0/package-dist/index.mjs codex --happy-starting-mode remote --started-by daemon',
+            type: 'daemon-spawned-session',
+          };
+        });
+        restoreDelegates.push(() => processLookup.mockRestore());
+        const readFingerprint = processInstanceBoundary.readProcessInstanceFingerprintSync;
+        const fingerprintSpy = vi.spyOn(processInstanceBoundary, 'readProcessInstanceFingerprintSync')
+          .mockImplementation((pid, options) => (
+            childEventsByPid.has(pid)
+              ? (liveFakePids.has(pid) ? `fixture-pid-${pid}` : reusedHistoricalPid && pid === historicalPid ? 'historical-pid-reused' : null)
+              : readFingerprint(pid, options)
+          ));
+        restoreDelegates.push(() => fingerprintSpy.mockRestore());
+        delegateToActual(sessionRunnerActivityBoundaryMocks.readProcessRunState, async (pid) =>
+          liveFakePids.has(pid) || (reusedHistoricalPid && pid === historicalPid) ? 'servable' : 'dead',
+        );
+        delegateToActual(
+          sessionRunnerActivityBoundaryMocks.readSessionRunnerLockStatus,
+          async (input) => await actualRunnerLock.readSessionRunnerLockStatus({
+            ...input,
+            happyHomeDir: fixtureHome,
+          }),
+        );
+
+        delegateToActual(vi.mocked(catalog.requireCatalogEntry), actualCatalog.requireCatalogEntry);
+        delegateToActual(vi.mocked(catalog.resolveCatalogAgentId), actualCatalog.resolveCatalogAgentId);
+        delegateToActual(vi.mocked(catalog.resolveAgentCliSubcommand), actualCatalog.resolveAgentCliSubcommand);
+        delegateToActual(vi.mocked(catalog.getVendorResumeSupport), actualCatalog.getVendorResumeSupport);
+        delegateToActual(vi.mocked(waiter.waitForSessionWebhook), actualWaiter.waitForSessionWebhook);
+        delegateToActual(vi.mocked(resolver.resolveSpawnWebhookResult), actualResolver.resolveSpawnWebhookResult);
+        delegateToActual(vi.mocked(exits.createOnChildExited), actualChildExitOwner.createOnChildExited);
+        delegateToActual(vi.mocked(respawn.createSessionRunnerRespawnManager), actualRespawn.createSessionRunnerRespawnManager);
+        delegateToActual(vi.mocked(supervision.superviseDisconnectedTerminalHostCandidate), actualSupervision.superviseDisconnectedTerminalHostCandidate);
+        delegateToActual(vi.mocked(attachments.readTerminalAttachmentInfo), actualAttachments.readTerminalAttachmentInfo);
+        delegateToActual(vi.mocked(attachments.removeTerminalAttachmentInfo), actualAttachments.removeTerminalAttachmentInfo);
+        delegateToActual(vi.mocked(stopModule.createStopSession), (params) =>
+          actualStopModule.createStopSession({
+            ...params,
+            readAttachmentInfo: actualAttachments.readTerminalAttachmentInfo,
+            readAttachmentState: actualAttachments.readTerminalAttachmentState,
+            removeAttachmentInfo: actualAttachments.removeTerminalAttachmentInfo,
+          }),
+        );
+        delegateToActual(vi.mocked(runtime.buildHappyCliSubprocessLaunchSpec), (args) => ({
+          runtime: 'node' as const,
+          filePath: 'node',
+          args: ['/test/versions/1.0.0/package-dist/index.mjs', ...args],
+        }));
+
+        let zellijPaneAlive = true;
+        delegateToActual(zellijSpawnCapture.evaluateLiveness, async () => ({
+          paneAlive: zellijPaneAlive,
+          panePid: 42_001,
+          observedAt: 100,
+        }));
+        delegateToActual(zellijSpawnCapture.dispose, async () => {
+          zellijPaneAlive = false;
+          return undefined;
+        });
+        updateSessionMetadataWithRetryMock.mockClear();
+
+        let onWebhook: ReturnType<typeof actualWebhook.createOnHappySessionWebhook> | undefined;
+        delegateToActual(vi.mocked(webhook.createOnHappySessionWebhook), (params) => {
+          onWebhook = actualWebhook.createOnHappySessionWebhook(params);
+          return onWebhook;
+        });
+
+        const sessionId = `sess_qugp_${scenario}`;
+        const attachmentPath = join(fixtureHome, 'terminal', 'sessions', `${sessionId}.json`);
+        delegateToActual(vi.mocked(fetchSessionByIdCompat), async () => createSessionRecordFixture({
+          id: sessionId,
+          encryptionMode: 'plain',
+          metadata: JSON.stringify({ flavor: 'codex', codexSessionId: `vendor-${scenario}`, path: '/tmp' }),
+          metadataVersion: 1,
+          dataEncryptionKey: null,
+        }));
+        const attachmentId = actualAttachments.createTerminalAttachmentId();
+        const terminal = {
+          mode: 'zellij' as const,
+          zellij: { sessionName: `zellij-${scenario}`, paneId: 'terminal_42', socketDirV1: '/tmp/zellij-test' },
+        };
+        const terminalMetadataChanges = (targetAttachmentId: typeof attachmentId) => {
+          const metadata = {
+            flavor: 'codex',
+            codexSessionId: `vendor-${scenario}`,
+            path: '/tmp',
+            terminal: {
+              ...terminal,
+              controlServiceabilityV1: {
+                v: 1,
+                attachmentId: targetAttachmentId,
+                state: 'servable',
+                observedAt: 100,
+              },
+            },
+          };
+          return updateSessionMetadataWithRetryMock.mock.calls
+            .map(([call]) => call.updater(metadata).terminal)
+            .filter((updatedTerminal) => !isDeepStrictEqual(updatedTerminal, metadata.terminal));
+        };
+        const writeHostedAttachment = async (
+          targetAttachmentId: typeof attachmentId,
+          lifecycle: 'owned' | 'borrowed',
+        ) => {
+          await actualAttachments.writeTerminalAttachmentInfo({
+            happyHomeDir: fixtureHome,
+            sessionId,
+            attachmentId: targetAttachmentId,
+            lifecycle,
+            handle: {
+              kind: 'zellij',
+              attachmentId: targetAttachmentId,
+              sessionName: terminal.zellij.sessionName,
+              paneId: terminal.zellij.paneId,
+              socketDir: terminal.zellij.socketDirV1,
+              attachMetadata: {
+                attachStrategy: 'terminal_host',
+                topology: 'shared',
+                locality: 'same_machine',
+                liveProbe: 'required',
+              },
+            },
+            terminal,
+          });
+        };
+        const lockPath = actualRunnerLock.sessionRunnerLockPathForSessionId({
+          happyHomeDir: fixtureHome,
+          sessionId,
+        });
+        if (!lockPath) {
+          throw new Error('Expected session runner lock path');
+        }
+        const writeUnreadableRunnerLock = async () => {
+          await mkdir(dirname(lockPath), { recursive: true });
+          await writeFile(lockPath, '{invalid-lock-json', 'utf8');
+        };
+
+        delegateToActual(spawnHappyCLI, () => {
+          const pid = fakePids[spawnIndex] ?? 34_900 + spawnIndex;
+          spawnIndex += 1;
+          const events = new EventEmitter();
+          childEventsByPid.set(pid, events);
+          liveFakePids.add(pid);
+          return {
+            pid,
+            stdout: null,
+            stderr: null,
+            unref: vi.fn(),
+            on: vi.fn((event: string, listener: (...args: unknown[]) => void) => events.on(event, listener)),
+          };
+        });
+
+        const { startDaemon } = await import('./startDaemon');
+        run = startDaemon();
+        const spawnSession = await waitForSpawnSessionRegistration();
+        const stopSession = harness.getStopSession();
+        const restartRunner = harness.getSessionRunnerRestartHandler();
+        if (!stopSession || !restartRunner || !onWebhook) {
+          throw new Error('Expected stopSession, restartRunner, and webhook handlers to be registered');
+        }
+
+        await spawnSession({
+          directory: '/tmp',
+          backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+          existingSessionId: sessionId,
+          token: 't',
+          codexBackendMode: 'acp',
+        });
+        await onWebhook(sessionId, {
+          path: '/tmp',
+          host: 'test-host',
+          homeDir: '/tmp',
+          happyHomeDir: fixtureHome,
+          happyLibDir: '/tmp',
+          happyToolsDir: '/tmp',
+          hostPid: 34_001,
+          startedBy: 'daemon',
+          flavor: 'codex',
+          codexSessionId: `vendor-${scenario}`,
+        });
+
+        if (!exitsBeforeWebhook) {
+          await writeHostedAttachment(attachmentId, 'owned');
+          await writeUnreadableRunnerLock();
+        }
+        updateSessionMetadataWithRetryMock.mockClear();
+
+        const restartPromise = restartRunner({
+          sessionId,
+          mode: 'force_current_cli',
+          reason: 'ui_stale_runner_banner',
+        });
+
+        if (exitsBeforeWebhook) {
+          for (let attempt = 0; attempt < 200 && spawnIndex < 2; attempt += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+          }
+          expect(spawnIndex).toBe(2);
+          await writeHostedAttachment(attachmentId, 'borrowed');
+          if (unreadableExitAttachment) {
+            await writeFile(attachmentPath, '{invalid-attachment-json', 'utf8');
+          }
+          await writeUnreadableRunnerLock();
+          liveFakePids.delete(34_002);
+          childEventsByPid.get(34_002)?.emit('exit', 1, null);
+        }
+
+        const restartResult = await restartPromise;
+        expect(restartResult).toEqual(expect.objectContaining({
+          ok: false,
+          sessionId,
+          diagnostics: expect.objectContaining({
+            respawnTerminalReason: 'no_restart',
+            detail: exitsBeforeWebhook ? 'max_intended_restarts_exceeded:2' : 'max_intended_restarts_exceeded:1',
+          }),
+        }));
+
+        // While runner presence is unknown, both Resume and Stop leave the attachment file intact.
+        const stagedAttachment = expect.objectContaining(unreadableExitAttachment
+          ? { status: 'unreadable' }
+          : { status: 'present', info: expect.objectContaining({ attachmentId }) });
+        expect(await actualAttachments.readTerminalAttachmentState({ happyHomeDir: fixtureHome, sessionId }))
+          .toEqual(stagedAttachment);
+        expect(zellijSpawnCapture.dispose).not.toHaveBeenCalled();
+        expect(terminalMetadataChanges(attachmentId)).toEqual([]);
+
+        const fencedResume = await spawnSession({
+          directory: '/tmp',
+          backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+          existingSessionId: sessionId,
+          token: 't',
+          codexBackendMode: 'acp',
+        });
+        expect(fencedResume.type).toBe('error');
+        await expect(stopSession(sessionId)).resolves.toEqual({
+          status: 'incomplete',
+          reason: unreadableExitAttachment ? 'missing_topology_proof' : 'tracked_runner_absent',
+        });
+        expect(await actualAttachments.readTerminalAttachmentState({ happyHomeDir: fixtureHome, sessionId }))
+          .toEqual(stagedAttachment);
+        expect(zellijSpawnCapture.dispose).not.toHaveBeenCalled();
+        expect(terminalMetadataChanges(attachmentId)).toEqual([]);
+
+        // Presence transitions to runner_absent while the historical PID is reused by another process.
+        await unlink(lockPath);
+        reusedHistoricalPid = true;
+        killSpy.mockClear();
+
+        if (scenario === 'stop_resolves_owned_after_absence') {
+          await expect(stopSession(sessionId)).resolves.toEqual({ status: 'stopped' });
+          expect(zellijSpawnCapture.dispose).toHaveBeenCalledTimes(1);
+          expect(await actualAttachments.readTerminalAttachmentInfo({ happyHomeDir: fixtureHome, sessionId })).toBeNull();
+          expect(terminalMetadataChanges(attachmentId)).toEqual([expect.objectContaining({
+            controlServiceabilityV1: expect.objectContaining({ attachmentId, retired: true }),
+          })]);
+          expect(killSpy.mock.calls.filter(([pid, signal]) => Math.abs(pid) === historicalPid && signal !== 0)).toEqual([]);
+        } else if (scenario === 'resume_recovery_resolves_owned_then_stop_after_absence') {
+          const resumeAfterAbsence = await spawnSession({
+            directory: '/tmp',
+            backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+            existingSessionId: sessionId,
+            token: 't',
+            codexBackendMode: 'acp',
+          });
+          expect(resumeAfterAbsence.type).toBe('error');
+          expect(await actualAttachments.readTerminalAttachmentInfo({ happyHomeDir: fixtureHome, sessionId }))
+            .toEqual(expect.objectContaining({ attachmentId }));
+          expect(terminalMetadataChanges(attachmentId)).toEqual([expect.objectContaining({
+            controlServiceabilityV1: expect.objectContaining({ attachmentId, state: 'recoverable_unservable' }),
+          })]);
+          expect(zellijSpawnCapture.dispose).not.toHaveBeenCalled();
+
+          await expect(stopSession(sessionId)).resolves.toEqual({ status: 'stopped' });
+          expect(zellijSpawnCapture.dispose).toHaveBeenCalledTimes(1);
+          expect(await actualAttachments.readTerminalAttachmentInfo({ happyHomeDir: fixtureHome, sessionId })).toBeNull();
+          expect(killSpy.mock.calls.filter(([pid, signal]) => Math.abs(pid) === historicalPid && signal !== 0)).toEqual([]);
+        } else if (scenario === 'resume_recovery_releases_borrowed_after_absence') {
+          const resumeAfterAbsence = await spawnSession({
+            directory: '/tmp',
+            backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+            existingSessionId: sessionId,
+            token: 't',
+            codexBackendMode: 'acp',
+          });
+          expect(resumeAfterAbsence.type).toBe('success');
+          expect(await actualAttachments.readTerminalAttachmentInfo({ happyHomeDir: fixtureHome, sessionId })).toBeNull();
+          expect(terminalMetadataChanges(attachmentId)).toEqual([expect.objectContaining({
+            controlServiceabilityV1: expect.objectContaining({ attachmentId, retired: true }),
+          })]);
+          expect(zellijSpawnCapture.dispose).not.toHaveBeenCalled();
+          expect(killSpy.mock.calls.filter(([pid, signal]) => Math.abs(pid) === historicalPid && signal !== 0)).toEqual([]);
+        } else if (scenario === 'replacement_attachment_untouched_by_stop') {
+          const replacementAttachmentId = actualAttachments.createTerminalAttachmentId();
+          await writeHostedAttachment(replacementAttachmentId, 'owned');
+
+          await expect(stopSession(sessionId)).resolves.toEqual({
+            status: 'incomplete',
+            reason: 'tracked_runner_absent',
+          });
+          expect(await actualAttachments.readTerminalAttachmentInfo({ happyHomeDir: fixtureHome, sessionId }))
+            .toEqual(expect.objectContaining({ attachmentId: replacementAttachmentId }));
+          expect(zellijSpawnCapture.dispose).not.toHaveBeenCalled();
+          expect(terminalMetadataChanges(replacementAttachmentId)).toEqual([]);
+          expect(killSpy.mock.calls.filter(([pid, signal]) => Math.abs(pid) === historicalPid && signal !== 0)).toEqual([]);
+        } else {
+          const replacementAttachmentId = actualAttachments.createTerminalAttachmentId();
+          if (unreadableExitAttachment) {
+            await unlink(attachmentPath);
+          }
+          await writeHostedAttachment(replacementAttachmentId, 'borrowed');
+
+          const resumeAfterAbsence = await spawnSession({
+            directory: '/tmp',
+            backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+            existingSessionId: sessionId,
+            token: 't',
+            codexBackendMode: 'acp',
+          });
+          expect(resumeAfterAbsence.type).toBe('success');
+          expect(await actualAttachments.readTerminalAttachmentInfo({ happyHomeDir: fixtureHome, sessionId }))
+            .toEqual(expect.objectContaining({ attachmentId: replacementAttachmentId }));
+          expect(zellijSpawnCapture.dispose).not.toHaveBeenCalled();
+          expect(terminalMetadataChanges(replacementAttachmentId)).toEqual([]);
+          expect(killSpy.mock.calls.filter(([pid, signal]) => Math.abs(pid) === historicalPid && signal !== 0)).toEqual([]);
+        }
+      } finally {
+        killSpy.mockRestore();
+        if (run) {
+          harness.requestShutdown('happier-cli');
+          await run;
+        }
+        for (const restore of restoreDelegates.reverse()) restore();
+        Object.defineProperty(configuration, 'happyHomeDir', { value: originalHome, configurable: true });
+        await rm(fixtureHome, { recursive: true, force: true });
+        envScope.restore();
+        await restoreDaemonExitBoundary(exitSpy);
+      }
+    },
+  );
 
 });

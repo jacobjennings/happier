@@ -59,4 +59,5 @@ export type ProviderPromptWithMeta = Readonly<{
 /** Final output captured by the turn owner, independent of subsequent provider activity. */
 export type ProviderTurnCompletionResult = Readonly<{
   assistantText: string | null;
+  restartProviderSession?: Readonly<{ resumeId: string | null }>;
 }>;

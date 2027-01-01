@@ -51,9 +51,13 @@ export function adoptReportedSessionRunnerIdentity(
   reportedPid: number,
   processInstanceFingerprint?: string,
 ): void {
-  if (tracked.pid === reportedPid && tracked.sessionRunnerPid) return;
-  if (readTrackedSessionRunner(tracked).pid !== reportedPid) {
-    tracked.sessionRunnerPid = reportedPid;
+  if (tracked.pid === reportedPid && tracked.sessionRunnerPid && tracked.sessionRunnerPid !== reportedPid) return;
+  const current = readTrackedSessionRunner(tracked);
+  const changedPid = current.pid !== reportedPid;
+  const changedProcess = current.processInstanceFingerprint && processInstanceFingerprint
+    && current.processInstanceFingerprint !== processInstanceFingerprint;
+  if (changedPid) tracked.sessionRunnerPid = reportedPid;
+  if (changedPid || changedProcess) {
     delete tracked.processCommand;
     delete tracked.processCommandHash;
     delete tracked.processInstanceFingerprint;
@@ -181,7 +185,10 @@ export function createOnHappySessionWebhook(params: Readonly<{
   readCredentialsFn?: typeof readCredentials;
   onTrackedSessionReady?: (tracked: TrackedSession) => Promise<void> | void;
   onTrackedSessionReported?: (tracked: TrackedSession) => Promise<void> | void;
-}>): (sessionId: string, sessionMetadata: Metadata) => Promise<void> {
+}>): (
+  sessionId: string,
+  sessionMetadata: Metadata,
+) => Promise<void> {
   const {
     pidToTrackedSession,
     pidToAwaiter,
@@ -196,7 +203,10 @@ export function createOnHappySessionWebhook(params: Readonly<{
   const correlateTrackedReport = (pid: number, metadata: Metadata): TrackedSession | null =>
     correlateTrackedSessionReport({ pidToTrackedSession, pidToAwaiter, pid, metadata, getParentPidFn });
 
-  return async (sessionId: string, sessionMetadata: Metadata) => {
+  return async (
+    sessionId: string,
+    sessionMetadata: Metadata,
+  ) => {
     const normalizedPath = expandHomeDirPath(sessionMetadata.path, process.env);
     const normalizedMetadata =
       normalizedPath === sessionMetadata.path ? sessionMetadata : { ...sessionMetadata, path: normalizedPath };
@@ -257,8 +267,12 @@ export function createOnHappySessionWebhook(params: Readonly<{
         trackedForPid.startedBy = 'happy directly - likely by user from terminal';
       }
     } else {
-      trackedForPid = { startedBy: 'happy directly - likely by user from terminal', happySessionId: sessionId,
-        happySessionMetadataFromLocalWebhook: normalizedMetadata, pid };
+      trackedForPid = {
+        startedBy: 'happy directly - likely by user from terminal',
+        happySessionId: sessionId,
+        happySessionMetadataFromLocalWebhook: normalizedMetadata,
+        pid,
+      };
       pidToTrackedSession.set(pid, trackedForPid);
       logger.debug(`[DAEMON RUN] Registered externally-started session ${sessionId}`);
     }

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { PROVIDER_NATIVE_SESSION_NOT_FOUND_ISSUE_CODE } from '@happier-dev/protocol';
+import { attachAcpNativeSessionNotFoundMetadata } from '@/agent/acp/errors/acpNativeSessionNotFound';
 import { classifyPrimarySessionRuntimeIssue } from './classifyPrimarySessionRuntimeIssue';
 import { requireProviderCliCommand } from '@/runtime/managedTools/requireProviderCliCommand';
 import { requireProviderCliLaunchSpec } from '@/runtime/managedTools/requireProviderCliLaunchSpec';
@@ -394,6 +396,64 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
     })).toMatchObject({
       source: 'auth_error',
       code: 'auth_error',
+    });
+  });
+
+  it('classifies exact ACP missing native sessions with provider_native_session_not_found distinct from quota, auth, and generic -32603', () => {
+    const nativeSessionId = 'f8095a72-f928-4ae1-a042-c83e9527b4e8';
+    const liveMissingError = Object.assign(new Error(`Internal error: Session not found: ${nativeSessionId}`), {
+      code: -32603,
+      data: { details: `Session not found: ${nativeSessionId}` },
+    });
+    expect(classifyPrimarySessionRuntimeIssue({
+      provider: 'agy',
+      cause: 'status_error',
+      error: liveMissingError,
+      occurredAt: 1_000,
+    })).toMatchObject({
+      code: PROVIDER_NATIVE_SESSION_NOT_FOUND_ISSUE_CODE,
+      source: 'provider_session_error',
+      sanitizedPreview: `Provider native session not found: ${nativeSessionId}`,
+    });
+
+    const storedMissingError = attachAcpNativeSessionNotFoundMetadata(
+      new Error('Provider native session not found: 9cabd870-b34b-40d8-8b3b-65e14e845bea'),
+      {
+        code: PROVIDER_NATIVE_SESSION_NOT_FOUND_ISSUE_CODE,
+        scope: 'stored_session',
+        rpcCode: -32002,
+        sessionId: '9cabd870-b34b-40d8-8b3b-65e14e845bea',
+      },
+    );
+    expect(classifyPrimarySessionRuntimeIssue({
+      provider: 'agy',
+      cause: 'session_error',
+      error: storedMissingError,
+      occurredAt: 1_000,
+    })).toMatchObject({
+      code: PROVIDER_NATIVE_SESSION_NOT_FOUND_ISSUE_CODE,
+      source: 'provider_session_error',
+      sanitizedPreview: 'Provider native session not found: 9cabd870-b34b-40d8-8b3b-65e14e845bea',
+    });
+
+    // Generic -32603 stays provider_status_error, and Usage Limit Reached stays usage_limit.
+    expect(classifyPrimarySessionRuntimeIssue({
+      provider: 'agy',
+      cause: 'status_error',
+      error: Object.assign(new Error('Internal error: Model unavailable'), { code: -32603 }),
+      occurredAt: 1_000,
+    })).toMatchObject({
+      code: 'provider_status_error',
+      source: 'provider_status_error',
+    });
+    expect(classifyPrimarySessionRuntimeIssue({
+      provider: 'agy',
+      cause: 'status_error',
+      error: Object.assign(new Error('Usage Limit Reached'), { code: -32603 }),
+      occurredAt: 1_000,
+    })).toMatchObject({
+      code: 'usage_limit',
+      source: 'usage_limit',
     });
   });
 });

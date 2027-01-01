@@ -1,7 +1,8 @@
 import type { TrackedSession } from '@/daemon/types';
 import {
   ConnectedServiceSwitchDeferralConflictError,
-  type ConnectedServiceSwitchDeferralCompletionOutcome,
+  type ConnectedServiceSwitchDeferralCompletionResolution,
+  type ConnectedServiceSwitchExecutionContext,
 } from '@/daemon/connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
 import { isPidSafeHappySessionProcess } from '@/daemon/pidSafety';
 import { isTrackedSessionRunnerCurrent, resolveTrackedSessionRunnerSignalTarget } from '@/daemon/sessionRunnerProcessIdentity';
@@ -27,8 +28,8 @@ import type {
 async function runWithDeferral(input: Readonly<{
   sessionId: string;
   deferral: PlannedRunnerRestartDeferral;
-  runSwitch: () => Promise<unknown>;
-  resolveCompletionOutcome?: (result: unknown) => ConnectedServiceSwitchDeferralCompletionOutcome;
+  runSwitch: (context?: ConnectedServiceSwitchExecutionContext) => Promise<unknown>;
+  resolveCompletionOutcome?: (result: unknown) => ConnectedServiceSwitchDeferralCompletionResolution;
 }>): Promise<unknown> {
   if (input.deferral.kind === 'none') {
     return await input.runSwitch();
@@ -63,6 +64,7 @@ class PlannedRunnerRestartExecution {
   constructor(readonly outcome: Readonly<{
     intent: PlannedRunnerRestartIntent;
     signaled: boolean;
+    signalStatus?: PlannedRunnerRestartSignalResult['status'];
     interruptedTurn?: Readonly<{ originId: string | null }>;
     completionPromise: Promise<RestartSessionRunnerCompletion> | null;
     notSignaledReason?: PlannedRunnerRestartNotSignaledReason;
@@ -102,6 +104,7 @@ export async function requestPlannedRunnerRestart(input: Readonly<{
   activityDisabledReason?: SessionRunnerRestartDisabledReason;
 }>> {
   let signaled = false;
+  let signalStatus: PlannedRunnerRestartSignalResult['status'] | undefined;
   let interruptedTurn: Readonly<{ originId: string | null }> | undefined;
   let completionWaiter: RestartCompletionWaiter | null = null;
   let completionPromise: Promise<RestartSessionRunnerCompletion> | null = null;
@@ -124,6 +127,7 @@ export async function requestPlannedRunnerRestart(input: Readonly<{
   const captureExecution = () => new PlannedRunnerRestartExecution({
     intent,
     signaled,
+    ...(signalStatus ? { signalStatus } : {}),
     ...(interruptedTurn ? { interruptedTurn } : {}),
     completionPromise,
     notSignaledReason,
@@ -133,7 +137,7 @@ export async function requestPlannedRunnerRestart(input: Readonly<{
   try {
     selectedExecution = await runWithDeferral({
       sessionId: input.sessionId,
-      runSwitch: async () => {
+      runSwitch: async (deferralContext) => {
         completionPromise = input.completionWaiters.join(input.sessionId, input.tracked.pid, intent);
         if (completionPromise) {
           signaled = true;
@@ -207,10 +211,13 @@ export async function requestPlannedRunnerRestart(input: Readonly<{
               return false;
             }
             // Capture the interrupted origin at signal admission, before retirement can clear it.
+            // Commit any provisional forced boundary here so a subsequent turn_cancelled caused by
+            // the signal cannot downgrade this genuine live-turn interruption to a clean boundary.
             if (input.deferral.kind === 'connected_service_switch') {
               const turnState = input.deferral.turnDeferralQueue.getTurnLifecycleState?.(input.sessionId);
               if (turnState?.forcedSwitchInterruptedLiveTurn || turnState?.inFlight) {
-                interruptedTurn = { originId: input.tracked.activeTurnId ?? null };
+                interruptedTurn = { originId: input.deferral.turnDeferralQueue.getActiveTurnId(input.sessionId) };
+                deferralContext?.commitForcedBoundary();
               }
             }
             return true;
@@ -226,6 +233,7 @@ export async function requestPlannedRunnerRestart(input: Readonly<{
             input.observeProcessMissing?.(input.tracked);
           },
         });
+        signalStatus = signalResult.status;
 
         if (signalResult.status === 'skipped_stale_owner' && !notSignaledReason) {
           notSignaledReason = 'stale_owner';
@@ -242,6 +250,7 @@ export async function requestPlannedRunnerRestart(input: Readonly<{
           || signalResult.status === 'skipped_duplicate_restart'
           || signalResult.status === 'skipped_terminal_restart'
         ) {
+          interruptedTurn = undefined;
           clearUnsignaledRequest();
           if (notSignaledReason === 'unsafe_process') {
             input.logWarn?.('[DAEMON RUN] Refusing planned session runner restart because PID identity no longer matches tracked runner', {
@@ -274,11 +283,14 @@ export async function requestPlannedRunnerRestart(input: Readonly<{
         }
         return captureExecution();
       },
-      resolveCompletionOutcome: (result) => (
-        result instanceof PlannedRunnerRestartExecution && !result.outcome.signaled
-          ? 'skipped'
-          : 'proceeded'
-      ),
+      resolveCompletionOutcome: (result) => {
+        if (!(result instanceof PlannedRunnerRestartExecution)) return 'proceeded';
+        if (!result.outcome.signaled) return 'skipped';
+        if (result.outcome.signalStatus === 'process_already_missing') {
+          return { outcome: 'proceeded', interruptedLiveTurn: false };
+        }
+        return 'proceeded';
+      },
       deferral: input.deferral,
     });
   } catch (error) {

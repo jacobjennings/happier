@@ -2,6 +2,7 @@ export const RPC_METHODS = {
   SPAWN_HAPPY_SESSION: 'spawn-happy-session',
   SPAWN_HAPPY_SESSION_PROVIDER_SAFE: 'spawn-happy-session.provider-safe.v1',
   STOP_SESSION: 'stop-session',
+  STOP_SESSION_FENCED: 'stop-session.fenced.v1',
   STOP_DAEMON: 'stop-daemon',
   DAEMON_SPAWN_SESSION_RESOLVE: 'daemon.spawnSession.resolve',
   DAEMON_SPAWN_SESSION_ABANDON: 'daemon.spawnSession.abandon',
@@ -196,6 +197,7 @@ export type SocketRpcAuthorizationContextKind =
 export type SocketRpcSessionWriteAuthorizationContext = Readonly<{
   kind: typeof SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_WRITE;
   sessionId: string;
+  expectedPublisherGeneration?: number;
 }>;
 
 export type SocketRpcAuthorizationContext = SocketRpcSessionWriteAuthorizationContext;
@@ -204,6 +206,7 @@ const MAX_SOCKET_RPC_AUTHORIZATION_SESSION_ID_LENGTH = 512;
 
 const SOCKET_RPC_SESSION_WRITE_AUTHORIZATION_METHODS = new Set<string>([
   RPC_METHODS.STOP_SESSION,
+  RPC_METHODS.STOP_SESSION_FENCED,
   RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART,
   RPC_METHODS.SESSION_AGENT_TRANSITION,
 ]);
@@ -233,16 +236,35 @@ function normalizeSocketRpcSessionId(value: unknown): string | null {
   return trimmed;
 }
 
+function normalizeSocketRpcPositiveSafeInteger(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
+    return null;
+  }
+  return value;
+}
+
 export function parseSocketRpcAuthorizationContext(value: unknown): SocketRpcAuthorizationContext | null {
   if (!value || typeof value !== 'object') return null;
   const record = value as Record<string, unknown>;
   if (record.kind !== SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_WRITE) return null;
   const sessionId = normalizeSocketRpcSessionId(record.sessionId);
   if (!sessionId) return null;
-  return {
-    kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_WRITE,
-    sessionId,
-  };
+  let expectedPublisherGeneration: number | undefined;
+  if (record.expectedPublisherGeneration !== undefined) {
+    const parsedGeneration = normalizeSocketRpcPositiveSafeInteger(record.expectedPublisherGeneration);
+    if (parsedGeneration === null) return null;
+    expectedPublisherGeneration = parsedGeneration;
+  }
+  return expectedPublisherGeneration !== undefined
+    ? {
+        kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_WRITE,
+        sessionId,
+        expectedPublisherGeneration,
+      }
+    : {
+        kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_WRITE,
+        sessionId,
+      };
 }
 
 export function resolveSocketRpcSessionWriteAuthorizationMethod(method: string): string | null {
@@ -274,6 +296,7 @@ export const RPC_ERROR_CODES = {
   METHOD_NOT_FOUND: 'RPC_METHOD_NOT_FOUND',
   FORBIDDEN: 'RPC_FORBIDDEN',
   SESSION_MACHINE_CONTROL_UNAVAILABLE: 'RPC_SESSION_MACHINE_CONTROL_UNAVAILABLE',
+  SESSION_STOP_PRECONDITION_FAILED: 'RPC_SESSION_STOP_PRECONDITION_FAILED',
   // Emitted by the daemon reply guard instead of a reply the relay socket would drop the
   // connection for. Older readers surface it as a generic RPC failure via { error, errorCode }.
   RESPONSE_TOO_LARGE: 'RPC_RESPONSE_TOO_LARGE',
@@ -286,6 +309,7 @@ export const RPC_ERROR_MESSAGES = {
   METHOD_NOT_FOUND: 'Method not found',
   FORBIDDEN: 'Forbidden',
   SESSION_MACHINE_CONTROL_UNAVAILABLE: 'Session machine control unavailable',
+  SESSION_STOP_PRECONDITION_FAILED: 'Session stop precondition failed',
   RESPONSE_TOO_LARGE: 'RPC response too large',
 } as const;
 

@@ -3,10 +3,12 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { readFileSync, unlinkSync } from 'node:fs';
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
 
 import { configuration } from '@/configuration';
 
 import { readProcessRunState as readProcessRunStateDefault, type ProcessRunState } from './processRunState';
+import { beginSessionPublisherConnection } from './sessionPublisherStopFence';
 import {
   classifySessionRunnerProcessPresence,
   readSessionRunnerProcessIdentity,
@@ -47,7 +49,21 @@ export async function claimSessionRunnerOwnership(sessionId: string): Promise<vo
   if (!claim) {
     claim = (async () => {
       const lock = await acquireSessionRunnerLock({ sessionId: normalizedSessionId });
-      if (lock.ok) return lock;
+      if (lock.ok) {
+        // A replacement runner can use an inherited host before its socket is
+        // ready. Invalidate the predecessor's local disposal proof first.
+        try {
+          await beginSessionPublisherConnection({
+            sessionId: normalizedSessionId,
+            pid: process.pid,
+            processInstanceFingerprint: readProcessInstanceFingerprintSync(process.pid),
+          });
+          return lock;
+        } catch (error) {
+          await lock.release();
+          throw error;
+        }
+      }
       if (lock.reason === 'already_running') {
         throw new Error(`Session ${normalizedSessionId} is already running on this machine (pid=${lock.heldByPid}).`);
       }

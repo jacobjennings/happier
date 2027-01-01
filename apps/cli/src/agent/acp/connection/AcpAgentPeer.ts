@@ -31,6 +31,11 @@ import {
 
 import type { AcpSdk } from './acpSdk';
 import type { AcpClientConnectionOptions } from './types';
+import {
+  attachAcpNativeSessionNotFoundMetadata,
+  buildAcpNativeSessionNotFoundPreview,
+  detectAcpNativeSessionNotFound,
+} from '@/agent/acp/errors/acpNativeSessionNotFound';
 import { classifyProviderLimitEvidence, parseProviderResetAt } from '@/daemon/connectedServices/quotas/normalization';
 
 const ACP_ERROR_DIAGNOSTIC_MAX_BYTES = 16_384;
@@ -42,6 +47,7 @@ function cloneErrorWithSanitizedData(
   const descriptors = Object.getOwnPropertyDescriptors(error);
   delete descriptors.data;
   delete descriptors.authenticationSetupFailure;
+  delete descriptors.acpNativeSessionNotFound;
   const clone = Object.create(Object.getPrototypeOf(error)) as Error & { data: Record<string, unknown> };
   Object.defineProperties(clone, descriptors);
   Object.defineProperty(clone, 'data', {
@@ -77,6 +83,7 @@ export class AcpAgentPeer {
         const dataRecord = data && typeof data === 'object' && !Array.isArray(data)
           ? data as Record<string, unknown>
           : null;
+        const nativeSessionNotFound = detectAcpNativeSessionNotFound(error);
         const authenticationSetupFailure = this.resolveAuthenticationSetupFailure?.({
           code: 'code' in error ? error.code : undefined,
           data,
@@ -88,7 +95,10 @@ export class AcpAgentPeer {
         const rawDetails = typeof details === 'string'
           ? details.trim().slice(0, ACP_ERROR_DIAGNOSTIC_MAX_BYTES)
           : '';
-        const sanitizedDetails = rawDetails
+        // Stored-session -32002 diagnostics embed local GEMINI_HOME paths in data.details;
+        // suppress rawDetails for those so local paths never leak into sanitized errors.
+        const includeRawDetails = nativeSessionNotFound?.scope !== 'stored_session';
+        const sanitizedDetails = includeRawDetails && rawDetails
           ? trimBugReportTextToMaxBytes(
             redactBugReportSensitiveText(rawDetails),
             ACP_ERROR_DIAGNOSTIC_MAX_BYTES,
@@ -97,6 +107,7 @@ export class AcpAgentPeer {
         const limitCategory = classifyProviderLimitEvidence([error, dataRecord]);
         const sanitizedData = {
           ...(sanitizedDetails ? { details: sanitizedDetails } : {}),
+          ...(nativeSessionNotFound?.sessionId ? { sessionId: nativeSessionNotFound.sessionId } : {}),
           ...(limitCategory === 'usage_limit' || limitCategory === 'rate_limit' ? {
             limitCategory,
             ...parseProviderResetAt({ body: dataRecord, headers: dataRecord?.headers, nowMs: Date.now() }),
@@ -113,9 +124,11 @@ export class AcpAgentPeer {
             safeError = cloneErrorWithSanitizedData(error, sanitizedData);
           }
         }
-        const messageWithDetails = rawDetails && !error.message.includes(rawDetails)
+        const messageWithDetails = includeRawDetails && rawDetails && !error.message.includes(rawDetails)
           ? `${error.message}: ${rawDetails}`
-          : error.message;
+          : nativeSessionNotFound?.scope === 'stored_session'
+            ? buildAcpNativeSessionNotFoundPreview(nativeSessionNotFound.sessionId)
+            : error.message;
         safeError.message = trimBugReportTextToMaxBytes(
           redactBugReportSensitiveText(authenticationSetupFailure?.message ?? messageWithDetails),
           ACP_ERROR_DIAGNOSTIC_MAX_BYTES,
@@ -136,73 +149,76 @@ export class AcpAgentPeer {
             value: true,
           });
         }
+        if (nativeSessionNotFound) {
+          safeError = attachAcpNativeSessionNotFoundMetadata(safeError, nativeSessionNotFound);
+        }
         failure = safeError;
       }
       throw failure;
     }
   }
 
-  initialize(params: InitializeRequest): Promise<InitializeResponse> {
+  async initialize(params: InitializeRequest): Promise<InitializeResponse> {
     this.assertActive();
-    return this.requestWithDiagnostics(() => this.context.request(this.methods.agent.initialize, params));
+    return await this.requestWithDiagnostics(() => this.context.request(this.methods.agent.initialize, params));
   }
 
-  authenticate(params: AuthenticateRequest): Promise<AuthenticateResponse> {
+  async authenticate(params: AuthenticateRequest): Promise<AuthenticateResponse> {
     this.assertActive();
-    return this.requestWithDiagnostics(() => this.context.request(this.methods.agent.authenticate, params));
+    return await this.requestWithDiagnostics(() => this.context.request(this.methods.agent.authenticate, params));
   }
 
-  newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
+  async newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
     this.assertActive();
-    return this.requestWithDiagnostics(() => this.context.request(this.methods.agent.session.new, params));
+    return await this.requestWithDiagnostics(() => this.context.request(this.methods.agent.session.new, params));
   }
 
-  loadSession(params: LoadSessionRequest): Promise<LoadSessionResponse> {
+  async loadSession(params: LoadSessionRequest): Promise<LoadSessionResponse> {
     this.assertActive();
-    return this.requestWithDiagnostics(
+    return (await this.requestWithDiagnostics(
       () => this.context.request(this.methods.agent.session.load, params),
-    ).then((response) => response ?? {});
+    )) ?? {};
   }
 
-  listSessions(params: ListSessionsRequest): Promise<ListSessionsResponse> {
+  async listSessions(params: ListSessionsRequest): Promise<ListSessionsResponse> {
     this.assertActive();
-    return this.requestWithDiagnostics(() => this.context.request(this.methods.agent.session.list, params));
+    return await this.requestWithDiagnostics(() => this.context.request(this.methods.agent.session.list, params));
   }
 
-  deleteSession(params: DeleteSessionRequest): Promise<DeleteSessionResponse> {
+  async deleteSession(params: DeleteSessionRequest): Promise<DeleteSessionResponse> {
     this.assertActive();
-    return this.requestWithDiagnostics(
+    return (await this.requestWithDiagnostics(
       () => this.context.request(this.methods.agent.session.delete, params),
-    ).then((response) => response ?? {});
+    )) ?? {};
   }
 
-  closeSession(params: CloseSessionRequest): Promise<CloseSessionResponse> {
+  async closeSession(params: CloseSessionRequest): Promise<CloseSessionResponse> {
     this.assertActive();
-    return this.requestWithDiagnostics(
+    return (await this.requestWithDiagnostics(
       () => this.context.request(this.methods.agent.session.close, params),
-    ).then((response) => response ?? {});
+    )) ?? {};
   }
 
-  forkSession(params: ForkSessionRequest): Promise<ForkSessionResponse> {
+  async forkSession(params: ForkSessionRequest): Promise<ForkSessionResponse> {
     this.assertActive();
-    return this.requestWithDiagnostics(() => this.context.request(this.methods.agent.session.fork, params));
+    return await this.requestWithDiagnostics(() => this.context.request(this.methods.agent.session.fork, params));
   }
 
-  prompt(params: PromptRequest): Promise<PromptResponse> {
+  async prompt(params: PromptRequest): Promise<PromptResponse> {
     this.assertActive();
-    return this.requestWithDiagnostics(() => this.context.request(this.methods.agent.session.prompt, params));
+    return await this.requestWithDiagnostics(() => this.context.request(this.methods.agent.session.prompt, params));
   }
 
-  setSessionMode(params: SetSessionModeRequest): Promise<SetSessionModeResponse> {
+  async setSessionMode(params: SetSessionModeRequest): Promise<SetSessionModeResponse> {
     this.assertActive();
-    return this.requestWithDiagnostics(() => this.context.request(this.methods.agent.session.setMode, params));
+    return await this.requestWithDiagnostics(() => this.context.request(this.methods.agent.session.setMode, params));
   }
 
-  setSessionConfigOption(
+  async setSessionConfigOption(
     params: SetSessionConfigOptionRequest,
   ): Promise<SetSessionConfigOptionResponse> {
     this.assertActive();
-    return this.requestWithDiagnostics(
+    return await this.requestWithDiagnostics(
       () => this.context.request(this.methods.agent.session.setConfigOption, params),
     );
   }
@@ -215,9 +231,9 @@ export class AcpAgentPeer {
     return this.requestExtension('session/set_model', params);
   }
 
-  cancel(params: CancelNotification): Promise<void> {
+  async cancel(params: CancelNotification): Promise<void> {
     this.assertActive();
-    return this.context.notify(this.methods.agent.session.cancel, params);
+    await this.context.notify(this.methods.agent.session.cancel, params);
   }
 
   async requestExtension<Response = unknown, Params = unknown>(

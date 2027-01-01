@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createInTxHarness } from '@/app/api/testkit/txHarness';
+import { computeSessionTranscriptSnapshot } from '@/app/session/sessionTranscriptSnapshot';
 
 const emitUpdate = vi.fn();
 const buildDeleteSessionUpdate = vi.fn((_sid: string, updSeq: number, updId: string) => ({
@@ -31,6 +32,7 @@ vi.mock('@/app/account/sessionDrafts/sessionDraftService', () => ({ tombstoneSes
 vi.mock('@/utils/logging/log', () => ({ log: vi.fn() }));
 
 const findFirst = vi.fn();
+const findMessages = vi.fn();
 const deleteSession = vi.fn(async () => ({ count: 1 }));
 const deleteMessages = vi.fn(async () => ({ count: 2 }));
 const deleteReports = vi.fn(async () => ({ count: 1 }));
@@ -42,7 +44,10 @@ vi.mock('@/storage/inTx', () => {
                 findFirst,
                 deleteMany: deleteSession,
             },
-            sessionMessage: { deleteMany: deleteMessages },
+            sessionMessage: {
+                findMany: findMessages,
+                deleteMany: deleteMessages,
+            },
             usageReport: { deleteMany: deleteReports },
             accessKey: { deleteMany: deleteAccessKeys },
         }));
@@ -248,5 +253,111 @@ describe('deleteOwnedSession', () => {
 
         expect(result).toBe('precondition_failed');
         expect(emitUpdate).not.toHaveBeenCalled();
+    });
+
+    it('returns precondition_failed without writes when the expected transcript snapshot differs at the same timestamp', async () => {
+        const sameTimestamp = new Date('2026-12-25T12:00:00.000Z');
+        const initialSnapshot = computeSessionTranscriptSnapshot('s1', [
+            { id: 'm1', seq: 1, updatedAt: sameTimestamp, rowRevision: 0n },
+        ]);
+        findFirst.mockResolvedValueOnce({
+            id: 's1',
+            accountId: 'owner',
+            shares: [],
+        });
+        findMessages.mockResolvedValueOnce([
+            { id: 'm1', seq: 1, updatedAt: sameTimestamp, rowRevision: 1n },
+        ]);
+
+        const { deleteOwnedSessionWithResult } = await import('./deleteOwnedSession');
+        const result = await deleteOwnedSessionWithResult({
+            sessionId: 's1',
+            ownerAccountId: 'owner',
+            reason: 'retention_policy',
+            sessionWhereGuard: { active: false, seq: 1 },
+            expectedTranscriptSnapshot: initialSnapshot.transcriptSnapshot,
+        });
+
+        expect(result).toBe('precondition_failed');
+        expect(markAccountChanged).not.toHaveBeenCalled();
+        expect(deleteMessages).not.toHaveBeenCalled();
+        expect(deleteSession).not.toHaveBeenCalled();
+        expect(emitUpdate).not.toHaveBeenCalled();
+    });
+
+    it('returns precondition_failed and suppresses updates when a late transcript revision races deleteSessionTree', async () => {
+        const sameTimestamp = new Date('2026-12-25T12:00:00.000Z');
+        const initialRows = [{ id: 'm1', seq: 1, updatedAt: sameTimestamp, rowRevision: 0n }];
+        const initialSnapshot = computeSessionTranscriptSnapshot('s1', initialRows);
+        findFirst.mockResolvedValueOnce({
+            id: 's1',
+            accountId: 'owner',
+            shares: [],
+        });
+        findMessages
+            .mockResolvedValueOnce(initialRows)
+            .mockResolvedValueOnce([{ id: 'm1', seq: 1, updatedAt: sameTimestamp, rowRevision: 1n }]);
+
+        const { deleteOwnedSessionWithResult } = await import('./deleteOwnedSession');
+        const result = await deleteOwnedSessionWithResult({
+            sessionId: 's1',
+            ownerAccountId: 'owner',
+            reason: 'retention_policy',
+            sessionWhereGuard: { active: false, seq: 1 },
+            expectedTranscriptSnapshot: initialSnapshot.transcriptSnapshot,
+        });
+
+        expect(result).toBe('precondition_failed');
+        expect(deleteMessages).not.toHaveBeenCalled();
+        expect(deleteSession).not.toHaveBeenCalled();
+        expect(emitUpdate).not.toHaveBeenCalled();
+    });
+
+    it('deletes with rowRevision and empty-messages guards when the expected transcript snapshot matches', async () => {
+        const sameTimestamp = new Date('2026-12-25T12:00:00.000Z');
+        const rows = [
+            { id: 'm1', seq: 1, updatedAt: sameTimestamp, rowRevision: 1n },
+            { id: 'm2', seq: 2, updatedAt: sameTimestamp, rowRevision: 3n },
+        ];
+        const snapshot = computeSessionTranscriptSnapshot('s1', rows);
+        findFirst.mockResolvedValueOnce({
+            id: 's1',
+            accountId: 'owner',
+            shares: [],
+        });
+        findMessages
+            .mockResolvedValueOnce(rows)
+            .mockResolvedValueOnce(rows);
+        deleteMessages.mockResolvedValueOnce({ count: 2 });
+
+        const { deleteOwnedSessionWithResult } = await import('./deleteOwnedSession');
+        const result = await deleteOwnedSessionWithResult({
+            sessionId: 's1',
+            ownerAccountId: 'owner',
+            reason: 'retention_policy',
+            sessionWhereGuard: { active: false, seq: 2 },
+            sessionMessageDeleteGuard: { seq: { lte: 2 }, updatedAt: { lte: sameTimestamp } },
+            expectedTranscriptSnapshot: snapshot.transcriptSnapshot,
+        });
+
+        expect(result).toBe('deleted');
+        expect(deleteMessages).toHaveBeenCalledWith({
+            where: {
+                seq: { lte: 2 },
+                updatedAt: { lte: sameTimestamp },
+                rowRevision: { lte: 3n },
+                sessionId: 's1',
+            },
+        });
+        expect(deleteSession).toHaveBeenCalledWith({
+            where: {
+                AND: [
+                    { id: 's1' },
+                    { accountId: 'owner', active: false, seq: 2 },
+                    { messages: { none: {} } },
+                ],
+            },
+        });
+        expect(emitUpdate).toHaveBeenCalledTimes(1);
     });
 });

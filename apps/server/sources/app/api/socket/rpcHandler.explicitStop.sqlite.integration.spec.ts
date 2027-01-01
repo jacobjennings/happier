@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Server, Socket } from "socket.io";
 
-import { RPC_METHODS } from "@happier-dev/protocol/rpc";
+import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES, RPC_METHODS } from "@happier-dev/protocol/rpc";
 import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
 
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
@@ -58,15 +58,19 @@ describe("explicit machine stop RPC on SQLite", () => {
             completeActivitySnapshot: { state: "active", activeCount: 1 },
         });
         if (registered.status !== "registered") throw new Error("expected publisher registration");
-        return { owner, machineId, session, presence };
+        return { owner, machineId, session, presence, publisherGeneration: Number(registered.publisherGeneration) };
     }
 
     async function callStop(params: Readonly<{
         targetResponse: unknown;
         beforeResponse?: () => Promise<void>;
+        methodName?: typeof RPC_METHODS.STOP_SESSION | typeof RPC_METHODS.STOP_SESSION_FENCED;
+        expectedPublisherGeneration?: number;
+        beforeCall?: (seeded: Awaited<ReturnType<typeof seed>>) => Promise<void>;
     }>) {
         const seeded = await seed();
-        const method = `${seeded.machineId}:${RPC_METHODS.STOP_SESSION}`;
+        await params.beforeCall?.(seeded);
+        const method = `${seeded.machineId}:${params.methodName ?? RPC_METHODS.STOP_SESSION}`;
         const targetEmitWithAck = vi.fn(async () => {
             await params.beforeResponse?.();
             const isStopped = (
@@ -111,6 +115,9 @@ describe("explicit machine stop RPC on SQLite", () => {
             authorization: {
                 kind: "session.write",
                 sessionId: seeded.session.id,
+                ...(params.expectedPublisherGeneration !== undefined
+                    ? { expectedPublisherGeneration: params.expectedPublisherGeneration }
+                    : {}),
             },
         }, callback);
         return { ...seeded, callback, targetEmitWithAck };
@@ -318,5 +325,78 @@ describe("explicit machine stop RPC on SQLite", () => {
             },
         });
         expect(after).toEqual(before);
+    });
+
+    it("forwards fenced stop RPC when publisherGeneration matches even after relay deactivation", async () => {
+        const result = await callStop({
+            methodName: RPC_METHODS.STOP_SESSION_FENCED,
+            expectedPublisherGeneration: 1,
+            targetResponse: { status: "stopped" },
+            beforeCall: async (seeded) => {
+                await db.session.update({
+                    where: { id: seeded.session.id },
+                    data: { active: false, publisherGenerationLastActiveAt: null },
+                });
+            },
+        });
+
+        expect(result.targetEmitWithAck).toHaveBeenCalledOnce();
+        expect(result.targetEmitWithAck).toHaveBeenCalledWith(
+            SOCKET_RPC_EVENTS.REQUEST,
+            {
+                method: `${result.machineId}:${RPC_METHODS.STOP_SESSION_FENCED}`,
+                params: "opaque-encrypted-stop-request",
+                authorization: {
+                    kind: "session.write",
+                    sessionId: result.session.id,
+                    expectedPublisherGeneration: 1,
+                },
+                transportResponseEnvelopeVersion: 1,
+            },
+        );
+        expect(result.callback).toHaveBeenCalledWith({
+            ok: true,
+            result: { status: "stopped" },
+        });
+    });
+
+    it("rejects fenced stop RPC before forwarding when publisherGeneration has advanced", async () => {
+        const result = await callStop({
+            methodName: RPC_METHODS.STOP_SESSION_FENCED,
+            expectedPublisherGeneration: 1,
+            targetResponse: { status: "stopped" },
+            beforeCall: async (seeded) => {
+                const successor = await seeded.presence.registerPublisher({
+                    socket: {},
+                    binding: {
+                        accountId: seeded.owner.id,
+                        machineId: seeded.machineId,
+                        sessionId: seeded.session.id,
+                    },
+                    completeActivitySnapshot: { state: "active", activeCount: 1 },
+                });
+                if (successor.status !== "registered") throw new Error("expected successor registration");
+            },
+        });
+
+        expect(result.targetEmitWithAck).not.toHaveBeenCalled();
+        expect(result.callback).toHaveBeenCalledWith({
+            ok: false,
+            error: RPC_ERROR_MESSAGES.SESSION_STOP_PRECONDITION_FAILED,
+            errorCode: RPC_ERROR_CODES.SESSION_STOP_PRECONDITION_FAILED,
+        });
+    });
+
+    it("rejects fenced stop RPC without expectedPublisherGeneration before forwarding", async () => {
+        const result = await callStop({
+            methodName: RPC_METHODS.STOP_SESSION_FENCED,
+            targetResponse: { status: "stopped" },
+        });
+
+        expect(result.targetEmitWithAck).not.toHaveBeenCalled();
+        expect(result.callback).toHaveBeenCalledWith({
+            ok: false,
+            error: "Invalid parameters: sessionId and expectedPublisherGeneration are required",
+        });
     });
 });

@@ -10,6 +10,7 @@ import type { ConnectedServiceCredentialLifecycleDescriptor } from '../credentia
 import type { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import {
   createPendingPathCleanupQueue,
+  type PendingPathCleanupDecision,
   type PendingPathCleanupRetryExhaustedEvent,
 } from '../cleanup/PendingPathCleanupQueue';
 import { resolveConnectedServiceGroupHomeDir } from './resolveConnectedServiceHomeDir';
@@ -218,23 +219,35 @@ export class ConnectedServiceGroupHomeCleanupScheduler {
     )) === true || this.deps.hasLiveTarget(target);
   }
 
-  async scheduleDeletedGroupCleanup(input: Readonly<{
-    serviceId: ConnectedServiceId;
-    groupId: string;
-    agentId: CatalogAgentId;
-  }>): Promise<DeletedGroupCleanupResult> {
+  private decideCleanup(
+    target: GroupHomeTarget,
+    authority: ConnectedServiceGroupDeletionAuthority | null,
+    isPending: boolean,
+  ): PendingPathCleanupDecision {
+    if (authority?.status === 'exists') return 'drop';
+    if (authority?.status === 'unknown') return isPending ? 'keep' : 'drop';
+    return this.hasLiveTarget(target) ? 'keep' : 'remove';
+  }
+
+  private async processGroupHome(
+    input: GroupHomeTarget,
+    resolveAuthority: (target: GroupHomeTarget) => Promise<ConnectedServiceGroupDeletionAuthority | null>,
+  ): Promise<DeletedGroupCleanupResult> {
     const path = resolveConnectedServiceGroupHomeDir({
       activeServerDir: this.deps.activeServerDir,
       serviceId: input.serviceId,
       groupId: input.groupId,
       agentId: input.agentId,
     });
-    if (this.hasLiveTarget(input)) {
-      this.cleanupQueue.setPending(targetKey(input), { ...input, path });
-      return { cleaned: false, pending: true, path };
-    }
-    await this.cleanupQueue.removeNow(targetKey(input), { ...input, path });
-    return { cleaned: true, path };
+    const decision = await this.cleanupQueue.processTarget(targetKey(input), { ...input, path }, async (target, isPending) => {
+      return this.decideCleanup(target, await resolveAuthority(target), isPending);
+    });
+    if (decision === 'keep') return { cleaned: false, pending: true, path };
+    return { cleaned: decision === 'remove', path };
+  }
+
+  async scheduleDeletedGroupCleanup(input: GroupHomeTarget): Promise<DeletedGroupCleanupResult> {
+    return await this.processGroupHome(input, async () => ({ status: 'deleted' }));
   }
 
   private async listExistingGroupHomeTargets(): Promise<ReadonlyArray<GroupHomeTarget>> {
@@ -266,26 +279,19 @@ export class ConnectedServiceGroupHomeCleanupScheduler {
     if (!resolveGroupDeletionAuthority && !groupExists) return [];
     const results: DeletedGroupCleanupResult[] = [];
     for (const target of await this.listExistingGroupHomeTargets()) {
-      const authority = resolveGroupDeletionAuthority
-        ? await resolveGroupDeletionAuthority(target)
-        : (await groupExists!(target)) ? { status: 'exists' as const } : { status: 'deleted' as const };
-      if (authority.status !== 'deleted') continue;
-      results.push(await this.scheduleDeletedGroupCleanup(target));
+      const result = await this.processGroupHome(target, async (candidate) => resolveGroupDeletionAuthority
+        ? await resolveGroupDeletionAuthority(candidate)
+        : { status: (await groupExists!(candidate)) ? 'exists' : 'deleted' });
+      if (result.cleaned || result.pending) results.push(result);
     }
     return results;
   }
 
   async cleanupPendingDeletedGroupHomes(): Promise<ReadonlyArray<Readonly<{ cleaned: true; path: string }>>> {
     return await this.cleanupQueue.drainPending({
-      shouldDropPending: async (target) => {
-        const authority = await this.resolveDeletionAuthority(target);
-        return authority?.status === 'exists';
-      },
-      shouldKeepPending: async (target) => {
-        if (this.hasLiveTarget(target)) return true;
-        const authority = await this.resolveDeletionAuthority(target);
-        return authority?.status === 'unknown';
-      },
+      decide: async (target, isPending) => this.decideCleanup(
+        target, await this.resolveDeletionAuthority(target), isPending,
+      ),
       toCleanedResult: (target) => ({ cleaned: true, path: target.path }),
     });
   }

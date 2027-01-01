@@ -60,4 +60,16 @@ describe('runtimeAuthFailureReportOutboxSupersession', () => {
     expect(removeForSession).toHaveBeenCalledWith('sess_1');
     expect(removeForSession).toHaveBeenCalledWith('sess_3');
   });
+
+  it('passes updatedBeforeMs when an original observation time is provided', async () => {
+    const removeForSession = vi.fn(async () => {});
+
+    await clearRuntimeAuthFailureReportOutboxForSupersession({
+      sessionId: 'sess_timed',
+      event: { kind: 'turn_lifecycle', event: 'turn_cancelled', observedAtMs: 5_000 },
+      removeForSession,
+    });
+
+    expect(removeForSession).toHaveBeenCalledWith('sess_timed', { updatedBeforeMs: 5_000 });
+  });
 });

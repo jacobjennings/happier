@@ -1,8 +1,10 @@
 import {
+    SESSION_PUBLISHER_BINDING_EVENT,
     SESSION_PUBLISHER_LEGACY_ALIVE_EVENT,
     SESSION_PUBLISHER_LEGACY_END_EVENT,
     SESSION_RUNTIME_ACTIVITY_CLOSE_EVENT,
     SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT,
+    SessionPublisherBindingEventSchema,
     SessionPublisherLegacyAliveSchema,
     SessionPublisherLegacyEndSchema,
     SessionRuntimeActivityCloseAckSchema,
@@ -22,6 +24,7 @@ import { warn } from '@/utils/logging/log';
 
 type RuntimeActivitySnapshotEventSocket = Readonly<{
     on: (event: string, handler: (value: unknown, acknowledge?: (value: unknown) => void) => void) => unknown;
+    emit?: (event: string, payload: unknown) => unknown;
 }>;
 
 type RuntimeActivitySnapshotPresence = ReturnType<typeof createSessionPublisherPresence>;
@@ -80,6 +83,19 @@ export function registerSessionRuntimeActivitySnapshotSocketEvent(params: Readon
     const nowMs = params.nowMs ?? (() => Date.now());
     // Bound retained observations by expiry without changing the default settled-write cadence.
     const observationRefreshWindowMs = resolvePresenceTimeoutConfig().sessionTimeoutMs / 2;
+    let emittedPublisherGeneration: bigint | null = null;
+    const emitPublisherBinding = (publisherGeneration: bigint): void => {
+        if (emittedPublisherGeneration === publisherGeneration) return;
+        const generationNumber = Number(publisherGeneration);
+        if (!Number.isSafeInteger(generationNumber) || generationNumber < 1) return;
+        const parsed = SessionPublisherBindingEventSchema.safeParse({
+            sessionId: params.binding.sessionId,
+            publisherGeneration: generationNumber,
+        });
+        if (!parsed.success) return;
+        emittedPublisherGeneration = publisherGeneration;
+        params.socket.emit?.(SESSION_PUBLISHER_BINDING_EVENT, parsed.data);
+    };
     const publishParticipants = async (published: Readonly<{
         participantCursors: readonly SessionParticipantCursor[];
         projection?: SessionRuntimeActivityProjection;
@@ -192,6 +208,12 @@ export function registerSessionRuntimeActivitySnapshotSocketEvent(params: Readon
                 binding: params.binding,
                 completeSnapshot: request.data.snapshot,
             });
+            if (
+                (result.status === 'applied' || result.status === 'unchanged')
+                && 'publisherGeneration' in result
+            ) {
+                emitPublisherBinding(result.publisherGeneration);
+            }
             if (result.status === 'applied' || ('activeAt' in result && result.status === 'unchanged')) {
                 const published = {
                     participantCursors: result.participantCursors,
@@ -302,6 +324,7 @@ export function registerSessionRuntimeActivitySnapshotSocketEvent(params: Readon
                     activeAt: persisted.touched.activeAt,
                 });
             } else if (persisted.status === 'registered') {
+                emitPublisherBinding(persisted.registered.publisherGeneration);
                 await publishTransitionOnce('registration', {
                     participantCursors: persisted.registered.participantCursors,
                     active: true,

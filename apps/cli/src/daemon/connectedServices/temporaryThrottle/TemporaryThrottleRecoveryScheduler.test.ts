@@ -708,4 +708,45 @@ describe('TemporaryThrottleRecoveryScheduler', () => {
     expect(scheduler.read('session-1')).toBeNull();
   });
 
+
+  it('keeps a newer recovery intent when a delayed completion targets an earlier fingerprint or armedAtMs', async () => {
+    let nowMs = 1_000;
+    const scheduler = new RecoveryScheduler({ nowMs: () => nowMs, random: () => 0.5 });
+    try {
+      await scheduler.enable({
+        sessionId: 'sess-guard',
+        issueFingerprint: 'capacity',
+        continuation: { interruptedOriginId: 'turn-b', resumePromptMode: 'standard', recoveryKind: 'capacity' },
+      });
+      const current = scheduler.read('sess-guard')!;
+
+      // Even at the same timestamp, a completion bound to an older intent identity leaves turn B intact.
+      await scheduler.recordTurnLifecycle({
+        sessionId: 'sess-guard',
+        event: 'assistant_message_end',
+        terminalStatus: 'completed',
+        observedAtMs: nowMs,
+        expectedIssueFingerprint: 'capacity:origin:turn-a',
+        expectedArmedAtMs: 500,
+      });
+      expect(scheduler.read('sess-guard')).toMatchObject({
+        status: 'waiting',
+        issueFingerprint: current.issueFingerprint,
+        armedAtMs: current.armedAtMs,
+      });
+
+      // Matching fingerprint and armedAtMs clears the intended recovery.
+      await scheduler.recordTurnLifecycle({
+        sessionId: 'sess-guard',
+        event: 'assistant_message_end',
+        terminalStatus: 'completed',
+        observedAtMs: nowMs,
+        expectedIssueFingerprint: current.issueFingerprint,
+        expectedArmedAtMs: current.armedAtMs,
+      });
+      expect(scheduler.read('sess-guard')).toBeNull();
+    } finally {
+      scheduler.dispose();
+    }
+  });
 });

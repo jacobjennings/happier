@@ -80,6 +80,8 @@ export interface ToolResultMessage {
   callId: ToolCallId;
   isError?: boolean;
   meta?: Record<string, unknown>;
+  /** In-process ACP failure evidence, before transcript projection discards tool output fields. */
+  acpRawFailureOutput?: unknown;
 }
 
 export type SessionMediaSourceOrigin = {

@@ -118,6 +118,57 @@ describe('createConnectedServiceProviderActivityProofRecorder', () => {
     });
   });
 
+  it('forwards explicit observedAtMs to both runtime-auth and usage-limit proof consumers', async () => {
+    const markProviderOutcomeProofByKey = vi.fn(async () => undefined);
+    const markUsageLimitProviderOutcomeProof = vi.fn(async () => undefined);
+    const recorder = createConnectedServiceProviderActivityProofRecorder({
+      runtimeAuthRecovery: {
+        readForSession: () => [{
+          sessionId: 'session-1',
+          serviceId: 'openai-codex',
+          profileId: 'primary',
+          groupId: 'main',
+          status: 'resumed_awaiting_proof',
+          attemptId: 'runtime-auth-attempt:current',
+          pendingTargetProfileId: 'backup',
+          pendingTargetGeneration: 18,
+        }] as never,
+        markProviderOutcomeProofByKey,
+      },
+      nowMs: () => 9_999,
+      usageLimitRecovery: {
+        markProviderOutcomeProofForSession: markUsageLimitProviderOutcomeProof,
+      },
+    });
+
+    await recorder({
+      sessionId: 'session-1',
+      observedAtMs: 1_500,
+      recoveryIdentities: [{
+        serviceId: 'openai-codex',
+        selectionKind: 'group',
+        groupId: 'main',
+        profileId: 'backup',
+        failureFingerprint: 'runtime-auth-attempt:current',
+        targetGeneration: 18,
+      }],
+    });
+
+    expect(markProviderOutcomeProofByKey).toHaveBeenCalledWith(expect.objectContaining({
+      expectedAttemptId: 'runtime-auth-attempt:current',
+      observedAtMs: 1_500,
+    }));
+    expect(markUsageLimitProviderOutcomeProof).toHaveBeenCalledWith({
+      sessionId: 'session-1',
+      proofKind: 'provider_activity',
+      serviceId: 'openai-codex',
+      profileId: 'backup',
+      groupId: 'main',
+      expectedRuntimeAuthRecoveryAttemptId: 'runtime-auth-attempt:current',
+      observedAtMs: 1_500,
+    });
+  });
+
   it('settles refresh-without-switch only from exact post-boundary current-binding activity', async () => {
     let observedAtMs = 1_100;
     const scheduler = new RuntimeAuthRecoveryScheduler({

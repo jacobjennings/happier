@@ -9,9 +9,10 @@ export function projectMachineRpcTransportAcknowledgement(input: Readonly<{
   method: string;
   result: unknown;
 }>): SocketRpcTransportAcknowledgementV1 | null {
+  const sessionWriteMethod = resolveSocketRpcSessionWriteAuthorizationMethod(input.method);
   if (
-    resolveSocketRpcSessionWriteAuthorizationMethod(input.method)
-    !== RPC_METHODS.STOP_SESSION
+    sessionWriteMethod !== RPC_METHODS.STOP_SESSION
+    && sessionWriteMethod !== RPC_METHODS.STOP_SESSION_FENCED
   ) {
     return null;
   }

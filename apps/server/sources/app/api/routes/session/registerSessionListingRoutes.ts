@@ -91,6 +91,11 @@ function readLatestTurnStatusObservedAt(value: unknown): number | null {
     return null;
 }
 
+function readOptionalPublisherGeneration(value: unknown): number | undefined {
+    const parsed = readLatestTurnStatusObservedAt(value);
+    return parsed !== null && Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
 const V1_SESSION_LIST_ROW_SELECT = {
     id: true,
     seq: true,
@@ -127,6 +132,7 @@ const V1_SESSION_LIST_ROW_SELECT = {
     turns: createSessionRollbackEligibleTurnsSelect(),
     active: true,
     lastActiveAt: true,
+    publisherGeneration: true,
 } as const satisfies Prisma.SessionSelect;
 
 function createV1SessionShareSelect(sessionSelect: Prisma.SessionSelect): Prisma.SessionShareSelect {
@@ -226,6 +232,9 @@ export function registerSessionListingRoutes(app: Fastify) {
                 pendingCount: v.pendingCount,
                 pendingBlockedCount: v.pendingBlockedCount,
                 pendingVersion: v.pendingVersion,
+                ...(readOptionalPublisherGeneration((v as Record<string, unknown>).publisherGeneration) !== undefined
+                    ? { publisherGeneration: readOptionalPublisherGeneration((v as Record<string, unknown>).publisherGeneration) }
+                    : {}),
                 pendingActivationAuthorization: mapPendingActivationAuthorization(v),
                 rollbackEligibleTurnStarts: readSessionTurnRollbackEligibleStarts(v),
                 dataEncryptionKey: encodeSessionDataEncryptionKey(v.dataEncryptionKey),
@@ -260,6 +269,9 @@ export function registerSessionListingRoutes(app: Fastify) {
                     pendingCount: v.pendingCount,
                     pendingBlockedCount: v.pendingBlockedCount,
                     pendingVersion: v.pendingVersion,
+                    ...(readOptionalPublisherGeneration((v as Record<string, unknown>).publisherGeneration) !== undefined
+                        ? { publisherGeneration: readOptionalPublisherGeneration((v as Record<string, unknown>).publisherGeneration) }
+                        : {}),
                     pendingActivationAuthorization: mapPendingActivationAuthorization(v),
                     rollbackEligibleTurnStarts: readSessionTurnRollbackEligibleStarts(v),
                     dataEncryptionKey:

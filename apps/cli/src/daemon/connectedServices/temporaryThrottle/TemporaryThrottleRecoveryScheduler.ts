@@ -235,6 +235,7 @@ export class TemporaryThrottleRecoveryScheduler {
     };
     const publish = async (key: string, previous: TemporaryThrottleRecoveryIntent | null) => {
       const intent = normalizeIntent(source.read(key));
+      if (previous === null && intent === null) return;
       await this.deps.onStateChange?.(key, intent, previous);
     };
     return {
@@ -362,12 +363,23 @@ export class TemporaryThrottleRecoveryScheduler {
     return this.scheduler.readByKeyPassive(sessionId);
   }
 
-  async recordTurnLifecycle(input: Readonly<{ sessionId: string; event: string; terminalStatus?: 'completed' | 'failed'; observedAtMs?: number }>): Promise<void> {
+  async recordTurnLifecycle(input: Readonly<{
+    sessionId: string;
+    event: string;
+    terminalStatus?: 'completed' | 'failed';
+    observedAtMs?: number;
+    expectedIssueFingerprint?: string;
+    expectedArmedAtMs?: number;
+  }>): Promise<void> {
     if (input.event !== 'assistant_message_end' || input.terminalStatus !== 'completed') return;
-    const current = this.read(input.sessionId);
-    if (!current || !current.capacityFailureCount) return;
-    if ((input.observedAtMs ?? this.deps.nowMs()) < current.armedAtMs) return;
-    await this.scheduler.clearByKey(input.sessionId);
+    const observedAtMs = input.observedAtMs ?? this.deps.nowMs();
+    await this.scheduler.clearByKey(
+      input.sessionId,
+      (current) => Boolean(current.capacityFailureCount)
+        && (input.expectedIssueFingerprint === undefined || current.issueFingerprint === input.expectedIssueFingerprint)
+        && (input.expectedArmedAtMs === undefined || current.armedAtMs === input.expectedArmedAtMs)
+        && observedAtMs >= current.armedAtMs,
+    );
   }
 
   hydrate(): ReadonlyArray<TemporaryThrottleRecoveryIntent> {

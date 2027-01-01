@@ -70,7 +70,7 @@ export interface ExplicitMachineStopTarget {
 export type CaptureExplicitMachineStopResult =
     | { status: "captured"; target: ExplicitMachineStopTarget }
     | { status: "already_inactive" }
-    | { status: "rejected"; reason: "not_found" | "machine_control_unavailable" | "archived" };
+    | { status: "rejected"; reason: "not_found" | "machine_control_unavailable" | "archived" | "publisher_generation_changed" };
 export type CurrentPublisherResult =
     | {
         status: "current";
@@ -357,6 +357,7 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
 
     const captureExplicitMachineStop = async (params: Readonly<{
         binding: PublisherBinding;
+        expectedPublisherGeneration?: bigint;
     }>): Promise<CaptureExplicitMachineStopResult> => await inTx(async (tx): Promise<CaptureExplicitMachineStopResult> => {
         const session = await tx.session.findUnique({
             where: { id: params.binding.sessionId },
@@ -371,6 +372,12 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
         if (!session) return { status: "rejected", reason: "not_found" };
         if (!await hasCurrentSessionScopedMachineAccessInTx({ tx, ...params.binding })) {
             return { status: "rejected", reason: "machine_control_unavailable" };
+        }
+        if (
+            params.expectedPublisherGeneration !== undefined
+            && session.publisherGeneration !== params.expectedPublisherGeneration
+        ) {
+            return { status: "rejected", reason: "publisher_generation_changed" };
         }
         // An already-archived, inactive session may still have a live runtime on the owning
         // daemon (for example after atomic conditional-archive or a retry). Forward stop-session
@@ -665,11 +672,18 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
             if (registration.binding.sessionId !== params.binding.sessionId) {
                 return { status: "rejected", reason: "superseded" } as const;
             }
-            return await writeAuthorizedSessionRuntimeActivityProjection({
+            const writeResult = await writeAuthorizedSessionRuntimeActivityProjection({
                 ...registration.binding,
                 boundCommittedFence: registration.committedFence,
                 completeSnapshot: params.completeSnapshot,
             });
+            if (writeResult.status === "applied" || writeResult.status === "unchanged") {
+                return {
+                    ...writeResult,
+                    publisherGeneration: registration.publisherGeneration,
+                };
+            }
+            return writeResult;
         }
 
         const result = await registerAndRememberPublisher(params);
@@ -677,6 +691,7 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
         return {
             ...result.activity,
             activeAt: result.activeAt,
+            publisherGeneration: result.publisherGeneration,
             participantCursors: result.participantCursors,
         };
     });

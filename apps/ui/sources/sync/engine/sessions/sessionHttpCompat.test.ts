@@ -361,6 +361,7 @@ describe('session record coercion carries the server-materialized unread entry f
             pendingBlockedCount: 0,
             pendingBlockedNoEffectCount: 0,
             pendingVersion: 1,
+            publisherGeneration: 1,
             pendingActivationAuthorization: {
                 status: 'waiting',
                 requestId: 'activation-1',

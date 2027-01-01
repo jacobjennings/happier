@@ -43,7 +43,32 @@ type V2SessionSnapshot = {
     pendingOwnerCount: number;
 };
 
-function buildConditionalDeleteQuery(snapshot: V2SessionSnapshot, messageUpdatedAt: number): string {
+type ConditionalDeleteSnapshotPayload = {
+    sessionId: string;
+    active: boolean;
+    archivedAt: number | null;
+    activeAt: number;
+    updatedAt: number;
+    seq: number;
+    metadataVersion: number;
+    agentStateVersion: number;
+    pendingVersion: number;
+    pendingCount: number;
+    pendingBlockedCount: number;
+    pendingOwnerCount: number;
+    hasPendingActivationRequest: boolean;
+    hasQueuedPendingMessages: boolean;
+    messageCount: number;
+    messageMaxSeq: number;
+    messageUpdatedAt: number;
+    transcriptSnapshot: string;
+};
+
+function buildConditionalDeleteQuery(
+    snapshot: V2SessionSnapshot,
+    messageUpdatedAt: number,
+    transcriptSnapshot?: string,
+): string {
     const params = new URLSearchParams({
         expectedArchivedAt: String(snapshot.archivedAt),
         expectedActiveAt: String(snapshot.activeAt),
@@ -53,6 +78,24 @@ function buildConditionalDeleteQuery(snapshot: V2SessionSnapshot, messageUpdated
         expectedAgentStateVersion: String(snapshot.agentStateVersion),
         expectedPendingVersion: String(snapshot.pendingVersion),
         expectedMessageUpdatedAt: String(messageUpdatedAt),
+    });
+    if (transcriptSnapshot !== undefined) {
+        params.set("expectedTranscriptSnapshot", transcriptSnapshot);
+    }
+    return params.toString();
+}
+
+function buildQueryFromSnapshot(snapshot: ConditionalDeleteSnapshotPayload): string {
+    const params = new URLSearchParams({
+        expectedArchivedAt: String(snapshot.archivedAt),
+        expectedActiveAt: String(snapshot.activeAt),
+        expectedUpdatedAt: String(snapshot.updatedAt),
+        expectedSeq: String(snapshot.seq),
+        expectedMetadataVersion: String(snapshot.metadataVersion),
+        expectedAgentStateVersion: String(snapshot.agentStateVersion),
+        expectedPendingVersion: String(snapshot.pendingVersion),
+        expectedMessageUpdatedAt: String(snapshot.messageUpdatedAt),
+        expectedTranscriptSnapshot: snapshot.transcriptSnapshot,
     });
     return params.toString();
 }
@@ -90,6 +133,15 @@ describe("conditional session deletion over authenticated HTTP and SQLite", () =
         await harness?.close();
     });
 
+    async function fetchOwnerSnapshot(token: string, sessionId: string): Promise<ConditionalDeleteSnapshotPayload> {
+        const response = await fetch(`${origin}/v1/sessions/${sessionId}/conditional-delete/snapshot`, {
+            headers: { authorization: `Bearer ${token}` },
+        });
+        expect(response.status).toBe(200);
+        const body = (await response.json()) as { snapshot: ConditionalDeleteSnapshotPayload };
+        return body.snapshot;
+    }
+
     async function createArchivedSessionFixture() {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
         const token = await auth.createToken(account.id);
@@ -120,23 +172,32 @@ describe("conditional session deletion over authenticated HTTP and SQLite", () =
         });
         expect(detail.status).toBe(200);
         const body = (await detail.json()) as { session: V2SessionSnapshot };
+        const ownerSnapshot = await fetchOwnerSnapshot(token, session.id);
         return {
             token,
             sessionId: session.id,
             deleteQuery: buildConditionalDeleteQuery(body.session, message.updatedAt.getTime()),
+            snapshotDeleteQuery: buildQueryFromSnapshot(ownerSnapshot),
+            ownerSnapshot,
         };
     }
 
-    it("advertises conditional session deletion capability on /v1/features", async () => {
+    it("advertises conditional session deletion and transcript snapshot capabilities on /v1/features", async () => {
         const response = await fetch(`${origin}/v1/features`);
         expect(response.status).toBe(200);
         const payload = (await response.json()) as {
-            capabilities?: { session?: { conditionalDelete?: { protocolVersion?: number } } };
+            capabilities?: {
+                session?: {
+                    conditionalDelete?: { protocolVersion?: number };
+                    conditionalDeleteTranscriptSnapshot?: { protocolVersion?: number };
+                };
+            };
         };
         expect(payload.capabilities?.session?.conditionalDelete).toEqual({ protocolVersion: 1 });
+        expect(payload.capabilities?.session?.conditionalDeleteTranscriptSnapshot).toEqual({ protocolVersion: 1 });
     });
 
-    it("deletes an unchanged archived inactive session with no pending state atomically", async () => {
+    it("deletes an unchanged archived inactive session with no pending state atomically (v1 Harness contract)", async () => {
         const { token, sessionId, deleteQuery } = await createArchivedSessionFixture();
 
         const response = await fetch(
@@ -153,6 +214,193 @@ describe("conditional session deletion over authenticated HTTP and SQLite", () =
         expect(surviving).toBeNull();
         const messages = await db.sessionMessage.findMany({ where: { sessionId } });
         expect(messages).toHaveLength(0);
+    });
+
+    it("preserves the session on stale snapshot after a same-millisecond in-place edit and succeeds with a fresh snapshot", async () => {
+        const { token, sessionId, ownerSnapshot, snapshotDeleteQuery } = await createArchivedSessionFixture();
+        const [message] = await db.sessionMessage.findMany({ where: { sessionId } });
+        const exactSameUpdatedAt = message.updatedAt;
+
+        // Simulate an in-place sessionWriteService update that increments rowRevision
+        // within the exact same stored millisecond while Session.seq/updatedAt stay unchanged.
+        await db.sessionMessage.update({
+            where: { id: message.id },
+            data: {
+                content: { t: "encrypted", c: "same-ms-updated-ciphertext" },
+                updatedAt: exactSameUpdatedAt,
+                rowRevision: { increment: 1 },
+            },
+        });
+
+        const staleResponse = await fetch(
+            `${origin}/v1/sessions/${sessionId}/conditional-delete?${snapshotDeleteQuery}`,
+            {
+                method: "DELETE",
+                headers: { authorization: `Bearer ${token}` },
+            },
+        );
+        expect(staleResponse.status).toBe(409);
+        expect(await staleResponse.json()).toEqual({
+            error: "Session delete precondition failed",
+            code: "session-delete-precondition-failed",
+        });
+        expect(await db.session.findUnique({ where: { id: sessionId } })).not.toBeNull();
+        expect(await db.sessionMessage.findUnique({ where: { id: message.id } })).toMatchObject({
+            content: { t: "encrypted", c: "same-ms-updated-ciphertext" },
+            rowRevision: 1n,
+        });
+
+        const refreshedSnapshot = await fetchOwnerSnapshot(token, sessionId);
+        expect(refreshedSnapshot.messageUpdatedAt).toBe(ownerSnapshot.messageUpdatedAt);
+        expect(refreshedSnapshot.transcriptSnapshot).not.toBe(ownerSnapshot.transcriptSnapshot);
+
+        const freshResponse = await fetch(
+            `${origin}/v1/sessions/${sessionId}/conditional-delete?${buildQueryFromSnapshot(refreshedSnapshot)}`,
+            {
+                method: "DELETE",
+                headers: { authorization: `Bearer ${token}` },
+            },
+        );
+        expect(freshResponse.status).toBe(200);
+        expect(await freshResponse.json()).toEqual({ success: true, conditional: true });
+        expect(await db.session.findUnique({ where: { id: sessionId } })).toBeNull();
+        expect(await db.sessionMessage.findMany({ where: { sessionId } })).toHaveLength(0);
+    });
+
+    it("detects a same-millisecond in-place edit on an earlier row even when another row has a higher rowRevision", async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const token = await auth.createToken(account.id);
+        const sharedTime = new Date(Date.now() - 1_000);
+        const session = await db.session.create({
+            data: {
+                accountId: account.id,
+                tag: randomUUID(),
+                metadata: "{}",
+                metadataVersion: 1,
+                agentStateVersion: 0,
+                seq: 2,
+                active: false,
+                archivedAt: sharedTime,
+                lastActiveAt: sharedTime,
+            },
+        });
+        const firstMessage = await db.sessionMessage.create({
+            data: {
+                id: randomUUID(),
+                sessionId: session.id,
+                seq: 1,
+                content: { t: "encrypted", c: "msg-1-v0" },
+                updatedAt: sharedTime,
+                rowRevision: 0n,
+            },
+        });
+        await db.sessionMessage.create({
+            data: {
+                id: randomUUID(),
+                sessionId: session.id,
+                seq: 2,
+                content: { t: "encrypted", c: "msg-2-v5" },
+                updatedAt: sharedTime,
+                rowRevision: 5n,
+            },
+        });
+
+        const initialSnapshot = await fetchOwnerSnapshot(token, session.id);
+        await db.sessionMessage.update({
+            where: { id: firstMessage.id },
+            data: {
+                content: { t: "encrypted", c: "msg-1-v1" },
+                updatedAt: sharedTime,
+                rowRevision: { increment: 1 },
+            },
+        });
+
+        const staleResponse = await fetch(
+            `${origin}/v1/sessions/${session.id}/conditional-delete?${buildQueryFromSnapshot(initialSnapshot)}`,
+            {
+                method: "DELETE",
+                headers: { authorization: `Bearer ${token}` },
+            },
+        );
+        expect(staleResponse.status).toBe(409);
+        expect(await db.session.findUnique({ where: { id: session.id } })).not.toBeNull();
+    });
+
+    it("binds empty transcript snapshots to the session and fails closed on non-owner snapshot reads or malformed tokens", async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const token = await auth.createToken(account.id);
+        const otherAccount = await db.account.create({ data: { publicKey: randomUUID() } });
+        const otherToken = await auth.createToken(otherAccount.id);
+        const archivedAt = new Date(Date.now() - 1_000);
+
+        const sessionA = await db.session.create({
+            data: {
+                accountId: account.id,
+                tag: randomUUID(),
+                metadata: "{}",
+                seq: 0,
+                active: false,
+                archivedAt,
+                lastActiveAt: archivedAt,
+            },
+        });
+        const sessionB = await db.session.create({
+            data: {
+                accountId: account.id,
+                tag: randomUUID(),
+                metadata: "{}",
+                seq: 0,
+                active: false,
+                archivedAt,
+                lastActiveAt: archivedAt,
+            },
+        });
+
+        const nonOwnerSnapshot = await fetch(`${origin}/v1/sessions/${sessionA.id}/conditional-delete/snapshot`, {
+            headers: { authorization: `Bearer ${otherToken}` },
+        });
+        expect(nonOwnerSnapshot.status).toBe(404);
+        expect(await nonOwnerSnapshot.json()).toEqual({ error: "Session not found or not owned by user" });
+
+        const snapA = await fetchOwnerSnapshot(token, sessionA.id);
+        const snapB = await fetchOwnerSnapshot(token, sessionB.id);
+        expect(snapA.messageCount).toBe(0);
+        expect(snapA.messageUpdatedAt).toBe(0);
+        expect(snapA.transcriptSnapshot).not.toBe(snapB.transcriptSnapshot);
+
+        const wrongSessionToken = await fetch(
+            `${origin}/v1/sessions/${sessionA.id}/conditional-delete?${buildQueryFromSnapshot({
+                ...snapA,
+                transcriptSnapshot: snapB.transcriptSnapshot,
+            })}`,
+            {
+                method: "DELETE",
+                headers: { authorization: `Bearer ${token}` },
+            },
+        );
+        expect(wrongSessionToken.status).toBe(409);
+
+        const malformedToken = await fetch(
+            `${origin}/v1/sessions/${sessionA.id}/conditional-delete?${buildQueryFromSnapshot({
+                ...snapA,
+                transcriptSnapshot: "not-a-valid-snapshot",
+            })}`,
+            {
+                method: "DELETE",
+                headers: { authorization: `Bearer ${token}` },
+            },
+        );
+        expect(malformedToken.status).toBe(400);
+
+        const matchingEmptyDelete = await fetch(
+            `${origin}/v1/sessions/${sessionA.id}/conditional-delete?${buildQueryFromSnapshot(snapA)}`,
+            {
+                method: "DELETE",
+                headers: { authorization: `Bearer ${token}` },
+            },
+        );
+        expect(matchingEmptyDelete.status).toBe(200);
+        expect(await db.session.findUnique({ where: { id: sessionA.id } })).toBeNull();
     });
 
     it("keeps unconditional interactive DELETE compatible for active or archived sessions", async () => {

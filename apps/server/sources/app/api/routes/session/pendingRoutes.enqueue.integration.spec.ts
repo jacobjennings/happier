@@ -36,6 +36,7 @@ describe("sessionPendingRoutes (enqueue)", () => {
             didWrite: true,
             pending: {
                 localId: "l1",
+                automated: false,
                 messageRole: "user",
                 content: { t: "plain", v: { type: "user", text: "hi" } },
                 status: "queued",
@@ -46,6 +47,7 @@ describe("sessionPendingRoutes (enqueue)", () => {
                 discardedReason: null,
                 authorAccountId: "actor",
             },
+            pendingOwnerCount: 1,
             pendingCount: 1,
             pendingVersion: 1,
             participantCursors: [],
@@ -74,6 +76,7 @@ describe("sessionPendingRoutes (enqueue)", () => {
             localId: "l1",
             content: { t: "plain", v: { type: "user", text: "hi" } },
             messageRole: "user",
+            automated: false,
             deliveryMode: "external_handoff",
             requestedAction: { v: 1, kind: "enqueue" },
         });
@@ -81,6 +84,7 @@ describe("sessionPendingRoutes (enqueue)", () => {
             expect.objectContaining({
                 didWrite: true,
                 pending: expect.objectContaining({ messageRole: "user" }),
+                pendingOwnerCount: 1,
                 pendingCount: 1,
                 pendingVersion: 1,
             }),
@@ -92,6 +96,7 @@ describe("sessionPendingRoutes (enqueue)", () => {
             ok: true,
             didWrite: false,
             suppressed: true,
+            pendingOwnerCount: 1,
             pendingCount: 1,
             pendingBlockedCount: 0,
             pendingVersion: 4,
@@ -126,12 +131,14 @@ describe("sessionPendingRoutes (enqueue)", () => {
             localId: "connected-service-continuation:test",
             ciphertext: "cipher",
             messageRole: "user",
+            automated: false,
             admissionMode: "continuation_if_no_queued_user_input",
             requestedAction: { v: 1, kind: "send_now" },
         });
         expect(reply.send).toHaveBeenCalledWith({
             didWrite: false,
             suppressed: true,
+            pendingOwnerCount: 1,
             pendingCount: 1,
             pendingBlockedCount: 0,
             pendingVersion: 4,
@@ -146,6 +153,7 @@ describe("sessionPendingRoutes (enqueue)", () => {
             didWrite: true,
             pending: {
                 localId: "l-exact",
+                automated: false,
                 messageRole: "user",
                 content: { t: "encrypted", c: "cipher" },
                 requestedAction,
@@ -158,6 +166,7 @@ describe("sessionPendingRoutes (enqueue)", () => {
                 discardedReason: null,
                 authorAccountId: "actor",
             },
+            pendingOwnerCount: 1,
             pendingCount: 1,
             pendingBlockedCount: 0,
             pendingVersion: 1,
@@ -185,6 +194,7 @@ describe("sessionPendingRoutes (enqueue)", () => {
             localId: "l-exact",
             ciphertext: "cipher",
             messageRole: "user",
+            automated: false,
             requestedAction,
         });
         expect(response).toEqual(expect.objectContaining({ requestedAction }));
@@ -286,6 +296,7 @@ describe("sessionPendingRoutes (enqueue)", () => {
             didWrite: true,
             pending: {
                 localId: "l1",
+                automated: false,
                 messageRole: null,
                 content: { t: "encrypted", c: "cipher" },
                 status: "queued",
@@ -296,6 +307,7 @@ describe("sessionPendingRoutes (enqueue)", () => {
                 discardedReason: null,
                 authorAccountId: "actor",
             },
+            pendingOwnerCount: 1,
             pendingCount: 1,
             pendingVersion: 1,
             participantCursors: [],
@@ -324,6 +336,7 @@ describe("sessionPendingRoutes (enqueue)", () => {
             localId: "l1",
             ciphertext: "cipher",
             messageRole: "tool",
+            automated: false,
             requestedAction: { v: 1, kind: "enqueue" },
         });
         expect(reply.code).not.toHaveBeenCalledWith(400);

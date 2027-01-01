@@ -27,9 +27,12 @@ vi.mock("@/app/session/pending/resolveSessionPendingAccess", () => ({
 }));
 
 const applyPendingSessionStateChange = vi.fn(async (..._args: any[]) => ({
+    pendingOwnerCount: 1,
     pendingCount: 1,
+    pendingBlockedCount: 0,
     pendingVersion: 1,
     participantCursors: [],
+    badgeAttentionChanged: false,
 }));
 vi.mock("@/app/session/pending/applyPendingSessionStateChange", () => ({
     applyPendingSessionStateChange: (...args: any[]) => applyPendingSessionStateChange(...args),
@@ -74,7 +77,7 @@ describe("pendingMessageService", () => {
         resolveSessionPendingOwnerAccess.mockReset();
         resolveSessionPendingOwnerAccess.mockResolvedValue({ ok: true, isOwner: true });
         applyPendingSessionStateChange.mockReset();
-        applyPendingSessionStateChange.mockResolvedValue({ pendingCount: 1, pendingVersion: 1, participantCursors: [] });
+        applyPendingSessionStateChange.mockResolvedValue({ pendingOwnerCount: 1, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1, participantCursors: [], badgeAttentionChanged: false });
         storagePolicyEnv.restore();
         transactionProviderEnv.restore();
 
@@ -378,6 +381,7 @@ describe("pendingMessageService", () => {
             content: { t: "encrypted", c: "cipher" },
             messageRole: null,
             requestedAction: enqueueRequestedAction,
+            automated: false,
             status: "queued",
             deliveryState: null,
             deliveryBlockedReason: null,
@@ -389,7 +393,7 @@ describe("pendingMessageService", () => {
             authorAccountId: "u1",
         };
 
-        currentTx.session.findUnique.mockResolvedValue({ encryptionMode: "e2ee", pendingCount: 1, pendingVersion: 1 });
+        currentTx.session.findUnique.mockResolvedValue({ encryptionMode: "e2ee", pendingOwnerCount: 1, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1 });
         currentTx.sessionPendingMessage.findUnique.mockResolvedValue(existingPending);
         currentTx.sessionPendingMessage.updateMany = vi.fn(async () => ({ count: 1 }));
         currentTx.sessionPendingMessage.findUniqueOrThrow = vi.fn(async () => ({
@@ -430,12 +434,13 @@ describe("pendingMessageService", () => {
 
     it("does not backfill legacy identity metadata on a discarded retry", async () => {
         const createdAt = new Date("2020-01-01T00:00:00.000Z");
-        currentTx.session.findUnique.mockResolvedValue({ encryptionMode: "e2ee", pendingCount: 0, pendingVersion: 2 });
+        currentTx.session.findUnique.mockResolvedValue({ encryptionMode: "e2ee", pendingOwnerCount: 0, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 2 });
         currentTx.sessionPendingMessage.findUnique.mockResolvedValue({
             localId: "l1",
             content: { t: "encrypted", c: "cipher" },
             messageRole: null,
             requestedAction: enqueueRequestedAction,
+            automated: false,
             status: "discarded",
             deliveryState: null,
             deliveryBlockedReason: null,
@@ -463,12 +468,13 @@ describe("pendingMessageService", () => {
 
     it("does not backfill role metadata when an external-handoff retry conflicts with the stored lifecycle", async () => {
         const createdAt = new Date("2020-01-01T00:00:00.000Z");
-        currentTx.session.findUnique.mockResolvedValue({ encryptionMode: "e2ee", pendingCount: 1, pendingVersion: 1 });
+        currentTx.session.findUnique.mockResolvedValue({ encryptionMode: "e2ee", pendingOwnerCount: 1, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1 });
         currentTx.sessionPendingMessage.findUnique.mockResolvedValue({
             localId: "l1",
             content: { t: "encrypted", c: "cipher" },
             messageRole: null,
             requestedAction: enqueueRequestedAction,
+            automated: false,
             status: "queued",
             deliveryState: null,
             deliveryBlockedReason: null,

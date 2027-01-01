@@ -15,17 +15,44 @@ describe('CapabilitiesSchema (server capabilities)', () => {
         conditionalDelete: {
           protocolVersion: 1,
         },
+        conditionalDeleteTranscriptSnapshot: {
+          protocolVersion: 1,
+        },
       },
     });
 
     expect(parsed.session.runtimeActivity).toEqual({ protocolVersion: 2 });
     expect(parsed.session.pendingInput).toEqual({ protocolVersion: 2 });
     expect(parsed.session.conditionalDelete).toEqual({ protocolVersion: 1 });
+    expect(parsed.session.conditionalDeleteTranscriptSnapshot).toEqual({ protocolVersion: 1 });
     expect(CapabilitiesSchema.safeParse({
       server: {
         runtimeActivity: { protocolVersion: 2 },
       },
     }).success).toBe(false);
+  });
+
+  it('keeps conditional delete transcript snapshot capabilities parseable for older strict conditionalDelete shapes', () => {
+    const OldSessionCapabilitiesSchema = z.object({
+      session: z.object({
+        conditionalDelete: z.object({
+          protocolVersion: z.number().int().positive(),
+        }).strict().optional(),
+      }).optional(),
+    });
+
+    const parsed = OldSessionCapabilitiesSchema.parse({
+      session: {
+        conditionalDelete: { protocolVersion: 1 },
+        conditionalDeleteTranscriptSnapshot: { protocolVersion: 1 },
+      },
+    });
+
+    expect(parsed).toEqual({
+      session: {
+        conditionalDelete: { protocolVersion: 1 },
+      },
+    });
   });
 
   it('parses server identity capabilities outside the strict server capability object', () => {
@@ -212,6 +239,33 @@ describe('CapabilitiesSchema (server capabilities)', () => {
     const parsed = CapabilitiesSchema.parse({});
 
     expect(parsed.session.messages.role).toBe(false);
+    expect(parsed.session.conditionalStop).toBeUndefined();
+  });
+
+  it('parses session conditionalStop capability when provided', () => {
+    const parsed = CapabilitiesSchema.parse({
+      session: {
+        conditionalStop: {
+          protocolVersion: 1,
+        },
+      },
+    });
+
+    expect(parsed.session.conditionalStop).toEqual({ protocolVersion: 1 });
+  });
+
+  it('parses session conditionalArchiveIdle capability when provided and omits it by default', () => {
+    const withCapability = CapabilitiesSchema.parse({
+      session: {
+        conditionalArchiveIdle: {
+          protocolVersion: 1,
+        },
+      },
+    });
+    expect(withCapability.session.conditionalArchiveIdle).toEqual({ protocolVersion: 1 });
+
+    const withoutCapability = CapabilitiesSchema.parse({});
+    expect(withoutCapability.session.conditionalArchiveIdle).toBeUndefined();
   });
 
   it('parses session conditionalArchive capability when provided and omits it by default', () => {

@@ -20,9 +20,11 @@ export type ApplyDaemonConnectedServiceTurnLifecycleResult = Readonly<{
  * - Turn starts are visible to restart gates before the awaited marker write and retain their
  *   in-memory turn identity even if marker persistence fails or returns false, or when a runner
  *   omits exact server-committed `turnId` and supplies runner-local `activeTurnId` correlation.
- * - Terminal events are settled against the accepted turn identity once marker persistence
- *   settles (including on marker-write rejection/throw so an active turn cannot wedge deferral),
- *   while stale terminal events from another turn leave the active turn and deferred restarts intact.
+ * - Accepted terminal events settle the in-memory deferral queue before the awaited marker write
+ *   so a forced restart waiting to signal cannot commit an interruption or capture a stale
+ *   tracked turn origin while marker persistence is held (and marker-write rejection/throw still
+ *   cannot wedge deferral), while stale terminal events from another turn are rejected immediately
+ *   and leave the active turn, marker, and deferred restarts intact.
  */
 export async function applyDaemonConnectedServiceTurnLifecycle(input: Readonly<{
   trackedSessions: Iterable<TrackedSession>;
@@ -55,29 +57,24 @@ export async function applyDaemonConnectedServiceTurnLifecycle(input: Readonly<{
       deferralAccepted: false,
     };
   }
-  if (isTurnStart) {
-    input.turnDeferralQueue.recordTurnLifecycleEvent(lifecycleEvent);
+  const deferralAccepted = input.turnDeferralQueue.recordTurnLifecycleEvent(lifecycleEvent);
+  if (!isTurnStart && !deferralAccepted) {
+    return {
+      trackedTurnResult: { status: 'ignored_turn_mismatch', activeTurnId: terminal?.activeTurnId ?? null },
+      deferralAccepted: false,
+    };
   }
 
-  let trackedTurnResult: TrackedSessionTurnLifecycleResult;
-  let deferralAccepted = true;
-  try {
-    trackedTurnResult = await applyTrackedSessionTurnLifecycle({
-      trackedSessions: matchingSessions,
-      sessionId: input.sessionId,
-      event: input.event,
-      ...(input.turnId ? { turnId: input.turnId } : {}),
-      ...(terminal?.activeTurnId ? { admittedTerminalTurnId: terminal.activeTurnId } : {}),
-      ...(input.updateSessionMarkerActiveTurn
-        ? { updateSessionMarkerActiveTurn: input.updateSessionMarkerActiveTurn }
-        : {}),
-    });
-  } finally {
-    if (!isTurnStart) {
-      // Recheck against any start observed during persistence, even if the marker write threw.
-      deferralAccepted = input.turnDeferralQueue.recordTurnLifecycleEvent(lifecycleEvent);
-    }
-  }
+  const trackedTurnResult = await applyTrackedSessionTurnLifecycle({
+    trackedSessions: matchingSessions,
+    sessionId: input.sessionId,
+    event: input.event,
+    ...(input.turnId ? { turnId: input.turnId } : {}),
+    ...(terminal?.activeTurnId ? { admittedTerminalTurnId: terminal.activeTurnId } : {}),
+    ...(input.updateSessionMarkerActiveTurn
+      ? { updateSessionMarkerActiveTurn: input.updateSessionMarkerActiveTurn }
+      : {}),
+  });
 
   return {
     trackedTurnResult,

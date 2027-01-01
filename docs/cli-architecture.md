@@ -265,10 +265,12 @@ age. Continued silence produces no further entry; a new provider event starts a
 new episode. Terminal turn states and session shutdown stop observation.
 `HAPPIER_TURN_STALL_WARN_MS` overrides the interval; `0` disables it.
 
-This development diagnostic changes no session status and performs no abort,
-restart, or other recovery. A healthy long tool call may also be silent. It does
-not detect idle-process CPU spins, establish the cause of a hang, or replace
-provider-specific terminal dialog recovery and task-activity tracking.
+The general diagnostic records silence while the turn continues. For Antigravity
+ACP, the same configured interval also bounds the wait for the first provider
+event after prompt dispatch. If that wait expires, Happier records an
+`acp_turn_stalled` failure and retires the ACP process. An event from the active
+provider turn ends this startup watch and allows subsequent pauses to recover
+normally.
 
 ## CLI entry flow
 
@@ -2078,15 +2080,39 @@ the daemon follows the configured continuation prompt policy. The pending input
 queue gives newer user input priority.
 
 The transcript marks an account switch that interrupts an active turn after
-the deferral timeout when the event records `outcome: 'proceeded'`. If a
-deferred restart skips its signal after the wait ends (for example because the
-target became stale, unsafe, duplicate, or blocked), the transcript records the
-switch as skipped rather than claiming a turn interruption. Explicit switch
+the deferral timeout when the event records `outcome: 'proceeded'`. If the
+active turn completes before signal admission, the daemon clears the provisional
+interruption marker and reports the actual turn boundary: a proceeding restart
+records `completed_at_boundary` with no continuation replay, and a skipped
+signal leaves the turn closed without an interruption marker. If the runner
+disappears between PID validation and the OS signal (`process_already_missing`),
+the daemon preserves the respawn reservation and missing-process recovery
+without recording a forced interruption or replaying a continuation. If a deferred
+restart skips its signal after the wait ends (for example because the target
+became stale, unsafe, duplicate, or blocked), the transcript records the switch
+as skipped rather than claiming a turn interruption. Explicit switch
 cancellations retain their cancellation row. Older timeout records that omit
 `outcome` stay neutral instead of claiming a turn interruption or switch
 cancellation. ACP runner retirement suppresses provider errors emitted by teardown.
 For the restarted runner, the daemon logs whether continuation was enqueued,
 suppressed by newer user input, or disabled by the prompt policy.
+Mixed-version reader behavior, exact revision boundaries, and the supported
+upgrade order for `outcome: 'skipped'` rows are documented in
+[Connected-service skipped restart labels (0.2 development)](compatibility.md#connected-service-skipped-restart-labels-02-development).
+
+In 0.2 development, a planned runner restart reports success after the replacement
+finishes startup. If the replacement exits before its startup webhook, the daemon
+retires it and can retry within the intended restart budget, even when crash respawn
+is disabled. When that intended budget is exhausted or terminated without a
+replacement, the daemon resolves surviving hosted terminal attachments once through
+its terminal-host recovery owner before settling the restart. If asynchronous terminal
+suppression observes inconclusive runner presence (`runner_unknown`), Resume and
+Stop leave the attachment descriptor in place and retain the staged exit evidence.
+After runner absence is established, recovery and Stop can act on the exact
+attachment recorded at exit. An attachment whose identity could not be recorded
+at exit cannot be adopted by that deferred recovery. Explicit Stop cancels
+the planned restart and retains disposal custody. Ordinary spawn requests
+continue to acknowledge once the daemon has persisted the runner's startup marker.
 
 ### Connected-service quota refresh outcomes (development)
 
@@ -2579,11 +2605,21 @@ sequenceDiagram
 `startDaemonControlServer()` (`src/daemon/controlServer.ts`) runs an HTTP server on `127.0.0.1` and exposes:
 - `/list` (list active sessions)
 - `/stop-session`
+- `/stop-session-fenced` (generation-fenced session stop)
 - `/spawn-session`
 - `/stop` (shutdown daemon)
 - `/session-started` (session self-report)
 
 The CLI talks to this server via `controlClient.ts`, using a port stored in `daemon.state.json`.
+
+A replacement runner invalidates its predecessor's local publisher binding when
+it claims the Session. The runner also invalidates the binding before opening
+each new session socket, then attests the relay's generation when the binding
+event arrives. If local publication fails, the live socket retries the write
+for that generation. Fenced Stop refuses while the local record is pending.
+The retry ends on disconnect or when a different connection owns the record.
+Fenced Stop checks the binding under the same local lock when
+it signals a runner, escalates to force, or retires the exact terminal attachment.
 
 ### Session spawning
 

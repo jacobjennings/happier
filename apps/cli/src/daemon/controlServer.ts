@@ -85,6 +85,7 @@ import {
   SessionConnectedServiceAuthSwitchRpcParamsSchema,
   SessionRunnerRuntimeStateV1Schema,
   SessionRunnerStatusGetRequestV1Schema,
+  FencedStopSessionRequestSchema,
   StopSessionRequestSchema,
   type ConnectedServiceId,
   type ConnectedServiceQuotaSnapshotV1,
@@ -814,7 +815,10 @@ export function createDaemonControlApp({
   resolveSpawnSessionByNonce?: (spawnNonce: string) => Promise<SpawnSessionNonceResolution> | SpawnSessionNonceResolution;
   requestShutdown: () => void;
   beforeShutdown?: () => Promise<void>;
-  onHappySessionWebhook: (sessionId: string, metadata: Metadata) => Promise<void> | void;
+  onHappySessionWebhook: (
+    sessionId: string,
+    metadata: Metadata,
+  ) => Promise<void> | void;
   controlToken: string;
   // Run-materialization bridge: given a run-scoped selection, the daemon (sole CS owner) resolves +
   // materializes + registers the run PID and returns the env map (paths only, no secrets).
@@ -1813,6 +1817,26 @@ export function createDaemonControlApp({
     return await stopSession(sessionId, { source, transport: 'local_http' });
   });
 
+  typed.post('/stop-session-fenced', {
+    schema: {
+      body: FencedStopSessionRequestSchema,
+      response: {
+        200: StopSessionResultSchema,
+        401: authSchema401,
+      },
+    },
+    preHandler: requireAuth,
+  }, async (request) => {
+    const { sessionId, expectedPublisherGeneration, source } = request.body;
+
+    logger.debug(`[CONTROL SERVER] Fenced stop session request: ${sessionId} (expectedPublisherGeneration=${expectedPublisherGeneration})`);
+    return await stopSession(sessionId, {
+      source,
+      transport: 'local_http',
+      expectedPublisherGeneration,
+    });
+  });
+
   // Spawn new session
   typed.post('/spawn-session', {
     schema: {
@@ -2302,7 +2326,10 @@ export function startDaemonControlServer({
   resolveSpawnSessionByNonce?: (spawnNonce: string) => Promise<SpawnSessionNonceResolution> | SpawnSessionNonceResolution;
   requestShutdown: () => void;
   beforeShutdown?: () => Promise<void>;
-  onHappySessionWebhook: (sessionId: string, metadata: Metadata) => Promise<void> | void;
+  onHappySessionWebhook: (
+    sessionId: string,
+    metadata: Metadata,
+  ) => Promise<void> | void;
   controlToken: string;
   handleExecutionRunConnectedServiceMaterialize?: (input: Readonly<{
     runId: string;

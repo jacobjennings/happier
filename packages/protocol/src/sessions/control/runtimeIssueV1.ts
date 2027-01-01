@@ -8,6 +8,8 @@ import {
 import { ConnectedServiceLimitCategoryV1Schema } from '../../connect/connectedServiceLimitCategory.js';
 import { lazySchema } from '../../lazySchema.js';
 
+export const PROVIDER_NATIVE_SESSION_NOT_FOUND_ISSUE_CODE = 'provider_native_session_not_found' as const;
+
 export const TurnTerminalStatusV1Schema = lazySchema(() => z.enum(['completed', 'cancelled', 'failed']));
 export type TurnTerminalStatusV1 = z.infer<typeof TurnTerminalStatusV1Schema>;
 

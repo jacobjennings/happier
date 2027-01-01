@@ -4,6 +4,8 @@ import type {
   BoundTerminalAttachmentInfo,
   TerminalAttachmentInfo,
 } from '@/terminal/attachment/terminalAttachmentInfo';
+import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
+import { beginSessionPublisherConnection, bindSessionPublisherConnection } from '../sessionPublisherStopFence';
 
 const { spawnSyncMock } = vi.hoisted(() => ({
   spawnSyncMock: vi.fn(() => ({ status: 0, stdout: '', stderr: '' })),
@@ -122,6 +124,49 @@ function createBoundAttachment(sessionId: string, attachmentIdRaw: string): Boun
 }
 
 describe('createStopSession', () => {
+  it('preserves the exact host when a publisher supersedes the stopped runner before disposal', async () => {
+    const happyHomeDir = await createTempDir('publisher-host-fence-');
+    try {
+      const sessionId = 'superseded-host';
+      const attachment = createBoundAttachment(sessionId, 'attachment-superseded-host');
+      const pid = 111;
+      const processInstanceFingerprint = 'old-publisher-process';
+      const first = await beginSessionPublisherConnection({ happyHomeDir, sessionId, pid, processInstanceFingerprint });
+      await bindSessionPublisherConnection(first, 1);
+      const dispose = vi.fn(async () => {});
+      const stop = createStopSession({
+        happyHomeDir,
+        pidToTrackedSession: new Map([[pid, {
+          pid, startedBy: 'terminal', happySessionId: sessionId, processInstanceFingerprint,
+        }]]),
+        readAttachmentInfo: async () => attachment,
+        removeAttachmentInfo: async () => { throw new Error('Unexpected attachment retirement'); },
+        terminalHostAdapters: { zellij: {
+          kind: 'zellij',
+          createOrAttachHost: vi.fn(),
+          injectUserPrompt: vi.fn(),
+          interruptTurn: vi.fn(),
+          evaluateLiveness: vi.fn(),
+          dispose,
+        } },
+        areTrackedRunnersExited: async () => {
+          const current = await beginSessionPublisherConnection({
+            happyHomeDir, sessionId, pid: 112, processInstanceFingerprint: 'new-publisher-process',
+          });
+          await bindSessionPublisherConnection(current, 2);
+          return true;
+        },
+        waitForTrackedRunnersExit: async () => true,
+      });
+      await expect(stop(sessionId, { expectedPublisherGeneration: 1 })).resolves.toEqual({
+        status: 'incomplete', reason: 'publisher_generation_mismatch',
+      });
+      expect(dispose).not.toHaveBeenCalled();
+    } finally {
+      await removeTempDir(happyHomeDir);
+    }
+  });
+
   it('fails closed before signaling when attachment topology evidence is unreadable', async () => {
     const killSpy = vi.spyOn(process, 'kill').mockImplementation(() => true as any);
     const stop = createStopSession({

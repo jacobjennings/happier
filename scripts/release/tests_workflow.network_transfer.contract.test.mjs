@@ -7,6 +7,8 @@ import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import YAML from 'yaml';
 
+import { SOURCE_CI_PATH_FILTERS } from '../ci/classify-source-ci-paths.mjs';
+
 const workflow = YAML.parse(await readFile(new URL('../../.github/workflows/tests.yml', import.meta.url), 'utf8'));
 
 test('network plan distinguishes dev, relevant PRs and the editorial-only exemption', () => {
@@ -47,9 +49,10 @@ test('network transfer is admitted by the canonical plan for dev pushes and sync
   assert.match(plan.outputs.run_network_transfer, /github.event_name == 'push'.*refs\/heads\/dev/);
   assert.match(plan.outputs.run_network_transfer, /steps.changes.outputs.network_transfer == 'true'/);
   assert.match(plan.outputs.run_network_transfer, /steps.unmatched.outputs.all == 'true'/);
-  const filters = YAML.parse(plan.steps.find((step) => step.id === 'changes').with.filters);
+  const changesStep = plan.steps.find((step) => step.id === 'changes');
+  assert.match(changesStep?.run ?? '', /classify-source-ci-paths\.mjs\s+--resolve-changes/);
   for (const path of ['apps/ui/sources/sync/**', 'apps/server/**', 'apps/cli/src/api/**', 'packages/tests/**']) {
-    assert.ok(filters.network_transfer.includes(path), path);
+    assert.ok(SOURCE_CI_PATH_FILTERS.network_transfer.includes(path), path);
   }
   const job = workflow.jobs['network-transfer'];
   assert.match(job.if, /needs.ci_plan.outputs.run_network_transfer == 'true'/);
