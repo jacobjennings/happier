@@ -34,7 +34,7 @@ Note: the UI workspace package name is `@happier-dev/app` and its directory is `
 pnpm run test:plugin-workspaces
 ```
 
-This discovers plugin workspaces from the root workspace metadata and runs each package's declared `test` script with at most two Plugin workspaces active at once. It fails if no plugin workspaces are selected or if a plugin workspace lacks an executable `test` or `typecheck` script. Run the same derived package set through typechecking with `pnpm run typecheck:plugin-workspaces`. CI runs the test and typecheck lanes separately from the ordinary unit lane; it still executes plugin typechecks after a test failure so both results are visible.
+The command runs the unit projects for plugin workspaces that own test files. A plugin with test files must declare executable `test` and `typecheck` scripts. The command fails if it selects no projects. Run `pnpm run typecheck:plugin-workspaces` to typecheck plugins that declare a `typecheck` script, including plugins without test files. CI reports the plugin test and typecheck results separately from the ordinary unit lane.
 
 ### 1c) Plugin Platform current-source tests
 

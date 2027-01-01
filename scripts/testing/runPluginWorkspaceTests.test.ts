@@ -68,6 +68,9 @@ appendFileSync(process.env.FIXTURE_EVENTS,JSON.stringify({kind:'test',project:va
 expect(process.env.FAIL_PROJECT).not.toBe(value);});`);
     await writeFile(join(packageRoot, 'excluded.test.ts'), 'throw new Error("excluded package test executed");');
   }
+  const testlessRoot = join(root, 'packages/plugins/no-tests');
+  await mkdir(testlessRoot, { recursive: true });
+  await writeFile(join(testlessRoot, 'package.json'), JSON.stringify({ name: '@fixture/no-tests' }));
   const unselectedRoot = join(root, 'apps/cli');
   await mkdir(unselectedRoot, { recursive: true });
   await writeFile(join(unselectedRoot, 'package.json'), JSON.stringify({ name: '@fixture/cli', scripts: { test: 'node -e "process.exit(8)"' } }));
