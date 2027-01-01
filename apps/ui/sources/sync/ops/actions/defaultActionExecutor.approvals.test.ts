@@ -1644,8 +1644,11 @@ describe('createDefaultActionExecutor approvals', () => {
                 status: expectedStatus, execution: { ok: false, effectAttempted: expectedStatus === 'outcome_unknown' },
             });
         }
-        expect(outgoing).toMatchObject([{ method: 'machine-exact:' + RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED,
-            params: { artifactId: 'approval-plugin-install' } }]);
+        const exactReplay = { method: 'machine-exact:' + RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED,
+            params: { artifactId: 'approval-plugin-install' } };
+        // The scoped transport can retry a proved no-responder refusal. Every
+        // attempt must replay the same approved Artifact at its exact daemon.
+        expect(outgoing).toMatchObject(delivery === 'no_responder' ? [exactReplay, exactReplay] : [exactReplay]);
         expect(homes.requestsFor('/v1/actions/approval.request.decide')).toEqual([]);
     });
 });
