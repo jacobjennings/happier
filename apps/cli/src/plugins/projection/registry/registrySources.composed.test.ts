@@ -15,7 +15,7 @@ import { projectLoadedPluginContributes } from './fullProjection';
 import { createMergedContributionRegistry, createResolvedContributionRegistry } from './createResolvedContributionRegistry';
 import { buildPluginProjectionV2 } from './projection/v2';
 import { normalizePluginInstalledUiDeclarations, normalizePluginUiProjection } from '../../../../../ui/sources/sync/domains/plugins/ui/projection';
-import { unionPluginUiProjections } from '../../../../../ui/sources/sync/domains/plugins/ui/projectionUnion';
+import { readPluginUiExecutionOriginCandidates, unionPluginUiProjections } from '../../../../../ui/sources/sync/domains/plugins/ui/projectionUnion';
 import { projectPluginRegistrySources } from '../../../../../ui/sources/registries/pluginRegistrySources';
 import { readBundledPluginManifest } from './builtIn/locators';
 
@@ -34,13 +34,14 @@ describe('declarative registry sources', () => {
     const mcpDef = {
       id: 'mcp', title: 'Team MCP', format: 'mcp-registry' as const, kinds: ['mcpServer' as const], url: 'https://mcp.acme.example',
     };
-    const member = (machineId: string, pluginVersion: string) => ({
+    const member = (machineId: string, pluginVersion: string, includePackagedApp = true) => ({
       machineId, serverId: 'srv_registry_sources', phase: 'current' as const, interactionEnabled: true,
       selectableExecutionOrigins: [origin(machineId)],
       projection: { ...normalizePluginInstalledUiDeclarations({}, undefined, {
         id: pluginId, displayName: 'Acme apps', version: pluginVersion, enabled: true, occurrenceId: machineId,
         source: { kind: 'path', locator: `/plugins/${machineId}` },
-      }, [appDef, skillDef, mcpDef].map(definition => ({
+        ...(machineId === 'first' ? { executionTarget: { default: 'installation' as const } } : {}),
+      }, (includePackagedApp ? [appDef, skillDef, mcpDef] : [skillDef, mcpDef]).map(definition => ({
         ...projectPluginRegistrySourceDeclarationV1({ pluginId, pluginVersion, definition }),
         occurrenceId: machineId, executionOrigin: origin(machineId),
       }))), generation: 1 },
@@ -48,8 +49,16 @@ describe('declarative registry sources', () => {
     const members = [member('first', '1.0.0'), member('second', '2.0.0')];
     const conflict = unionPluginUiProjections(members).pluginUiProjection;
     expect(conflict?.registrySourcesById[`${pluginId}/apps`]).toMatchObject({ hostCompatibility: 'conflict' });
-    expect(conflict?.registrySourcesById[`${pluginId}/skills`]).toMatchObject({ hostCompatibility: 'compatible', hostOrigin: null });
-    expect(conflict?.registrySourcesById[`${pluginId}/mcp`]).toMatchObject({ hostCompatibility: 'compatible', hostOrigin: null });
+    expect(conflict?.registrySourcesById[`${pluginId}/skills`]).toMatchObject({ hostCompatibility: 'conflict', hostOrigin: null, remoteReadAgreed: true });
+    expect(conflict?.registrySourcesById[`${pluginId}/mcp`]).toMatchObject({ hostCompatibility: 'conflict', hostOrigin: null, remoteReadAgreed: true });
+
+    const remoteOnlyMembers = [member('first', '1.0.0', false), member('second', '2.0.0', false)];
+    const remoteOnly = unionPluginUiProjections(remoteOnlyMembers).pluginUiProjection;
+    expect(projectPluginRegistrySources(remoteOnly).sources.map(source => source.id)).toEqual(
+      expect.arrayContaining([`${pluginId}/skills`, `${pluginId}/mcp`]),
+    );
+    expect(readPluginUiExecutionOriginCandidates({ projection: remoteOnly, pluginId, members: remoteOnlyMembers })
+      .declaredDefaultOrigins).toEqual([]);
 
     let activeProjection = conflict;
     const commit = 'a'.repeat(40);

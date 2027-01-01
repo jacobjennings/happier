@@ -930,7 +930,7 @@ it('does not recreate a conflicted declaration default through an agreed remote 
     const members = [source('machine-a', '1.0.0', true), source('machine-b', '2.0.0', false)];
     const projection = unionPluginUiProjections(members).pluginUiProjection;
     expect(projection?.registrySourcesById[`${pluginId}/apps`]).toMatchObject({ hostCompatibility: 'conflict' });
-    expect(projection?.registrySourcesById[`${pluginId}/skills`]).toMatchObject({ hostCompatibility: 'compatible', hostOrigin: null });
+    expect(projection?.registrySourcesById[`${pluginId}/skills`]).toMatchObject({ hostCompatibility: 'conflict', hostOrigin: null, remoteReadAgreed: true });
     const candidates = readPluginUiExecutionOriginCandidates({ projection, pluginId, members });
     expect(candidates.sourceCandidates).toHaveLength(2);
     expect(candidates.declaredDefaultOrigins).toEqual([]);

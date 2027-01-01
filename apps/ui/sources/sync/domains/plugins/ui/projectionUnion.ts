@@ -1622,17 +1622,6 @@ function derivePluginUiProjectionUnion(
             suppliesByPluginId.set(pluginId, supplies);
         }
     }
-    const conflictedPluginIds = new Set([...suppliesByPluginId].flatMap(([pluginId, supplies]) => {
-        // Retained declarations describe the Account catalog. Administration
-        // owns exact selectability (reachability, trust and release admission);
-        // a current projection alone cannot grant those facts.
-        const agreement = resolveFleetSupplyAgreement({
-            identity: () => pluginId,
-            sameContent: (left, right) => samePluginDeclarationContent(left, right, pluginId, comparisons),
-            supplies: supplies.map(member => ({ value: member, selectable: memberHasSelectableDeclaration(member, pluginId) })),
-        });
-        return agreement.conflictingIdentities;
-    }));
     const selectedMembersByPluginId = new Map<string, (typeof contributing)[number]>();
     for (const [pluginId, supplies] of suppliesByPluginId) {
         const selected = selectedOriginsByPluginId.get(pluginId);
@@ -1646,20 +1635,31 @@ function derivePluginUiProjectionUnion(
         })));
         if (selectedMember) selectedMembersByPluginId.set(pluginId, selectedMember);
     }
-    // Equivalent remote registry declarations carry no package bytes or runtime
-    // identity; keep them readable while a sibling packaged catalog awaits an
-    // exact installation selection.
+    const conflictedPluginIds = new Set<string>();
     const agreedRemoteRegistrySourcesById = new Map<string, PluginUiRegistrySourceProjection>();
-    for (const pluginId of conflictedPluginIds) {
-        if (selectedMembersByPluginId.has(pluginId)) continue;
-        const selectable = (suppliesByPluginId.get(pluginId) ?? []).filter(member => memberHasSelectableDeclaration(member, pluginId));
-        if (selectable.length === 0 || !selectable.every(member => member.projection.installedPackagesById[pluginId]?.enabled === true)) continue;
-        for (const [id, entry] of Object.entries(selectable[0]!.projection.registrySourcesById)) {
+    for (const [pluginId, supplies] of suppliesByPluginId) {
+        // Retained declarations describe the Account catalog. Administration
+        // owns exact selectability (reachability, trust and release admission).
+        const selectable = supplies.filter(member => memberHasSelectableDeclaration(member, pluginId));
+        const agreement = resolveFleetSupplyAgreement({
+            identity: () => pluginId,
+            sameContent: (left, right) => samePluginDeclarationContent(left, right, pluginId, comparisons),
+            supplies: selectable.map(value => ({ value, selectable: true })),
+        });
+        if (agreement.conflictingIdentities.length === 0) continue;
+        conflictedPluginIds.add(pluginId);
+        if (selectedMembersByPluginId.has(pluginId)
+            || !selectable.every(member => member.projection.installedPackagesById[pluginId]?.enabled === true)) continue;
+
+        // Equivalent remote declarations carry no package bytes or execution
+        // identity. Read agreement uses the same selectable fleet as the conflict.
+        const [first, ...others] = selectable;
+        if (!first) continue;
+        for (const [id, entry] of Object.entries(first.projection.registrySourcesById)) {
             if (entry.pluginId !== pluginId || 'packageContent' in entry.definition) continue;
-            if (selectable.slice(1).every(member => {
+            if (others.every(member => {
                 const candidate = member.projection.registrySourcesById[id];
-                return candidate?.pluginId === pluginId && !('packageContent' in candidate.definition)
-                    && sameDeclarationContent(entry.definition, candidate.definition, comparisons);
+                return candidate?.pluginId === pluginId && sameDeclarationContent(entry.definition, candidate.definition, comparisons);
             })) agreedRemoteRegistrySourcesById.set(id, entry);
         }
     }
@@ -1718,7 +1718,7 @@ function derivePluginUiProjectionUnion(
         supply: PluginUiContributionSupplyV1;
     }>>();
     const publishFirstAdmitted = <T>(member: PluginUiProjectionUnionMember & Readonly<{ projection: PluginUiProjectionModel }>, map: Record<string, T>, key: string, value: T, origin: PluginUiContributionOriginV1,
-        options?: Readonly<{ retainDeclarationOccurrence?: boolean; packageMaterializationId?: string; compatibleDeclaration?: boolean }>): void => {
+        options?: Readonly<{ retainDeclarationOccurrence?: boolean; packageMaterializationId?: string; remoteReadAgreed?: true }>): void => {
         const model = member.projection;
         const sourceEntry = asRecord(value);
         const pluginId = readString(sourceEntry?.pluginId);
@@ -1751,10 +1751,9 @@ function derivePluginUiProjectionUnion(
         }
         if (!cached) prepared?.facts.set(sourceEntry, supply);
         const supplies = publishPluginUiContributionSupplies([...readPluginUiContributionSupplies(previous), supply]);
-        const pluginConflict = conflictedPluginIds.has(pluginId) && !selectedMembersByPluginId.has(pluginId);
-        const conflict = pluginConflict && !options?.compatibleDeclaration;
+        const conflict = conflictedPluginIds.has(pluginId) && !selectedMembersByPluginId.has(pluginId);
         const selected = selectedOriginsByPluginId.get(pluginId);
-        const binding = pluginConflict ? null : selected
+        const binding = conflict ? null : selected
             ? supplies.find(supply => supply.executionOrigin && arePluginMachineExecutionOriginsEqual(selected, supply.executionOrigin)) ?? null
             : null;
         const representative = binding === supply || !previous ? entry : previous;
@@ -1775,6 +1774,7 @@ function derivePluginUiProjectionUnion(
             hostOrigin: binding,
             hostSupplies: supplies,
             hostCompatibility: conflict ? 'conflict' : 'compatible',
+            ...(options?.remoteReadAgreed ? { remoteReadAgreed: true } : {}),
             // A declaration conflict awaits Administration's exact selection;
             // it is not a terminal denial of this page. Keep the choice visible
             // and let the shared loading UI wait for the selected declaration.
@@ -1901,9 +1901,9 @@ function derivePluginUiProjectionUnion(
             // Source visibility and suppliers are installation declarations;
             // Administration's executable selection does not remove an equivalent supplier.
             const agreed = agreedRemoteRegistrySourcesById.get(id);
-            const compatibleDeclaration = agreed !== undefined && agreed.pluginId === entry.pluginId;
+            const remoteReadAgreed = agreed?.pluginId === entry.pluginId ? true : undefined;
             const representative = selectedMembersByPluginId.get(entry.pluginId)?.projection.registrySourcesById[id]
-                ?? (compatibleDeclaration ? agreed : undefined)
+                ?? (remoteReadAgreed ? agreed : undefined)
                 ?? registrySourcesById[id];
             // A supplier must declare this row's content, not a conflicting URL.
             if (representative && !sameDeclarationContent(entry.definition, representative.definition, comparisons)) continue;
@@ -1917,7 +1917,7 @@ function derivePluginUiProjectionUnion(
                 ? installation?.version === entry.pluginVersion ? installation.materializationId
                     : execution && 'materializationRef' in execution ? execution.materializationRef.materializationId : undefined
                 : undefined;
-            publishFirstAdmitted(member, registrySourcesById, id, entry, origin, { packageMaterializationId, compatibleDeclaration });
+            publishFirstAdmitted(member, registrySourcesById, id, entry, origin, { packageMaterializationId, remoteReadAgreed });
         }
         for (const [id, entry] of Object.entries(model.skillsById)) {
             const origin = model.installedPackagesById[entry.pluginId]?.enabled === true ? originFor(entry) : null;

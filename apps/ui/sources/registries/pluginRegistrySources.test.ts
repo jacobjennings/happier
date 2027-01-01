@@ -75,8 +75,8 @@ it.each([false, true])('keeps agreed remote sources while withholding an unselec
     if (reverse) members.reverse();
     const conflict = unionPluginUiProjections(members).pluginUiProjection;
     expect(conflict?.registrySourcesById[`${pluginId}/apps`]).toMatchObject({ hostCompatibility: 'conflict', hostOrigin: null });
-    expect(conflict?.registrySourcesById[`${pluginId}/skills`]).toMatchObject({ hostCompatibility: 'compatible', hostOrigin: null });
-    expect(conflict?.registrySourcesById[`${pluginId}/mcp`]).toMatchObject({ hostCompatibility: 'compatible', hostOrigin: null });
+    expect(conflict?.registrySourcesById[`${pluginId}/skills`]).toMatchObject({ hostCompatibility: 'conflict', hostOrigin: null, remoteReadAgreed: true });
+    expect(conflict?.registrySourcesById[`${pluginId}/mcp`]).toMatchObject({ hostCompatibility: 'conflict', hostOrigin: null, remoteReadAgreed: true });
     const { sources } = projectPluginRegistrySources(conflict);
     expect(sources.some(source => source.id === `${pluginId}/apps`)).toBe(false);
     expect(sources).toEqual(expect.arrayContaining([
